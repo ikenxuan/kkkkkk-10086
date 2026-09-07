@@ -159,15 +159,15 @@ export const BilibiliLiveDynamic: React.FC<PosterProps<BilibiliLiveDynamicData>>
                   </span>
                 </div>
               </div>
-              <div className="shrink-0 pb-2 text-right font-mono text-white/85">
-                <div className="inline-flex items-center gap-3 text-[26px] font-bold whitespace-nowrap select-text">
-                  <Clock size={24} />
+              <div className="flex shrink-0 flex-col items-end gap-4 pb-2 text-right font-mono text-white/85">
+                <div className="flex items-center gap-3 text-[26px] font-bold whitespace-nowrap select-text">
+                  <Clock size={24} className="shrink-0" />
                   <span>{data.create_time}</span>
                 </div>
-                {/* 在看人数只有直播间链接解析那条路拿得到，缺了整行不渲染 */}
+                {/* 来源缺失时整行不渲染 */}
                 {data.online && (
-                  <div className="mt-3 inline-flex items-center gap-3 text-[26px] font-bold whitespace-nowrap select-text">
-                    <Eye size={24} />
+                  <div className="flex items-center gap-3 text-[26px] font-bold whitespace-nowrap select-text">
+                    <Eye size={24} className="shrink-0" />
                     <span>{data.online} 人在看</span>
                   </div>
                 )}

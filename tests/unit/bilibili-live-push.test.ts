@@ -8,6 +8,8 @@ import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
  * cookie 与 requestConfig 不往下传：它们不是这些用例的被测面。
  */
 const getBilibiliDataMock = vi.hoisted(() => vi.fn())
+const renderMock = vi.hoisted(() => vi.fn())
+const shouldFilterMock = vi.hoisted(() => vi.fn())
 const bilibiliFetcherStub = vi.hoisted(() => new Proxy({}, {
   get: (_target, method: string) =>
     async (options: unknown) => await getBilibiliDataMock(method, options)
@@ -19,7 +21,7 @@ vi.mock('../../src/module/utils/index.js', () => ({
     headers: Record<string, string> = {}
   },
   baseHeaders: {},
-  Render: vi.fn(),
+  Render: renderMock,
   Config: {
     cookies: { bilibili: '' },
     bilibili: { push: { parsedynamic: false } },
@@ -45,7 +47,7 @@ vi.mock('../../src/module/utils/index.js', () => ({
 
 vi.mock('../../src/module/db/index.js', () => ({
   cleanOldDynamicCache: vi.fn(),
-  bilibiliDB: { shouldFilter: vi.fn() }
+  bilibiliDB: { shouldFilter: shouldFilterMock }
 }))
 
 vi.mock('../../src/module/platform/bilibili/bilibili.js', () => ({
@@ -86,6 +88,8 @@ globalThis.logger = {
   error: vi.fn(),
   info: vi.fn(),
   mark: vi.fn(),
+  blue: (value: string) => value,
+  cyan: (value: string) => value,
   green: (value: string) => value,
   red: (value: string) => value,
   yellow: (value: string) => value
@@ -118,7 +122,14 @@ const dynamicLiveItem = {
         type: 'MAJOR_TYPE_LIVE_RCMD',
         live_rcmd: {
           content: JSON.stringify({
-            live_play_info: { room_id: 456, cover: 'cover', title: '直播', area_name: '游戏' }
+            live_play_info: {
+              room_id: 456,
+              cover: 'cover',
+              title: '直播',
+              area_name: '游戏',
+              online: 12_345,
+              watched_show: { text_large: '1.2万人看过' }
+            }
           })
         }
       }
@@ -128,6 +139,10 @@ const dynamicLiveItem = {
 
 beforeEach(() => {
   getBilibiliDataMock.mockReset()
+  shouldFilterMock.mockReset()
+  shouldFilterMock.mockResolvedValue(false)
+  renderMock.mockReset()
+  renderMock.mockResolvedValue([])
 })
 
 describe('Bilibili live push identity', () => {
@@ -184,6 +199,39 @@ describe('Bilibili live push identity', () => {
 
     expect(result.willbepushlist).toEqual({})
     expect(getBilibiliDataMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Bilibili live push card', () => {
+  it('passes the formatted online viewer count to the live template', async () => {
+    getBilibiliDataMock.mockImplementation(async (method: string) => {
+      if (method === 'fetchUserCard') {
+        return envelope({
+          card: { name: 'UP', face: 'face', attention: 0, pendant: { image: '' }, vip: {} },
+          follower: 0,
+          like_num: 0
+        })
+      }
+      if (method === 'fetchEmojiList') return envelope({ packages: [] })
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const success = await newPush().getdata({
+      'live-session': {
+        remark: 'UP',
+        host_mid: 123,
+        dynamic_type: 'DYNAMIC_TYPE_LIVE_RCMD',
+        Dynamic_Data: dynamicLiveItem,
+        targets: []
+      }
+    } as never)
+
+    expect(success).toBe(true)
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(renderMock).toHaveBeenCalledWith(
+      'bilibili/dynamic/DYNAMIC_TYPE_LIVE_RCMD',
+      expect.objectContaining({ online: '12345' })
+    )
   })
 })
 

@@ -435,6 +435,7 @@ export class Bilibilipush extends Base {
                   avatar_url: userINFO.data.data.card.face,
                   frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
                   fans: Common.count(userINFO.data.data.follower),
+                  online: Common.count(liveCard.live_play_info.online),
                   create_time: Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
                   now_time: Common.getCurrentTime(),
                   share_url: 'https://live.bilibili.com/' + liveCard.live_play_info.room_id,
