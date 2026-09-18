@@ -20,9 +20,13 @@ test/
 /.ktr/
 /temp/
 .claude/
+.truecourse/
 graphify-out/
 .graphifyignore
 AGENTS.md
+# CLAUDE.md 同理：是给 agent 看的任务书公共前言，跟着本地约束变，
+# 对仓库使用者没有意义，进了仓库还会和每个人自己的那份打架。
+CLAUDE.md
 # docs/superpowers/ 是 agent 写方案时的草稿目录（writing-plans 那套），
 # 和 .claude/ 、AGENTS.md 同类：只对当时那次改动有意义，进了仓库既没人读也会越堆越多。
 # 它是在 0471487 那个大迁移提交里被整棵工作树一起扫进来的，不是有意提交。
