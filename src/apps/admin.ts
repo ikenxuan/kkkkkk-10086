@@ -5,6 +5,7 @@ import fs from 'fs'
 import type { PluginTask } from 'trss-yunzai'
 import type { ConfigName } from '@/types/config'
 import type { CommandEvent } from '@/types/message'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 「中文配置项名 → yaml 字段名」映射表 */
 type CfgKeyMap = Record<string, string>
@@ -92,12 +93,9 @@ const NumberCfgType: Record<string, NumberCfgItem> = {
   B站自动画质大小: { type: 'bilibili', key: 'maxAutoVideoSize', limit: '1-200' },
   B站推送画质: { type: 'bilibili', key: 'push.pushVideoQuality', limit: [0, 6, 16, 32, 64, 74, 80, 112, 116, 120, 127] },
   B站推送大小: { type: 'bilibili', key: 'push.pushMaxAutoVideoSize', limit: '1-200' },
-  // 上限 4096MB：默认值已放开到 1536MB（1.5GB），而 checkNumberValue 是「静默钳制」而不是报错，
-  // 旧的 '5-200' 会让 `#kkk设置视频拦截阈值 1536` 悄悄写成 200，用户看不出来。留到 4096 给群文件通道
-  // 一点余量（群文件才扛得住 GB 级，消息内嵌视频段约 100MB 就见顶了）。
+  // 默认值已放开到 1536MB，而 checkNumberValue 是静默钳制，'5-200' 会把 1536 悄悄写成 200
   视频拦截阈值: { type: 'upload', key: 'filelimit', limit: '5-4096' },
-  // 下面三项维持 '5-200'：触发压缩阈值兼作压缩目标体积、群文件上传阈值是走群文件的分流线，
-  // 都不该跟着「视频拦截阈值」一起放大，详见 config/default_config/upload.yaml 里的说明。
+  // 下面三项不跟着放大，见 config/default_config/upload.yaml
   触发压缩阈值: { type: 'upload', key: 'compresstrigger', limit: '5-200' },
   压缩后的值: { type: 'upload', key: 'compressvalue', limit: '5-200' },
   群文件上传阈值: { type: 'upload', key: 'groupfilevalue', limit: '5-200' },
@@ -129,13 +127,8 @@ const escapeRegex = (str: string): string => str.replace(/[.*+?^${}()|[\]\\]/g, 
 const SwitchCfgReg = new RegExp(`^#kkk设置(${Object.keys(SwitchCfgType).map(escapeRegex).join('|')})\\s*(开启|关闭)$`, 'i')
 const NumberCfgReg = new RegExp(`^#kkk设置(${Object.keys(NumberCfgType).map(escapeRegex).join('|')})\\s*(\\d+)$`, 'i')
 
-/**
- * 旧实现先用 `Object.keys(values).includes(key)` 找到文件，再从 `SwitchCfgType`（各表的并集）
- * 取字段名。各表的中文键互不重复，因此直接读 `values[key]` 与之等价，
- * 同时能让类型系统看到字段名一定存在。
- */
+// 各表的中文键互不重复，直接读 values[key] 与旧的「先找文件再查并集」等价
 const findSwitchTarget = (key: string): { file: ConfigName, field: string } | undefined => {
-  // Object.entries 会把键退化成 string，这里恢复其字面量类型
   for (const [file, values] of Object.entries(FileWitch) as Array<[ConfigName, CfgKeyMap]>) {
     const field = values[key]
     if (field !== undefined) return { file, field }
@@ -199,6 +192,11 @@ export class kkkAdmin extends plugin<'message'> {
           reg: /^#?kkk删除缓存$/,
           fnc: 'deltemp',
           permission: 'master'
+        },
+        {
+          reg: /^#?kkk重载$/,
+          fnc: 'hotReload',
+          permission: 'master'
         }
       ]
     })
@@ -215,10 +213,49 @@ export class kkkAdmin extends plugin<'message'> {
     }
   }
 
+  /**
+   * 重新求值插件自己的模块图，并让宿主重建本插件的命令表。
+   *
+   * 两步是分开成败的：模块代次换成功了、宿主那步没成，整体仍算成功，只是退回
+   * 「命令表照旧」—— 所以回复要按 `result.host` 分情况写。只在宿主那步没成时才提
+   * 「新增或改名的命令需重启」，成了还这么说会让用户白重启一次。
+   * @param e 触发命令的事件
+   * @returns 重载成功时为 true
+   */
+  async hotReload (e: CommandEvent): Promise<boolean> {
+    const { reloadPlugin } = await import('@/module/hot-reload/index')
+    const result = await reloadPlugin()
+
+    if (!result.ok) {
+      await e.reply!(`重载失败：${result.reason ?? '未知原因'}`)
+      return false
+    }
+
+    const failedNote = result.failed > 0 ? `，${result.failed} 处撤销失败（详见日志）` : ''
+    const hostNote = ((): string => {
+      switch (result.host?.status) {
+        case 'reloaded':
+          return `命令表已重建（${result.host.registered} 个 app），新增或改名的命令已生效`
+        case 'rolledBack':
+          return `命令表重建失败已回滚（${result.host.reason ?? '未知原因'}），仍按旧命令表工作，改过命令的话要重启 Bot`
+        case 'failed':
+          return `命令表重建中途出错（${result.host.reason ?? '未知原因'}），宿主状态可能不一致，建议重启 Bot`
+        default:
+          return `命令表未重建（${result.host?.reason ?? '未执行'}），新增或改名的命令仍需重启 Bot 才生效`
+      }
+    })()
+
+    await e.reply!(
+      `已重载到第 ${result.generation} 代，撤销 ${result.disposed} 处副作用${failedNote}\n` +
+      hostNote
+    )
+    return true
+  }
+
   async deltemp (): Promise<boolean> {
     await removeAllFiles(Common.tempDri.video)
-      .then(() => logger.warn(Common.tempDri.video + '所有文件已删除'))
-      .catch((err: unknown) => logger.error('删除文件时出错:', err))
+      .then(() => kkkLogger.warn(Common.tempDri.video + '所有文件已删除'))
+      .catch((err: unknown) => kkkLogger.error('删除文件时出错:', err))
     return true
   }
 
@@ -262,17 +299,14 @@ export class kkkAdmin extends plugin<'message'> {
   }
 
   async Blogin (e: CommandEvent): Promise<boolean> {
-    // 同 dylogin：bilibiliLogin 只用到 reply、bot.recallMsg 与取头像那两个身份字段，
-    // 且把 reply 声明为必填；命令事件上必然带 reply
+    // 形参把 reply 声明为必填，命令事件上必然带 reply
     await bilibiliLogin(e as Parameters<typeof bilibiliLogin>[0])
     return true
   }
 
   async dylogin (e: CommandEvent): Promise<boolean> {
-    // dylogin 只用到 reply、bot.recallMsg 与取头像那两个身份字段，而其形参把 reply
-    // 声明为必填；命令事件上必然带 reply
     await dylogin(e as Parameters<typeof dylogin>[0], {
-      // 等待秒数由 dylogin 给（它把同一个数字写进了提示文案），这里不能自己定一个别的
+      // 等待秒数由 dylogin 给，它把同一个数字写进了提示文案
       waitForCode: async (prompt, timeoutSeconds) => {
         await this.reply(prompt, true)
         const ctx = await this.awaitContext(false, timeoutSeconds, '验证码输入超时，登录失败')
@@ -337,22 +371,19 @@ export class kkkAdmin extends plugin<'message'> {
 }
 
 /**
- * 验证并调整数值配置，确保其在允许的范围或值列表内
- * @param value - 要验证的值
- * @param limit - 限制条件，可以是范围字符串（如'1-100'）或固定值数组（如[0,64,80]）
- * @returns 调整后的数值。`limit` 为空时原样返回入参，与旧实现一致
+ * @param value 要验证的值
+ * @param limit 范围字符串（如 '1-100'）或候选值数组（如 [0,64,80]）
+ * @returns 钳制后的数值；`limit` 为空时原样返回入参
  */
 function checkNumberValue (value: string | undefined, limit: string | number[]): string | number | undefined {
   if (!limit) return value
   const num = Number(value)
 
-  // 例：B站画质只能是 [0, 6, 16, 32, 64, 74, 80, 112, 116, 120, 127] 中的一个
   if (Array.isArray(limit)) {
     return limit.includes(num) ? num : limit[0]
   }
 
-  // 例：'1-50' 表示值必须在1到50之间
-  // 拆分结果不足两段时 min/max 为 undefined，与之比较恒为 false，行为同旧实现
+  // 拆分不足两段时 min/max 为 undefined，比较恒为 false
   const [min, max] = limit.split('-').map(Number)
   if (min !== undefined && num < min) return min
   if (max !== undefined && num > max) return max

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { CommandEvent } from '../../src/types/message.js'
+import type { CommandEvent } from '../../src/types/message'
 
 /**
  * 帮助卡数据的护栏。
@@ -34,13 +34,13 @@ const doubles = vi.hoisted(() => ({ render: vi.fn() }))
 
 // help.ts 从 utils 的 barrel 里取 Render 与 Config，而真 Config 在求值时就去读宿主
 // 的 lib/config —— 本文件只关心菜单数据，不需要真配置。
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Config: config,
   Render: doubles.render
 }))
 // 这两个只被 `#kkk版本` 用到，但都在模块作用域被 import，且各自会真的摸文件系统。
-vi.mock('../../src/module/utils/runtime-report.js', () => ({ collectRuntimeReport: vi.fn() }))
-vi.mock('../../src/module/utils/yunzaiVersion.js', () => ({ checkYunzaiVersion: vi.fn(() => null) }))
+vi.mock('../../src/module/utils/runtime-report', () => ({ collectRuntimeReport: vi.fn() }))
+vi.mock('../../src/module/utils/yunzaiVersion', () => ({ checkYunzaiVersion: vi.fn(() => null) }))
 
 /** Yunzai `plugin` 基类的最小替身：`kkkHelp` 在模块求值时就会继承它 */
 class PluginDouble {
@@ -55,9 +55,9 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 // 替身装好之后再导入：help.ts 在模块求值时就会读 `plugin`
-const { kkkHelp: KkkHelp } = await import('../../src/apps/help.js')
+const { kkkHelp: KkkHelp } = await import('../../src/apps/help')
 // buildHelpGroups 住在 module/help/content：apps/*.js 只允许一个具名导出，见那里的说明
-const { buildHelpGroups } = await import('../../src/module/help/content.js')
+const { buildHelpGroups } = await import('../../src/module/help/content')
 
 type HelpGroup = ReturnType<typeof buildHelpGroups>[number]
 type HelpItem = HelpGroup['items'][number]

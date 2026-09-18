@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { getPluginConstructor } from '../../src/module/loader/index.js'
+import { getPluginConstructor } from '../../src/module/loader/index'
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/baseline/app-contract.json', import.meta.url))
 
@@ -30,6 +30,7 @@ const FIXTURE = fileURLToPath(new URL('../fixtures/baseline/app-contract.json', 
 const config = vi.hoisted(() => ({
   app: {
     removeCache: true,
+    updateCheck: true,
     videotool: true,
     videoTool: true,
     defaulttool: false,
@@ -60,7 +61,7 @@ const config = vi.hoisted(() => ({
   pushlist: {}
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Config: config,
   Render: vi.fn(),
   Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
@@ -71,32 +72,32 @@ vi.mock('../../src/module/utils/index.js', () => ({
   baseHeaders: {}
 }))
 
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   bilibiliDB: {},
   douyinDB: {},
   getStatisticsDB: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   Bilibili: class {},
   Bilibilipush: class {},
   getBilibiliID: vi.fn()
 }))
 // 两个平台合到一份替身里：amagiClient 是同一个模块，分两次 vi.mock 同一路径
 // 后一次会静默盖掉前一次。任何方法都返回 undefined，同旧的 `getXData: vi.fn()`。
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
-vi.mock('../../src/module/platform/bilibili/login.js', () => ({ bilibiliLogin: vi.fn() }))
+vi.mock('../../src/module/platform/bilibili/login', () => ({ bilibiliLogin: vi.fn() }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
+vi.mock('../../src/module/platform/douyin/index', () => ({
   DouYin: class {},
   DouYinpush: class {},
   getDouyinID: vi.fn()
@@ -104,22 +105,22 @@ vi.mock('../../src/module/platform/douyin/index.js', () => ({
 // 直播录制流水线只在 rule 命中时才跑，契约测试只实例化 app。挡掉它是因为它的真实
 // 依赖链（FFmpeg / Base / bilibili 取流）会绕过上面那个 utils barrel 替身去要真的
 // Config，而真的 Config 要读宿主的 lib/config。
-vi.mock('../../src/module/platform/common/liveRecord.js', () => ({ recordLiveRoom: vi.fn() }))
-vi.mock('../../src/module/platform/douyin/login.js', () => ({ dylogin: vi.fn() }))
-vi.mock('../../src/module/platform/douyin/pushPreview.js', () => ({ DouyinPushPreview: class {} }))
+vi.mock('../../src/module/platform/common/liveRecord', () => ({ recordLiveRoom: vi.fn() }))
+vi.mock('../../src/module/platform/douyin/login', () => ({ dylogin: vi.fn() }))
+vi.mock('../../src/module/platform/douyin/pushPreview', () => ({ DouyinPushPreview: class {} }))
 
-vi.mock('../../src/module/platform/kuaishou/index.js', () => ({
+vi.mock('../../src/module/platform/kuaishou/index', () => ({
   KuaiShou: class {},
   KuaishouData: vi.fn(),
   GetKuaishouID: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/xiaohongshu/index.js', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   Xiaohongshu: class {},
   getXiaohongshuID: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/update.js', () => ({ update: class {} }))
+vi.mock('../../src/runtime/host/update', () => ({ update: class {} }))
 
 /** Yunzai `plugin` 基类的最小替身：把构造参数原样挂到实例上 */
 class PluginDouble {
@@ -137,13 +138,13 @@ globalThis.logger = {
 // 留整个命名空间而不是当场解构：解构会把多出来的导出藏起来，而 `module/loader`
 // 要求 app 文件有且仅有一个具名导出。
 const appModules = {
-  admin: await import('../../src/apps/admin.js'),
-  help: await import('../../src/apps/help.js'),
-  push: await import('../../src/apps/push.js'),
-  statistics: await import('../../src/apps/statistics.js'),
-  testPush: await import('../../src/apps/testPush.js'),
-  tools: await import('../../src/apps/tools.js'),
-  update: await import('../../src/apps/update.js')
+  admin: await import('../../src/apps/admin'),
+  help: await import('../../src/apps/help'),
+  push: await import('../../src/apps/push'),
+  statistics: await import('../../src/apps/statistics'),
+  testPush: await import('../../src/apps/testPush'),
+  tools: await import('../../src/apps/tools'),
+  update: await import('../../src/apps/update')
 }
 
 /** 文件名 → 导出类。文件名即 Yunzai 的注册名，顺序也是契约的一部分。 */

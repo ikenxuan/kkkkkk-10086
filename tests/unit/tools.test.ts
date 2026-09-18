@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { parseSucceeded } from '../../src/module/utils/parse-outcome'
+import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
+
 const getKuaishouIDMock = vi.hoisted(() => vi.fn())
 const getKuaishouDataMock = vi.hoisted(() => vi.fn())
 const kuaishouActionMock = vi.hoisted(() => vi.fn())
@@ -25,11 +28,11 @@ const config = vi.hoisted(() => ({
  */
 const recordLiveRoomMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/platform/common/liveRecord.js', () => ({
+vi.mock('../../src/module/platform/common/liveRecord', () => ({
   recordLiveRoom: recordLiveRoomMock
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Config: config,
   Common: { getReplyMessage: vi.fn() },
   UploadRecord: vi.fn(),
@@ -38,47 +41,45 @@ vi.mock('../../src/module/utils/index.js', () => ({
   baseHeaders: {}
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+// 链接识别（supported-links）直接引 Config 模块，不走上面那个 barrel 替身；
+// 不挡住它就会去读宿主的真实配置，平台开关一关本文件的用例全体失联。
+vi.mock('../../src/module/utils/Config', () => ({ default: config }))
+
+vi.mock('../../src/module/db/index', () => ({
   getStatisticsDB: getStatisticsDBMock
 }))
 
-vi.mock('../../src/module/platform/kuaishou/index.js', () => ({
+vi.mock('../../src/module/platform/kuaishou/index', () => ({
   // vitest 4 把 `new` 转发给 vi.fn 的实现，而箭头函数天生不可构造。
   // src 里这三个都是 `new Xxx(...)` 调用，所以实现必须写成普通函数。
-  KuaiShou: vi.fn(function () { return { Action: kuaishouActionMock } }),
+  KuaiShou: vi.fn(function () { return { parse: kuaishouActionMock } }),
   GetKuaishouID: getKuaishouIDMock,
   KuaishouData: vi.fn(function () { return { GetData: getKuaishouDataMock } })
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
-  Bilibili: vi.fn(function () { return { RESOURCES: bilibiliResourcesMock } }),
+vi.mock('../../src/module/platform/bilibili/index', () => ({
+  Bilibili: vi.fn(function () { return { parse: bilibiliResourcesMock } }),
   getBilibiliID: getBilibiliIDMock
 }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
-  DouYin: vi.fn(function () { return { RESOURCES: douyinResourcesMock } }),
+vi.mock('../../src/module/platform/douyin/index', () => ({
+  DouYin: vi.fn(function () { return { parse: douyinResourcesMock } }),
   getDouyinID: getDouyinIDMock
 }))
 
 // 任何方法都返回 undefined，与旧的 `getDouyinData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/xiaohongshu/index.js', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   Xiaohongshu: vi.fn(),
   getXiaohongshuID: vi.fn()
 }))
 
-class PluginDouble {
-  constructor (options: Record<string, unknown> = {}) {
-    Object.assign(this, options)
-  }
-}
-
-Object.assign(globalThis, { plugin: PluginDouble as unknown as typeof plugin })
+Object.assign(globalThis, { plugin: PluginContextDouble as unknown as typeof plugin })
 globalThis.logger = {
   debug: vi.fn(),
   info: vi.fn(),
@@ -87,14 +88,19 @@ globalThis.logger = {
   mark: vi.fn()
 } as unknown as typeof logger
 
-const { kkkTools: ToolsApp } = await import('../../src/apps/tools.js')
+const { kkkTools: ToolsApp } = await import('../../src/apps/tools')
 
 const createEvent = (userId: string, groupId = 'group-1') => ({
   msg: 'https://v.kuaishou.com/abc',
   user_id: userId,
   group_id: groupId,
+  self_id: 'bot',
   reply: vi.fn()
 })
+
+/** 照宿主的派发形状挂上 `e`：setContext 存的、conKey 读的都是 `this.e` */
+const createApp = (event: ReturnType<typeof createEvent>): InstanceType<typeof ToolsApp> =>
+  Object.assign(new ToolsApp(), { e: event })
 
 /** 按 fnc 取出注册的规则；顺序也是契约的一部分，所以连下标一起给出来 */
 const findRule = (fnc: string): { reg: RegExp, fnc: string, index: number } => {
@@ -115,18 +121,19 @@ beforeEach(() => {
   getStatisticsDBMock.mockResolvedValue(null)
   getKuaishouIDMock.mockResolvedValue({ type: 'one_work', photoId: 'photo-1', P: '快手' })
   getKuaishouDataMock.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
-  kuaishouActionMock.mockResolvedValue(true)
+  kuaishouActionMock.mockResolvedValue(parseSucceeded())
   getBilibiliIDMock.mockResolvedValue({ type: 'one_work', bvid: 'BV1234567890' })
-  bilibiliResourcesMock.mockResolvedValue(true)
+  bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
   getDouyinIDMock.mockReset()
   douyinResourcesMock.mockReset()
   getDouyinIDMock.mockResolvedValue({ type: 'live_room_detail', room_id: '26139686' })
-  douyinResourcesMock.mockResolvedValue(true)
+  douyinResourcesMock.mockResolvedValue(parseSucceeded())
   recordLiveRoomMock.mockReset()
   recordLiveRoomMock.mockResolvedValue(true)
 })
 
 afterEach(() => {
+  resetPluginContexts()
   vi.useRealTimers()
 })
 
@@ -142,44 +149,180 @@ describe('kkkTools kuaishou dispatch', () => {
   })
 })
 
+/**
+ * 选集不再是常驻 rule，而是宿主 setContext：只有真有待选集的那个用户的下一条消息才会进
+ * `kkkSelection`，其它情况宿主根本不会调本插件。下面用 dispatchWithContext 照
+ * loader.js:236-249 的形状派消息，`undefined` 就是「没有上下文、走普通规则」。
+ */
 describe('kkkTools episode selection state', () => {
-  it('keeps episode state isolated by group and user', async () => {
-    const owner = createEvent('owner')
-    await new ToolsApp()._bilibili(owner)
+  // createEvent 的默认正文是快手链接，而 `_bilibili` 现在按平台严格抽链接：
+  // 抽不出B站链接就直接判 unresolved，上下文根本不会设。
+  const BILIBILI_LINK = 'https://www.bilibili.com/video/BV1234567890'
+  const BANGUMI = { type: 'bangumi_video_info', isEpid: true, realid: 'ep1001' }
 
-    const otherUser = { ...createEvent('other-user'), msg: '#第2集' }
-    await new ToolsApp().next(otherUser)
-    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+  it('番剧解析后回「第N集」走到 parse，上下文留着供继续选集', async () => {
+    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    await createApp(owner)._bilibili(owner)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
 
-    const ownerEpisode = { ...owner, msg: '#第3集' }
-    await new ToolsApp().next(ownerEpisode)
+    const pick = { ...createEvent('owner'), msg: '#第3集' }
+    await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
 
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
-    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(expect.objectContaining({ Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(expect.objectContaining({ ...BANGUMI, Episode: '3' }))
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
   })
 
-  it('does not reuse episode state across groups for the same user', async () => {
-    const owner = createEvent('owner', 'group-1')
-    await new ToolsApp()._bilibili(owner)
+  it('60 秒内连续选第2集再选第3集都走到 parse，finish 只在超时时发生', async () => {
+    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    await createApp(owner)._bilibili(owner)
+    bilibiliResourcesMock.mockClear()
 
-    await new ToolsApp().next({ ...createEvent('owner', 'group-2'), msg: '#第2集' })
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第2集' })).resolves.toBe(true)
+    vi.advanceTimersByTime(30_000)
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第3集' })).resolves.toBe(true)
+
+    expect(bilibiliResourcesMock.mock.calls.map(call => (call[0] as { Episode: string }).Episode)).toEqual(['2', '3'])
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+
+    vi.advanceTimersByTime(30_000)
+    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第4集' })).resolves.toBeUndefined()
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('上下文按 user 分键：同群别人发「第N集」没有上下文，不会拿到别人的番剧', async () => {
+    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    await createApp(owner)._bilibili(owner)
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('other-user'), msg: '#第2集' })).resolves.toBeUndefined()
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+  })
+
+  it('同一个人在别的群说话：返回 continue 且不 finish，待选集留着', async () => {
+    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    const owner = { ...createEvent('owner', 'group-1'), msg: BILIBILI_LINK }
+    await createApp(owner)._bilibili(owner)
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner', 'group-2'), msg: '#第2集' })).resolves.toBe('continue')
 
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+  })
+
+  it('不是选集格式的消息放行给后面的插件，待选集不取消', async () => {
+    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    await createApp(owner)._bilibili(owner)
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '这部好看吗' })).resolves.toBe('continue')
+    // 番剧待选时发纯数字也不算：那是抖音主页的格式
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '2' })).resolves.toBe('continue')
+
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+  })
+
+  it('非番剧的B站解析不设上下文', async () => {
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    await createApp(owner)._bilibili(owner)
+
+    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '#第2集' })).resolves.toBeUndefined()
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('超时静默：60 秒后上下文自动清掉且不回「操作超时」', async () => {
+    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    await createApp(owner)._bilibili(owner)
+
+    vi.advanceTimersByTime(60_000)
+
+    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+    expect(owner.reply).not.toHaveBeenCalled()
+  })
+
+  it('热重载后 WeakMap 为空而宿主上下文还在：finish 掉并放行', async () => {
+    // 直接往宿主 stateArr 塞一份本模块没登记过的上下文，模拟旧模块实例留下的孤儿
+    const stale = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    createApp(stale).setContext('kkkSelection', false, 60, '')
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '#第2集' })).resolves.toBe('continue')
+
+    expect(createApp(stale).getContext('kkkSelection')).toBeUndefined()
+    expect(bilibiliResourcesMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('kkkTools douyin work selection', () => {
+  const HOME_LINK = 'https://www.douyin.com/user/aaa'
+  const primeSelection = async (owner: ReturnType<typeof createEvent>, awemeIds: string[]): Promise<void> => {
+    getDouyinIDMock.mockResolvedValue({ type: 'user_home', sec_uid: 'aaa' })
+    douyinResourcesMock.mockResolvedValueOnce(parseSucceeded({
+      type: 'douyin_user_selection',
+      timeoutSeconds: 30,
+      videos: awemeIds.map(aweme_id => ({ aweme_id }))
+    }))
+    await createApp(owner)._douyin(owner)
+  }
+
+  it('回序号命中：finish 上下文并按真实 aweme_id 解析', async () => {
+    const owner = { ...createEvent('owner'), msg: HOME_LINK }
+    await primeSelection(owner, ['111', '222'])
+    douyinResourcesMock.mockClear()
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '#2' })).resolves.toBe(true)
+
+    expect(douyinResourcesMock).toHaveBeenCalledWith({ type: 'one_work', aweme_id: '222' })
+    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+  })
+
+  it('序号越界：回提示、吞掉消息、待选集留着', async () => {
+    const owner = { ...createEvent('owner'), msg: HOME_LINK }
+    await primeSelection(owner, ['111', '222'])
+    douyinResourcesMock.mockClear()
+    const pick = { ...createEvent('owner'), msg: '5' }
+
+    await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
+
+    expect(pick.reply).toHaveBeenCalledWith('请输入 1~2 之间的序号')
+    expect(douyinResourcesMock).not.toHaveBeenCalled()
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+  })
+
+  it('超时按 parse 给的秒数静默清掉', async () => {
+    const owner = { ...createEvent('owner'), msg: HOME_LINK }
+    await primeSelection(owner, ['111'])
+
+    vi.advanceTimersByTime(30_000)
+
+    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+    expect(owner.reply).not.toHaveBeenCalled()
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '1' })).resolves.toBeUndefined()
   })
 })
 
 /**
- * 两个真实样本链接的回归。
+ * 真实样本链接的回归。
  *
- * 网关正则、URL 抽取正则、ID 提取三段都在同一条链路上，任一段漏掉 `live.` 子域
+ * 网关正则、URL 抽取正则、ID 提取三段都在同一条链路上，任一段漏掉直播间链接的形状
  * 都会表现成「发了链接机器人不吭声」，而单测只看其中一段是查不出来的。
  */
 describe('kkkTools 直播间链接样本', () => {
-  it('抖音网关放行直播间长链与 App 分享的 reflow 链接', () => {
+  // 路由正则改成从注册表生成后已是「host 出现在正文里就命中」，子域一概不问，
+  // 所以这里不再是当年那条子域枚举（www|v|jx|jingxuan|m|live）的回归。
+  // 留着两条子域样本是因为 tools-routing 的注册表循环只跑裸 host 与 `www.`：
+  // 实测把正则收紧成 `^https?://(?:www\.)?host/` 时那 8 条循环用例一条都不报，
+  // 而 live. / v. 这两条会报。reflow 那条已被循环覆盖（webcast.amemv.com 本身就是注册 host），故删去。
+  it('抖音网关放行任意子域的直播间长链与短链', () => {
     const { reg } = findRule('douyin')
 
     expect(reg.test('https://live.douyin.com/26139686')).toBe(true)
-    expect(reg.test('https://webcast.amemv.com/douyin/webcast/reflow/7679333717948517135?sec_user_id=MS4wLjABAAAA')).toBe(true)
     // 短链本来就能过网关，断点在重定向解析之后
     expect(reg.test('https://v.douyin.com/McTw78sT5g0/')).toBe(true)
   })
@@ -204,13 +347,8 @@ describe('kkkTools 直播间链接样本', () => {
 })
 
 /**
- * `#kkk录直播` 的规则与派发。
- *
- * 这条命令的形状比它看起来危险：命令正文里**自带一条平台链接**，而本 app 里那几条
- * 平台规则的正则是不锚定的（`/.*(live\.douyin\.com|…).*​/i`）。宿主按 `rule[]` 的
- * 数组顺序逐条试（lib/plugins/loader.js:283），且本 app 在「默认解析」开启时
- * priority 是 -Infinity，比所有插件都先拿到消息 —— 所以「排在第几位」是唯一的
- * 可达性开关，没有任何数值优先级能补救。
+ * `#kkk录直播` 的正文自带平台链接，而平台规则的正则不锚定；宿主按 `rule[]` 顺序逐条试
+ * （lib/plugins/loader.js:283），所以「排在第几位」是这条命令唯一的可达性开关。
  */
 describe('kkkTools 录直播规则', () => {
   it('规则排在所有平台规则之前，否则命令会被平台链接规则先吃掉', () => {

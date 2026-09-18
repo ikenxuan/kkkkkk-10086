@@ -11,10 +11,7 @@ import type { Platform } from '@/types/platform'
 import { isRecord } from '@/module/utils/record'
 import { isDefaultTool } from '@/module/utils/app-config'
 
-/**
- * 旧实现直接写 `data.data`，响应结构异常时会抛 TypeError 并冒泡到宿主的错误处理，
- * 这里沿用「取不到就抛」，不静默把 undefined 传给下游。
- */
+// 沿用「取不到就抛」，不静默把 undefined 传给下游
 const requireData = (response: unknown, label: string): unknown => {
   if (!isRecord(response)) throw new TypeError(`${label}返回结构异常`)
   return response.data
@@ -34,19 +31,13 @@ const readString = (value: unknown, path: string[]): string | undefined => {
   return typeof found === 'string' && found ? found : undefined
 }
 
-/**
- * 把配置里的推送权限收敛到宿主 `PluginRule` 声明的取值。
- *
- * 宿主的 `filtPermission` 只特判 master / owner / admin，其余取值——包括锅巴面板提供的
- * `group.owner`、`group.admin`，以及配置缺失时的 undefined——都会走完全部判断直接放行，
- * 与 `all` 完全等价，因此这里统一成 `all`，行为与迁移前一致。
- */
+// 宿主 `filtPermission` 只特判 master / owner / admin，其余取值（含锅巴的 group.owner 和 undefined）都直接放行，等价于 all
 const asRulePermission = (value: string | undefined): PluginRule['permission'] => {
   if (value === 'master' || value === 'owner' || value === 'admin') return value
   return 'all'
 }
 
-/** 取推送条目里的群号（`群号:机器人账号` 只要前半段） */
+/** `群号:机器人账号` 只要前半段 */
 const toGroupIds = (list: string[] | undefined): string[] => {
   return (list || [])
     .map(item => String(item).split(':')[0])
@@ -70,8 +61,7 @@ export class kkkPush extends plugin<'message'> {
       ]
     })
 
-    // `Config` 对 default_config 与用户配置只做浅合并，用户只要写了 `push:` 这一层就可能缺 cron。
-    // 旧实现原样把 cron 交给宿主（缺失时任务注册不上），这里不补默认值，只对齐宿主声明里必填的 cron。
+    // `Config` 只做浅合并，用户写了 `push:` 这层就可能缺 cron；不补默认值，只对齐宿主声明的必填类型
     const task: PluginTask[] = []
     if (Config.bilibili.push?.switch) {
       task.push({
@@ -92,15 +82,7 @@ export class kkkPush extends plugin<'message'> {
     this.task = task
   }
 
-  /**
-   * 把定时推送包进 ErrorHandler。
-   *
-   * 定时任务没有触发事件，以前是把 `fnc` 直接交给宿主调度器的，于是整条链路都跑在
-   * `createLogContext()` 之外：AsyncLocalStorage 里没有 store，`appendLog` 全部丢弃，
-   * 推送出错时生成的错误卡片「执行日志」区永远是空的。
-   * 包一层之后日志能采到，报错也会以卡片形式发给主人，而不是只在宿主控制台留一行。
-   * （`testPush.ts` 里的测试推送本来就是这么包的，定时推送没包属于漏网。）
-   */
+  // 定时任务没有触发事件，直接交给宿主调度器会跑在 `createLogContext()` 之外，错误卡片的「执行日志」区永远为空
   private createPushTask (
     businessName: string,
     platform: Platform,
@@ -147,7 +129,7 @@ export class kkkPush extends plugin<'message'> {
     }
 
     if (e.isPrivate) return true
-    // 先按抖音号精确解析；输入是昵称时返回 null，自然落到下面的模糊搜索
+    // 先按抖音号精确解析，输入是昵称时返回 null 落到模糊搜索
     const direct = await resolveDouyinUserByShortId(query)
     if (direct) {
       await new DouYinpush(e).settingBySecUid(direct.sec_uid)
@@ -180,9 +162,7 @@ export class kkkPush extends plugin<'message'> {
     if (e.isPrivate) return true
     const cookie = Config.cookies.bilibili
     if (!cookie) {
-      // 旧实现把 `{ at: true }` 传在了 quote 位（宿主 reply 的第二参数是 quote，at 属于第三参数
-      // data），而宿主只对 quote 做真假判断，因此这里等价地传 true：
-      // 迁移前后都只是引用回复，都不会真的 at 用户。
+      // 旧实现把 `{ at: true }` 传在 quote 位，宿主只对 quote 做真假判断，等价于 true
       await e.reply!('\n请先配置B站Cookie', true)
       return true
     }
@@ -233,8 +213,7 @@ export class kkkPush extends plugin<'message'> {
       }))
     }
 
-    // 走 update 而不是「读 Config.pushlist 再 modify」：这条命令要改的是每一条订阅的
-    // 机器人账号，拿快照算完再整份覆盖，会把这期间新订阅的博主直接抹掉。
+    // 走 update 而不是读快照再 modify：整份覆盖会把这期间新订阅的博主抹掉
     Config.update('pushlist', 'douyin', (current: DouyinPushItem[] | undefined) => updateGroupIds(current))
     Config.update('pushlist', 'bilibili', (current: BilibiliPushItem[] | undefined) => updateGroupIds(current))
 

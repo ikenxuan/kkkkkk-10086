@@ -65,6 +65,12 @@
         "regType": "RegExp",
         "fnc": "deltemp",
         "permission": "master"
+      },
+      {
+        "reg": "/^#?kkk重载$/",
+        "regType": "RegExp",
+        "fnc": "hotReload",
+        "permission": "master"
       }
     ],
     "task": [
@@ -209,25 +215,25 @@
         "permission": null
       },
       {
-        "reg": "/.*((www|v|jx|jingxuan|m|live)\\.(douyin|iesdouyin)\\.com|douyin\\.com\\/(video|note)|webcast\\.amemv\\.com).*/i",
+        "reg": "/(?:douyin\\.com|iesdouyin\\.com|webcast\\.amemv\\.com|aweme\\.snssdk\\.com)/i",
         "regType": "RegExp",
         "fnc": "douyin",
         "permission": null
       },
       {
-        "reg": "/(bilibili.com|b23.tv|t.bilibili.com|bili2233.cn|^BV[1-9a-zA-Z]{10}$|^av\\d+$)/i",
+        "reg": "/(?:bilibili\\.com|b23\\.tv|bili2233\\.cn|^BV[1-9a-zA-Z]{10}$|^av\\d+$)/i",
         "regType": "RegExp",
         "fnc": "bilibili",
         "permission": null
       },
       {
-        "reg": "/^((.*)快手(.*)快手(.*)|(.*)v\\.kuaishou(.*)|(.*)kuaishou\\.com\\/f\\/[a-zA-Z0-9]+.*)$/",
+        "reg": "/(?:kuaishou\\.com|快手[\\s\\S]*快手)/i",
         "regType": "RegExp",
         "fnc": "kuaishou",
         "permission": null
       },
       {
-        "reg": "/(xiaohongshu\\.com|xhslink\\.(?:com|cn))/i",
+        "reg": "/(?:xiaohongshu\\.com|xhslink\\.com|xhslink\\.cn)/i",
         "regType": "RegExp",
         "fnc": "xiaohongshu",
         "permission": null
@@ -236,12 +242,6 @@
         "reg": "/^(\\[图片\\])?$/",
         "regType": "RegExp",
         "fnc": "imageQrCode",
-        "permission": null
-      },
-      {
-        "reg": "/^#?\\d{1,2}$/",
-        "regType": "RegExp",
-        "fnc": "selectDouyinWork",
         "permission": null
       },
       {
@@ -254,12 +254,6 @@
         "reg": "/^#?BGM(\\d+)/",
         "regType": "RegExp",
         "fnc": "uploadRecord",
-        "permission": null
-      },
-      {
-        "reg": "/^#?第(\\d{1,3})集$/",
-        "regType": "RegExp",
-        "fnc": "next",
         "permission": null
       }
     ],
@@ -283,8 +277,21 @@
         "regType": "RegExp",
         "fnc": "updateLog",
         "permission": null
+      },
+      {
+        "reg": "/^#kkk检查更新$/",
+        "regType": "RegExp",
+        "fnc": "checkUpdate",
+        "permission": null
       }
     ],
-    "task": []
+    "task": [
+      {
+        "name": "[kkkkkk-10086] 插件更新检测",
+        "cron": "0 0 */6 * * *",
+        "log": true,
+        "fnc": "function"
+      }
+    ]
   }
 }

@@ -6,6 +6,7 @@ import { Render } from '@/module/utils/index'
 import type { ParseStatisticsRow, StatisticsPlatform } from '@/types/database'
 import type { CommandEvent, MessageEvent } from '@/types/message'
 import { isRecord } from '@/module/utils/record'
+import type { Client } from 'trss-yunzai'
 
 type PlatformStats = Record<StatisticsPlatform, number>
 
@@ -14,12 +15,6 @@ const sumPlatformStats = (stats: PlatformStats): number =>
 
 /** 宿主的群列表 Map。值的形状各适配器不一，读的时候再收窄 */
 type HostGroupMap = Map<string | number, unknown>
-
-/** 各宿主的 Bot 对象结构不一致，这里只声明真正读到的成员 */
-interface GroupListProvider {
-  /** 群列表 Map。键可能是 number（icqq）也可能是 string（QQBot 等） */
-  gl?: HostGroupMap
-}
 
 const readGroupName = (info: unknown): string => {
   if (!isRecord(info)) return ''
@@ -49,26 +44,15 @@ const createGroupNameResolver = (e: MessageEvent): ((groupId: string) => string)
 
   // 先查收到命令的那个 Bot 自己的群列表，再退回宿主聚合的全量列表 ——
   // 多 Bot 场景下统计表里可能有只在别的 Bot 才在的群。
-  //
-  // 全局 Bot 走 `as unknown as` 两步断言而不是 `globalThis & { Bot?: ... }` 交叉：
-  // 宿主的全局声明是 `Bot: Yunzai & Utils & Record<string, Client | undefined>`，
-  // 跟它交叉后 TS 要把 `Bot.gl` 解析成 `Map<...> & (Client | undefined)`，
-  // 直接报 TS2589「类型实例化过深」。
-  const hostBot = (globalThis as unknown as { Bot?: GroupListProvider }).Bot
-  const maps = [(e.bot as GroupListProvider | undefined)?.gl, hostBot?.gl]
-    .filter((map): map is HostGroupMap => map instanceof Map)
+  const candidates: Array<HostGroupMap | undefined> = [
+    (e.bot as Client | undefined)?.gl,
+    typeof Bot === 'undefined' ? undefined : Bot.gl
+  ]
+  const maps = candidates.filter((map): map is HostGroupMap => map instanceof Map)
 
   return (groupId: string): string => {
-    /**
-     * 捷径：要查的正好就是事件自己所在的那个群。
-     *
-     * `e.group_name` 是适配器为**当前这条消息所在的群**预先解析好的名字，
-     * 因此只有在 `groupId` 等于事件群号时才代表这个群。单群统计
-     * （`#kkk解析统计`）查的就是当前群，所以走这条捷径既正确又省一次查询；
-     * 但全局统计（`#kkk全局解析统计`）要把统计表里**每一个**群的名字都查出来，
-     * 一旦无条件返回 `e.group_name`，排行榜里几十个群号各不相同的群就会全部
-     * 顶着「命令发出者所在那个群」的名字 —— 这正是这次要修的 bug。
-     */
+    // 捷径：`e.group_name` 只代表事件所在的那个群，所以只在 groupId 等于事件群号时才能用；
+    // 全局统计要查几十个不同的群，无条件返回它会让整张榜都顶着同一个群名。
     if (groupId && groupId === eventGroupId && eventGroupName) return eventGroupName
 
     // 宿主 `pickGroup()` 就是这么归一化群号的（`Number(group_id) || group_id`）：

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: join(tmpdir(), 'kkkkkk-statsdb-unused') }
 }))
 
@@ -19,7 +19,7 @@ globalThis.logger = {
   yellow: (message: string) => message
 } as unknown as typeof logger
 
-const { StatisticsDBBase } = await import('../../src/module/db/statistics.js')
+const { StatisticsDBBase } = await import('../../src/module/db/statistics')
 type StatisticsDB = InstanceType<typeof StatisticsDBBase>
 
 const repoDataPath = join(process.cwd(), 'data')

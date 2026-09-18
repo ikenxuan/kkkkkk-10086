@@ -1,6 +1,7 @@
 import { DouyinPushPreview } from '@/module/platform/douyin/pushPreview'
 import { Config, wrapWithErrorHandler } from '@/module/utils/index'
 import type { CommandEvent } from '@/types/message'
+import { kkkLogger } from '@/module/utils/logger'
 
 const HELP = [
   '支持的命令：',
@@ -64,7 +65,7 @@ export class kkkTestPush extends plugin<'message'> {
     }
 
     await e.reply!(result.image)
-    logger.mark(`[测试抖音推送] ${pushType}推送渲染完成`)
+    kkkLogger.mark(`[测试抖音推送] ${pushType}推送渲染完成`)
     return true
   }
 }

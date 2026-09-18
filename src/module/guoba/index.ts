@@ -13,16 +13,17 @@
  * 加载 app 或启动 API 服务，面板一打开就会重复执行插件的启动副作用。
  * 下面的 barrel 转发受同一条约束——只能挂纯声明式的表单模块。
  */
-import * as sections from './schemas/index.js'
+import * as sections from './schemas/index'
 import Config from '@/module/utils/Config'
 import { isRecord as isPlainRecord } from '@/module/utils/record'
 
 import type { ConfigName } from '@/types/config'
 import type { GuobaSchema, GuobaSupport } from '@/types/guoba'
+import { kkkLogger } from '@/module/utils/logger'
 
-export * from './helpers.js'
-export * from './shared.js'
-export * from './schemas/index.js'
+export * from './helpers'
+export * from './shared'
+export * from './schemas/index'
 
 /** 锅巴只允许写入 `getConfigData()` 暴露的九个配置域。 */
 const CONFIG_NAMES = [
@@ -110,7 +111,7 @@ export function supportGuoba (): GuobaSupport {
           if (touched.has('pushlist')) await Config.syncConfigToDatabase()
           return Result.ok({}, '保存成功')
         } catch (error) {
-          logger.error('设置配置数据失败:', error)
+          kkkLogger.error('设置配置数据失败:', error)
           return Result.error('保存失败', error)
         }
       }

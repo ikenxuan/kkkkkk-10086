@@ -96,7 +96,7 @@ export const bilibili: GuobaSchema[] = [
   select('bilibili.displayContent', '简介显示内容', displayContentOptions, '视频解析时简介显示的内容，可选值：cover(封面)、title(标题)、author(作者)、stats(视频统计信息)、desc(简介)，数组为空则不显示任何内容', true),
   sw('bilibili.videopriority', '优先保内容', '开启后优先保证上传成功，可能降低分辨率'),
   radio('bilibili.videoQuality', '视频画质偏好', bilibiliQualityOptions, 'B站视频画质偏好设置'),
-  num('bilibili.maxAutoVideoSize', '自动画质最大视频大小', 0, 9999, 'MB', '自动画质模式下可接受的最大视频大小（单位：MB），仅在 videoQuality 为 0 时生效'),
+  num('bilibili.maxAutoVideoSize', '自动画质最大视频大小', 0, 9999, 'MB', '仅画质偏好为 0（自动）时生效，且与「视频上传拦截阈值」同时生效、谁更严谁说话：填得比它大不会放开体积，因为超过那个值的视频在上传环节会被直接拒掉（需开着「使用视频上传拦截」才算数）。填 0 表示这一路不设限，两边都没有效值时兜底 100MB。固定档位时本项不生效，改由「视频上传拦截阈值」单独限体积'),
   num('bilibili.bilibilinumcomments', '评论解析数量（旧版键）', 0, 9999, '条', 'B站评论数量，设置接口返回的评论数量，范围1~无限条。已被「评论解析数量」取代，保留以兼容旧配置'),
   num('bilibili.numcomment', '评论解析数量', 0, 9999, '条', 'B站评论数量（新项目配置名，兼容 bilibilinumcomments）'),
   sw('bilibili.realCommentCount', '显示真实评论数量', '评论图是否显示真实评论数量，关闭则显示解析到的评论数量'),

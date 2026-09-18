@@ -31,16 +31,16 @@ const initAllDatabases = vi.fn()
 const loadApps = vi.fn()
 const startPluginServer = vi.fn()
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   initAllDatabases,
   getStatisticsDB: vi.fn(),
   bilibiliDB: {},
   douyinDB: {}
 }))
-vi.mock('../../src/module/loader/index.js', () => ({ loadApps }))
-vi.mock('../../src/module/server/index.js', () => ({ startPluginServer }))
+vi.mock('../../src/module/loader/index', () => ({ loadApps }))
+vi.mock('../../src/module/server/index', () => ({ startPluginServer }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: {
     ...configDouble,
     modify: (name: string, key: string, value: unknown) => {
@@ -64,7 +64,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 // 必须在替身安装之后导入，否则拿到的是真实的 Config
-const { supportGuoba } = await import('../../src/module/guoba/index.js')
+const { supportGuoba } = await import('../../src/module/guoba/index')
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null

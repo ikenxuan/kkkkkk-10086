@@ -5,7 +5,7 @@
  * 好几个配置节。放进这里的判断标准只有一条：被两个以上的配置节引用。只被单个配置节
  * 用到的候选项留在它自己的文件里（例如 B 站画质）。
  */
-import { num, option, radio, sw, tags } from './helpers.js'
+import { num, option, radio, sw, tags } from './helpers'
 
 import type { GuobaSchema } from '@/types/guoba'
 

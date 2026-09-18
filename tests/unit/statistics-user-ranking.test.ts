@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { buildGroupUserRanking } from '../../src/module/platform/common/userRanking.js'
-import type { GroupUserRankingRow } from '../../src/types/database.js'
-import type { MessageEvent } from '../../src/types/message.js'
+import { buildGroupUserRanking } from '../../src/module/platform/common/userRanking'
+import type { GroupUserRankingRow } from '../../src/types/database'
+import type { MessageEvent } from '../../src/types/message'
 
 /** 造一行 getGroupUserRanking() 形状的聚合结果 */
 const row = (userId: string, overrides: Partial<GroupUserRankingRow> = {}): GroupUserRankingRow => ({
