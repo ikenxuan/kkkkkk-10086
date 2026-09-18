@@ -426,10 +426,18 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
         ctx.amagi.bilibili.fetchArticleInfo({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()),
         ctx.amagi.bilibili.fetchArticleContent({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig())
       ]) as [ArticleInfoResponse, ArticleContentResponse]
-      const articleImages = extractBilibiliArticleImages(articleInfo.data.data)
+      const articleData = articleInfoBase.data.data
+      const articleContent = articleInfo.data.data
+      // 专栏被删除或设为私密时接口照常 200，data 却是 null，不挡住就在 loadBilibiliArticle 里炸成错误卡
+      if (!articleData || !articleContent) {
+        await ctx.e.reply('这篇专栏可能已被删除或设为私密，暂时无法解析')
+        return parseUnresolved(`专栏 ${articleId} 接口返回空数据（fetchArticleInfo.data.data: ${articleData ? 'ok' : 'null'}，fetchArticleContent.data.data: ${articleContent ? 'ok' : 'null'}）`)
+      }
+
+      const articleImages = extractBilibiliArticleImages(articleContent)
       const article = await loadBilibiliArticle(
-        articleInfoBase.data.data,
-        articleInfo.data.data,
+        articleData,
+        articleContent,
         articleId,
         dynamicInfo.data.data.item.modules.module_dynamic?.major?.article?.title
       )

@@ -189,6 +189,17 @@ const articlePushList = {
   }
 }
 
+/** 同批两条专栏动态：前一条取数出问题，后一条必须照常推出去 */
+const buildArticleBatch = () => {
+  const broken = structuredClone(articlePushList['dynamic-999'])
+  broken.targets = [{ groupId: 'group-1', botId: 'bot-1' }]
+  const healthy = structuredClone(articlePushList['dynamic-999'])
+  healthy.targets = [{ groupId: 'group-1', botId: 'bot-1' }]
+  healthy.Dynamic_Data.id_str = 'dynamic-1000'
+  healthy.Dynamic_Data.basic.rid_str = '43'
+  return { 'dynamic-999': broken, 'dynamic-1000': healthy }
+}
+
 describe('Bilibili article push integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -291,5 +302,54 @@ describe('Bilibili article push integration', () => {
     const renderData = mocks.render.mock.calls[0]?.[1] as Record<string, unknown>
     expect(renderData).not.toHaveProperty('username')
     expect(renderData).not.toHaveProperty('view')
+  })
+
+  it('专栏正文为空时只跳过这一条，同批后面的动态照常推送', async () => {
+    mocks.bilibiliApi.fetchArticleContent.mockResolvedValueOnce({ data: { data: null } })
+
+    const subject = Object.create(Bilibilipush.prototype) as Bilibilipush
+    Object.assign(subject, {
+      amagi: { bilibili: mocks.bilibiliApi },
+      headers: {}
+    })
+
+    const result = await subject.getdata(buildArticleBatch() as never)
+
+    expect(result).toBe(true)
+    // 后一条动态的取数、渲染、发送都没被前一条带走
+    expect(mocks.bilibiliApi.fetchArticleInfo).toHaveBeenNthCalledWith(2, { id: '43', typeMode: 'strict' }, 'SESSDATA=test', {})
+    expect(mocks.render).toHaveBeenCalledTimes(1)
+    const bot = (globalThis as unknown as { Bot: Record<string, { pickGroup: ReturnType<typeof vi.fn> }> }).Bot['bot-1']
+    const group = bot.pickGroup.mock.results[0]?.value as { sendMsg: ReturnType<typeof vi.fn> }
+    expect(group.sendMsg).toHaveBeenCalledTimes(2)
+    expect(group.sendMsg.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ type: 'forward' }))
+    expect(group.sendMsg.mock.calls[1]?.[0]).toEqual({ type: 'poster' })
+    // 跳过的那条也要落已推缓存，否则下一轮还会撞同一个坏专栏
+    expect(mocks.addDynamicCache.mock.calls.map(call => call[0])).toEqual(['dynamic-999', 'dynamic-1000'])
+    const hostLogger = (globalThis as unknown as { logger: Record<string, Mock> }).logger
+    expect(hostLogger.warn.mock.calls.some(call => String(call[0]).includes('跳过本次推送'))).toBe(true)
+  })
+
+  it('专栏取数抛错时只跳过这一条，同批后面的动态照常推送', async () => {
+    mocks.bilibiliApi.fetchArticleInfo.mockRejectedValueOnce(new Error('403 风控拦截'))
+
+    const subject = Object.create(Bilibilipush.prototype) as Bilibilipush
+    Object.assign(subject, {
+      amagi: { bilibili: mocks.bilibiliApi },
+      headers: {}
+    })
+
+    const result = await subject.getdata(buildArticleBatch() as never)
+
+    expect(result).toBe(true)
+    expect(mocks.bilibiliApi.fetchArticleInfo).toHaveBeenNthCalledWith(2, { id: '43', typeMode: 'strict' }, 'SESSDATA=test', {})
+    expect(mocks.render).toHaveBeenCalledTimes(1)
+    const bot = (globalThis as unknown as { Bot: Record<string, { pickGroup: ReturnType<typeof vi.fn> }> }).Bot['bot-1']
+    const group = bot.pickGroup.mock.results[0]?.value as { sendMsg: ReturnType<typeof vi.fn> }
+    expect(group.sendMsg).toHaveBeenCalledTimes(2)
+    expect(group.sendMsg.mock.calls[1]?.[0]).toEqual({ type: 'poster' })
+    expect(mocks.addDynamicCache.mock.calls.map(call => call[0])).toEqual(['dynamic-999', 'dynamic-1000'])
+    const hostLogger = (globalThis as unknown as { logger: Record<string, Mock> }).logger
+    expect(hostLogger.warn.mock.calls.some(call => String(call[0]).includes('跳过本次推送'))).toBe(true)
   })
 })

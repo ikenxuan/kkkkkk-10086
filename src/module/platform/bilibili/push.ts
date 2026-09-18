@@ -484,15 +484,32 @@ export class Bilibilipush extends Base {
                 break
               }
 
-              const [articleInfoBaseRaw, articleInfoRaw] = await Promise.all([
-                this.amagi.bilibili.fetchArticleInfo({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()),
-                this.amagi.bilibili.fetchArticleContent({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig())
-              ])
-              const articleInfoBase = asAmagiResponse<{ data: BilibiliArticleInfo }>(articleInfoBaseRaw)
-              const articleInfo = asAmagiResponse<{ data: BilibiliArticleContent }>(articleInfoRaw)
+              let articleData: BilibiliArticleInfo | undefined
+              let articleContent: BilibiliArticleContent | undefined
+              try {
+                const [articleInfoBaseRaw, articleInfoRaw] = await Promise.all([
+                  this.amagi.bilibili.fetchArticleInfo({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()),
+                  this.amagi.bilibili.fetchArticleContent({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig())
+                ])
+                articleData = asAmagiResponse<{ data: BilibiliArticleInfo }>(articleInfoBaseRaw).data.data
+                articleContent = asAmagiResponse<{ data: BilibiliArticleContent }>(articleInfoRaw).data.data
+              } catch (error) {
+                // 整批动态共用最外层 try，取数抛错冲出去会把同批后面的动态一起丢掉
+                skip = true
+                kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏 ${articleId} 取数失败，跳过本次推送`, error)
+                break
+              }
+
+              // 专栏被删除或设为私密时接口照常 200，data 却是 null
+              if (!articleData || !articleContent) {
+                skip = true
+                kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏 ${articleId} 未返回内容，跳过本次推送`)
+                break
+              }
+
               const article = await loadBilibiliArticle(
-                articleInfoBase.data.data,
-                articleInfo.data.data,
+                articleData,
+                articleContent,
                 articleId,
                 dynamicItem.Dynamic_Data.modules.module_dynamic?.major?.article?.title
               )

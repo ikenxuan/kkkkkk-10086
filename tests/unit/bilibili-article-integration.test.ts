@@ -52,7 +52,18 @@ vi.mock('../../src/module/utils/index', () => {
     downloadFile: vi.fn(),
     uploadFile: vi.fn(),
     downloadVideo: vi.fn(),
-    processImageUrl: mocks.processImageUrl
+    processImageUrl: mocks.processImageUrl,
+    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
+    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+    wasMessageSent: (status: unknown): boolean => {
+      if (typeof status !== 'object' || status === null) return false
+      const { message_id, data, error } = status as Record<string, unknown>
+      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+      if (Array.isArray(message_id) && message_id.length > 0) return true
+      if (Array.isArray(data) && data.length > 0) return true
+      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+      return true
+    }
   }
 })
 
@@ -269,5 +280,25 @@ describe('Bilibili article dynamic integration', () => {
     expect(articleRenderData).not.toHaveProperty('username')
     expect(articleRenderData).not.toHaveProperty('view')
     expect(mocks.processImageUrl).toHaveBeenCalledTimes(1)
+  })
+
+  it('专栏正文为空时回一句人话，不炸成错误卡', async () => {
+    mocks.bilibiliApi.fetchArticleContent.mockResolvedValue({ data: { data: null } })
+    const reply = vi.fn()
+
+    const subject = Object.create(Bilibili.prototype) as Bilibili
+    Object.assign(subject, {
+      Type: 'dynamic_info',
+      e: { reply },
+      amagi: { bilibili: mocks.bilibiliApi },
+      headers: {}
+    })
+
+    const outcome = await subject.parse({ type: 'dynamic_info', dynamic_id: '999' })
+
+    expect(reply).toHaveBeenCalledWith('这篇专栏可能已被删除或设为私密，暂时无法解析')
+    expect(outcome).toEqual({ outcome: 'unresolved', reason: expect.stringContaining('42') })
+    expect(mocks.render).not.toHaveBeenCalled()
+    expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
   })
 })
