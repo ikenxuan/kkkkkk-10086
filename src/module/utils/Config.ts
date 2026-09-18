@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import { join } from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
-import _ from 'lodash'
 import YAML from 'yaml'
+import { registerDisposer } from '@/module/hot-reload/index'
 import type {
   AmagiConfig,
   AppConfig,
@@ -18,8 +18,8 @@ import type {
   UploadConfig,
   XiaohongshuConfig
 } from '@/types/config'
-import YamlReader from './YamlReader.js'
-import Version from './Version.js'
+import YamlReader from './YamlReader'
+import Version from './Version'
 
 export type {
   BilibiliPushItem,
@@ -30,8 +30,9 @@ export type {
   DouyinPushItem as douyinPushItem,
   BilibiliPushItem as bilibiliPushItem
 } from '@/types/config'
-import { isRecord } from './record.js'
-import { recordConfigParseFailure, recordConfigParseSuccess } from './configHealth.js'
+import { isRecord } from './record'
+import { recordConfigParseFailure, recordConfigParseSuccess } from './configHealth'
+import { kkkLogger } from './logger'
 
 const APP_UPLOAD_KEYS = new Set([
   'videoSendMode',
@@ -70,27 +71,34 @@ const CONFIG_NAMES: ConfigName[] = [
 ]
 
 /**
- * Cookie 一律收敛成字符串，「没配置」在插件内部只有空串这一种表示。
- *
- * 为什么必须在这里做：yaml 留空解析出 null，锅巴和手改 yaml 还能塞进数字
- * （`xiaohongshu: 114514` 就是 number），而下游 amagi 对 cookie 只有两种处理，
- * 两者都只认字符串：
- * - `cookie?.trim()` 拼请求头 —— 传 number 直接 `cookie?.trim is not a function`
- *   （`?.` 只挡 null/undefined），小红书那条「数据获取失败」就是这么来的
- * - `cookie === ''` 判未登录（amagi 的 qtparam）—— 传 null 时这个判断不成立，
- *   于是它按「已登录」去要 dash 流，而插件这边 checkCk() 判的是「ck 有效吗」。
- *   两边口径不一致时（ck 非空但失效）B站接口只回 dash 不回 durl，实测 durl=0、
- *   dash.video=4、dash.audio=3，未登录分支却只读 durl，最后报「请配置CooKie后重试」。
- *
- * 空白串一并算没配置：`'   '` 留在配置里会让 amagi 走「已登录」分支要 dash，
- * 表现和上面那条一模一样。
+ * 「没配置」在插件内部只有空串一种表示。yaml 留空解析出 null、锅巴能塞进数字，而 amagi 只认字符串：
+ * `cookie?.trim()` 遇到 number 直接炸；`cookie === ''` 判未登录遇到 null 不成立，会按已登录去要 dash 流，
+ * 未登录分支却只读 durl，最后报「请配置CooKie后重试」。空白串同理一并算没配置。
  */
 const asCookieString = (value: unknown): string => {
   if (typeof value === 'string') return value.trim()
-  // 数字是最常见的误填（把 uid、随手一串数字填进 ck 框），String() 之后交给下游，
-  // 它自然会因为鉴权失败退化成未登录，而不是把整条解析链炸掉。
+  // 数字是最常见的误填，String() 后交给下游让它因鉴权失败退化成未登录，而不是炸掉解析链
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   return ''
+}
+
+/**
+ * `source` 里有没有 `target` 缺的键（含嵌套）。
+ *
+ * 只回答有无，不回答是哪些：`initCfg()` 用它决定要不要为这个文件建 document，
+ * 而绝大多数启动都是「一个键都不缺」，那条路上不该有任何写盘准备工作。
+ *
+ * @param target 用户配置解析出的普通对象
+ * @param source 默认配置解析出的普通对象
+ * @returns 有缺键返回 true
+ */
+const hasMissingKey = (target: Record<string, unknown>, source: Record<string, unknown>): boolean => {
+  for (const [key, value] of Object.entries(source)) {
+    if (!Object.prototype.hasOwnProperty.call(target, key)) return true
+    const current = target[key]
+    if (isRecord(value) && isRecord(current) && hasMissingKey(current, value)) return true
+  }
+  return false
 }
 
 interface FilterItem {
@@ -125,6 +133,7 @@ type ConfigService = PluginConfigMap & {
   getConfig: Cfg['getConfig']
   syncConfigToDatabase: Cfg['syncConfigToDatabase']
   initCfg: Cfg['initCfg']
+  closeWatchers: Cfg['closeWatchers']
 }
 
 export class Cfg {
@@ -136,6 +145,10 @@ export class Cfg {
     this.pluginRoot = pluginRoot
   }
 
+  /**
+   * 建出用户配置目录，并把版本升级后 default 里新增的键补进用户文件。
+   * @returns 本实例，方便 `new Cfg().initCfg()` 连写
+   */
   initCfg (): this {
     const userPath = this.configDirectory('config')
     const defaultPath = this.configDirectory('default_config')
@@ -151,6 +164,8 @@ export class Cfg {
       if (!fs.existsSync(userFile)) {
         fs.copyFileSync(defaultFile, userFile)
       } else {
+        // 解析失败就只 watch 不写：覆盖一个读不懂的用户文件等于清空它。
+        // 这两次 parse 顺带把结果登记给 `#kkk版本` 的诊断卡
         const configResult = this.parseYamlRecordResult(userFile)
         if (!configResult.valid) {
           this.watch(userFile, name, 'config')
@@ -161,10 +176,10 @@ export class Cfg {
           this.watch(userFile, name, 'config')
           continue
         }
-        const { differences, result } = this.mergeObjectsWithPriority(configResult.value, defConfigResult.value)
-        if (differences) {
-          fs.copyFileSync(defaultFile, userFile)
-          for (const [key, value] of Object.entries(result)) this.modify(name, key, value)
+        // 先用解析好的普通对象判一次：绝大多数启动一个键都不缺，
+        // 这样就不用再把两个文件读成 document 才发现没事可做
+        if (hasMissingKey(configResult.value, defConfigResult.value)) {
+          this.supplementUserConfig(userFile, defaultFile, name)
         }
       }
       this.watch(userFile, name, 'config')
@@ -177,8 +192,7 @@ export class Cfg {
   }
 
   get cookies (): CookiesConfig {
-    // 经 unknown 中转：CookiesConfig 现在是四个必填 string，没有索引签名，
-    // 不能直接断言成 Record（TS2352）。这里要的就是「按未归一化的原始形状读」。
+    // CookiesConfig 是四个必填 string 没有索引签名，直接断言成 Record 是 TS2352；这里要按未归一化的原始形状读
     const raw = this.getDefOrConfig('cookies') as unknown as Record<string, unknown>
     return {
       bilibili: asCookieString(raw.bilibili),
@@ -270,7 +284,7 @@ export class Cfg {
           }
         }
       } catch (error: unknown) {
-        logger.error(`从数据库获取过滤配置时出错: ${String(error)}`)
+        kkkLogger.error(`从数据库获取过滤配置时出错: ${String(error)}`)
       }
     }
 
@@ -286,42 +300,21 @@ export class Cfg {
   }
 
   /**
-   * 读一份配置，深拷贝之后再交出去。
-   *
-   * 拷贝是必须的，不是防御性编程。原来这里只有一层展开（`{ ...def, ...user }`），
-   * 顶层对象每次都是新的，但**嵌套的数组和对象仍然是缓存里那一份**（实测：
-   * `Config.pushlist.douyin === Config.pushlist.douyin` 为真，`douyin[0]`、
-   * `douyin[0].group_id` 也都为真）。而 `getYaml` 一旦把值放进 `this.config`
-   * 就会一直命中它，于是原地改动的后果是「内存和磁盘从此不一致，且再也不会自愈」。
-   *
-   * 最贵的一条现场：`setting()` 退订时先 `group_id.splice()`，再 await 数据库、
-   * 再 await 回复消息，最后才落盘。中间任何一步抛错，落盘都不会执行 —— 但缓存里
-   * 那个群已经没了。实测确认：抛错后内存剩 1 个群、磁盘还是 2 个。推送从此漏掉那个群，
-   * 配置文件看着完全正常，重启才恢复。这就是「推送莫名不发了」的一种来源。
-   *
-   * 另一条：`All()` 会把库里的 filterMode / Keywords / Tags 写进条目，写的也是缓存
-   * 里那一份；之后任意一次 `Config.modify('pushlist', ...)` 就把这三个库字段一起
-   * 落进了 pushlist.yaml。而 `syncFilterConfigToDb` 又拿配置里的这些值去覆盖库，
-   * 形成回环 —— 用户在面板上删掉的关键词会被上一次快照重新写回去。
-   *
-   * 代价实测（2 万次）：app / douyin 这类小配置每次多约 3µs；50 条的 pushlist
-   * 从 5.5µs 涨到 132µs。配置读取最密的地方也是「每条消息一次」或「每个推送周期一次」，
-   * 而循环里那两处 pushlist 读取（push.ts 渲染列表）每轮都跟着一次网络请求，
-   * 这点开销无关紧要。
+   * 深拷贝不是防御性编程：一层展开时嵌套数组仍是缓存里那份，而缓存一旦命中就不再重读，
+   * 原地改动会让内存和磁盘从此不一致且不自愈。实测两条现场：`setting()` 退订先 splice 再 await，
+   * 中途抛错缓存里的群已经没了、磁盘还在；`All()` 把库字段写进缓存条目，下次 modify 就落进 yaml 形成回环。
+   * 代价 50 条 pushlist 约 132µs，读取最密也只是每条消息一次。
    */
   getDefOrConfig<K extends ConfigName> (name: K): PluginConfigMap[K] {
     return structuredClone({ ...this.getdefSet(name), ...this.getConfig(name) })
   }
 
-  /**
-   * 缓存原件，**没有拷贝**。改它等于改所有后续读取的结果。
-   * 业务代码要读配置请走 `getDefOrConfig` / `Config.<name>` 取值器。
-   */
+  /** 缓存原件没有拷贝，改它等于改所有后续读取；业务代码走 `getDefOrConfig` */
   getdefSet<K extends ConfigName> (name: K): PluginConfigMap[K] {
     return this.getYaml('default_config', name) as unknown as PluginConfigMap[K]
   }
 
-  /** 缓存原件，**没有拷贝**。约束同 {@link getdefSet}。 */
+  /** 缓存原件没有拷贝，约束同 {@link getdefSet} */
   getConfig<K extends ConfigName> (name: K): Partial<PluginConfigMap[K]> {
     return this.getYaml('config', name) as Partial<PluginConfigMap[K]>
   }
@@ -343,33 +336,20 @@ export class Cfg {
     const key = `${type}.${name}`
     if (this.watcher[key]) return
 
-    // ignoreInitial 是必须的：chokidar 5 监听一个已存在的文件时，初始扫描就会发一次 `add`
-    // （实测确认）。不压掉的话下面的 add 处理会在启动时把刚建好的缓存删一遍，
-    // 还顺带打一行「修改配置文件」的假日志、给 pushlist 触发一次无意义的库同步。
+    // chokidar 5 监听已存在文件时初始扫描会发一次 `add`，不压掉会在启动时删缓存、打假日志、多同步一次库
     const watcher = chokidar.watch(file, { ignoreInitial: true })
 
-    /**
-     * 缓存失效 + 副作用，三个事件共用。
-     *
-     * 原来只订阅 `change`。实测（chokidar 5 + win32）三种改法各自发的事件是：
-     * - 就地覆写：`change`
-     * - 写临时文件再 rename 覆盖（编辑器的原子保存）：`change`
-     * - 删掉重建 / 从备份还原：`unlink` → `change` → `add`，且重建之后照样能继续收到 `change`
-     *
-     * 也就是说只订阅 change 在这三种路径上都能失效缓存，「热重载完全失灵」这个猜测
-     * 没能复现出来。补 add / unlink 属于兜底：删掉重建那条链里的 `change` 是 chokidar
-     * 重新 add 时顺带发的，依赖它的顺序不如把三个事件都接上稳妥。
-     */
+    // 实测 chokidar 5 + win32 三种改法都会发 `change`，补 add / unlink 只是兜底：删掉重建那条链的 change 是重新 add 时顺带发的
     const invalidate = async (event: 'change' | 'add' | 'unlink'): Promise<void> => {
       delete this.config[key]
-      logger.mark(`[${Version.pluginName}][修改配置文件][${type}][${name}]`)
-      // unlink 之后文件还不存在，这时候同步数据库只会拿到空表；等紧随其后的 add / change 再同步
+      kkkLogger.mark(`[${Version.pluginName}][修改配置文件][${type}][${name}]`)
+      // unlink 后文件还不存在，同步只会拿到空表，等紧随其后的 add / change
       if (event === 'unlink') return
       if (name === 'pushlist' && type === 'config') {
         try {
           await this.syncPushlistToDatabase()
         } catch (error: unknown) {
-          logger.error('[Config] 文件监听同步数据库失败:', error)
+          kkkLogger.error('[Config] 文件监听同步数据库失败:', error)
         } finally {
           await this.syncConfigToDatabase()
         }
@@ -379,22 +359,33 @@ export class Cfg {
     watcher.on('change', () => invalidate('change'))
     watcher.on('add', () => invalidate('add'))
     watcher.on('unlink', () => invalidate('unlink'))
-    // 监听器自己出错不能静默：出错之后这个文件的热重载就等于没了，现在是一点痕迹都没有
+    // 出错之后这个文件的热重载就等于没了，不能静默
     watcher.on('error', (error: unknown) => {
-      logger.error(`[Config] 配置文件监听出错，${name}.yaml 的热重载可能已失效:`, error)
+      kkkLogger.error(`[Config] 配置文件监听出错，${name}.yaml 的热重载可能已失效:`, error)
     })
 
     this.watcher[key] = watcher
   }
 
   /**
-   * 改一个键并落盘。
+   * 关掉本实例的全部监听并清空登记表。
    *
-   * 返回是否真的写进去了。之前是 `void`，YamlReader 拒写（用户 yaml 解析失败时的保护）
-   * 对调用方完全不可见 —— 锅巴那条路径正是把返回值丢掉后无条件回「保存成功」，
-   * 用户以为 ck 存好了，实际磁盘没动，然后解析时被告知「未配置」。
+   * 热重载换代会让本模块重新求值、拿到一个 `watcher` 表为空的新实例，
+   * {@link watch} 那个实例内去重守卫对跨代无效，旧代那套监听不撤就永远活着：
+   * 重载 N 次之后改一次配置文件会触发 N+1 次失效回调（pushlist 还会并发同步 N+1 次库）。
    *
-   * 写失败时不删缓存：文件没被改动，内存里那份仍然是对的，没必要让下次读白解析一遍。
+   * 先清表再 await：同代内万一再撤一次，不会对已关闭的 watcher 二次 `close()`。
+   * @returns 全部监听关闭后 resolve
+   */
+  async closeWatchers (): Promise<void> {
+    const watchers = Object.values(this.watcher)
+    this.watcher = {}
+    await Promise.all(watchers.map(async watcher => watcher.close()))
+  }
+
+  /**
+   * 返回是否真的写进去了：YamlReader 拒写（用户 yaml 解析失败时的保护）曾对调用方不可见，
+   * 锅巴无条件回「保存成功」。写失败不删缓存，文件没动内存那份仍是对的。
    */
   modify<K extends ConfigName> (name: K, key: string, value: unknown, type: ConfigSource = 'config'): boolean {
     const ok = new YamlReader(this.configFile(type, name)).set(key, value)
@@ -403,19 +394,9 @@ export class Cfg {
   }
 
   /**
-   * 读盘 → 改 → 写盘，一次做完。
-   *
-   * `getDefOrConfig` 改成深拷贝之后，业务代码手上的配置是快照，原地改动不再影响别人 ——
-   * 但也带来一个新问题：`读快照 → await 一堆事 → Config.modify(整份数组)` 这个写法
-   * 会用一份过期快照整体覆盖磁盘，把这期间别处写进去的东西抹掉。实测过：磁盘上已经有
-   * 两个群，旧快照落盘之后只剩它自己知道的那一个。
-   *
-   * 深拷贝前这条路径**碰巧**是安全的 —— 两个并发订阅改的是同一个共享数组，所以都留了下来
-   * （实测：并发订阅 A、B 两个博主，磁盘最后有两条）。这个「碰巧」正是不能只加拷贝的原因：
-   * 光拷贝会把一个隐蔽的不一致换成一个明确的丢数据。
-   *
-   * 所以要落盘的改动走这里：拿到的 `current` 是刚从磁盘读的最新值，改完立刻写回，
-   * 中间没有 await 的余地。改动函数是同步的，这一点是有意的约束。
+   * 读盘 → 改 → 写盘一次做完。`getDefOrConfig` 深拷贝后「读快照 → await → modify(整份数组)」
+   * 会用过期快照覆盖磁盘，抹掉这期间别处写进去的东西（深拷贝前碰巧安全，因为并发改的是同一个共享数组）。
+   * 改动函数是同步的，有意不留 await 的余地。
    *
    * @param name 配置名
    * @param key 顶层键
@@ -429,16 +410,13 @@ export class Cfg {
     type: ConfigSource = 'config'
   ): boolean {
     const reader = new YamlReader(this.configFile(type, name))
-    // 解析失败时 document 是空文档，读出来的现状是「什么都没有」。照着它算增量
-    // 等于把用户配置换成只剩这一个键，所以先问清楚能不能写，再跑改动函数。
+    // 解析失败时 document 是空文档，照着它算增量等于把用户配置换成只剩这一个键
     if (!reader.writable) {
-      logger.error(`[Config] ${name}.yaml 解析失败，已跳过本次修改以保护原文件`)
+      kkkLogger.error(`[Config] ${name}.yaml 解析失败，已跳过本次修改以保护原文件`)
       return false
     }
 
-    // 必须走 toJS()：document.get() 交出来的是 YAMLSeq 节点，Array.isArray 为假，
-    // 业务代码拿它当数组用会静默得到错的结果（实测确认）。
-    // toJS() 每次都新建一份普通 JS 值，所以交给 mutate 原地改是安全的，不用再拷一次。
+    // document.get() 交出来的是 YAMLSeq 节点，Array.isArray 为假；toJS() 每次新建普通值，交给 mutate 原地改是安全的
     const document = reader.document.toJS() as Record<string, unknown> | null
     const current = (isRecord(document) ? document[key] : undefined) as TValue | undefined
 
@@ -489,9 +467,9 @@ export class Cfg {
       if (pushlistConfig.bilibili) {
         await this.syncFilterConfigToDb(pushlistConfig.bilibili, await getBilibiliDB(), 'host_mid')
       }
-      logger.info('[Config] pushlist的过滤配置已同步到数据库')
+      kkkLogger.info('[Config] pushlist的过滤配置已同步到数据库')
     } catch (error: unknown) {
-      logger.error('[Config] 同步pushlist配置到数据库失败:', error)
+      kkkLogger.error('[Config] 同步pushlist配置到数据库失败:', error)
       throw error
     }
   }
@@ -531,25 +509,77 @@ export class Cfg {
     }
   }
 
-  mergeObjectsWithPriority (objA: Record<string, unknown>, objB: Record<string, unknown>): {
-    differences: boolean
-    result: Record<string, unknown>
-  } {
-    let differences = false
-    const customizer = (objValue: unknown, srcValue: unknown): unknown => {
-      if (_.isArray(objValue) && _.isArray(srcValue)) return objValue
-      if (_.isPlainObject(objValue) && _.isPlainObject(srcValue)) {
-        if (!_.isEqual(objValue, srcValue)) {
-          return _.mergeWith(_.cloneDeep(objValue), srcValue, customizer) as unknown
-        }
-      } else if (!_.isEqual(objValue, srcValue)) {
-        differences = true
-        return objValue !== undefined ? objValue : srcValue
-      }
-      return objValue !== undefined ? objValue : srcValue
+  /**
+   * 把 default 里新增而用户文件缺的键补进用户文件，其余一个字节都不动。
+   *
+   * 原来是「算出合并结果 → `copyFileSync(default → user)` → 逐键 `modify()` 回写」。
+   * 键值确实能被回写恢复，但整份文件已经换成 default 的了，用户自己写的注释一并没了；
+   * 而触发条件宽到「任何一个标量值和 default 不一样」——填过 cookie、关过一个开关就中，
+   * 于是每次启动都覆盖一遍。现在只做增量插入。
+   *
+   * default 里删掉、用户文件里还留着的键**保留不删**：它可能是用户手写的、也可能是
+   * 上游改名后暂时并存的旧键（本仓 `videotool` / `videoTool` 就是这种），
+   * 而「default 没有」和「这个键已废弃」在这里区分不了，删了就是无声的数据丢失。
+   *
+   * @param userFile 用户配置文件路径
+   * @param defaultFile 默认配置文件路径
+   * @param name 配置名，写成功后据此清缓存
+   */
+  private supplementUserConfig (userFile: string, defaultFile: string, name: ConfigName): void {
+    const reader = new YamlReader(userFile)
+    // 走到这里两个文件都已解析成功，这个判断是防 YamlReader 与 parseYamlRecordResult 口径不一致
+    if (!reader.writable) return
+
+    const defaultDocument = new YamlReader(defaultFile)
+    if (!defaultDocument.writable) return
+    if (!YAML.isMap(reader.document.contents) || !YAML.isMap(defaultDocument.document.contents)) return
+
+    const added = this.copyMissingPairs(reader.document.contents, defaultDocument.document.contents, reader.document.schema)
+    if (added.length === 0) return
+
+    if (reader.write()) {
+      delete this.config[`config.${name}`]
+      kkkLogger.info(`[Config] ${name}.yaml 补入新增配置项: ${added.join('、')}`)
     }
-    const result = _.mergeWith(_.cloneDeep(objA), objB, customizer) as Record<string, unknown>
-    return { differences, result }
+  }
+
+  /**
+   * 递归把 `source` 里 `target` 没有的键插进 `target`。
+   *
+   * 插的是 `Pair.clone(schema)`：直接 `target.set(key, value)` 只会写进一个裸值，
+   * default 里给这个键写的说明注释就丢了——那些注释是用户唯一能看懂新配置项的地方。
+   * 已存在的键连值带注释原样跳过，只有两边都是 map 时才往下一层走。
+   *
+   * @param target 用户文件的 map 节点，原地改
+   * @param source default 文件的 map 节点
+   * @param schema 用户文档的 schema，`clone()` 要靠它重建节点
+   * @param path 当前层的键路径前缀，用于日志里定位
+   * @returns 新插入的键路径，点号连接
+   */
+  private copyMissingPairs (
+    target: YAML.YAMLMap,
+    source: YAML.YAMLMap,
+    schema: YAML.Document['schema'],
+    path = ''
+  ): string[] {
+    const added: string[] = []
+    for (const pair of source.items) {
+      if (!YAML.isScalar(pair.key) || typeof pair.key.value !== 'string') continue
+      const key = pair.key.value
+      const keyPath = path ? `${path}.${key}` : key
+
+      if (!target.has(key)) {
+        target.add(pair.clone(schema), false)
+        added.push(keyPath)
+        continue
+      }
+
+      const targetValue = target.get(key, true)
+      if (YAML.isMap(targetValue) && YAML.isMap(pair.value)) {
+        added.push(...this.copyMissingPairs(targetValue, pair.value, schema, keyPath))
+      }
+    }
+    return added
   }
 
   async syncConfigToDatabase (): Promise<void> {
@@ -560,9 +590,9 @@ export class Cfg {
       const bilibiliDB = await getBilibiliDB()
       if (pushCfg.bilibili) await bilibiliDB?.syncConfigSubscriptions(pushCfg.bilibili)
       if (pushCfg.douyin) await douyinDB?.syncConfigSubscriptions(pushCfg.douyin)
-      logger.debug('[BilibiliDB] + [DouyinDB] 配置已同步到数据库')
+      kkkLogger.debug('[BilibiliDB] + [DouyinDB] 配置已同步到数据库')
     } catch (error: unknown) {
-      logger.error('同步配置到数据库失败:', error)
+      kkkLogger.error('同步配置到数据库失败:', error)
     }
   }
 
@@ -588,17 +618,10 @@ export class Cfg {
       recordConfigParseSuccess(file)
       return { valid: true, value }
     } catch (error: unknown) {
-      // 用 error 而不是 warn，并且带上原因：这条日志的后果比 warn 应有的分量重得多。
-      // 解析失败时返回的 `{}` 会被 getYaml 无条件写进缓存（`isRecord({})` 为真，
-      // 之后每次读都命中它），于是用户配置整份退化成默认值 —— cookies.yaml 里一处缩进写错，
-      // 四个平台的 ck 就全成了 null，表现和「没配置」一模一样。
-      // 这正是「我明明设了 ck」和「插件说未配置」能同时为真的一种机制，
-      // 而现场只有一行 warn，太容易被划过去。
-      //
-      // 登记一份给 `#kkk版本` 的诊断卡：这行日志是一次性的，而 initCfg() 碰到解析不了的
-      // 用户配置只会 continue（补默认值等于清空用户配置），文件会一直坏着却不再有任何提示。
+      // 返回的 `{}` 会被 getYaml 写进缓存、整份配置退回默认值（cookies.yaml 一处缩进错四个 ck 全成 null），
+      // 所以用 error 不用 warn；再登记给 `#kkk版本` 诊断卡，因为 initCfg() 碰到坏文件只 continue，日志只出现一次
       recordConfigParseFailure(file, error)
-      logger.error(
+      kkkLogger.error(
         `[Config] 解析配置文件失败，该文件的配置已全部退回默认值: ${file}\n` +
         '  插件不会自动修复它（覆盖会清掉你写的内容），改好或删掉该文件再重启才会恢复。' +
         '发送 #kkk版本 可以看到当前所有退回默认值的配置',
@@ -634,6 +657,9 @@ const getConfigInstance = (): ConfigService => {
   }
   return configInstance
 }
+
+// 只撤已经建出来的那个实例：这里调 getConfigInstance() 等于为了关监听先把监听装起来
+registerDisposer('config:watchers', async () => configInstance?.closeWatchers())
 
 export default new Proxy({} as ConfigService, {
   get (_target, prop): unknown {

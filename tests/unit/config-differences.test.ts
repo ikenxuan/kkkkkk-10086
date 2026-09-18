@@ -6,7 +6,7 @@ import type {
   AppConfig,
   BilibiliDynamicType,
   BilibiliPushConfig
-} from '../../src/types/config.js'
+} from '../../src/types/config'
 
 const readDefaultConfig = async (name: 'app' | 'bilibili'): Promise<Record<string, unknown>> =>
   YAML.parse(await readFile(join(process.cwd(), 'config', 'default_config', `${name}.yaml`), 'utf8')) as Record<string, unknown>

@@ -1,4 +1,4 @@
-import { importHost } from './import-host.js'
+import { importHost } from './import-host'
 
 export interface HostConfig {
   masterQQ?: Array<string | number>

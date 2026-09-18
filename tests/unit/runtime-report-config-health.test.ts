@@ -11,23 +11,23 @@ import type { MessageEvent } from '../../src/types/message'
  * 不替 `configHealth` 模块，用真的 —— 它没有任何依赖，而这里要钉的正是
  * 「登记进去的东西能不能原样出现在卡上」这段接线。
  */
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: {}, cookies: {}, bilibili: {} }
 }))
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: '.', pluginName: 'test', version: '0.0.0', BotName: 'Yunzai', BotVersion: '3.1.3' }
 }))
-vi.mock('../../src/module/tooling/build-metadata.js', () => ({
+vi.mock('../../src/module/tooling/build-metadata', () => ({
   getBuildMetadata: () => undefined,
   formatBuildTime: (value: string) => value
 }))
-vi.mock('../../src/module/tooling/release-channel.js', () => ({
+vi.mock('../../src/module/tooling/release-channel', () => ({
   getReleaseChannel: () => 'Dev'
 }))
-vi.mock('../../src/module/utils/ErrorHandler/adapter.js', () => ({
+vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({
   getAdapterInfo: () => undefined
 }))
-vi.mock('../../src/module/utils/ApiCache.js', () => ({
+vi.mock('../../src/module/utils/ApiCache', () => ({
   getApiCacheSnapshot: () => ({
     enabled: true,
     capacity: 128,
@@ -41,21 +41,21 @@ vi.mock('../../src/module/utils/ApiCache.js', () => ({
     tiers: []
   })
 }))
-vi.mock('../../src/module/utils/Network/DownloadBudget.js', () => ({
+vi.mock('../../src/module/utils/Network/DownloadBudget', () => ({
   getDownloadBudgetSnapshot: () => ({ limit: 8, buckets: [] })
 }))
-vi.mock('../../src/module/utils/ParseCoordinator.js', () => ({
+vi.mock('../../src/module/utils/ParseCoordinator', () => ({
   getParseCoordinatorSnapshot: () => undefined
 }))
-vi.mock('../../src/module/utils/Network/CdnRegistry.js', () => ({
+vi.mock('../../src/module/utils/Network/CdnRegistry', () => ({
   getCdnRegistrySnapshot: () => ({ resources: 0, hosts: 0, penalized: [] })
 }))
-vi.mock('../../src/module/utils/Network/CdnProbe.js', () => ({
+vi.mock('../../src/module/utils/Network/CdnProbe', () => ({
   getCdnProbeSnapshot: () => ({ hosts: 0, entries: [] })
 }))
 
-const { collectRuntimeReport } = await import('../../src/module/utils/runtime-report.js')
-const { recordConfigParseFailure, resetConfigHealth } = await import('../../src/module/utils/configHealth.js')
+const { collectRuntimeReport } = await import('../../src/module/utils/runtime-report')
+const { recordConfigParseFailure, resetConfigHealth } = await import('../../src/module/utils/configHealth')
 
 const event = { bot: { stat: {} } } as unknown as MessageEvent
 const collect = () => collectRuntimeReport(event).configHealth

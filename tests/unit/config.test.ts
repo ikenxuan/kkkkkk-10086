@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { Cfg } from '../../src/module/utils/Config.js'
+import { Cfg } from '../../src/module/utils/Config'
 import type {
   PushlistConfig,
   bilibiliPushItem,
   douyinPushItem
-} from '../../src/module/utils/Config.js'
-import YamlReader from '../../src/module/utils/YamlReader.js'
-import { getDegradedConfigSnapshot, resetConfigHealth } from '../../src/module/utils/configHealth.js'
+} from '../../src/module/utils/Config'
+import YamlReader from '../../src/module/utils/YamlReader'
+import { getDegradedConfigSnapshot, resetConfigHealth } from '../../src/module/utils/configHealth'
 
 const fixtureRoot = join(process.cwd(), 'tests', 'fixtures', 'config')
 const temporaryDirectories: string[] = []
@@ -21,7 +21,7 @@ const dbMocks = vi.hoisted(() => ({
   getDouyinUser: vi.fn()
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   getDouyinDB: async () => dbMocks,
   getBilibiliDB: async () => null
 }))

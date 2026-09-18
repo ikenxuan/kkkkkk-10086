@@ -2,10 +2,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
-import { RuntimeReport } from '../../ktr/template/other/runtime/components/runtime.js'
-import { runtimeConfigDegraded, runtimeStable } from '../../ktr/template/other/runtime/mock.js'
-import type { RuntimeReportData } from '../../ktr/template/other/runtime/components/types.js'
-import type { PosterContext } from '../../ktr/template/types/ctx.js'
+import { RuntimeReport } from '../../ktr/template/other/runtime/components/runtime'
+import { runtimeConfigDegraded, runtimeStable } from '../../ktr/template/other/runtime/mock'
+import type { RuntimeReportData } from '../../ktr/template/other/runtime/components/types'
+import type { PosterContext } from '../../ktr/template/types/ctx'
 
 /**
  * 诊断卡「配置告警」那一段的渲染护栏。
