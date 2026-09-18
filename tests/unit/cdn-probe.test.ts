@@ -32,7 +32,7 @@ const {
   probeAndOrderCdnUrls,
   probeCdnUrl,
   resetCdnProbe
-} = await import('../../src/module/utils/Network/CdnProbe.js')
+} = await import('../../src/module/utils/Network/CdnProbe')
 
 const T0 = 1_700_000_000_000
 

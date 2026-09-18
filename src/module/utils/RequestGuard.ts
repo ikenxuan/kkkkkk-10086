@@ -1,8 +1,8 @@
-import { isRecord } from './record.js'
-/** A guarded request is allowed one initial attempt and this many retries by default. */
+import { isRecord } from './record'
+/** 初次尝试之外的重试次数，2 即总共尝试 3 次。 */
 export const DEFAULT_REQUEST_MAX_RETRIES = 2
 
-/** Every individual attempt is forcefully released after one minute by default. */
+/** 按单次尝试计，不是整个请求的总时长。 */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000
 
 const DEFAULT_BACKOFF_BASE_MS = 250
@@ -32,30 +32,26 @@ const RETRYABLE_NETWORK_CODES = new Set([
 
 export type GuardedRequestTask<T> = (signal: AbortSignal) => T | PromiseLike<T>
 
-/** `retryNumber` is one-based: the first retry receives `1`. */
+/** `retryNumber` 从 1 开始：第一次重试传 1。 */
 export type RequestBackoff = (retryNumber: number, error: unknown) => number
 
-/**
- * An injectable sleep function. Implementations should observe `signal`; the guard
- * also races the sleep against cancellation so a non-cooperative implementation
- * cannot hold the caller open.
- */
+/** 可注入的 sleep；guard 会让它和取消信号赛跑，所以一个不响应取消的实现也卡不住调用方。 */
 export type RequestSleep = (delayMs: number, signal: AbortSignal) => void | PromiseLike<void>
 
 export interface RequestGuardOptions {
-  /** Hard timeout for each attempt, in milliseconds. */
+  /** 每次尝试的硬超时。 */
   timeoutMs?: number
-  /** Number of retries after the initial attempt. */
+  /** 初次尝试之外的重试次数。 */
   maxRetries?: number
-  /** Optional caller-owned cancellation signal. */
+  /** 调用方自己持有的取消信号，可选 */
   signal?: AbortSignal
-  /** Computes the delay before a retry. */
+  /** 算出重试前要等多久 */
   backoff?: RequestBackoff
-  /** Performs the delay, primarily injectable for tests and schedulers. */
+  /** 执行等待，主要是给测试和调度器注入用 */
   sleep?: RequestSleep
 }
 
-/** A stable, identifiable error emitted when one guarded attempt exceeds its deadline. */
+/** 单次尝试超时，不是整个请求超时。 */
 export class RequestTimeoutError extends Error {
   readonly code = 'ERR_REQUEST_TIMEOUT'
   readonly timeoutMs: number
@@ -68,14 +64,26 @@ export class RequestTimeoutError extends Error {
 }
 
 /**
- * Returns true only for failures that clearly represent a transport/network timeout.
- * In particular, an HTTP 4xx response always wins over a network-like error code so
- * malformed/auth/business requests cannot be amplified by retries.
+ * 从各种错误形状里取 HTTP 状态码。axios 风格（`error.response.status`）与裸 `status` 都认。
+ *
+ * 裸 `status` 优先：外部下载器（`Networks`、分片下载）抛的错只带这一个字段，
+ * 只认 `response.status` 的实现会把它们一律当成「没有状态码」。
+ *
+ * @param error 捕获到的错误
+ * @returns 取到的状态码；认不出形状时为 undefined
  */
+export const readErrorStatus = (error: unknown): number | undefined => {
+  if (!isRecord(error)) return undefined
+  if (typeof error.status === 'number') return error.status
+  if (isRecord(error.response) && typeof error.response.status === 'number') return error.response.status
+  return undefined
+}
+
+/** HTTP 4xx 优先级高于网络类错误码，格式错误／鉴权失败／业务拒绝这些不会被重试放大。 */
 export const isRetryableRequestError = (error: unknown): boolean => {
   if (error instanceof RequestTimeoutError) return true
 
-  const status = getHttpStatus(error)
+  const status = readErrorStatus(error)
   if (status === 408 || status === 429 || (status !== undefined && status >= 500 && status < 600)) return true
   if (status !== undefined && status >= 400 && status < 500) return false
 
@@ -91,11 +99,7 @@ export const isRetryableRequestError = (error: unknown): boolean => {
   return cause !== undefined && cause !== error && isRetryableRequestError(cause)
 }
 
-/**
- * Runs an abort-aware request task with a per-attempt hard deadline and conservative
- * retry policy. All controller/timer state is local to this invocation, so one failed
- * guard cannot cancel or otherwise interfere with a parallel guard.
- */
+/** 单次尝试硬超时 + 保守重试；controller／timer 状态全在函数局部，并发的 guard 互不干扰。 */
 export async function runWithRequestGuard<T> (
   task: GuardedRequestTask<T>,
   options: RequestGuardOptions = {}
@@ -112,7 +116,7 @@ export async function runWithRequestGuard<T> (
     try {
       return await runAttempt(task, timeoutMs, options.signal)
     } catch (error: unknown) {
-      // The caller's cancellation always has priority over timeout/network errors.
+      // 调用方的取消优先级高于超时／网络错误。
       throwIfExternallyAborted(options.signal)
 
       if (attempt >= maxRetries || !isRetryableRequestError(error)) throw error
@@ -294,13 +298,4 @@ const getAbortReason = (signal: AbortSignal): unknown => {
   const error = new Error('The operation was aborted')
   error.name = 'AbortError'
   return error
-}
-
-const getHttpStatus = (error: unknown): number | undefined => {
-  if (!isRecord(error)) return undefined
-  if (typeof error.status === 'number') return error.status
-  if (isRecord(error.response) && typeof error.response.status === 'number') {
-    return error.response.status
-  }
-  return undefined
 }

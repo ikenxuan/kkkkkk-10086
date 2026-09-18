@@ -22,12 +22,12 @@ const configMock = vi.hoisted(() => ({
   request: {} as Record<string, unknown> | undefined
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: configMock
 }))
 
 const { buildSharedUserAgentHeader, buildUserAgentHeader } = await import(
-  '../../src/module/platform/common/userAgent.js'
+  '../../src/module/platform/common/userAgent'
 )
 
 /**

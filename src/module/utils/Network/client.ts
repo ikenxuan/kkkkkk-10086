@@ -11,18 +11,16 @@ import axios, {
 } from 'axios'
 import type { DownloadOptions, FileInfo } from '@/types/platform'
 import Config from '@/module/utils/Config'
-import { runWithDownloadSlot } from './DownloadBudget.js'
+import { runWithDownloadSlot } from './DownloadBudget'
 import {
   attemptDownloadStream,
   type DownloadProgressCallback
-} from './download-pipeline.js'
-import { delay, isSslError, toAxiosError } from './errors.js'
-import { getRandomUserAgent } from './user-agent.js'
+} from './download-pipeline'
+import { delay, isSslError, toAxiosError } from './errors'
+import { getRandomUserAgent } from './user-agent'
+import { kkkLogger } from '@/module/utils/logger'
 
-/**
- * 不进 `index.ts` 的公开面：全仓库没有一个调用点显式标注这个类型，都是直接把
- * 对象字面量交给 `new Networks({...})`，由构造函数的形参去约束。
- */
+/** 不进 `index.ts` 的公开面：没有调用点显式标注它，都是把对象字面量交给 `new Networks({...})` 由构造函数形参约束 */
 export interface NetworkRequestOptions {
   url: string
   headers?: AxiosRequestConfig['headers']
@@ -30,24 +28,12 @@ export interface NetworkRequestOptions {
   method?: Method
   body?: unknown
   timeout?: number
-  /**
-   * 只作用于 {@link Networks.getHeaders} 的探测请求，默认 3000。
-   *
-   * 单独开一个键而不是复用 `timeout`：那四个探体积的调用点（`Base.probeVideoSize`、
-   * 快手与 B站 的 getvideosize）要的就是「快速失败」，而评论图那条路探的是同一个
-   * 签名 CDN 地址、真实下载给的是 30 秒，3 秒紧了一个数量级。
-   */
+  /** 只作用于 {@link Networks.getHeaders} 的探测请求，默认 3000；与 `timeout` 分开是因为探体积要快速失败而真实下载给 30 秒。 */
   headersTimeout?: number
   maxRetries?: number
   filepath?: string
   proxy?: AxiosProxyConfig | false
-  /**
-   * 显式指定这次下载记入哪个平台的连接预算桶。
-   *
-   * 缺省时由 `withDownloadBucket()` 铺的 AsyncLocalStorage 上下文决定（解析走
-   * ParseCoordinator、主动推送走各平台 push 的 action()）。只有拿不到上下文、
-   * 又不方便套 wrapper 的调用点才需要自己填。
-   */
+  /** 显式指定记入哪个平台的连接预算桶；缺省由 `withDownloadBucket()` 铺的 AsyncLocalStorage 上下文决定。 */
   downloadBucket?: string
 }
 
@@ -147,9 +133,7 @@ export class Networks {
         await delay(1000 * (retryCount + 1))
         return await this.request(retryCount + 1)
       }
-      // 必须抛 Error 而不是 axiosError.message：抛裸字符串时 normalizeError
-      // （ErrorHandler/render.ts:12）拿不到 stack，错误卡片的堆栈区直接不渲染。
-      // toAxiosError 保证这里一定是带真实调用栈的 AxiosError。
+      // 必须抛 Error 而不是裸字符串：normalizeError（ErrorHandler/render.ts:12）拿不到 stack 时错误卡片的堆栈区不渲染
       throw axiosError
     }
   }
@@ -169,7 +153,7 @@ export class Networks {
         await delay(1000 * (retryCount + 1))
         return await this.getLongLink(targetUrl, retryCount + 1)
       }
-      logger.error(`获取重定向链接失败: ${axiosError.message}`)
+      kkkLogger.error(`获取重定向链接失败: ${axiosError.message}`)
       return targetUrl
     }
   }
@@ -189,7 +173,7 @@ export class Networks {
         await delay(1000 * (retryCount + 1))
         return await this.getLocation(retryCount + 1)
       }
-      logger.error(`获取首个302重定向地址失败: ${axiosError.message}`)
+      kkkLogger.error(`获取首个302重定向地址失败: ${axiosError.message}`)
       return String(axiosError.response?.headers.location || this.url)
     }
   }
@@ -220,12 +204,8 @@ export class Networks {
   }
 
   /**
-   * 下载到 `filepath`，整个过程占用一格所属平台桶的连接额度。
-   *
-   * 额度只在最外层那一次调用申请：重试是这个方法自己递归调用的（下面 catch 里
-   * `this.downloadStream(progressCallback, retryCount + 1, ...)`），如果每层都申请，
-   * 重试就会在持有额度的同时再抢一格 —— 一个桶被同平台的下载占满时，
-   * 所有重试都在等着永远不会释放的额度，整批下载互相等死。
+   * 下载到 `filepath`，整个过程占一格所属平台桶的连接额度。
+   * 额度只在最外层申请：重试是本方法递归，每层都申请会让重试在持有额度时再抢一格，桶满时整批互相等死。
    */
   async downloadStream (
     progressCallback: DownloadProgressCallback,
@@ -239,10 +219,7 @@ export class Networks {
     )
   }
 
-  /**
-   * `retry` 打回 `downloadStream` 而不是直接打回 pipeline，是为了让重试继续走
-   * 上面那个「`retryCount > 0` 就不再申请额度」的分支。
-   */
+  /** `retry` 打回 `downloadStream` 而不是 pipeline，让重试继续走「retryCount > 0 就不再申请额度」的分支。 */
   private async attemptDownloadStream (
     progressCallback: DownloadProgressCallback,
     retryCount: number,

@@ -14,8 +14,8 @@ import {
   setDownloadBudgetLimitResolver,
   tryAcquireDownloadSlots,
   withDownloadBucket
-} from '../../src/module/utils/Network/DownloadBudget.js'
-import { createRanges, downloadMultipart } from '../../src/module/utils/Network/MultipartDownloader.js'
+} from '../../src/module/utils/Network/DownloadBudget'
+import { createRanges, downloadMultipart } from '../../src/module/utils/Network/MultipartDownloader'
 
 globalThis.logger = {
   warn: vi.fn(),

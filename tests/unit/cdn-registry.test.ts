@@ -10,16 +10,15 @@ import {
   isCdnHostPenalized,
   isDownloadableUrl,
   orderCdnCandidates,
-  readErrorStatus,
   rememberCdnCandidates,
   reportCdnFailure,
   reportCdnSuccess,
   resetCdnRegistry,
   resolveCdnCandidates
-} from '../../src/module/utils/Network/CdnRegistry.js'
+} from '../../src/module/utils/Network/CdnRegistry'
 
-// 这个文件不备 globalThis.logger：CdnRegistry 只 import 零依赖的 record.js，
-// 整条链上碰不到宿主日志和 Config，所以不存在别的单测里那个
+// 这个文件不备 globalThis.logger：CdnRegistry 这条链上只有 record 和 RequestGuard，
+// 两个都碰不到宿主日志和 Config，所以不存在别的单测里那个
 // `ReferenceError: logger is not defined` 的坑。
 
 const T0 = 1_700_000_000_000
@@ -420,37 +419,6 @@ describe('getCdnRegistrySnapshot', () => {
     expect(getCdnRegistrySnapshot(T0 + CDN_CANDIDATE_TTL_MS).resources).toBe(0)
     // 真删了，不是只在这一次的返回值里少算
     expect(getCdnRegistrySnapshot(T0).resources).toBe(0)
-  })
-})
-
-describe('readErrorStatus', () => {
-  it('认外部下载器那种裸 status', () => {
-    expect(readErrorStatus({ status: 403 })).toBe(403)
-    expect(readErrorStatus(Object.assign(new Error('boom'), { status: 404 }))).toBe(404)
-  })
-
-  it('认 axios 那种 response.status', () => {
-    expect(readErrorStatus({ response: { status: 403, data: 'forbidden' } })).toBe(403)
-    expect(readErrorStatus(Object.assign(new Error('boom'), { response: { status: 410 } }))).toBe(410)
-  })
-
-  it('两种都有时裸 status 优先', () => {
-    expect(readErrorStatus({ status: 403, response: { status: 500 } })).toBe(403)
-  })
-
-  it.each([
-    ['字符串状态码', { status: '403' }],
-    ['response 不是对象', { response: 403 }],
-    ['response.status 是字符串', { response: { status: '403' } }],
-    ['没有状态码', { code: 'ECONNRESET' }],
-    ['空对象', {}],
-    ['数组', [{ status: 403 }]],
-    ['null', null],
-    ['undefined', undefined],
-    ['字符串', 'Request failed with status code 403'],
-    ['数字', 403]
-  ])('%s 取不到状态码', (_label, error) => {
-    expect(readErrorStatus(error)).toBeUndefined()
   })
 })
 

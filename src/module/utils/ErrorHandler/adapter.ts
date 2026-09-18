@@ -1,5 +1,5 @@
 import type { BotAdapterInfo, MessageEvent } from '@/types/message'
-import type { ErrorAdapterInfo } from './types.js'
+import type { ErrorAdapterInfo } from './types'
 
 type AdapterRecord = Record<string, unknown>
 

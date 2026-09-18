@@ -8,7 +8,7 @@ import {
   acquireDownloadSlot,
   resetDownloadBudget,
   setDownloadBudgetLimitResolver
-} from '../../src/module/utils/Network/DownloadBudget.js'
+} from '../../src/module/utils/Network/DownloadBudget'
 import {
   DEFAULT_GRACE_MS,
   DEFAULT_SUSTAIN_MS,
@@ -16,13 +16,13 @@ import {
   SAMPLE_INTERVAL_MS,
   SLOW_DOWNLOAD_ABORT_CODE,
   isSlowDownloadAbort
-} from '../../src/module/utils/Network/DownloadWatchdog.js'
+} from '../../src/module/utils/Network/DownloadWatchdog'
 import {
   createRanges,
   downloadMultipart,
   parseContentRange,
   probeRangeSupport
-} from '../../src/module/utils/Network/MultipartDownloader.js'
+} from '../../src/module/utils/Network/MultipartDownloader'
 
 globalThis.logger = {
   warn: vi.fn(),
@@ -554,5 +554,62 @@ describe('额度退化', () => {
     expect(readFileSync(run.filepath)).toHaveLength(total)
 
     fileSlot.release()
+  })
+})
+
+describe('分片重试对状态码的判定', () => {
+  const TOTAL = 4096
+
+  const httpError = (shape: Record<string, unknown>): Error =>
+    Object.assign(new Error('HTTP failure'), shape)
+
+  /**
+   * 数一个分片总共问了几次。
+   *
+   * 先把桶占满逼出单分片：分片数取决于当场抢到几格额度，多分片时并发的那几条
+   * 在 `Promise.all` 拒绝之后还会继续重试，读到的次数就不确定了。
+   *
+   * @param failure 每次请求都抛的错误
+   * @param maxRetries 初次尝试之外的重试次数
+   */
+  const countAttempts = async (failure: Error, maxRetries: number): Promise<number> => {
+    setDownloadBudgetLimitResolver(() => 1)
+    const fileSlot = await acquireDownloadSlot({ bucket: 'douyin' })
+    let attempts = 0
+    const request = (async () => {
+      attempts += 1
+      throw failure
+    }) as Parameters<typeof downloadMultipart>[0]['request']
+
+    await downloadMultipart({
+      filepath: targetPath(),
+      request,
+      headers: {},
+      total: TOTAL,
+      validator: null,
+      concurrency: 4,
+      bucket: 'douyin',
+      maxRetries,
+      onProgress: () => {}
+    }).catch(() => {})
+
+    fileSlot.release()
+    return attempts
+  }
+
+  it('裸 status 的 503 照样重试', async () => {
+    expect(await countAttempts(httpError({ status: 503 }), 1)).toBe(2)
+  })
+
+  it('裸 status 的 403 不重试 —— 只认 response.status 会把它当成「没有状态码」而白重试一轮', async () => {
+    expect(await countAttempts(httpError({ status: 403 }), 1)).toBe(1)
+  })
+
+  it('axios 形状的 403 同样不重试', async () => {
+    expect(await countAttempts(httpError({ response: { status: 403 } }), 1)).toBe(1)
+  })
+
+  it('认不出状态码的网络错仍然重试', async () => {
+    expect(await countAttempts(httpError({ code: 'ECONNRESET' }), 1)).toBe(2)
   })
 })

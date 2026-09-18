@@ -1,14 +1,15 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createLogContext,
   parseLogsToStructured
-} from '../src/module/utils/ErrorHandler/log-context.js'
+} from '../src/module/utils/ErrorHandler/log-context'
 import {
   getAdapterInfo,
   getAdapterLogoPath
-} from '../src/module/utils/ErrorHandler/adapter.js'
-import { formatBuildTime } from '../src/module/tooling/build-metadata.js'
+} from '../src/module/utils/ErrorHandler/adapter'
+import { kkkLogger } from '../src/module/utils/logger'
+import { formatBuildTime } from '../src/module/tooling/build-metadata'
 
 // globalThis.logger 在全局声明里是必填的 Logger，所以只能先转成 unknown 再转成
 // 带可选 logger 的形状，否则塞部分实现的 mock 会报 TS2740。
@@ -21,6 +22,8 @@ afterEach(() => {
 })
 
 describe('error handler context logs', () => {
+  // 采集入口是 kkkLogger，不是全局 logger：`Bot.makeLog` 打的是内层 `logger.logger[level]`，
+  // 包外层采不到（CLAUDE.md「宿主 Yunzai 的语义」），所以这里必须经插件自己的日志出口。
   it('captures logs from concurrent async contexts without mixing entries', async () => {
     const hostLogger = {
       info: (...args: unknown[]) => args,
@@ -33,19 +36,52 @@ describe('error handler context logs', () => {
 
     await Promise.all([
       first.run(async () => {
-        globalThis.logger?.info('first:start')
+        kkkLogger.info('first:start')
         await new Promise(resolve => setTimeout(resolve, 5))
-        globalThis.logger?.warn('first:end')
+        kkkLogger.warn('first:end')
       }),
       second.run(async () => {
-        globalThis.logger?.info('second:start')
+        kkkLogger.info('second:start')
         await new Promise(resolve => setTimeout(resolve, 1))
-        globalThis.logger?.warn('second:end')
+        kkkLogger.warn('second:end')
       })
     ])
 
     expect(first.logs().map(log => log.message)).toEqual(['first:start', 'first:end'])
     expect(second.logs().map(log => log.message)).toEqual(['second:start', 'second:end'])
+  })
+
+  // 没有宿主 Bot 时 kkkLogger 要回落到全局 logger，否则这些日志在宿主启动早期整段消失
+  it('falls back to the global logger when the host Bot is not ready', () => {
+    const calls: Array<[string, unknown[]]> = []
+    globalWithLogger.logger = {
+      info: (...args: unknown[]) => calls.push(['info', args]),
+      warn: (...args: unknown[]) => calls.push(['warn', args])
+    }
+    const originalBot = (globalThis as unknown as { Bot?: unknown }).Bot
+    delete (globalThis as unknown as { Bot?: unknown }).Bot
+
+    try {
+      kkkLogger.info('宿主未就绪', 42)
+      expect(calls).toEqual([['info', ['宿主未就绪', 42]]])
+    } finally {
+      if (originalBot !== undefined) (globalThis as unknown as { Bot?: unknown }).Bot = originalBot
+    }
+  })
+
+  // 宿主就绪时必须走 Bot.makeLog，才能拿到 [kkk] 对齐前缀和宿主的 Loging 序列化
+  it('routes through Bot.makeLog with the plugin log id once the host is ready', () => {
+    const makeLog = vi.fn()
+    const originalBot = (globalThis as unknown as { Bot?: unknown }).Bot
+    ;(globalThis as unknown as { Bot?: unknown }).Bot = { makeLog }
+
+    try {
+      kkkLogger.error('渲染失败', new Error('boom'))
+      expect(makeLog).toHaveBeenCalledWith('error', ['渲染失败', expect.any(Error)], 'kkk')
+    } finally {
+      if (originalBot === undefined) delete (globalThis as unknown as { Bot?: unknown }).Bot
+      else (globalThis as unknown as { Bot?: unknown }).Bot = originalBot
+    }
   })
 
   it('converts host log lines into handler error entries', () => {
@@ -98,6 +134,7 @@ describe('adapter metadata', () => {
     const info = getAdapterInfo({
       bot: {
         adapter: {
+          id: 'QQ',
           name: 'NapCat.Onebot',
           version: '4.18.9',
           platform: 'qq',
@@ -139,9 +176,11 @@ describe('adapter metadata', () => {
   it('leaves the protocol unknown instead of falling back to the platform id', () => {
     // get_version_info 没拿到（协议端不支持或超时）时 bot.version 只剩宿主塞的 id/name，
     // 这时候认不出协议实现就该照实说 unknown，而不是把平台名摆到「协议实现」那格去。
+    // 适配器名取 ICQQ（宿主 plugins/ICQQ-Plugin/index.js:64）：它是唯一一个名字里不含
+    // 任何协议标识的适配器，换成 OneBotv11 会被 PROTOCOL_RULES 直接认出来，验不到这条。
     const info = getAdapterInfo({
       adapter_id: 'QQ',
-      bot: { adapter: { id: 'QQ' } }
+      bot: { adapter: { id: 'QQ', name: 'ICQQ' } }
     })
 
     expect(info?.platform).toBe('QQ')
@@ -191,7 +230,7 @@ describe('adapter metadata', () => {
     // 而 `_url` 只在 initAsClient 里赋值（同文件 719 行）—— 是个单向信号。
     // 一个还没连上的客户端 socket 此刻没有 url，只看 url 会把它误报成服务端连接。
     const connectingClient = { readyState: 0, send: () => {}, _isServer: false }
-    const info = getAdapterInfo({ bot: { adapter: { id: 'QQ' }, ws: connectingClient } })
+    const info = getAdapterInfo({ bot: { adapter: { id: 'QQ', name: 'OneBotv11' }, ws: connectingClient } })
 
     expect(info?.communication).toBe('webSocketClient')
   })

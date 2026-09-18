@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { format } from 'node:util'
-import type { CapturedLogEntry, CapturedLogLevel } from './types.js'
+import type { CapturedLogEntry, CapturedLogLevel } from './types'
 
 interface LogContextState {
   active: boolean
@@ -12,10 +12,6 @@ interface LogContextState {
   dropped: number
 }
 
-interface HostLogger {
-  [key: string]: unknown
-}
-
 interface ContextLogger {
   run<T>(fn: () => T | PromiseLike<T>): T | PromiseLike<T>
   logs(): CapturedLogEntry[]
@@ -23,22 +19,6 @@ interface ContextLogger {
 }
 
 const storage = new AsyncLocalStorage<LogContextState>()
-const hookedLoggers = new WeakSet<object>()
-const hookMarker = Symbol.for('kkkkkk-10086.log-context-hook')
-const loggerMethods: Array<{ name: string; level: CapturedLogLevel }> = [
-  { name: 'trace', level: 'TRAC' },
-  { name: 'debug', level: 'DEBU' },
-  { name: 'mark', level: 'MARK' },
-  { name: 'info', level: 'INFO' },
-  { name: 'warn', level: 'WARN' },
-  { name: 'error', level: 'ERRO' },
-  { name: 'fatal', level: 'FATA' }
-]
-
-const getHostLogger = (): HostLogger | undefined => {
-  const globalWithLogger = globalThis as typeof globalThis & { logger?: HostLogger }
-  return globalWithLogger.logger
-}
 
 const formatTimestamp = (date = new Date()): string => {
   const pad = (value: number, width = 2): string => String(value).padStart(width, '0')
@@ -76,7 +56,16 @@ const truncateMessage = (text: string): string => {
   return `${kept}……（已截断 ${buffer.byteLength - MAX_ENTRY_BYTES} 字节）`
 }
 
-const appendLog = (level: CapturedLogLevel, args: unknown[]): void => {
+/**
+ * 把一条日志记进当前 {@link createLogContext} 上下文；不在活动上下文里时直接返回。
+ *
+ * 只有插件自己的日志出口（`utils/logger.ts`）会调它。宿主 logger 不再被包装：
+ * `Bot.makeLog` 打的是内层 `logger.logger[level]`，包外层等于采不到。
+ *
+ * @param level 日志级别
+ * @param args 该条日志的原始参数
+ */
+export const appendLog = (level: CapturedLogLevel, args: unknown[]): void => {
   const context = storage.getStore()
   if (!context?.active) return
 
@@ -86,11 +75,8 @@ const appendLog = (level: CapturedLogLevel, args: unknown[]): void => {
     context.entries.push({ timestamp: raw.slice(1, 13), level, message, raw })
     context.bytes += Buffer.byteLength(raw, 'utf8')
 
-    // 环形淘汰：预算用满时丢最旧的，而不是丢最新的。
-    // 旧实现是到量就 return，于是下载进度条这类每 200ms 刷一次的高频日志会先把
-    // 200 条 / 64KB 预算吃光，真正的失败日志一条都进不来——错误卡片的日志区
-    // 全是进度条，而离故障最近的那几行恰好是最该保留的。
-    // 单条超预算时留它自己（length > 1 的条件），有一条总比一条都没有好。
+    // 环形淘汰：预算用满时丢最旧的，高频进度条日志才不会把离故障最近的几行挤掉；
+    // 单条超预算时留它自己（length > 1），有一条总比一条都没有好。
     while (
       context.entries.length > context.maxEntries ||
       (context.bytes > context.maxBytes && context.entries.length > 1)
@@ -101,7 +87,7 @@ const appendLog = (level: CapturedLogLevel, args: unknown[]): void => {
       context.dropped += 1
     }
   } catch {
-    // Logging capture must never replace or mask the business error.
+    // 日志采集永远不能顶替或盖住业务错误。
   }
 }
 
@@ -121,38 +107,7 @@ const snapshot = (state: LogContextState): CapturedLogEntry[] => {
   return entries
 }
 
-const installHostLoggerHook = (): void => {
-  const hostLogger = getHostLogger()
-  if (!hostLogger || hookedLoggers.has(hostLogger)) return
-
-  for (const { name, level } of loggerMethods) {
-    const original = hostLogger[name]
-    if (typeof original !== 'function') continue
-    if ((original as { [hookMarker]?: boolean })[hookMarker]) continue
-
-    const wrapped = function (this: unknown, ...args: unknown[]): unknown {
-      let result: unknown
-      try {
-        result = Reflect.apply(original as (...values: unknown[]) => unknown, this, args)
-      } finally {
-        appendLog(level, args)
-      }
-      return result
-    }
-    Object.defineProperty(wrapped, hookMarker, { value: true })
-
-    try {
-      hostLogger[name] = wrapped
-    } catch {
-      // Some host versions expose a non-writable logger method.
-    }
-  }
-
-  hookedLoggers.add(hostLogger)
-}
-
 export const createLogContext = (options: { maxEntries?: number; maxBytes?: number } = {}): ContextLogger => {
-  installHostLoggerHook()
   const state: LogContextState = {
     active: true,
     entries: [],
@@ -172,12 +127,8 @@ export const createLogContext = (options: { maxEntries?: number; maxBytes?: numb
 }
 
 /**
- * Read the log entries captured by the innermost enclosing {@link createLogContext}.
- *
- * `wrapWithErrorHandler` only reads its own context inside `catch`, so error paths
- * that render a report *without* rethrowing (such as the amagi proxy in `Base.ts`)
- * had no way to reach the ambient capture and shipped an empty log section.
- * Returns an empty array when called outside an active context.
+ * 读最内层 {@link createLogContext} 采到的日志；给不重抛、直接出卡的路径（如 `Base.ts` 的 amagi 代理）用。
+ * 不在活动上下文里时返回空数组。
  */
 export const getActiveLogEntries = (): CapturedLogEntry[] => {
   const context = storage.getStore()

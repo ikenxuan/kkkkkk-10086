@@ -6,8 +6,8 @@ import {
   isSoftFailure,
   readAmagiFailureCode,
   softFetch
-} from '../../src/module/platform/common/softError.js'
-import { RequestTimeoutError } from '../../src/module/utils/RequestGuard.js'
+} from '../../src/module/platform/common/softError'
+import { RequestTimeoutError } from '../../src/module/utils/RequestGuard'
 
 /** amagi 抛出来的失败对象形状：`Object.assign(new Error(...), { code, data, amagiError })` */
 const amagiThrown = (code: number) => Object.assign(new Error('获取响应数据失败！'), {

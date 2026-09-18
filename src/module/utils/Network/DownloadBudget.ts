@@ -20,6 +20,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import Config from '@/module/utils/Config'
+import { kkkLogger } from '@/module/utils/logger'
 
 /**
  * 额度下限。低于 2 时一个图集会退化成纯串行下载，多线程分片也失去意义。
@@ -63,7 +64,7 @@ export interface DownloadBucketSnapshot {
   queued: number
 }
 
-/** 整个下载预算的只读快照，给运行诊断卡消费。 */
+/** 只读快照，给运行诊断卡消费。 */
 export interface DownloadBudgetSnapshot {
   /** 所有桶共用的额度上限 */
   limit: number
@@ -136,7 +137,7 @@ const resolveBucketName = (explicit?: string): string => {
   if (inherited !== undefined) return inherited
   // 不抛错：漏套上下文只该让限流变保守，不该把一次解析炸掉。
   // 记一条 debug 是为了日后能查出还有哪条路径没套。
-  logger.debug?.('[下载预算] 当前调用链没有平台上下文，本次下载记入 default 桶')
+  kkkLogger.debug?.('[下载预算] 当前调用链没有平台上下文，本次下载记入 default 桶')
   return DEFAULT_DOWNLOAD_BUCKET
 }
 

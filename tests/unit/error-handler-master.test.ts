@@ -25,10 +25,10 @@ const BOT_UNREGISTERED = '3000000001'
 const cfgMock = vi.hoisted(() => ({ masterQQ: [] as unknown[], master: {} as unknown }))
 const appConfigMock = vi.hoisted(() => ({ app: { errorLogSendTo: [] as string[] } }))
 
-vi.mock('../../src/runtime/host/config.js', () => ({ default: cfgMock }))
-vi.mock('../../src/module/utils/Config.js', () => ({ default: appConfigMock }))
+vi.mock('../../src/runtime/host/config', () => ({ default: cfgMock }))
+vi.mock('../../src/module/utils/Config', () => ({ default: appConfigMock }))
 
-const { hasErrorReportTarget } = await import('../../src/module/utils/ErrorHandler/sender.js')
+const { hasErrorReportTarget } = await import('../../src/module/utils/ErrorHandler/sender')
 
 /** 造一个带 self_id 的最小事件；`ctx.event` 只需要被 getBotId 认出来 */
 const ctxWith = (selfId?: string, reply?: () => Promise<void>) => ({

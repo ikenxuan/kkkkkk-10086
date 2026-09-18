@@ -3,17 +3,15 @@ import { isRecord } from '@/module/utils/record'
 import { readRiskVoucher } from '@/module/platform/bilibili/riskVoucher'
 
 /**
- * 把栈帧里的绝对路径压成相对路径。
- *
- * 错误卡片会直接回到群里，绝对路径会连带把服务器的目录结构和系统用户名
- * （`C:/Users/某人/...`）一起贴出去。只保留插件目录以内的相对位置，定位能力不受影响。
+ * 把栈帧里的绝对路径压成相对路径：错误卡片会直接回到群里，绝对路径会把服务器目录结构
+ * 和系统用户名（`C:/Users/某人/...`）一起贴出去。
  *
  * 住在 ErrorHandler 而不是 Base.ts：两条出卡路径都要用它，而 Base.ts 本来就在
  * import ErrorHandler 里的东西，反向依赖会成环。
  */
 export const scrubStackPaths = (stack: string): string => {
-  // 两边都先归一成正斜杠再比：Windows 上 `Version.pluginPath` 带的是反斜杠，
-  // 而栈已经被归一化过，不统一的话 replaceAll 一个都匹配不上、清洗静默失效。
+  // 两边先归一成正斜杠再比：Windows 上 `Version.pluginPath` 带的是反斜杠，而栈已归一化过，
+  // 不统一的话 replaceAll 一个都匹配不上、清洗静默失效。
   const pluginPath = Version.pluginPath?.replace(/\\/g, '/')
   if (!pluginPath) return stack
   const yunzaiRoot = pluginPath.replace(/\/plugins\/[^/]+$/, '')
@@ -39,19 +37,13 @@ const THROTTLED_CODES: Readonly<Record<string, readonly number[]>> = {
 const RISK_CONTROL_CODE = -352
 
 /**
- * 认得出来的失败给一句人话。
+ * 认得出来的失败给一句人话，认不出来返回空串由调用方 filter 掉 —— 猜一句比不说更糟。
  *
- * 起因是 amagi 把抖音失败的 `code` 恒写成 500、`data` 与 `rawError` 都是 undefined，
- * 卡片上除了「抖音数据获取失败」什么都没有；而 B站 的 -412 又常被当成 -352 的同类，
- * 可它没有 voucher、也没有验证码可过（riskControl 只认 -352）。
+ * 两处易混的判据：B站 -412 没有 voucher 也没有验证码可过（riskControl 只认 -352），
+ * 不是 -352 的同类；而 -352 本身也分两种，带 `v_voucher` 的由 `riskControl` 接手发二维码，
+ * 不带的连「申请验证码」都进不去（实测信封只有 `{code, message, ttl}`，见 amagiClient 的
+ * `logRiskControlShape`），处境同 -412。
  *
- * 反过来那半同样要说：**-352 也分两种**。带 `v_voucher` 的能换 gt/challenge，
- * `riskControl` 策略会接手发二维码，这时候不该由卡片教用户「等一会儿」；不带的连
- * 「申请验证码」这一步都进不去（实测的 -352 信封只有 `{code, message, ttl}`，
- * 见 `utils/amagiClient.ts` 的 `logRiskControlShape`），处境和 -412 完全一样，
- * 而在这之前它一句建议都拿不到。
- *
- * 认不出来就返回空串，由调用方 filter 掉 —— 猜一句比不说更糟。
  * @param platform 平台名
  * @param code 已经取好的业务码
  * @param inner amagi 的结构化错误子对象
@@ -83,10 +75,9 @@ const resolveFailureAdvice = (
 /**
  * 把 amagi 的结构化报错字段整理成键值对，供模板的故障详情区独立展示。
  *
- * 两条出卡路径共用：`Base.ts` 的 `buildApiErrorImage`（无事件的推送路径）和
- * `render.ts` 的 `renderErrorReport`（业务路径）。后者原来一个诊断字段都没有 ——
- * `normalizeError` 只读 name / message / stack，`AmagiError` 上的 code / data / rawError
- * 全丢，而抖音与 B站 唯一有定位价值的 `requestUrl`、`errorDescription` 只活在这里。
+ * 两条出卡路径共用（`Base.ts` 的 `buildApiErrorImage`、`render.ts` 的 `renderErrorReport`）。
+ * 后者原来一个诊断字段都没有：`normalizeError` 只读 name / message / stack，
+ * 而抖音与 B站 唯一有定位价值的 `requestUrl`、`errorDescription` 只活在 `AmagiError` 上。
  *
  * @param platform 平台名，用来选那句建议
  * @param method 接口方法名。业务路径给不出（它只有 businessName），留空即不渲染这一行

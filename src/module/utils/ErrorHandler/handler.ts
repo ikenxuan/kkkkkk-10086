@@ -1,14 +1,15 @@
 import type { MessageEvent } from '@/types/message'
 import { EmojiReactionManager } from '@/module/utils/EmojiReaction'
 import { getErrorMessage } from '@/module/utils/error-message'
-import { getAdapterInfo } from './adapter.js'
-import { createLogContext, parseLogsToStructured } from './log-context.js'
-import { renderErrorReport } from './render.js'
-import { hasErrorReportTarget, sendErrorToAllMasters, sendErrorToMaster, sendErrorToTrigger, sendErrorToTriggerAsFallback } from './sender.js'
-import { getStrategies } from './strategy.js'
-import type { ErrorHandlerContext } from './types.js'
-import type { CapturedLogEntry, ErrorHandlerOptions } from './types.js'
+import { getAdapterInfo } from './adapter'
+import { createLogContext, parseLogsToStructured } from './log-context'
+import { renderErrorReport } from './render'
+import { hasErrorReportTarget, sendErrorToAllMasters, sendErrorToMaster, sendErrorToTrigger, sendErrorToTriggerAsFallback } from './sender'
+import { getStrategies } from './strategy'
+import type { ErrorHandlerContext } from './types'
+import type { CapturedLogEntry, ErrorHandlerOptions } from './types'
 import { getBuildMetadata } from '@/module/tooling/build-metadata'
+import { kkkLogger } from '@/module/utils/logger'
 
 type NextFunction = () => unknown
 type BusinessHandler<TResult> = (event: MessageEvent | undefined, next: NextFunction) => TResult | PromiseLike<TResult>
@@ -34,7 +35,7 @@ export const handleBusinessError = async (
       const result = await strategy.handle(ctx)
       if (result === 'handled') return 'handled'
     } catch (strategyError: unknown) {
-      logger.error(`[ErrorHandler] 策略 ${strategy.name} 执行失败: ${getErrorMessage(strategyError)}`)
+      kkkLogger.error(`[ErrorHandler] 策略 ${strategy.name} 执行失败: ${getErrorMessage(strategyError)}`)
     }
   }
 
@@ -60,7 +61,7 @@ export const handleBusinessError = async (
       triggerGotCard = await sendErrorToTriggerAsFallback(ctx, message)
     }
   } else {
-    logger.debug('[ErrorHandler] 没有可投递的收件人，跳过错误卡片渲染')
+    kkkLogger.debug('[ErrorHandler] 没有可投递的收件人，跳过错误卡片渲染')
   }
 
   if (options.customErrorHandler) {
@@ -116,7 +117,7 @@ export const wrapWithErrorHandler = <TResult>(fn: BusinessHandler<TResult>, opti
         if (emojiManager.has('PROCESSING')) await emojiManager.remove('PROCESSING')
         await emojiManager.add('ERROR')
       }
-      logger.error(`[${options.businessName}] 执行失败`, error)
+      kkkLogger.error(`[${options.businessName}] 执行失败`, error)
       const logs = parseLogsToStructured(logContext.logs())
       const result = await handleBusinessError(error, options, logs, event)
       if (result !== 'handled') {

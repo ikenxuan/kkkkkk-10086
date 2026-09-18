@@ -6,13 +6,15 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { AxiosRequestConfig, AxiosResponse } from 'axios'
 import type { FileInfo } from '@/types/platform'
-import { clampConcurrency, tryAcquireDownloadSlots } from './DownloadBudget.js'
+import { clampConcurrency, tryAcquireDownloadSlots } from './DownloadBudget'
 import {
   createSlowDownloadError,
   createSlowSpeedGuard,
   SAMPLE_INTERVAL_MS
-} from './DownloadWatchdog.js'
+} from './DownloadWatchdog'
 import { isRecord } from '@/module/utils/record'
+import { readErrorStatus } from '@/module/utils/RequestGuard'
+import { kkkLogger } from '@/module/utils/logger'
 
 const MB = 1024 * 1024
 export const MULTIPART_MIN_SIZE = 8 * MB
@@ -60,7 +62,7 @@ interface MultipartDownloadOptions {
    * （对端给每条连接的带宽本来就不一样），用户感知到的只有总速率。
    */
   slowFloorBytesPerSecond?: number
-  /** 低速判定的持续窗口，毫秒 */
+  /** 持续低速多久才判定 */
   slowSustainMs?: number
   onProgress: (downloaded: number, total: number, isLive: boolean) => void
 }
@@ -97,7 +99,7 @@ const getValidator = (headers: AxiosResponse['headers']): ResourceValidator | nu
 }
 
 const isRetryable = (error: unknown): boolean => {
-  const status = getErrorResponseStatus(error)
+  const status = readErrorStatus(error)
   return !status || status === 429 || status === 503 || status >= 500
 }
 
@@ -174,17 +176,19 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
   )
   const controller = new AbortController()
   const progress = new Array<number>(ranges.length).fill(0)
-  let lastProgressAt = 0
+  let lastPct = -1
 
   const downloadedSoFar = (): number => progress.reduce((sum, value) => sum + value, 0)
 
+  // 整数百分点变化才往上报：这个回调是每个分片每个 TCP 数据块都要走一次的。
+  // 比的是**合计**进度，所以分片重试把自己那格清零时百分点会回退，那一格照样重新报。
   const updateProgress = (index: number, bytes: number): void => {
     progress[index] = bytes
-    const now = Date.now()
-    if (now - lastProgressAt >= 2000) {
-      options.onProgress(downloadedSoFar(), options.total, false)
-      lastProgressAt = now
-    }
+    const downloaded = downloadedSoFar()
+    const pct = Math.floor(downloaded / Math.max(1, options.total) * 100)
+    if (pct === lastPct) return
+    lastPct = pct
+    options.onProgress(downloaded, options.total, false)
   }
 
   // 低速看守。这条路也得有：多线程命中时是直接 return 的，如果只有单线程那边判低速，
@@ -212,7 +216,7 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
       })
       if (!verdict.triggered) return
       slowAbort = createSlowDownloadError(verdict.bytesPerSecond, slowFloor)
-      logger.warn(`[下载] ${slowAbort.message}，掐掉分片下载重来并换一个地址`)
+      kkkLogger.warn(`[下载] ${slowAbort.message}，掐掉分片下载重来并换一个地址`)
       controller.abort()
       if (slowCheckInterval) clearInterval(slowCheckInterval)
     }, SAMPLE_INTERVAL_MS)
@@ -306,9 +310,4 @@ function createMultipartError (message: string, code: string): Error & { code: s
 
 function getErrorCode (error: unknown): string {
   return isRecord(error) && typeof error.code === 'string' ? error.code : ''
-}
-
-function getErrorResponseStatus (error: unknown): number | undefined {
-  if (!isRecord(error) || !isRecord(error.response)) return undefined
-  return typeof error.response.status === 'number' ? error.response.status : undefined
 }

@@ -6,8 +6,8 @@
  * 别在调用点绕过去。
  */
 
-export { Networks } from './client.js'
-export { baseHeaders } from './user-agent.js'
+export { Networks } from './client'
+export { baseHeaders } from './user-agent'
 /** 归一化和错误搬运给单测用（`tests/unit/download-options.test.ts`）。 */
-export { normalizeDownloadOptions } from './download-options.js'
-export { toAxiosError } from './errors.js'
+export { normalizeDownloadOptions } from './download-options'
+export { toAxiosError } from './errors'

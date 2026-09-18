@@ -1,27 +1,27 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
-import type { ErrorHandlerContext } from '../../src/module/utils/ErrorHandler/types.js'
-import type { MessageEvent } from '../../src/types/message.js'
+import type { ErrorHandlerContext } from '../../src/module/utils/ErrorHandler/types'
+import type { MessageEvent } from '../../src/types/message'
 
 // 场景收敛的断言全靠「Render() 到手的 logs 数组」，所以这个 mock 要留得住调用参数
 const renderMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Render.js', () => ({
+vi.mock('../../src/module/utils/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/runtime/host/config.js', () => ({
+vi.mock('../../src/runtime/host/config', () => ({
   default: { masterQQ: [], master: [] }
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: { errorLogSendTo: [] } }
 }))
 
-let normalizeError: typeof import('../../src/module/utils/ErrorHandler/render.js').normalizeError
-let renderErrorReport: typeof import('../../src/module/utils/ErrorHandler/render.js').renderErrorReport
-let buildErrorMessage: typeof import('../../src/module/utils/ErrorHandler/render.js').buildErrorMessage
-let errorHandlerExports: typeof import('../../src/module/utils/ErrorHandler/index.js')
+let normalizeError: typeof import('../../src/module/utils/ErrorHandler/render').normalizeError
+let renderErrorReport: typeof import('../../src/module/utils/ErrorHandler/render').renderErrorReport
+let buildErrorMessage: typeof import('../../src/module/utils/ErrorHandler/render').buildErrorMessage
+let errorHandlerExports: typeof import('../../src/module/utils/ErrorHandler/index')
 
 // globalThis.logger 在全局声明里是必填的 Logger，塞部分实现得先过一层 unknown
 const globalWithLogger = globalThis as unknown as { logger?: unknown }
@@ -32,8 +32,8 @@ beforeAll(async () => {
   globalWithLogger.logger ??= {
     warn: () => {}, error: () => {}, info: () => {}, debug: () => {}, mark: () => {}
   }
-  ;({ normalizeError, renderErrorReport, buildErrorMessage } = await import('../../src/module/utils/ErrorHandler/render.js'))
-  errorHandlerExports = await import('../../src/module/utils/ErrorHandler/index.js')
+  ;({ normalizeError, renderErrorReport, buildErrorMessage } = await import('../../src/module/utils/ErrorHandler/render'))
+  errorHandlerExports = await import('../../src/module/utils/ErrorHandler/index')
 })
 
 describe('normalizeError', () => {
@@ -130,7 +130,22 @@ describe('error card context rows converge per scenario', () => {
     // 其余协议插件都只给 group_id），@kaguyajs/trss-yunzai-types 也只声明 snake_case，
     // 所以那层兼容连带这条断言都是在防御一个不存在的形状。
     // sender.user_id 这条回退是真的：部分适配器只填 sender 不填顶层 user_id。
-    expect(await contextRows({ group_id: 114514, sender: { user_id: 1919810 } })).toEqual([
+    // sender 其余九格照 icqq `GroupMessage.sender` 补齐（包里它们全是必填），
+    // 「只填 sender」说的是顶层 user_id 缺席，不是 sender 自己缺字段。
+    const sender = {
+      user_id: 1919810,
+      nickname: '触发者',
+      sub_id: '',
+      card: '',
+      sex: 'unknown',
+      age: 0,
+      area: '',
+      level: 1,
+      role: 'member',
+      title: ''
+    } satisfies MessageEvent['sender']
+
+    expect(await contextRows({ group_id: 114514, sender })).toEqual([
       '群: 114514',
       '用户: 1919810'
     ])

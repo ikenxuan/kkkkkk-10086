@@ -30,9 +30,10 @@
  * 给不出键的调用点就只享受主机健康那一层。
  */
 import { isRecord } from '@/module/utils/record'
+import { readErrorStatus } from '@/module/utils/RequestGuard'
 
 /**
- * 候选清单的存活时间：5 分钟。
+ * 候选清单的存活时间。
  *
  * 对齐 `ApiCache` 的 `detail` 档不是为了整齐 —— 那正是上游重新签发这批直链的周期。
  * 存得更久等于在接口本来会给出新地址的时候，坚持用旧签名。
@@ -40,7 +41,7 @@ import { isRecord } from '@/module/utils/record'
 export const CDN_CANDIDATE_TTL_MS = 5 * 60 * 1000
 
 /**
- * 主机惩罚期：10 分钟。
+ * 主机惩罚期。
  *
  * 比候选清单长，因为这一层攒的是跨作品的经验。也刻意不长到「半小时」：
  * CDN 节点的故障多是分钟级的（回源抖动、单机满载），惩罚太久等于把一个已经
@@ -90,7 +91,7 @@ export interface CdnHostSnapshot {
 export interface CdnRegistrySnapshot {
   /** 记着候选清单的资源数 */
   resources: number
-  /** 见过的主机数 */
+  /** 见过的主机数，不只是惩罚期内的 */
   hosts: number
   /** 当前处在惩罚期的主机 */
   penalized: readonly CdnHostSnapshot[]
@@ -257,7 +258,7 @@ export const reportCdnSuccess = (url: string): void => {
   touch(hosts, host, { ...existing, penalizedUntil: 0 })
 }
 
-/** 这个地址所在的主机当前在惩罚期吗。诊断与测试用。 */
+/** 诊断与测试用。 */
 export const isCdnHostPenalized = (url: string, now = Date.now()): boolean => {
   const host = readHostname(url)
   return host !== null && isPenalized(host, now)
@@ -290,22 +291,10 @@ export const getCdnRegistrySnapshot = (now = Date.now()): CdnRegistrySnapshot =>
   }
 }
 
-/** 清空地址簿。测试用。 */
+/** 测试用。 */
 export const resetCdnRegistry = (): void => {
   hosts.clear()
   candidates.clear()
-}
-
-/**
- * 从各种错误形状里取 HTTP 状态码。axios 风格（`error.response.status`）与裸 `status` 都认。
- *
- * @param error 捕获到的错误
- */
-export const readErrorStatus = (error: unknown): number | undefined => {
-  if (!isRecord(error)) return undefined
-  if (typeof error.status === 'number') return error.status
-  if (isRecord(error.response) && typeof error.response.status === 'number') return error.response.status
-  return undefined
 }
 
 /**

@@ -7,15 +7,15 @@ const sendErrorToMasterMock = vi.hoisted(() => vi.fn(async () => {}))
 const sendErrorToAllMastersMock = vi.hoisted(() => vi.fn(async () => {}))
 const sendErrorToTriggerAsFallbackMock = vi.hoisted(() => vi.fn(async () => {}))
 
-vi.mock('../../src/module/utils/EmojiReaction.js', () => ({
+vi.mock('../../src/module/utils/EmojiReaction', () => ({
   EmojiReactionManager: emojiManagerMock
 }))
 
-vi.mock('../../src/module/utils/ErrorHandler/render.js', () => ({
+vi.mock('../../src/module/utils/ErrorHandler/render', () => ({
   renderErrorReport: renderErrorReportMock
 }))
 
-vi.mock('../../src/module/utils/ErrorHandler/sender.js', () => ({
+vi.mock('../../src/module/utils/ErrorHandler/sender', () => ({
   sendErrorToTrigger: sendErrorToTriggerMock,
   sendErrorToMaster: sendErrorToMasterMock,
   sendErrorToAllMasters: sendErrorToAllMastersMock,
@@ -26,7 +26,7 @@ vi.mock('../../src/module/utils/ErrorHandler/sender.js', () => ({
   hasErrorReportTarget: () => true
 }))
 
-vi.mock('../../src/module/utils/ErrorHandler/strategy.js', () => ({
+vi.mock('../../src/module/utils/ErrorHandler/strategy', () => ({
   getStrategies: () => []
 }))
 
@@ -34,7 +34,7 @@ globalThis.logger = {
   error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), mark: vi.fn()
 } as unknown as typeof logger
 
-const { wrapWithErrorHandler } = await import('../../src/module/utils/ErrorHandler/handler.js')
+const { wrapWithErrorHandler } = await import('../../src/module/utils/ErrorHandler/handler')
 
 beforeEach(() => {
   vi.clearAllMocks()

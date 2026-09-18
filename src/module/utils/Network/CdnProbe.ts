@@ -34,17 +34,18 @@
 import axios from 'axios'
 import type { AxiosProxyConfig, AxiosRequestConfig } from 'axios'
 import type { Readable } from 'node:stream'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 探测样本大小：64KB。够算出有意义的吞吐，又不至于让测速本身变成一笔流量开销。 */
 export const DEFAULT_SAMPLE_BYTES = 64 * 1024
 
-/** 单个节点的探测超时：5 秒。超过这个数的节点，就算最后能下完也不值得优先用。 */
+/** 超过这个数的节点，就算最后能下完也不值得优先用。 */
 export const DEFAULT_PROBE_TIMEOUT_MS = 5000
 
-/** 探测结果的缓存时长：10 分钟。 */
+/** 探测结果的缓存时长 */
 export const PROBE_TTL_MS = 10 * 60 * 1000
 
-/** 缓存容量上限，防止长期运行的实例无界增长。 */
+/** 防止长期运行的实例无界增长。 */
 const PROBE_CAPACITY = 128
 
 export interface CdnProbeResult {
@@ -108,7 +109,7 @@ export interface ProbeOptions {
   proxy?: AxiosProxyConfig | false
   /** 取多少字节的样本 */
   sampleBytes?: number
-  /** 单个节点的超时，毫秒 */
+  /** 单个节点的超时 */
   timeoutMs?: number
 }
 
@@ -245,7 +246,7 @@ export const probeAndOrderCdnUrls = async (
   }))
 
   if (!results.some(result => result.ok)) {
-    logger.debug('[CDN测速] 所有候选节点都探测失败，保持原有顺序')
+    kkkLogger.debug('[CDN测速] 所有候选节点都探测失败，保持原有顺序')
     return [...urls]
   }
 
@@ -253,7 +254,7 @@ export const probeAndOrderCdnUrls = async (
   const best = ordered[0]
   if (best?.ok) {
     const speed = `${(best.bytesPerSecond / 1024).toFixed(0)}KB/s`
-    logger.debug(`[CDN测速] ${results.length} 个节点，选中 ${best.host}（${speed}, TTFB ${best.ttfbMs}ms）`)
+    kkkLogger.debug(`[CDN测速] ${results.length} 个节点，选中 ${best.host}（${speed}, TTFB ${best.ttfbMs}ms）`)
   }
   return [...ordered.map(result => result.url), ...tail]
 }
@@ -294,7 +295,7 @@ export const getCdnProbeSnapshot = (now = Date.now()): CdnProbeSnapshot => {
   }
 }
 
-/** 清空测速缓存。测试用。 */
+/** 测试用。 */
 export const resetCdnProbe = (): void => {
   cache.clear()
 }

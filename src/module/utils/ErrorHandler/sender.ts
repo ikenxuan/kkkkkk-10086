@@ -2,7 +2,8 @@ import type { MessageEvent, MessageId } from '@/types/message'
 import cfg from '@/runtime/host/config'
 import Config from '@/module/utils/Config'
 import { getErrorMessage } from '@/module/utils/error-message'
-import type { ErrorHandlerContext } from './types.js'
+import type { ErrorHandlerContext } from './types'
+import { kkkLogger } from '@/module/utils/logger'
 
 const getBotId = (event?: MessageEvent): MessageId | undefined => {
   return (event?.self_id || event?.bot?.uin || event?.bot?.self_id) as
@@ -82,7 +83,7 @@ const replyToTrigger = async (ctx: ErrorHandlerContext, message: unknown): Promi
     await ctx.event.reply(message)
     return true
   } catch (error: unknown) {
-    logger.error(`[ErrorHandler] 发送错误消息给触发者失败: ${getErrorMessage(error)}`)
+    kkkLogger.error(`[ErrorHandler] 发送错误消息给触发者失败: ${getErrorMessage(error)}`)
     return false
   }
 }
@@ -119,7 +120,7 @@ export const sendErrorToMaster = async (ctx: ErrorHandlerContext, message: unkno
   try {
     return await sendPrivate(botId, master, message)
   } catch (error: unknown) {
-    logger.error(`[ErrorHandler] 发送错误消息给主人失败: ${getErrorMessage(error)}`)
+    kkkLogger.error(`[ErrorHandler] 发送错误消息给主人失败: ${getErrorMessage(error)}`)
     return false
   }
 }
@@ -135,7 +136,7 @@ export const sendErrorToAllMasters = async (ctx: ErrorHandlerContext, message: u
     try {
       if (await sendPrivate(botId, master, message)) delivered = true
     } catch (error: unknown) {
-      logger.error(`[ErrorHandler] 发送错误消息给主人 ${master} 失败: ${getErrorMessage(error)}`)
+      kkkLogger.error(`[ErrorHandler] 发送错误消息给主人 ${master} 失败: ${getErrorMessage(error)}`)
     }
   }
   return delivered

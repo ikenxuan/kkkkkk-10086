@@ -21,36 +21,37 @@ import type { DownloadOptions, FileInfo } from '@/types/platform'
 import Config from '@/module/utils/Config'
 import { getErrorMessage } from '@/module/utils/error-message'
 import { isRecord } from '@/module/utils/record'
-import { probeAndOrderCdnUrls } from './CdnProbe.js'
+import { probeAndOrderCdnUrls } from './CdnProbe'
 import {
   classifyCdnFailure,
   reportCdnFailure,
   reportCdnSuccess,
   resolveCdnCandidates
-} from './CdnRegistry.js'
-import { getDownloadBudgetLimit } from './DownloadBudget.js'
+} from './CdnRegistry'
+import { getDownloadBudgetLimit } from './DownloadBudget'
 import {
   createSlowDownloadError,
   createSlowSpeedGuard,
   isSlowDownloadAbort,
   SAMPLE_INTERVAL_MS
-} from './DownloadWatchdog.js'
+} from './DownloadWatchdog'
 import {
   downloadWithTool,
   isRetryableExternalFailure,
   resolveDownloadTool
-} from './ExternalDownloader.js'
+} from './ExternalDownloader'
 import {
   downloadMultipart,
   MULTIPART_MIN_SIZE,
   probeRangeSupport
-} from './MultipartDownloader.js'
-import { nextCdnCandidate, nextCdnCandidates, readUrlHost } from './cdn-candidates.js'
-import { externalMinBytes, normalizeDownloadOptions } from './download-options.js'
-import { delay, toAxiosError } from './errors.js'
-import { computeRetryPlan } from './retry-plan.js'
-import { ThrottleStream } from './ThrottleStream.js'
-import { formatBytes, MB } from './units.js'
+} from './MultipartDownloader'
+import { nextCdnCandidate, nextCdnCandidates, readUrlHost } from './cdn-candidates'
+import { externalMinBytes, normalizeDownloadOptions } from './download-options'
+import { delay, toAxiosError } from './errors'
+import { computeRetryPlan } from './retry-plan'
+import { ThrottleStream } from './ThrottleStream'
+import { formatBytes, MB } from './units'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 下载进度回调。`totalBytes` 为 -1 表示总长未知（对端没给 content-length）。 */
 export type DownloadProgressCallback = (
@@ -174,7 +175,7 @@ export const attemptDownloadStream = async (
     try {
       rangeProbe = await probeRangeSupport({ request, headers })
     } catch (error: unknown) {
-      logger.debug(`服务器不满足分片下载条件，按单线程内建下载处理: ${getErrorMessage(error)}`)
+      kkkLogger.debug(`服务器不满足分片下载条件，按单线程内建下载处理: ${getErrorMessage(error)}`)
     }
   }
 
@@ -191,7 +192,7 @@ export const attemptDownloadStream = async (
     // 接错了不会报错，只会产出一个能落盘、播不动的文件 —— 比重下一遍糟得多。
     if (options.lastUrl !== undefined && options.lastUrl !== url && fs.existsSync(filepath)) {
       fs.unlinkSync(filepath)
-      logger.debug('[下载] 换了 CDN 地址，丢弃上一个地址下到的部分数据')
+      kkkLogger.debug('[下载] 换了 CDN 地址，丢弃上一个地址下到的部分数据')
     }
     // 多线程下载。和外部下载器一样放在 try 里面共用下面那套 catch —— 之前它在 try
     // 外面直接 return，于是分片路上的 403 / 404 和低速判定都到不了「换地址重试」那一步，
@@ -203,7 +204,7 @@ export const attemptDownloadStream = async (
       clearTimeout(timeoutId)
       // 这里报的是「桶的额度上限」，不是实际分片数：分片要在这个上限内、
       // 扣掉本次文件级已占的那一格之后再抢，抢到几格由 downloadMultipart 决定。
-      logger.debug(`启用多线程下载: 平台额度上限 ${getDownloadBudgetLimit()} 路, ${formatBytes(rangeProbe.total)}`)
+      kkkLogger.debug(`启用多线程下载: 平台额度上限 ${getDownloadBudgetLimit()} 路, ${formatBytes(rangeProbe.total)}`)
       const result = await downloadMultipart({
         filepath,
         request,
@@ -228,7 +229,7 @@ export const attemptDownloadStream = async (
       startByte = Math.max(0, stats.size - 256 * 1024)
       if (startByte > 0 && startByte < stats.size) {
         fs.truncateSync(filepath, startByte)
-        logger.debug(`检测到部分下载文件，截断到 ${formatBytes(startByte)} 后断点续传`)
+        kkkLogger.debug(`检测到部分下载文件，截断到 ${formatBytes(startByte)} 后断点续传`)
       }
     }
 
@@ -240,7 +241,7 @@ export const attemptDownloadStream = async (
     // 一律回落内建下载 —— 那种服务器上外部工具的断点续传同样使不上。
     if (externalTool !== 'builtin' && rangeProbe?.total !== undefined && rangeProbe.total >= externalMinSize) {
       clearTimeout(timeoutId)
-      logger.debug(`[下载] 交给 ${externalTool} 下载，${formatBytes(rangeProbe.total)}`)
+      kkkLogger.debug(`[下载] 交给 ${externalTool} 下载，${formatBytes(rangeProbe.total)}`)
       try {
         const result = await downloadWithTool(externalTool, {
           url,
@@ -305,14 +306,14 @@ export const attemptDownloadStream = async (
     clearTimeout(timeoutId)
     if (response.status < 200 || response.status >= 300) throw new Error(`下载失败，状态码: ${response.status}`)
     if (startByte > 0 && response.status !== 206) {
-      logger.warn('服务器不支持断点续传，将重新下载整个文件')
+      kkkLogger.warn('服务器不支持断点续传，将重新下载整个文件')
       startByte = 0
       if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
     }
     if (response.status === 206 && response.headers['content-range']) {
       const rangeStart = Number(String(response.headers['content-range']).match(/bytes\s+(\d+)-/)?.[1])
       if (Number.isFinite(rangeStart) && rangeStart !== startByte) {
-        logger.warn(`Content-Range 起始位置不匹配: 请求 ${startByte}, 实际 ${rangeStart}，将重新下载`)
+        kkkLogger.warn(`Content-Range 起始位置不匹配: 请求 ${startByte}, 实际 ${rangeStart}，将重新下载`)
         if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
         response.data.destroy?.()
         throw new Error('Content-Range 起始位置不匹配')
@@ -375,7 +376,7 @@ export const attemptDownloadStream = async (
         if (!verdict.triggered) return
         const reason = createSlowDownloadError(verdict.bytesPerSecond, normalized.slowGuard.floorBytesPerSecond)
         slowAbort = reason
-        logger.warn(`[下载] ${reason.message}，掐掉重来并换一个地址`)
+        kkkLogger.warn(`[下载] ${reason.message}，掐掉重来并换一个地址`)
         controller.abort()
         if (slowCheckInterval) clearInterval(slowCheckInterval)
       }, SAMPLE_INTERVAL_MS)
@@ -383,7 +384,7 @@ export const attemptDownloadStream = async (
 
     try {
       if (throttle.enabled) {
-        logger.debug(`启用限速下载: ${formatBytes(throttle.currentSpeed)}/s`)
+        kkkLogger.debug(`启用限速下载: ${formatBytes(throttle.currentSpeed)}/s`)
         await pipeline(response.data, new ThrottleStream(throttle.currentSpeed), transform, writer)
       } else {
         await pipeline(response.data, transform, writer)
@@ -435,13 +436,13 @@ export const attemptDownloadStream = async (
         willSwitchUrl: switchTo !== undefined
       })
       if (nextSpeed < throttle.currentSpeed) {
-        logger.warn(`检测到下载断流，自动降速: ${formatBytes(throttle.currentSpeed)}/s -> ${formatBytes(nextSpeed)}/s`)
+        kkkLogger.warn(`检测到下载断流，自动降速: ${formatBytes(throttle.currentSpeed)}/s -> ${formatBytes(nextSpeed)}/s`)
       }
       const reason = slow ? '下载持续低速' : `下载失败(${axiosError.code || axiosError.message})`
       if (switchTo !== undefined) {
-        logger.warn(`${reason}，换地址重试 (${retryCount + 1}/${maxRetries}): ${readUrlHost(switchTo)}`)
+        kkkLogger.warn(`${reason}，换地址重试 (${retryCount + 1}/${maxRetries}): ${readUrlHost(switchTo)}`)
       } else {
-        logger.warn(`${reason}，${Math.round(wait)}ms后重试 (${retryCount + 1}/${maxRetries})`)
+        kkkLogger.warn(`${reason}，${Math.round(wait)}ms后重试 (${retryCount + 1}/${maxRetries})`)
       }
       if (wait > 0) await delay(wait)
       return await retry(retryCount + 1, {

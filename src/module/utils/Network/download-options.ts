@@ -4,17 +4,15 @@ import type {
   NormalizedDownloadOptions,
   NormalizedSlowGuardOptions
 } from '@/types/platform'
-import { clampConcurrency } from './DownloadBudget.js'
+import { clampConcurrency } from './DownloadBudget'
 import {
   DEFAULT_SLOW_FLOOR_BYTES,
   DEFAULT_SUSTAIN_MS,
   SAMPLE_INTERVAL_MS
-} from './DownloadWatchdog.js'
-import { MB } from './units.js'
+} from './DownloadWatchdog'
+import { MB } from './units'
 
 /**
- * 直播流时长上限的默认值，毫秒。
- *
  * 这个数字原来是 `download-pipeline.ts` 里 `isLiveStream ? 120000 : 90000` 的左半边，
  * 也就是「抓直播流」那条探针支路的 abort 时限。搬到这里是为了让它和
  * `liveStreamMaxSize` 一样只有一份：那个字面量之前也在两处各写一遍，改一处漏一处。
@@ -24,8 +22,6 @@ import { MB } from './units.js'
 export const DEFAULT_LIVE_STREAM_MAX_DURATION_MS = 120_000
 
 /**
- * 直播流时长上限的归一化。
- *
  * 只认「有限的正数」，其余一律回落默认值。这里不能只写 `?? 默认值`：
  * `0` 和负数都是合法的 `number`，`??` 会原样放过去，而这个值最终会变成
  * `setTimeout(() => controller.abort(), …)` 的延时 —— 传 0 等于「开流即断」，
@@ -62,8 +58,6 @@ export const normalizeDownloadOptions = (
 }
 
 /**
- * 低速看守的参数归一化。
- *
  * 关掉的方式有两条，两条都得认：开关置 false，或者把地板速填 0。后者是给
  * 「想留着开关、只是暂时不判」的人用的，YAML 注释里也是这么写的。
  *
@@ -92,7 +86,7 @@ const normalizeSlowGuard = (uploadConfig: DownloadUploadConfig): NormalizedSlowG
 }
 
 /**
- * 外部下载器的体积门槛，字节。配置里以 MB 计。
+ * 配置里以 MB 计。
  *
  * 拿不到体积时按「没够到门槛」处理：外部工具的收益全在长时间下载上，
  * 为一个体积未知、可能只有几十 KB 的文件多 spawn 一个进程是净亏。

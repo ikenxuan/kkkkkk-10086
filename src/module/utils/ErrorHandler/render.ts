@@ -1,8 +1,9 @@
 import { Render } from '@/module/utils/Render'
 import Version from '@/module/utils/Version'
 import { formatBuildTime } from '@/module/tooling/build-metadata'
-import { collectApiDiagnostics, scrubStackPaths } from './diagnostics.js'
-import type { ErrorHandlerContext } from './types.js'
+import { collectApiDiagnostics, scrubStackPaths } from './diagnostics'
+import type { ErrorHandlerContext } from './types'
+import { kkkLogger } from '@/module/utils/logger'
 
 export interface NormalizedError {
   name: string
@@ -45,7 +46,7 @@ const presentOrUndefined = (value: string | number | null | undefined) =>
   value === null || value === '' ? undefined : value
 
 /**
- * 会话群号，私聊场景返回 undefined。
+ * 私聊场景返回 undefined。
  *
  * 为什么判定放这一层而不是模板里：「什么算私聊」是宿主事件形状的知识（哪个字段、几种拼写），
  * 属于数据层；模板只该看「这条信息在不在」。旧实现用 `|| 'private'` 兜底，
@@ -65,7 +66,7 @@ const resolveGroupId = (event: ErrorHandlerContext['event']) => {
 }
 
 /**
- * 触发者用户号，主动推送场景返回 undefined。
+ * 主动推送场景返回 undefined。
  *
  * 定时推送由 cron 触发，`push.ts` 的 createPushTask 是 `handler(undefined)` —— 压根没有事件对象，
  * 也就不存在「触发用户」这回事。旧实现 `|| 'unknown'` 让卡片多出一行「用户: unknown」，
@@ -99,8 +100,6 @@ export const buildContextLogEntries = (groupId?: string | number, userId?: strin
 }
 
 /**
- * 从事件对象直接算出该渲染哪几行上下文。
- *
  * 错误卡片有两个调用点（本文件的 renderErrorReport，和 `Base.ts` 的 buildApiErrorImage），
  * 场景判定必须是同一套，否则同一张模板在两条路径上会给出不一样的行。把「解析事件 + 生成条目」
  * 收成一个入口，调用点就不用各自复制一遍 group_id/isPrivate 的取值规则。
@@ -176,7 +175,7 @@ export const renderErrorReport = async (
       adapterInfo: ctx.adapterInfo
     })
   } catch (renderError: unknown) {
-    logger.warn(`[ErrorHandler] 错误图片渲染失败，使用文本回退: ${normalizeError(renderError).message}`)
+    kkkLogger.warn(`[ErrorHandler] 错误图片渲染失败，使用文本回退: ${normalizeError(renderError).message}`)
     return buildErrorMessage(ctx)
   }
 }

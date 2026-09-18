@@ -51,15 +51,15 @@ const {
   resetToolAvailability,
   resolveDownloadTool,
   setToolAvailability
-} = await import('../../src/module/utils/Network/ExternalDownloader.js')
-import type { ExternalDownloadOptions, ExternalToolName } from '../../src/module/utils/Network/ExternalDownloader.js'
+} = await import('../../src/module/utils/Network/ExternalDownloader')
+import type { ExternalDownloadOptions, ExternalToolName } from '../../src/module/utils/Network/ExternalDownloader'
 import {
   DEFAULT_GRACE_MS,
   DEFAULT_SUSTAIN_MS,
   MIN_REMAINING_BYTES,
   SAMPLE_INTERVAL_MS,
   SLOW_DOWNLOAD_ABORT_CODE
-} from '../../src/module/utils/Network/DownloadWatchdog.js'
+} from '../../src/module/utils/Network/DownloadWatchdog'
 
 // ---------------------------------------------------------------------------
 // 假子进程
@@ -102,11 +102,6 @@ const stubSpawn = (plan: (child: FakeChild) => void): void => {
     setImmediate(() => plan(child))
     return child
   })
-}
-
-/** 只关心 argv、不关心收场的场景：立刻成功退出 */
-const stubSpawnSuccess = (): void => {
-  stubSpawn(child => child.emit('close', 0))
 }
 
 const lastSpawn = (): SpawnCall => {
@@ -153,7 +148,7 @@ const capturedArgs = async (
   const filepath = options.filepath ?? targetPath()
   // close(0) 之后被测代码要 fs.stat 目标文件，体积为 0 会被判失败，所以先垫一个字节
   stubSpawn(child => {
-    void writeFile(filepath, 'x').then(() => child.emit('close', 0))
+    writeFile(filepath, 'x').then(() => child.emit('close', 0))
   })
   await downloadWithTool(tool, { ...options, filepath })
   return lastSpawn().args
@@ -608,7 +603,7 @@ describe('downloadWithTool 的收场', () => {
   it('成功时返回 fs.stat 量到的体积，而不是工具自报的', async () => {
     const filepath = targetPath()
     stubSpawn(child => {
-      void writeFile(filepath, 'abcdefghij').then(() => child.emit('close', 0))
+      writeFile(filepath, 'abcdefghij').then(() => child.emit('close', 0))
     })
 
     expect(await downloadWithTool('curl', { url: 'https://x.example.com/v', filepath })).toEqual({
@@ -671,7 +666,7 @@ describe('downloadWithTool 的收场', () => {
   it('退出码 0 但文件为空也算失败 —— 空文件上传出去比报错更难查', async () => {
     const filepath = targetPath()
     stubSpawn(child => {
-      void writeFile(filepath, '').then(() => child.emit('close', 0))
+      writeFile(filepath, '').then(() => child.emit('close', 0))
     })
 
     await expect(downloadWithTool('curl', { url: 'https://x.example.com/v', filepath }))
@@ -734,7 +729,7 @@ describe('downloadWithTool 的收场', () => {
     const filepath = targetPath()
     const onProgress = vi.fn()
     stubSpawn(child => {
-      void writeFile(filepath, 'abcde').then(() => child.emit('close', 0))
+      writeFile(filepath, 'abcde').then(() => child.emit('close', 0))
     })
 
     await downloadWithTool('curl', { url: 'https://x.example.com/v', filepath, onProgress })
@@ -761,7 +756,7 @@ describe('downloadWithTool 的收场', () => {
   it('目标目录不存在时自己建出来', async () => {
     const filepath = join(workDirectory, 'nested', 'deep', 'out.bin')
     stubSpawn(child => {
-      void writeFile(filepath, 'ok').then(() => child.emit('close', 0))
+      writeFile(filepath, 'ok').then(() => child.emit('close', 0))
     })
 
     expect((await downloadWithTool('curl', { url: 'https://x.example.com/v', filepath })).totalBytes).toBe(2)
@@ -1001,6 +996,9 @@ const startPolledDownload = async (
         const guard = realTimeout(LANDING_TIMEOUT_MS)
         try {
           // while 而不是 if：一次叫醒只保证「又落地了一格」，落后多格时要接着等
+          // landed 是被 count（喂给被测代码的 onProgress）在 await 里加的，规则顺不到
+          // 这条跨闭包的异步链，只看见循环体里没人碰它就判成死循环 —— 误报。
+          // eslint-disable-next-line no-unmodified-loop-condition
           while (landed < tick) {
             const landedOnce = new Promise<'landed'>(resolve => { wake = () => resolve('landed') })
             // 竞速的另一头是真实时钟。卡住时要立刻炸成一句话，不然就是干等

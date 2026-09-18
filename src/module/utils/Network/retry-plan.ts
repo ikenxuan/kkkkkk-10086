@@ -8,7 +8,7 @@
 
 import type { AxiosError } from 'axios'
 import type { NormalizedThrottleOptions } from '@/types/platform'
-import { isSslError } from './errors.js'
+import { isSslError } from './errors'
 
 export interface RetryPlanInput {
   /** 这次失败的错误，已经过 `toAxiosError` 归一化 */

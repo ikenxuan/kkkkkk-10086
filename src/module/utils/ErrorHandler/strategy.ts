@@ -1,4 +1,4 @@
-import type { ErrorStrategy } from './types.js'
+import type { ErrorStrategy } from './types'
 
 const strategies: ErrorStrategy[] = []
 

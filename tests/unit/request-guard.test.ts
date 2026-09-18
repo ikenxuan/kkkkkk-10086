@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   RequestTimeoutError,
+  readErrorStatus,
   runWithRequestGuard
-} from '../../src/module/utils/RequestGuard.js'
+} from '../../src/module/utils/RequestGuard'
 
 const neverSettles = async (): Promise<never> => await new Promise<never>(() => {})
 
@@ -240,5 +241,36 @@ describe('runWithRequestGuard', () => {
     resolveSecond?.('second request completed')
     await expect(second).resolves.toBe('second request completed')
     expect(secondSignal?.aborted).toBe(false)
+  })
+})
+
+describe('readErrorStatus', () => {
+  it('认外部下载器那种裸 status', () => {
+    expect(readErrorStatus({ status: 403 })).toBe(403)
+    expect(readErrorStatus(Object.assign(new Error('boom'), { status: 404 }))).toBe(404)
+  })
+
+  it('认 axios 那种 response.status', () => {
+    expect(readErrorStatus({ response: { status: 403, data: 'forbidden' } })).toBe(403)
+    expect(readErrorStatus(Object.assign(new Error('boom'), { response: { status: 410 } }))).toBe(410)
+  })
+
+  it('两种都有时裸 status 优先', () => {
+    expect(readErrorStatus({ status: 403, response: { status: 500 } })).toBe(403)
+  })
+
+  it.each([
+    ['字符串状态码', { status: '403' }],
+    ['response 不是对象', { response: 403 }],
+    ['response.status 是字符串', { response: { status: '403' } }],
+    ['没有状态码', { code: 'ECONNRESET' }],
+    ['空对象', {}],
+    ['数组', [{ status: 403 }]],
+    ['null', null],
+    ['undefined', undefined],
+    ['字符串', 'Request failed with status code 403'],
+    ['数字', 403]
+  ])('%s 取不到状态码', (_label, error) => {
+    expect(readErrorStatus(error)).toBeUndefined()
   })
 })

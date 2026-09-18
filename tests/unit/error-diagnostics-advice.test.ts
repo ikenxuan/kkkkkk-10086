@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: 'E:/Yunzai/plugins/kkkkkk-10086' }
 }))
 
-const { collectApiDiagnostics } = await import('../../src/module/utils/ErrorHandler/diagnostics.js')
+const { collectApiDiagnostics } = await import('../../src/module/utils/ErrorHandler/diagnostics')
 
 /** 取出卡片上那一行「建议」，没有这一行时返回空串 */
 const adviceOf = (platform: string, error: unknown): string =>

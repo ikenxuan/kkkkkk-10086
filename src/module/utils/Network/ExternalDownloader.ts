@@ -1,70 +1,33 @@
-/**
- * 用系统上的 `curl` / `wget` 下载，替代内建的 axios 流式下载。
- *
- * ## 为什么值得引入
- *
- * 这两个工具在**慢速与断连**这件事上比我们自己写的强，而那正是本仓库反复出问题的地方：
- *
- * - `curl --speed-limit N --speed-time S` 是原生的低速中断：连续 S 秒低于 N 字节/秒
- *   就以退出码 28 结束。等于把 {@link module:DownloadWatchdog} 那套判定交给 C 代码做，
- *   而且不占 Node 的事件循环。wget 没有等价物（`--read-timeout` 只兜完全断流），
- *   所以那条路仍由本模块自己拿 `DownloadWatchdog` 盯着轮询出来的体积判 —— 两条路
- *   的地板速和持续窗口取的是同一组配置值，判定口径一致。
- * - 两者都自带成熟的断点续传（`--continue-at -` / `--continue`）和重定向处理，
- *   不需要我们再判一次 `Content-Range` 起始位置对不对。
- * - 长时间大文件下载不再和渲染、FFmpeg 抢同一个 Node 进程的事件循环。
- *
- * ## 为什么默认不开
- *
- * 两个工具都**不是**跨平台必然存在的：Windows 10 1803+ 自带 `curl.exe`（但不带 wget），
- * 精简版系统和一些容器镜像里两个都没有。所以默认走内建下载，开关在
- * `upload.downloadExternalTool`；选 `auto` 时探测不到可用工具会静默回落内建，
- * 而不是把一次解析炸掉。
- *
- * ## 进度为什么靠轮询文件体积
- *
- * 不解析 curl / wget 的进度输出。它们的进度条写在 stderr、格式随版本和 locale 变
- * （`wget` 的中文 locale 会输出本地化单位），拿正则去啃是一条注定要坏的路。
- * 轮询目标文件的 `fs.stat().size` 得到的是**同一个事实**，而且对两个工具、
- * 所有版本、所有语言都成立。
- *
- * ## 安全
- *
- * 一律 `execFile` + 参数数组，绝不拼 shell 字符串 —— URL 和请求头都来自远端响应，
- * 拼进 shell 就是命令注入。这和 `FFmpeg.ts` 定下的规矩一致。
- */
+// 用系统 curl/wget 替代内建 axios 下载：curl --speed-limit 是原生低速中断，wget 无等价物由 DownloadWatchdog 盯文件体积；
+// 默认不开（工具不一定存在，auto 探不到静默回落）；进度靠轮询 fs.stat 而非解析 stderr；一律 execFile + 参数数组防注入。
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { AxiosProxyConfig, AxiosRequestConfig } from 'axios'
 import type { FileInfo } from '@/types/platform'
-import { createSlowDownloadError, createSlowSpeedGuard } from './DownloadWatchdog.js'
+import { createSlowDownloadError, createSlowSpeedGuard } from './DownloadWatchdog'
 import { isRecord } from '@/module/utils/record'
+import { kkkLogger } from '@/module/utils/logger'
 
 const execFileAsync = promisify(execFile)
 
 /** 可选的下载工具。`builtin` 是内建的 axios 流式下载。 */
 export type DownloadToolName = 'builtin' | 'curl' | 'wget' | 'auto'
 
-/** 外部工具的实际名字（`auto` 解析之后的结果）。 */
+/** `auto` 解析之后的结果。 */
 export type ExternalToolName = 'curl' | 'wget'
 
 /** 探测缓存。同一个进程里不重复 spawn 去问「你在不在」。 */
 const availability = new Map<ExternalToolName, boolean>()
 
-/** 轮询目标文件体积的间隔：1 秒。比进度回调的 2 秒节流窗口密一档，免得回调总在等采样。 */
+/** 比进度回调的 2 秒节流窗口密一档，免得回调总在等采样。 */
 const PROGRESS_POLL_MS = 1000
 
-/**
- * curl 的低速中断退出码。
- *
- * curl 用 28 同时表示「操作超时」和「低速中断」，分不开 —— 对调用方来说这没关系：
- * 两者都该换个地址重试。
- */
+/** curl 用 28 同时表示「操作超时」和「低速中断」，分不开；对调用方都是该换地址重试。 */
 const CURL_EXIT_TIMEOUT = 28
 
-/** curl 的 HTTP 错误退出码（配合 `--fail` 时，4xx/5xx 走这个）。 */
+/** 配合 `--fail` 时，4xx/5xx 走这个。 */
 const CURL_EXIT_HTTP_ERROR = 22
 
 /** wget 的服务器返回错误退出码（含 4xx/5xx）。 */
@@ -80,31 +43,21 @@ export interface ExternalDownloadOptions {
   filepath: string
   /** 要带上的请求头 */
   headers?: AxiosRequestConfig['headers']
-  /** 代理配置，`false` 表示不走代理 */
+  /** `false` 表示不走代理 */
   proxy?: AxiosProxyConfig | false
-  /** 单次连接的超时（建连阶段），毫秒 */
+  /** 只管建连阶段 */
   connectTimeoutMs?: number
-  /**
-   * 低速中断：连续 `slowSustainMs` 毫秒低于这个字节/秒就中断。0 表示不启用。
-   *
-   * 两个工具都生效，但实现不同：curl 交给它自己的 `--speed-limit`（在 C 代码里判，
-   * 判到了以退出码 28 结束），wget 没有等价物，由本模块轮询文件体积自己盯。
-   */
+  /** 低速中断：连续 `slowSustainMs` 毫秒低于这个字节/秒就中断，0 不启用。curl 交给 `--speed-limit`，wget 由本模块轮询体积盯。 */
   slowFloorBytesPerSecond?: number
   /** 低速判定的持续窗口，毫秒 */
   slowSustainMs?: number
   /** 限速，字节/秒。0 表示不限 */
   maxSpeedBytesPerSecond?: number
-  /**
-   * 文件总字节数，调用方 Range 探测的产物。未知时给 -1 或不填。
-   *
-   * 两个用处：进度回调能报出真实总量（外部下载靠轮询文件体积拿进度，自己量不出总量），
-   * 以及让 wget 那条路的低速看守做「快下完了就别掐」的豁免。
-   */
+  /** 文件总字节数（调用方 Range 探测的产物），未知给 -1 或不填；供进度回调报总量、wget 低速看守做「快下完就别掐」豁免。 */
   totalBytes?: number
-  /** 断点续传：目标文件已存在时接着下 */
+  /** 目标文件已存在时接着下 */
   resume?: boolean
-  /** 进度回调，签名和内建下载一致 */
+  /** 签名和内建下载一致 */
   onProgress?: (downloadedBytes: number, totalBytes: number, isLiveStream: boolean) => void
   /** 外部取消信号 */
   signal?: AbortSignal
@@ -124,11 +77,7 @@ export interface ExternalDownloadError extends Error {
 }
 
 /**
- * 系统上有没有这个工具。结果缓存在进程内。
- *
- * 用 `--version` 而不是 `which` / `where`：后者在 Windows 与各发行版上的行为和退出码
- * 都不一样，而 `--version` 是工具自己的行为，两个工具都支持。
- *
+ * 结果缓存在进程内。用 `--version` 而不是 which/where：后者在各平台行为和退出码都不一样。
  * @param tool 工具名
  */
 export const isToolAvailable = async (tool: ExternalToolName): Promise<boolean> => {
@@ -142,10 +91,7 @@ export const isToolAvailable = async (tool: ExternalToolName): Promise<boolean> 
 }
 
 /**
- * `auto` 优先 curl：它的 `--speed-limit` 正是我们最想要的能力，而 wget 没有等价物。
- * 都不可用时返回 `builtin`，让调用方走内建下载 —— 静默回落是对的，
- * 用户装没装 curl 不该决定一次解析成不成功。
- *
+ * `auto` 优先 curl（有 `--speed-limit`）；都不可用返回 `builtin` 静默回落，用户装没装 curl 不该决定解析成败。
  * @param configured 配置里的值
  */
 export const resolveDownloadTool = async (
@@ -154,13 +100,13 @@ export const resolveDownloadTool = async (
   const wanted = typeof configured === 'string' ? configured.trim().toLowerCase() : 'builtin'
   if (wanted === 'curl' || wanted === 'wget') {
     if (await isToolAvailable(wanted)) return wanted
-    logger.warn(`[下载] 配置指定用 ${wanted} 下载，但系统上找不到它，本次回落内建下载`)
+    kkkLogger.warn(`[下载] 配置指定用 ${wanted} 下载，但系统上找不到它，本次回落内建下载`)
     return 'builtin'
   }
   if (wanted === 'auto') {
     if (await isToolAvailable('curl')) return 'curl'
     if (await isToolAvailable('wget')) return 'wget'
-    logger.debug('[下载] 自动挡没探测到 curl / wget，使用内建下载')
+    kkkLogger.debug('[下载] 自动挡没探测到 curl / wget，使用内建下载')
     return 'builtin'
   }
   return 'builtin'
@@ -172,8 +118,7 @@ const flattenHeaders = (headers: AxiosRequestConfig['headers']): string[] => {
   const lines: string[] = []
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined || value === null) continue
-    // 空 Cookie 是本仓库表达「这次别带 ck」的方式（见 bilibili 的 streamHeaders）。
-    // 传 `Cookie: ` 给 curl 反而会发一个空头出去，所以直接跳过。
+    // 空 Cookie 是本仓库「这次别带 ck」的表达（见 bilibili 的 streamHeaders），传给 curl 反而会发一个空头
     if (value === '') continue
     for (const item of Array.isArray(value) ? value : [value]) {
       if (item === undefined || item === null || item === '') continue
@@ -195,14 +140,12 @@ const formatProxy = (proxy: AxiosProxyConfig | false | undefined): string | null
 const buildCurlArgs = (options: ExternalDownloadOptions, resume: boolean): string[] => {
   const args = [
     '--location',
-    // --fail 让 4xx/5xx 以退出码 22 结束，而不是把错误页写进目标文件。
-    // 没有它的话「下载成功但文件是一段 HTML」这种最难查的故障就会出现。
+    // --fail 让 4xx/5xx 以退出码 22 结束，否则错误页会被写进目标文件（「下载成功但文件是一段 HTML」）
     '--fail',
     '--silent',
     '--show-error',
     '--max-redirs', '5',
-    // 明确要求不压缩：本仓库的内建下载也发 `Accept-Encoding: identity`，
-    // 保持一致才能让两条路下出来的字节数可比。
+    // 内建下载也发 identity，保持一致两条路下出来的字节数才可比
     '--header', 'Accept-Encoding: identity',
     '--output', options.filepath
   ]
@@ -210,8 +153,7 @@ const buildCurlArgs = (options: ExternalDownloadOptions, resume: boolean): strin
   const connectTimeout = Math.max(1, Math.round((options.connectTimeoutMs ?? 30000) / 1000))
   args.push('--connect-timeout', String(connectTimeout))
 
-  // 刻意不设 --max-time：那是整次传输的上限，大文件在慢网络上会被它拦腰砍断。
-  // 「慢到没意义」这件事交给 --speed-limit 判，它判的是速率而不是总时长。
+  // 刻意不设 --max-time：那是整次传输上限，会拦腰砍断慢网络上的大文件；「慢到没意义」交给 --speed-limit 判速率
   const floor = Math.round(options.slowFloorBytesPerSecond ?? 0)
   if (floor > 0) {
     const sustain = Math.max(1, Math.round((options.slowSustainMs ?? 20000) / 1000))
@@ -243,9 +185,7 @@ const buildWgetArgs = (options: ExternalDownloadOptions, resume: boolean): strin
 
   const connectTimeout = Math.max(1, Math.round((options.connectTimeoutMs ?? 30000) / 1000))
   args.push('--connect-timeout', String(connectTimeout))
-  // wget 没有 curl 那种「按速率中断」的能力，只有「多久没读到东西就算超时」。
-  // 拿它当低速看守用是错的（限速时数据一直在来），所以这里只用它兜断流，
-  // 低速判定仍由 Node 侧的看守负责。
+  // wget 只有「多久没读到东西」的超时，限速时数据一直在来，拿它当低速看守是错的；这里只兜断流，低速判定在 Node 侧
   args.push('--read-timeout', '60')
 
   const maxSpeed = Math.round(options.maxSpeedBytesPerSecond ?? 0)
@@ -266,13 +206,7 @@ const buildWgetArgs = (options: ExternalDownloadOptions, resume: boolean): strin
   return args
 }
 
-/**
- * 从工具的 stderr 里捞 HTTP 状态码。
- *
- * curl `--fail` 的文案是 `curl: (22) The requested URL returned error: 403`，
- * wget 是 `ERROR 403: Forbidden.`。两个都匹配得到就够上层分类了；
- * 捞不到时返回 undefined，由退出码决定性质。
- */
+// curl `--fail` 的文案是 `curl: (22) The requested URL returned error: 403`，wget 是 `ERROR 403: Forbidden.`；捞不到由退出码决定性质
 const parseStatus = (stderr: string): number | undefined => {
   const match = stderr.match(/(?:returned error:?|ERROR)\s+(\d{3})/i)
   const status = match?.[1] ? Number(match[1]) : Number.NaN
@@ -302,11 +236,7 @@ const createError = (
 }
 
 /**
- * 这次外部下载失败该不该换个 CDN 地址。
- *
- * 判定口径刻意和 `CdnRegistry.classifyCdnFailure` 对齐：能确证是「这个节点的问题」
- * 才换。拿不到状态码时只有低速/网络失败算，退出码本身不足以说明是节点问题。
- *
+ * 该不该换 CDN 地址。口径与 `CdnRegistry.classifyCdnFailure` 对齐：能确证是节点问题才换，拿不到状态码时只有低速/网络失败算。
  * @param error 外部下载抛出的错误
  */
 export const isRetryableExternalFailure = (error: unknown): boolean => {
@@ -319,9 +249,7 @@ export const isRetryableExternalFailure = (error: unknown): boolean => {
 }
 
 /**
- * 成功时返回落盘路径与实际字节数（`fs.stat` 量的，不是工具自报的）。
- * 失败时抛 {@link ExternalDownloadError}。
- *
+ * 成功返回落盘路径与 `fs.stat` 量出的实际字节数，失败抛 {@link ExternalDownloadError}。
  * @param tool 用哪个工具
  * @param options 下载参数
  */
@@ -334,16 +262,14 @@ export const downloadWithTool = async (
   const resume = Boolean(options.resume) && await fs.promises.access(options.filepath).then(() => true, () => false)
   const args = tool === 'curl' ? buildCurlArgs(options, resume) : buildWgetArgs(options, resume)
 
-  logger.debug(`[下载] 调用 ${tool} 下载${resume ? '（断点续传）' : ''}: ${options.url}`)
+  kkkLogger.debug(`[下载] 调用 ${tool} 下载${resume ? '（断点续传）' : ''}: ${options.url}`)
 
   return await new Promise<FileInfo>((resolve, reject) => {
     const child = spawn(tool, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     let stderr = ''
     let settled = false
     let poller: NodeJS.Timeout | undefined
-    // 低速看守掐掉子进程时留下的错误。必须留这么一份引用：SIGTERM 之后 wget
-    // 是以「被信号打断」的非零码退出的，光看退出码只能报一个泛泛的失败，
-    // 说不出「是我们判它太慢才掐的」。
+    // 低速看守掐掉子进程时留下的错误：SIGTERM 后 wget 以「被信号打断」的非零码退出，光看退出码说不出是我们掐的
     let slowAbort: (Error & { slow: true }) | undefined
 
     const cleanup = (): void => {
@@ -352,8 +278,7 @@ export const downloadWithTool = async (
     }
 
     function onAbort (): void {
-      // SIGTERM 而不是 SIGKILL：让工具有机会把已写的字节 flush 到盘上，
-      // 下一次重试才能真的断点续传。
+      // SIGTERM 而不是 SIGKILL：让工具把已写的字节 flush 到盘，下次重试才能真的断点续传
       child.kill('SIGTERM')
     }
 
@@ -370,18 +295,15 @@ export const downloadWithTool = async (
       stderr = (stderr + chunk.toString()).slice(-4096)
     })
 
-    // wget 那条路的低速看守。curl 不需要：它的 --speed-limit 在 C 代码里判，
-    // 判到了自己以退出码 28 结束。wget 没有等价物（--read-timeout 只兜断流），
-    // 所以那条路得由我们自己盯 —— 不盯的话选了 wget 就等于把限速重下整个关掉，
-    // 而那正是引入外部下载器要解决的毛病之一。
+    // wget 那条路的低速看守；curl 的 --speed-limit 在 C 代码里判到了自己退出，不需要。
+    // 不盯的话选了 wget 就等于把限速重下整个关掉，那正是引入外部下载器要解决的毛病之一。
     const floor = Math.round(options.slowFloorBytesPerSecond ?? 0)
     const slowGuard = tool === 'wget' && floor > 0
       ? createSlowSpeedGuard({ floorBytesPerSecond: floor, sustainMs: options.slowSustainMs })
       : undefined
     slowGuard?.reset(Date.now())
 
-    // 采样和进度共用这一次 stat：两边要的都是「现在落盘多少字节」，
-    // 各轮询一遍等于把同一个系统调用做两次。
+    // 采样和进度共用这一次 stat
     if (options.onProgress || slowGuard) {
       poller = setInterval(() => {
         fs.promises.stat(options.filepath).then(
@@ -393,11 +315,10 @@ export const downloadWithTool = async (
             if (!verdict.triggered) return
             slowAbort = Object.assign(
               createSlowDownloadError(verdict.bytesPerSecond, floor),
-              // 补上 ExternalDownloadError 的形状，好让上层那套「要不要换地址」的判定
-              // 对两个工具用同一个口径（`isRetryableExternalFailure` 读的是 `slow`）。
+              // 补上 ExternalDownloadError 的形状，让 isRetryableExternalFailure 对两个工具读同一个 `slow`
               { exitCode: null, slow: true as const, stderr: '' }
             )
-            logger.warn(`[下载] ${slowAbort.message}，掐掉 wget 重来并换一个地址`)
+            kkkLogger.warn(`[下载] ${slowAbort.message}，掐掉 wget 重来并换一个地址`)
             child.kill('SIGTERM')
           },
           () => {}
@@ -409,8 +330,7 @@ export const downloadWithTool = async (
       if (settled) return
       settled = true
       cleanup()
-      // spawn 本身失败（ENOENT 之类）说明这个工具其实不可用，
-      // 把探测缓存打掉，后续调用会重新探测并回落内建。
+      // spawn 本身失败（ENOENT 之类）说明工具其实不可用，打掉探测缓存让后续重新探测并回落内建
       availability.delete(tool)
       reject(Object.assign(error, { code: 'KKK_EXTERNAL_DOWNLOAD_SPAWN_FAILED', exitCode: null, slow: false, stderr }))
     })
@@ -419,8 +339,7 @@ export const downloadWithTool = async (
       if (settled) return
       settled = true
       cleanup()
-      // 我们自己掐的要认领自己那份错误，别被退出码盖成一个泛泛的「wget 失败了」。
-      // 放在退出码判定之前：掐掉之后退出码一定非零，反过来就永远走不到这里。
+      // 自己掐的要认领自己那份错误，且必须放在退出码判定之前：掐掉之后退出码一定非零
       if (slowAbort) {
         reject(slowAbort)
         return
@@ -444,7 +363,7 @@ export const downloadWithTool = async (
   })
 }
 
-/** 清掉工具探测缓存。测试用。 */
+/** 测试用。 */
 export const resetToolAvailability = (): void => {
   availability.clear()
 }
