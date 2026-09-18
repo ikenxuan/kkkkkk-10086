@@ -15,6 +15,6 @@ export interface BilibiliDynamicData extends BilibiliDynamicBaseData {
   image_url: Array<{ image_src: string }>
   /** 图片布局方式 */
   imageLayout: string
-  /** 相关内容卡片 */
-  additional?: BilibiliAdditionalData
+  /** 相关内容卡片。写成必填可空而非可选：漏传它曾让推送链路静默不渲染附加卡 */
+  additional: BilibiliAdditionalData | undefined
 }

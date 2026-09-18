@@ -37,10 +37,8 @@ const LiveAmbientBackground: React.FC<{
   cover: string
   ctx: PosterProps<BilibiliLiveDynamicData>['ctx']
 }> = React.memo(({ cover, ctx }) => (
-  <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden select-none">
-    {/* 模糊封面背景 */}
+  <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
     <AmbientCover src={cover} ctx={ctx} />
-    {/* 渐变遮罩，压住文字区对比 */}
 
     {/* 高对比杂色纹理层 */}
     <div className="absolute inset-0 opacity-[0.45] mix-blend-overlay dark:mix-blend-soft-light">

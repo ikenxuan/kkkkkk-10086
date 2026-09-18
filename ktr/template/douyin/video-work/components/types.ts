@@ -40,6 +40,7 @@ export interface DouyinVideoWorkData {
     /** 档位名称，形如 `超清4K` */
     name: string
   }
+  /** 视频源信息 */
   /** 点赞数 */
   dianzan: string
   /** 评论数 */

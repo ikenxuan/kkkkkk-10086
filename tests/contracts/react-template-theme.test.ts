@@ -43,10 +43,10 @@ const ambientConsumers: Array<[name: string, path: string[], ambientUse: string,
   ]
 ]
 
-const douyinWorkTemplates: Array<[name: string, path: string[]]> = [
-  ['image work', ['douyin', 'image-work', 'components', 'ImageWork.tsx']],
-  ['video work', ['douyin', 'video-work', 'components', 'VideoWork.tsx']],
-  ['article work', ['douyin', 'article-work', 'components', 'ArticleWork.tsx']]
+const douyinWorkTemplates: Array<[name: string, path: string[], footerAvatar: string]> = [
+  ['image work', ['douyin', 'image-work', 'components', 'ImageWork.tsx'], 'h-26 w-26'],
+  ['video work', ['douyin', 'video-work', 'components', 'VideoWork.tsx'], 'h-26 w-26'],
+  ['article work', ['douyin', 'article-work', 'components', 'ArticleWork.tsx'], 'h-24 w-24']
 ]
 
 type ThemeModule = {
@@ -153,11 +153,14 @@ describe('React template ambient cover contract', () => {
 })
 
 describe('Douyin work avatar sizing contract', () => {
-  it.each(douyinWorkTemplates)('keeps %s primary avatars at h-24 w-24', (_name, path) => {
+  // 页脚头像上游按模板给了两个尺寸（image/video work 是 h-26，article work 仍是 h-24），
+  // 所以尺寸跟着上面那张表走，三份不能共用一个字面量。
+  it.each(douyinWorkTemplates)('keeps %s avatars at their pinned sizes', (_name, path, footerAvatar) => {
     const source = readTemplate(...path)
+    const strayAvatar = footerAvatar === 'h-26 w-26' ? 'h-24 w-24' : 'h-26 w-26'
 
     expect(source).toContain('h-24 w-24 shrink-0 rounded-full object-cover shadow-2xl')
-    expect(source).toContain('h-24 w-24 shrink-0 rounded-full object-cover shadow-xl')
-    expect(source).not.toContain('h-26 w-26 shrink-0 rounded-full object-cover')
+    expect(source).toContain(`${footerAvatar} shrink-0 rounded-full object-cover shadow-xl`)
+    expect(source).not.toContain(`${strayAvatar} shrink-0 rounded-full object-cover shadow-xl`)
   })
 })

@@ -1,4 +1,4 @@
-import type { REACT_TEMPLATE_ROUTES } from './routes.js'
+import type { REACT_TEMPLATE_ROUTES } from './routes'
 
 export type ReactTemplateRoute = (typeof REACT_TEMPLATE_ROUTES)[number]
 

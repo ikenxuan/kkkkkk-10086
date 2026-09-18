@@ -4,6 +4,7 @@ import React from 'react'
 
 import { DefaultLayout } from '../../../../components/DefaultLayout'
 import type { PosterProps } from '../../../../types/ctx'
+import { isDark as isDarkMode } from '../../../../../utils/theme'
 import { cn } from '../../../../../utils/cn'
 import { CoinIcon, ViewIcon } from '../../../components/Icons'
 import { EnhancedImage } from '../../../components/shared'
@@ -226,7 +227,7 @@ export const BilibiliVideoDynamic: React.FC<PosterProps<BilibiliVideoDynamicData
         <BilibiliVideoStaff {...props} />
 
         {/* 底部信息 */}
-        <BilibiliDynamicFooter {...props.data} />
+        <BilibiliDynamicFooter {...props.data} useDarkTheme={isDarkMode(props.ctx)} />
       </div>
     </DefaultLayout>
   )

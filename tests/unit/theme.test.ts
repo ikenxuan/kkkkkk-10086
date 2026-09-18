@@ -4,18 +4,18 @@ import {
   resolveUseDarkTheme,
   type CoverThemePixel,
   type CoverThemeStats
-} from '../../src/module/utils/Common.js'
+} from '../../src/module/utils/Common'
 
-vi.mock('../../src/module/utils/Base.js', () => ({
+vi.mock('../../src/module/utils/Base', () => ({
   Base: { getBotAdapterName: () => '' }
 }))
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: { Theme: 0 } }
 }))
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class NetworksMock {}
 }))
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { clientPath: process.cwd(), pluginName: 'theme-test' }
 }))
 const pixels = (...colors: Array<[number, number, number, number?]>): Uint8Array =>

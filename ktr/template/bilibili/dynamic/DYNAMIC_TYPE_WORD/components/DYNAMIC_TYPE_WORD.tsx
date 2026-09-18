@@ -3,6 +3,7 @@ import React from 'react'
 
 import { DefaultLayout } from '../../../../components/DefaultLayout'
 import type { PosterProps } from '../../../../types/ctx'
+import { isDark as isDarkMode } from '../../../../../utils/theme'
 import { BilibiliAdditionalCard } from '../../components/AdditionalCard'
 import { BilibiliDynamicFooter, BilibiliDynamicStatus, BilibiliDynamicUserInfo } from '../../components/CommonComponents'
 import type { BilibiliWordContentProps } from '../../types'
@@ -56,7 +57,7 @@ export const BilibiliWordDynamic: React.FC<PosterProps<BilibiliWordDynamicData>>
         <BilibiliDynamicStatus {...props.data} />
 
         <div className="h-23" />
-        <BilibiliDynamicFooter {...props.data} />
+        <BilibiliDynamicFooter {...props.data} useDarkTheme={isDarkMode(props.ctx)} />
       </div>
     </DefaultLayout>
   )

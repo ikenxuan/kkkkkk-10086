@@ -110,7 +110,8 @@ describe('React template branding contract', () => {
     expect(defaultLayout).toContain('{version.poweredBy}')
     expect(defaultLayout).not.toMatch(/Karin/)
 
-    expect(filesReferencing(FRAMEWORK_LOGO)).toEqual([DEFAULT_LAYOUT])
+    // 框架图的第二处在 handlerError 正文的版本网格：那份是出错环境信息，与页脚的品牌带用途不同
+    expect(filesReferencing(FRAMEWORK_LOGO)).toEqual([DEFAULT_LAYOUT, HANDLER_ERROR])
   })
 
   it('renders the branded footer only when ctx.version is truthy', () => {
@@ -133,17 +134,22 @@ describe('React template branding contract', () => {
     expect(fallback).not.toContain(KKK_LOGO_TAG)
   })
 
-  it('never draws a second brand pair inside the error poster', () => {
-    // handlerError 保留 DefaultLayout 的页脚（ctx 原样透传），自绘一份品牌对会让同一张图出现两组
+  it('keeps one framework mark and one vector plugin mark in the error poster version grid', () => {
+    // 正文那份是出错环境的框架/插件版本（截图报 bug 最先要读的），页脚那份是品牌带，
+    // 不算重复：上游同样是页脚 + 正文各一份，本仓照上游来。
     expect(handlerError).toContain('ctx={props.ctx}')
     expect(handlerError).not.toMatch(FOOTER_SUPPRESSION)
 
     expect(handlerError).not.toContain(PLUGIN_LOGO)
-    expect(handlerError).not.toContain(FRAMEWORK_LOGO)
+    expect(handlerError).not.toContain(INLINE_PLUGIN_LOGO_PATH_DATA)
+    expect(countOf(handlerError, KKK_LOGO_TAG)).toBe(1)
+    expect(countOf(handlerError, FRAMEWORK_LOGO)).toBe(1)
 
+    // 除了版本网格那张框架图，其余资源都必须是这张海报自己目录下的（适配器角标等）
     const errorAssets = assetReferences.filter(reference => reference.file === HANDLER_ERROR)
     expect(errorAssets.length).toBeGreaterThan(0)
     for (const reference of errorAssets) {
+      if (reference.path === FRAMEWORK_LOGO) continue
       expect(reference.path).toMatch(/^\/image\/other\/handlerError\//)
     }
   })

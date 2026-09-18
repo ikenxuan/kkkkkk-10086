@@ -16,7 +16,7 @@ import {
   createTemplateRegistrySource,
   discoverTemplateRegistryEntries,
   syncTemplateRegistry
-} from '../../src/module/tooling/react-template/registry-generator.js'
+} from '../../src/module/tooling/react-template/registry-generator'
 
 const temporaryRoots: string[] = []
 

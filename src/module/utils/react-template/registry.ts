@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url'
 
 import type { RenderContext } from '@/template-sdk/index'
 import { PluginPath } from '@/dir'
-import { resolveReactTemplateRoute } from './routes.js'
-import type { ReactTemplateRoute } from './types.js'
+import { resolveReactTemplateRoute } from './routes'
+import type { ReactTemplateRoute } from './types'
 
 interface StandaloneRenderResult {
   success: boolean

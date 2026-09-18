@@ -7,10 +7,12 @@ import React from 'react'
 import { MdSchedule } from 'react-icons/md'
 
 import { DefaultLayout } from '../../../components/DefaultLayout'
+import { KkkLogo } from '../../../components/KkkLogo'
 import type { PosterProps } from '../../../types/ctx'
 import { generateQRCode } from '../../../../utils/QRcode'
 import { isDark as isDarkMode } from '../../../../utils/theme'
 import { getRandomErrorTitle } from './errorTitles'
+import { highlightStack } from './stackHighlight'
 import type { AdapterInfo, BusinessError, LogLevel } from './types'
 import type { ApiErrorData } from './types'
 
@@ -153,6 +155,18 @@ const convertAnsiToHtml = (text: string): string => {
   if (lastIndex < text.length) result += makeSpan(text.substring(lastIndex))
   return result
 }
+
+/**
+ * 不直接全换成 `highlightStack` 是为了不倒退：`stack` 的类型只是 string，
+ * 将来若有人塞进一段已上色的转储，结构高亮不认识转义序列，会把 `ESC[31m`
+ * escape 进 HTML —— 卡片上多出一串 `[31m` 残渣。
+ *
+ * @param text 调用栈原文
+ * @param isDark 是否深色模式
+ * @returns 可交给 dangerouslySetInnerHTML 的 HTML
+ */
+const renderStack = (text: string, isDark: boolean): string =>
+  text.includes(String.fromCharCode(27)) ? convertAnsiToHtml(text) : highlightStack(text, isDark)
 
 const getLogLevelTheme = (level: LogLevel, isDark: boolean) => {
   const themeMap: Record<
@@ -641,7 +655,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                   <pre
                     className="text-2xl leading-relaxed whitespace-pre-wrap break-all font-mono"
                     style={{ color: isDark ? 'rgba(255,255,255,0.85)' : 'rgba(127,29,29,0.9)' }}
-                    dangerouslySetInnerHTML={{ __html: convertAnsiToHtml(stackText) }}
+                    dangerouslySetInnerHTML={{ __html: renderStack(stackText, isDark) }}
                   />
                 </>
               )}
@@ -699,11 +713,35 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
 
         {/* 底部版本信息 */}
         <div className="pt-16" style={{ borderTop: `2px solid ${isDark ? 'rgba(248,113,113,0.15)' : 'rgba(252,165,165,0.3)'}` }}>
-          {/* 版本信息网格 */}
-          {/* 插件与框架的品牌/版本由 DefaultLayout 的页脚统一负责（ctx.version 非空时渲染），
-              这里不再自绘一份，否则同一张图会出现两组 plugin/framework 品牌对。
-              适配器信息是页脚没有的内容，所以保留在这里。 */}
+          {/* 和页脚各一份版本信息不是重复：这份是出错环境的框架/插件版本（截图报 bug
+              最先要读的），页脚那份是全模板统一的品牌带。适配器信息页脚没有，也留这里。 */}
           <div className="grid grid-cols-2 gap-10 mb-12">
+            <div className="flex items-center gap-6">
+              {/* 照 DefaultLayout:186 的先例，只是不需要那边的 GlowImage */}
+              <img src="/image/frame-logo.png" className="h-16 w-auto" alt="Framework" />
+              <div>
+                <p className="text-xl" style={{ color: mutedColor }}>
+                  Framework / 框架版本
+                </p>
+                <p className="text-3xl font-bold" style={{ color: accentColor }}>
+                  {data.frameworkVersion}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-6">
+              {/* 路径数据全仓只此一份，内联第二份会被 tests/contracts/react-template-branding.test.ts 拦住 */}
+              <KkkLogo className="h-16 w-auto" color={accentColor} />
+              <div>
+                <p className="text-xl" style={{ color: mutedColor }}>
+                  Plugin / 插件版本
+                </p>
+                <p className="text-3xl font-bold" style={{ color: accentColor }}>
+                  {data.pluginVersion}
+                </p>
+              </div>
+            </div>
+
             {data.adapterInfo && (
               <div
                 className="col-span-2 p-8 rounded-3xl"
@@ -842,8 +880,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
             )}
             {/* 页脚缺席时在这里补一份纯文字版本号：这张图的用途正是拿去报 bug，版本号不能少。
                 `Render.ts` 现在一律传 ctx.version，所以这一支平时到不了；开发面板和单测
-                可以不传，留着它才不至于在那两处丢掉版本号。只有文字没有 logo，不构成第二组品牌对，
-                也顺带让 data.pluginVersion / data.frameworkVersion 这两个字段真正生效。 */}
+                可以不传，留着它才不至于在那两处丢掉版本号。 */}
             {!props.ctx?.version && (
               <>
                 {data.pluginVersion && (

@@ -52,7 +52,7 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
         // renderScale 缩放由 ktr 外壳统一施加（#container 上的 zoom，SSR 与开发面板沙盒一致），
         // 模板根元素不要再加 zoom/transform，否则会叠加成 scale²。
         // 旧引擎 transform 顺带的层叠上下文也由外壳 #container 的 isolation: isolate 补回，
-        // 模板里 -z-10 的氛围层不会逃逸到 <html> 层叠上下文被卡片背景盖住。
+        // 模板里的负 z-index 元素不会逃逸到 <html> 层叠上下文被外层背景盖住。
         width: '1440px',
         minWidth: '1440px',
         maxWidth: '1440px',
@@ -67,8 +67,15 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
             {/* 插件信息 */}
             <div className="flex items-end space-x-8">
               <GlowImage glowStrength={useDarkTheme ? 1 : 0} blurRadius={20}>
-                {/* 路径数据与 viewBox 收窄的实测依据都在 KkkLogo.tsx 里，这里只决定尺寸 */}
-                <KkkLogo className="w-auto h-18" />
+                {/*
+                  路径数据与 viewBox 收窄的实测依据都在 KkkLogo.tsx 里，这里只决定尺寸。
+                  h-16 而不是跟右边 frame-logo 一样的 h-18：收窄后的 viewBox 让 h-N 就是
+                  N px 实墨，而 frame-logo 那张图的主体包围盒占 98% 高（h-18 下 70.6px），
+                  两边都写 h-18 就变成 72 对 70.6，插件这枚反而大 2%。取 64px 是 64 对 70.6、
+                  小 9.3% —— 用户要的是「略小一点」而不是等大；h-17(68px) 只小 3.6%、
+                  几乎等大，h-14(56px) 小 20.6% 又明显小了，64 是这两者之间唯一的档位。
+                */}
+                <KkkLogo className="w-auto h-16" />
               </GlowImage>
 
               <div className="flex flex-col items-start opacity-90">
@@ -84,7 +91,8 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
                   锁 nowrap 是让「换行」这个失效模式不可能发生；降一档字号是把余量做够。
                   实测（容器 1440，最坏情况 = Stable 通道，右边多出分隔线 + Rolldown/Vite 一整块）：
                   照上游的 text-5xl(48px) 排会溢出容器，这是锁 nowrap 的起因；
-                  现在插件名 33px、框架名 36px，Stable 档整行自然宽 1121.9，余 318.1px。
+                  现在插件名 33px、框架名 36px，Stable 档整行自然宽 1113.9，余 326.1px
+                  （logo 从 h-18 收到 h-16 后左侧窄了 8px，比原先记的 1121.9/318.1 更宽松）。
 
                   33px 而不是 text-3xl(30px)：用户反馈这个名字「大了一点点」，
                   36 -> 30 是降 17%，比「一点点」多；33px 降 8% 才对得上。
@@ -116,9 +124,14 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
                   {version.hasUpdate ? '有可用更新' : version.releaseType}
                 </span>
               </div>
+              {/*
+                tabular-nums 跟本仓其它模板的数字保持一致（videoInfo、VideoWork 等都带）。
+                实测当前这两套字体在页脚用到的字号字重下数字本来就等宽，所以它今天是零变化 ——
+                留着是为了换字体时版本号不会因为数字宽度不一而在相邻渲染间左右抖。
+              */}
               <span
                 className={cn(
-                  'text-4xl font-bold tracking-wide whitespace-nowrap',
+                  'text-4xl font-bold tracking-wide tabular-nums whitespace-nowrap',
                   version.hasUpdate && 'text-success',
                   !version.hasUpdate && version.releaseType === 'Preview' && 'text-warning'
                 )}
@@ -134,7 +147,7 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
                   字号压到 text-lg 并 align-baseline 贴住版本号的基线，
                   整块（含 STABLE 那行）就只有两层，和插件名、框架名齐平。
                   横向余量够：实测 Stable（右边多出分隔线 + Rolldown/Vite 一整块）自然宽
-                  1121.9/1440；最坏情况（再加上 -12 和 -dirty 两段）1206.7，仍余 233.3px。
+                  1113.9/1440；最坏情况（再加上 -12 和 -dirty 两段）1198.7，仍余 241.3px。
                   hash 实际是 7 位：`git rev-parse --short HEAD`，core.abbrev 未设置，
                   这个仓库的对象数下 git 的 auto 长期停在 7。
 
@@ -184,7 +197,8 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
                 <div className="flex items-end space-x-2">
                   {/* 同上：nowrap + 降一档字号，理由见插件名那处的注释 */}
                   <span className="text-4xl font-black leading-none whitespace-nowrap opacity-90">{version.poweredBy}</span>
-                  <span className="pb-1 text-2xl font-bold leading-none opacity-90">v{version.frameworkVersion}</span>
+                  {/* tabular-nums 同上，理由见插件版本号那处 */}
+                  <span className="pb-1 text-2xl font-bold leading-none tabular-nums opacity-90">v{version.frameworkVersion}</span>
                 </div>
               </div>
             </div>

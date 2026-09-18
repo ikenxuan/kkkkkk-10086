@@ -32,11 +32,11 @@ export const errorBusinessPlain: ApiErrorData = {
     // 生产端这里是真实 JS 调用栈；模板按 `stackText !== ''` 决定要不要渲染「失败详情」区块
     stack: [
       "TypeError: Cannot read properties of undefined (reading 'play_addr')",
-      '    at DouYin.getVideoUrl (/root/Yunzai/plugins/kkkkkk-10086/lib/module/platform/douyin/douyin.js:412:38)',
-      '    at DouYin.handleVideo (/root/Yunzai/plugins/kkkkkk-10086/lib/module/platform/douyin/douyin.js:268:26)',
-      '    at DouYin.RESOURCES (/root/Yunzai/plugins/kkkkkk-10086/lib/module/platform/douyin/douyin.js:131:18)',
+      '    at buildVideoInfoTask (/root/Yunzai/plugins/kkkkkk-10086/lib/module/platform/douyin/one-work.js:389:86)',
       '    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)',
-      '    at async Douyin.douyin (/root/Yunzai/plugins/kkkkkk-10086/lib/apps/douyin.js:57:5)'
+      '    at async runDouyinOneWork (/root/Yunzai/plugins/kkkkkk-10086/lib/module/platform/douyin/one-work.js:584:31)',
+      '    at async DouYin.parse (/root/Yunzai/plugins/kkkkkk-10086/lib/module/platform/douyin/douyin.js:68:34)',
+      '    at async kkkTools._douyin (/root/Yunzai/plugins/kkkkkk-10086/lib/apps/tools.js:440:109)'
     ].join('\n'),
     businessName: '抖音解析'
   },

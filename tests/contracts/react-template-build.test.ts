@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { createTemplateRegistrySource } from '../../src/module/tooling/react-template/registry-generator.js'
+import { createTemplateRegistrySource } from '../../src/module/tooling/react-template/registry-generator'
 
 interface PackageJson {
   files?: string[]

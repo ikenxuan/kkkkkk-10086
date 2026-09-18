@@ -21,19 +21,19 @@ const configMock = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/runtime/host/puppeteer.js', () => ({
+vi.mock('../../src/runtime/host/puppeteer', () => ({
   default: {
     screenshotFile: screenshotFileMock,
     screenshotsFile: screenshotsFileMock
   }
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Config: configMock,
   Common: { useDarkTheme: () => true }
 }))
 
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: {
     pluginPath: 'C:/yunzai/plugins/kkkkkk-10086',
     pluginName: 'kkkkkk-10086',
@@ -43,17 +43,17 @@ vi.mock('../../src/module/utils/Version.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/imagePayload.js', () => ({
+vi.mock('../../src/module/utils/imagePayload', () => ({
   // imageSlicer 从这里取读写图片字节的 helper；不 mock 会 No "readImageBytes" export
   readImageBytes: () => null,
   replaceImageBytes: (image: unknown) => image
 }))
 
-vi.mock('../../src/module/utils/imageSlicer.js', () => ({
+vi.mock('../../src/module/utils/imageSlicer', () => ({
   sliceTallImage: sliceTallImageMock
 }))
 
-vi.mock('../../src/module/utils/react-template/index.js', () => ({
+vi.mock('../../src/module/utils/react-template/index', () => ({
   renderReactTemplate: renderReactTemplateMock,
   resolveReactTemplateRoute: resolveReactTemplateRouteMock
 }))
@@ -62,8 +62,8 @@ globalThis.logger = {
   error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), mark: vi.fn()
 } as unknown as typeof logger
 
-const { Render } = await import('../../src/module/utils/Render.js')
-type ReactTemplateRoute = import('../../src/module/utils/react-template/types.js').ReactTemplateRoute
+const { Render } = await import('../../src/module/utils/Render')
+type ReactTemplateRoute = import('../../src/module/utils/react-template/types').ReactTemplateRoute
 
 /**
  * standalone 运行时把文档写进自己的一次性目录，再把路径和清理函数一起交回来。

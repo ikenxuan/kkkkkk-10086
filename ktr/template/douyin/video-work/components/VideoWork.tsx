@@ -329,7 +329,7 @@ const DouyinPosterFooter: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, 
           <img
             src={avater_url}
             alt="头像"
-            className="h-24 w-24 shrink-0 rounded-full object-cover shadow-xl"
+            className="h-26 w-26 shrink-0 rounded-full object-cover shadow-xl"
             referrerPolicy="no-referrer"
             crossOrigin="anonymous"
           />

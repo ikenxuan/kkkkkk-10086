@@ -4,6 +4,7 @@ import React from 'react'
 
 import { DefaultLayout } from '../../../../components/DefaultLayout'
 import type { PosterProps } from '../../../../types/ctx'
+import { isDark as isDarkMode } from '../../../../../utils/theme'
 import { DecorationCard, EnhancedImage, UsernameDisplay } from '../../../components/shared'
 import { BilibiliAdditionalCard } from '../../components/AdditionalCard'
 import { BilibiliDynamicFooter, BilibiliDynamicStatus, BilibiliDynamicUserInfo } from '../../components/CommonComponents'
@@ -336,7 +337,7 @@ export const BilibiliForwardDynamic: React.FC<PosterProps<BilibiliForwardDynamic
         <div className="h-40" />
 
         {/* 底部信息 */}
-        <BilibiliDynamicFooter {...props.data} />
+        <BilibiliDynamicFooter {...props.data} useDarkTheme={isDarkMode(props.ctx)} />
       </div>
     </DefaultLayout>
   )

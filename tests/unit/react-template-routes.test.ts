@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   REACT_TEMPLATE_ROUTES,
   resolveReactTemplateRoute
-} from '../../src/module/utils/react-template/routes.js'
+} from '../../src/module/utils/react-template/routes'
 
 const expectedRoutes = [
   'bilibili/bangumi',

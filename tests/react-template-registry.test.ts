@@ -137,7 +137,7 @@ const pathExists = async (path: string): Promise<boolean> => {
 }
 
 test('retries standalone loading after a transient missing artifact', async () => {
-  const { renderReactTemplate } = await import('../src/module/utils/react-template/registry.js')
+  const { renderReactTemplate } = await import('../src/module/utils/react-template/registry')
 
   await expect(renderReactTemplate('other/runtime', runtimeData, context)).rejects.toThrow('React standalone')
 

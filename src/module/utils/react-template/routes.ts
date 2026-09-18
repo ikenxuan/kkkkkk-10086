@@ -1,9 +1,8 @@
-import type { ReactTemplateRoute } from './types.js'
+import type { ReactTemplateRoute } from './types'
 
 /**
- * Routes shipped by karin-plugin-kkk's feat-template-react branch.
- * Keep this list explicit and sorted: it is part of the compatibility
- * boundary between old Yunzai call sites and the new React poster bundle.
+ * 来自 karin-plugin-kkk 的 feat-template-react 分支。
+ * 这张表要显式列全并保持排序：它是旧 Yunzai 调用点与新 React 海报包之间的兼容边界。
  */
 export const REACT_TEMPLATE_ROUTES = [
   'bilibili/bangumi',
@@ -43,22 +42,17 @@ export const REACT_TEMPLATE_ROUTES = [
   'xiaohongshu/noteInfo'
 ] as const
 
-/**
- * 调用方旧路由名到当前模板路由的映射。
- *
- * 目前为空：唯一的历史别名 `douyin/videoInfo` 已随 `renderWorkImage` 落地被去掉。
- * 保留这张表是因为别名会让 `Render()` 的报错里出现调用方源码中不存在的路由名
- * （报的是解析后的名字），排查时非常误导人，所以新增别名前先确认真的无法改调用点。
- */
-const aliases: Record<string, ReactTemplateRoute> = {}
-
 const routeSet = new Set<string>(REACT_TEMPLATE_ROUTES)
 
-/** Resolve a caller path without allowing filesystem traversal. */
+/**
+ * 解析调用方传来的路径，不允许目录穿越。
+ *
+ * 只认路由真名，不设别名表：别名会让 `Render()` 的报错里出现调用方源码中不存在的
+ * 路由名（报的是解析后的名字），排查时非常误导人。
+ */
 export const resolveReactTemplateRoute = (value: string): ReactTemplateRoute | undefined => {
   if (typeof value !== 'string') return undefined
   const normalized = value.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
   if (!normalized || normalized.split('/').some(segment => segment === '..' || segment === '.')) return undefined
-  const route = aliases[normalized] ?? normalized
-  return routeSet.has(route) ? route as ReactTemplateRoute : undefined
+  return routeSet.has(normalized) ? normalized as ReactTemplateRoute : undefined
 }
