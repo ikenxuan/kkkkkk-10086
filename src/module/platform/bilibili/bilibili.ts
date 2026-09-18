@@ -580,6 +580,49 @@ export class Bilibili extends Base {
   }
 
   /**
+   * 下载一条不需要合流的视频流：durl 单文件直链，或没有音轨的 dash 画面流。
+   * @param videoUrl 视频流地址
+   * @param danmakuList 需要烧进画面的弹幕；空数组表示不烧
+   * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
+   * @param resource 下载层的 CDN 地址簿键；单文件流用 `:full`、无音轨的 dash 用 `:video`，共用键会互相污染候选清单
+   * @returns 视频是否确实发出去了
+   */
+  private async downloadSingleStream ({ videoUrl, danmakuList, videoCandidates, resource }: {
+    videoUrl: string
+    danmakuList: BilibiliDanmakuItem[]
+    videoCandidates?: readonly string[]
+    resource?: string
+  }): Promise<boolean> {
+    if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
+      const videoFile = await downloadFile(videoUrl, {
+        title: `Bil_V_tmp_${Date.now()}.mp4`,
+        headers: this.headers,
+        candidates: videoCandidates,
+        resource
+      })
+      if (videoFile.filepath) {
+        const resultPath = Common.tempDri.video + `Bil_Danmaku_${Date.now()}.mp4`
+        const ok = await burnDanmaku('bilibili', videoFile.filepath, danmakuList, resultPath, {
+          danmakuArea: Config.bilibili.danmakuArea,
+          danmakuFontSize: Config.bilibili.danmakuFontSize,
+          danmakuOpacity: Config.bilibili.danmakuOpacity
+        })
+        await Common.removeFile(videoFile.filepath, true)
+        if (ok) {
+          const size = await Common.getVideoFileSize(resultPath)
+          return await uploadFile(this.e, { filepath: resultPath, totalBytes: size, originTitle: this.downloadfilename }, '')
+        }
+      }
+    }
+    return await downloadVideo(this.e, {
+      video_url: videoUrl,
+      title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` },
+      candidates: videoCandidates,
+      resource
+    })
+  }
+
+  /**
    * @param infoData - 单视频 / 番剧的信息响应
    * @param playUrlData - 播放地址响应
    * @param danmakuList - 需要烧进画面的弹幕；空数组表示不烧
@@ -600,8 +643,9 @@ export class Bilibili extends Base {
       const videoCandidates = collectBilibiliStreamUrls(dash?.video?.[0])
       const audioCandidates = collectBilibiliStreamUrls(dash?.audio?.[0])
       const videoUrl = videoCandidates[0] ?? ''
+      // 有画面没音轨的稿件是正常的，空串表示不需要合流；连音频一起判空会把它误报成取流失败
       const audioUrl = audioCandidates[0] ?? ''
-      if (!videoUrl || !audioUrl) {
+      if (!videoUrl) {
         const videoStream = getBilibiliVideoStream(playUrlData)
         if (videoStream?.url) {
           return await downloadVideo(this.e, { video_url: videoStream.url, title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` } })
@@ -610,14 +654,23 @@ export class Bilibili extends Base {
         return false
       }
 
-      return await this.downloadMergedStream({
+      if (audioUrl) {
+        return await this.downloadMergedStream({
+          videoUrl,
+          audioUrl,
+          videoCandidates,
+          audioCandidates,
+          resourceKey: videoId ? `bili:${videoId}` : undefined,
+          danmakuList,
+          tag: String(videoId ?? Date.now())
+        })
+      }
+
+      return await this.downloadSingleStream({
         videoUrl,
-        audioUrl,
-        videoCandidates,
-        audioCandidates,
-        resourceKey: videoId ? `bili:${videoId}` : undefined,
         danmakuList,
-        tag: String(videoId ?? Date.now())
+        videoCandidates,
+        resource: videoId ? `bili:${videoId}:video` : undefined
       })
     } else {
       // 未登录 / ck 失效 / 视频优先时发直链。必须同时认 durl 和 dash：amagi 按 cookie 是否为空分流，
@@ -664,32 +717,10 @@ export class Bilibili extends Base {
         })
       }
 
-      if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
-        const videoFile = await downloadFile(videoUrl, {
-          title: `Bil_V_tmp_${Date.now()}.mp4`,
-          headers: this.headers,
-          candidates: videoCandidates,
-          // 单文件流用 :full 区别于 dash 的 :video，共用键会互相污染候选清单
-          resource: videoId ? `bili:${videoId}:${durlUrl ? 'full' : 'video'}` : undefined
-        })
-        if (videoFile.filepath) {
-          const resultPath = Common.tempDri.video + `Bil_Danmaku_${Date.now()}.mp4`
-          const ok = await burnDanmaku('bilibili', videoFile.filepath, danmakuList, resultPath, {
-            danmakuArea: Config.bilibili.danmakuArea,
-            danmakuFontSize: Config.bilibili.danmakuFontSize,
-            danmakuOpacity: Config.bilibili.danmakuOpacity
-          })
-          await Common.removeFile(videoFile.filepath, true)
-          if (ok) {
-            const size = await Common.getVideoFileSize(resultPath)
-            return await uploadFile(this.e, { filepath: resultPath, totalBytes: size, originTitle: this.downloadfilename }, '')
-          }
-        }
-      }
-      return await downloadVideo(this.e, {
-        video_url: videoUrl,
-        title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` },
-        candidates: videoCandidates,
+      return await this.downloadSingleStream({
+        videoUrl,
+        danmakuList,
+        videoCandidates,
         resource: videoId ? `bili:${videoId}:${durlUrl ? 'full' : 'video'}` : undefined
       })
     }

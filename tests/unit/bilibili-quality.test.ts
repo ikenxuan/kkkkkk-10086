@@ -20,6 +20,8 @@ const configMock = vi.hoisted(() => ({
 const headersByUrl = vi.hoisted(() => new Map<string, Record<string, string>>())
 /** 需要抛错的 url，用于覆盖体积获取失败分支 */
 const failingUrls = vi.hoisted(() => new Set<string>())
+/** getHeaders 的调用记录，按发出顺序存 url */
+const headerRequests = vi.hoisted(() => [] as string[])
 /** Networks#getData 的固定响应，番剧取流那一跳读它 */
 const networksData = vi.hoisted(() => ({ value: {} as unknown }))
 
@@ -38,7 +40,9 @@ vi.mock('../../src/module/utils/index', async () => {
       tempDri: { images: '', video: '', default: '' },
       useDarkTheme: () => false,
       count: (value: unknown) => String(value ?? 0),
-      getCurrentTime: () => '2026-09-10 12:00:00'
+      getCurrentTime: () => '2026-09-10 12:00:00',
+      removeFile: vi.fn(),
+      getVideoFileSize: vi.fn(async () => 1)
     },
     Render: vi.fn(),
     Networks: class {
@@ -48,6 +52,7 @@ vi.mock('../../src/module/utils/index', async () => {
       }
 
       async getHeaders (): Promise<Record<string, string>> {
+        headerRequests.push(this.url)
         if (failingUrls.has(this.url)) throw new Error(`headers unavailable for ${this.url}`)
         return headersByUrl.get(this.url) ?? {}
       }
@@ -225,6 +230,7 @@ beforeEach(() => {
   configMock.getConfig = () => ({})
   headersByUrl.clear()
   failingUrls.clear()
+  headerRequests.length = 0
   networksData.value = {}
 })
 
@@ -481,6 +487,113 @@ describe('getvideo 未登录分支的流兜底', () => {
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('没有返回任何可用的视频流'))
     expect(vi.mocked(logger.error).mock.calls.flat().join(' ')).not.toContain('请配置CooKie')
     expect(reply).toHaveBeenCalled()
+  })
+})
+
+/**
+ * B站有一类稿件只有视频流没有音频流（纯画面稿、部分番剧片段与转码结果）。已登录分支原来
+ * 把「取不到音频」连着「取不到视频」一起判成取流失败，回一句「请配置CooKie后重试」——
+ * 而 ck 明明是好的。判据要和未登录分支一致：只判视频流，空的 audioUrl 表示不需要合流。
+ */
+describe('getvideo 已登录分支的无音频流稿件', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  /** 造一个只跑已登录分支的实例：islogin=true 且 videopriority 没开 */
+  const loginInstance = (): InstanceType<typeof Bilibili> => {
+    const instance = new Bilibili({ reply: vi.fn() } as never, { type: 'one_video' })
+    instance.islogin = true
+    instance.downloadfilename = 'test-video'
+    return instance
+  }
+
+  /** dash 响应；不传 audio 就是没有音轨的稿件 */
+  const dashPlayUrl = (audio?: unknown[]) => ({
+    data: {
+      data: {
+        dash: {
+          video: [{ id: 80, base_url: 'https://example.com/v.m4s', backup_url: [] }],
+          ...(audio ? { audio } : {})
+        }
+      }
+    }
+  })
+
+  it('只有视频流时走单流下载，不再误报「请配置CooKie后重试」', async () => {
+    const { downloadVideo, mergeFile } = await import('../../src/module/utils/index')
+    vi.mocked(downloadVideo).mockResolvedValue(true as never)
+
+    const instance = loginInstance()
+    const sent = await instance.getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl()
+    } as never)
+
+    expect(sent).toBe(true)
+    expect(vi.mocked(downloadVideo).mock.calls[0]?.[1]).toMatchObject({
+      video_url: 'https://example.com/v.m4s',
+      // 无音轨的 dash 视频不能和 durl 单文件流共用地址簿键
+      resource: 'bili:BV1test:video'
+    })
+    expect(mergeFile).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('无音频且要烧弹幕时先下载再烧，走上传而不是合流', async () => {
+    configMock.bilibili = { burnDanmaku: true }
+    const { downloadFile, mergeFile, uploadFile } = await import('../../src/module/utils/index')
+    const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
+    vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
+    vi.mocked(burnDanmaku).mockResolvedValue(true as never)
+    vi.mocked(uploadFile).mockResolvedValue(true as never)
+
+    const instance = loginInstance()
+    const sent = await instance.getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl(),
+      danmakuList: [{ progress: 0, mode: 1, fontsize: 25, color: 16777215, content: 'hi' }]
+    } as never)
+
+    expect(sent).toBe(true)
+    expect(vi.mocked(downloadFile).mock.calls.map(call => call[0])).toEqual(['https://example.com/v.m4s'])
+    expect(burnDanmaku).toHaveBeenCalledOnce()
+    expect(uploadFile).toHaveBeenCalledOnce()
+    expect(mergeFile).not.toHaveBeenCalled()
+  })
+
+  it('有音频时仍然走合流，视频和音频各下一次', async () => {
+    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
+    vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
+    vi.mocked(mergeFile).mockResolvedValue(undefined as never)
+
+    const instance = loginInstance()
+    await instance.getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl([{ id: 30280, base_url: 'https://example.com/a.m4s', backup_url: [] }])
+    } as never)
+
+    expect(vi.mocked(downloadFile).mock.calls.map(call => call[0])).toEqual([
+      'https://example.com/v.m4s',
+      'https://example.com/a.m4s'
+    ])
+    expect(mergeFile).toHaveBeenCalledOnce()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('dash 完全为空时仍然报错返回 false，守卫没有被放松', async () => {
+    const { downloadVideo, mergeFile } = await import('../../src/module/utils/index')
+
+    const instance = loginInstance()
+    const sent = await instance.getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: { data: { data: { dash: {} } } }
+    } as never)
+
+    expect(sent).toBe(false)
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('无法下载视频,请配置CooKie后重试'))
+    expect(downloadVideo).not.toHaveBeenCalled()
+    expect(mergeFile).not.toHaveBeenCalled()
   })
 })
 
@@ -1029,5 +1142,13 @@ describe('getvideosize', () => {
     headersByUrl.set('video-url', contentRange(12))
 
     expect(await getvideosize('video-url', 'audio-url', 'BV1')).toBe('12.00')
+  })
+
+  // 无音轨的稿件传进来的是空串，对空 URL 发 HEAD 只会白等一次注定失败的请求
+  it('音频地址为空时只对视频流发一次 HEAD', async () => {
+    headersByUrl.set('video-url', contentRange(12))
+
+    expect(await getvideosize('video-url', '', 'BV1')).toBe('12.00')
+    expect(headerRequests).toEqual(['video-url'])
   })
 })

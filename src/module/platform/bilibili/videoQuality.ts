@@ -27,7 +27,7 @@ const qnd: Record<number, string> = {
  * @param qualityOptions.bvid - 视频BV号
  * @param qualityOptions.accept_description - 视频流清晰度列表
  * @param videoList - 包含所有清晰度的视频流信息对象
- * @param audioUrl - 音频流地址
+ * @param audioUrl - 音频流地址；无音轨的稿件传空串，自动挡算体积时只算视频
  * @returns 处理后的清晰度描述、视频流列表与选中的画质
  */
 export const bilibiliProcessVideos = async <T extends BilibiliVideoStream & { base_url: string }> (
@@ -167,30 +167,25 @@ const getContentRangeSize = (contentRange: string | undefined): number => {
 
 /**
  * @param videourl - 视频流URL
- * @param audiourl - 音频流URL
+ * @param audiourl - 音频流URL；无音轨的稿件传空串，这一路不计入体积
  * @param bvid - 视频BV号，只用来拼 Referer
  * @returns 视频和音频总大小(MB)，保留2位小数
  */
 export const getvideosize = async (videourl: string, audiourl: string, bvid: string): Promise<string> => {
-  const videoheaders = await new Networks({
-    url: videourl,
-    headers: {
-      ...baseHeaders,
-      Referer: `https://api.bilibili.com/video/${bvid}`,
-      Cookie: Config.cookies.bilibili
-    }
-  }).getHeaders()
-  const audioheaders = await new Networks({
-    url: audiourl,
-    headers: {
-      ...baseHeaders,
-      Referer: `https://api.bilibili.com/video/${bvid}`,
-      Cookie: Config.cookies.bilibili
-    }
-  }).getHeaders()
-
+  const streamHeaders = {
+    ...baseHeaders,
+    Referer: `https://api.bilibili.com/video/${bvid}`,
+    Cookie: Config.cookies.bilibili
+  }
+  const videoheaders = await new Networks({ url: videourl, headers: streamHeaders }).getHeaders()
   const videoSize = getContentRangeSize(videoheaders['content-range'])
-  const audioSize = getContentRangeSize(audioheaders['content-range'])
+
+  // 没有音轨时 audiourl 是空串，对它发 HEAD 只会白等一次注定失败的请求
+  let audioSize = 0
+  if (audiourl) {
+    const audioheaders = await new Networks({ url: audiourl, headers: streamHeaders }).getHeaders()
+    audioSize = getContentRangeSize(audioheaders['content-range'])
+  }
 
   const videoSizeInMB = (videoSize / (1024 * 1024)).toFixed(2)
   const audioSizeInMB = (audioSize / (1024 * 1024)).toFixed(2)
