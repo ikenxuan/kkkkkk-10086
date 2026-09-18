@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 
-import { sliceTallImage } from '../../src/module/utils/imageSlicer.js'
+import { sliceTallImage } from '../../src/module/utils/imageSlicer'
 
 /**
  * 分片必须留住 alpha。

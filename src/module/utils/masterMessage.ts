@@ -8,8 +8,9 @@
 
 import type { PushlistConfig } from '@/types/config'
 import cfg from '@/runtime/host/config'
-import Config from './Config.js'
-import Version from './Version.js'
+import Config from './Config'
+import Version from './Version'
+import { kkkLogger } from './logger'
 
 /**
  * 统计每个平台使用最多的机器人 ID 和使用次数
@@ -20,7 +21,7 @@ import Version from './Version.js'
 
 /**
  * 统计推送列表中每个平台使用最多的机器人
- * @param {import('./Config.js').PushlistConfig} pushList 推送列表配置
+ * @param {import('./Config').PushlistConfig} pushList 推送列表配置
  * @returns {{douyin: PlatformBotStats, bilibili: PlatformBotStats}} 返回每个平台使用最多的机器人统计
  */
 export const statBotId = (pushList: PushlistConfig): {
@@ -101,7 +102,7 @@ export const sendMasterMessage = async (
     ...(Array.isArray(img) ? img : img ? [img] : [])
   ]
   if (segments.length === 1) {
-    logger.warn('[Base] 推送错误卡片渲染失败，只发送文字告警')
+    kkkLogger.warn('[Base] 推送错误卡片渲染失败，只发送文字告警')
   }
 
   if (Version.BotName === 'TRSS-Yunzai') {
@@ -114,7 +115,7 @@ export const sendMasterMessage = async (
   const bot = Bot?.[botId[platform].botId]
   if (!bot) {
     // 原来这里静默失败：拿不到 bot 就什么都不发，也不打日志
-    logger.warn(`[Base] 找不到推送机器人 ${botId[platform].botId}，${platform} 的推送错误告警未能发出`)
+    kkkLogger.warn(`[Base] 找不到推送机器人 ${botId[platform].botId}，${platform} 的推送错误告警未能发出`)
     return
   }
   for (const masterQQ of masterList) {

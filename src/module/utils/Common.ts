@@ -1,14 +1,15 @@
 import fs from 'node:fs'
 import path, { join, sep } from 'node:path'
 import { scan } from '@ikenxuan/qrcode'
-import type { MessageContent, MessageElement, MessageEvent, MessageMedia, MessageSegment } from '@/types/message'
-import { Base } from './Base.js'
-import Config from './Config.js'
-import { getErrorMessage } from './error-message.js'
-import { Networks } from './Network/index.js'
-import Version from './Version.js'
+import type { HostMessageSegments, MessageContent, MessageElement, MessageEvent, MessageMedia, MessageSegment } from '@/types/message'
+import { Base } from './Base'
+import Config from './Config'
+import { getErrorMessage } from './error-message'
+import { Networks } from './Network/index'
+import Version from './Version'
 import { XIAOHONGSHU_LINK_PATTERN } from '@/module/platform/xiaohongshu/link'
-import { isRecord } from './record.js'
+import { isRecord } from './record'
+import { kkkLogger } from './logger'
 
 interface VideoPreview {
   filename: string
@@ -255,17 +256,17 @@ class Tools {
   async tryScanImageQrCode (image: MessageMedia, source = '消息图片'): Promise<string | null> {
     if (!image) return null
     try {
-      logger.debug(`检测到${source}，尝试识别二维码`)
+      kkkLogger.debug(`检测到${source}，尝试识别二维码`)
       const buffer = await this.getImageBuffer(image)
       if (!buffer) return null
       const qrContent = await scan(buffer)
       if (qrContent && supportedLinkPatterns.some(pattern => pattern.test(qrContent))) {
-        logger.debug(`从${source}二维码中识别到支持的平台链接: ${qrContent}`)
+        kkkLogger.debug(`从${source}二维码中识别到支持的平台链接: ${qrContent}`)
         return qrContent
       }
-      if (qrContent) logger.debug(`识别到二维码内容但不是支持的平台: ${qrContent}`)
+      if (qrContent) kkkLogger.debug(`识别到二维码内容但不是支持的平台: ${qrContent}`)
     } catch (error: unknown) {
-      logger.warn(`识别${source}二维码失败: ${getErrorMessage(error)}`)
+      kkkLogger.warn(`识别${source}二维码失败: ${getErrorMessage(error)}`)
     }
     return null
   }
@@ -286,7 +287,7 @@ class Tools {
     return null
   }
 
-  async extractMessageText (messages: MessageContent | null | undefined, source = '消息'): Promise<string> {
+  async extractMessageText (messages: MessageContent | HostMessageSegments | null | undefined, source = '消息'): Promise<string> {
     for (const msg of normalizeMessageSegments(messages)) {
       if (typeof msg === 'string') {
         const markdownText = await this.extractMarkdownText(msg, source)
@@ -418,7 +419,7 @@ class Tools {
     try {
       return (await fs.promises.stat(filePath)).size / (1024 * 1024)
     } catch (error: unknown) {
-      logger.error('获取文件大小时发生错误:', error)
+      kkkLogger.error('获取文件大小时发生错误:', error)
       throw error
     }
   }
@@ -442,10 +443,10 @@ class Tools {
     const normalizedPath = dirname.replace(/\\/g, '/')
     try {
       await fs.promises.unlink(normalizedPath)
-      logger.mark(`缓存文件: ${normalizedPath} 删除成功！`)
+      kkkLogger.mark(`缓存文件: ${normalizedPath} 删除成功！`)
       return true
     } catch (error: unknown) {
-      logger.error(`缓存文件: ${normalizedPath} 删除失败！`, error)
+      kkkLogger.error(`缓存文件: ${normalizedPath} 删除失败！`, error)
       return false
     }
   }

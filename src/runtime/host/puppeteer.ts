@@ -1,7 +1,7 @@
 import { isAbsolute, relative, sep } from 'node:path'
 
-import { importHost } from './import-host.js'
-import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from './screenshot-options.js'
+import { importHost } from './import-host'
+import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from './screenshot-options'
 
 const STATIC_HTML_FILE_KEY = '__kkkStaticHtmlFile'
 

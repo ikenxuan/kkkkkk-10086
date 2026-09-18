@@ -1,11 +1,12 @@
-import { durationProbeArgs, ffmpeg, ffprobe } from './FFmpeg.js'
-import { fromSeconds, reportMedia } from './media-metrics.js'
-import { Networks } from './Network/index.js'
+import { durationProbeArgs, ffmpeg, ffprobe } from './FFmpeg'
+import { fromSeconds, reportMedia } from './media-metrics'
+import { Networks } from './Network/index'
 import type { MessageElement, MessageEvent } from '@/types/message'
 import querystring from 'querystring'
 import crypto from 'crypto'
 import fs from 'fs'
 import os from 'os'
+import { kkkLogger } from './logger'
 
 type ProtobufValue = {
   [key: number]: ProtobufValue | ProtobufValue[] | number | string | Buffer | undefined
@@ -311,7 +312,7 @@ async function UploadRecord (
       file: 'protobuf://' + Buffer.from(b as Uint8Array).toString('base64')
     }
   } catch (error) {
-    logger.error('上传语音失败:', error)
+    kkkLogger.error('上传语音失败:', error)
     return segment.record(record_url)
   } finally {
     if (cleanupFile && filePath && fs.existsSync(filePath)) {
@@ -340,11 +341,14 @@ async function prepareAudioFile (file: RecordSource): Promise<string> {
         timeout: 30000
       })
 
+      let lastPct = -1
       try {
         await network.downloadStream((downloaded: number, total: number) => {
           if (total > 0) {
             const percentage = Math.floor((downloaded / total) * 100)
-            logger.info(`下载音频文件进度: ${percentage}% (${downloaded}/${total} bytes)`)
+            if (percentage === lastPct) return
+            lastPct = percentage
+            kkkLogger.info(`下载音频文件进度: ${percentage}% (${downloaded}/${total} bytes)`)
           }
         })
       } catch (error) {
@@ -403,7 +407,7 @@ async function getPttBuffer (filePath: string, transcoding = true): Promise<PttB
       }
     }
   } catch (error) {
-    logger.error('获取音频buffer失败:', error)
+    kkkLogger.error('获取音频buffer失败:', error)
   }
 
   return { buffer, time }

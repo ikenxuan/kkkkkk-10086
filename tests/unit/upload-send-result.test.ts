@@ -2,15 +2,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 // Base.ts 顶层 import 了 @/runtime/host/config，那个模块又在顶层 await 宿主的
 // lib/config/config.js，未构建的检出里根本没有这个文件。跟 ffmpeg-options.test.ts 一样把它挡掉。
-vi.mock('../../src/runtime/host/config.js', () => ({
+vi.mock('../../src/runtime/host/config', () => ({
   default: { masterQQ: [] }
 }))
 
-vi.mock('../../src/module/utils/Render.js', () => ({
+vi.mock('../../src/module/utils/Render', () => ({
   Render: vi.fn()
 }))
 
-import { wasMessageSent } from '../../src/module/utils/Base.js'
+import { wasMessageSent } from '../../src/module/utils/Base'
 
 /**
  * 回归：视频被发了两遍。

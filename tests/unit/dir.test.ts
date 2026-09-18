@@ -13,7 +13,7 @@ import {
   PluginPath,
   ResourcePath,
   UserConfigPath
-} from '../../src/dir.js'
+} from '../../src/dir'
 
 const repositoryRoot = normalize(join(dirname(fileURLToPath(import.meta.url)), '..', '..'))
 const originalCwd = process.cwd()
@@ -54,7 +54,7 @@ describe('plugin runtime paths', () => {
     try {
       process.chdir(clientRoot)
       vi.resetModules()
-      const { importHost } = await import('../../src/runtime/host/import-host.js')
+      const { importHost } = await import('../../src/runtime/host/import-host')
       const fixture = await importHost<{ loadedFrom: string }>('lib', 'fixture', 'host.js')
 
       expect(fixture.loadedFrom).toBe('client-lib')

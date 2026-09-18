@@ -1,7 +1,8 @@
 import sharp from 'sharp'
 
-import { readImageBytes, replaceImageBytes, type ImageMessage } from './imagePayload.js'
-import { getErrorMessage } from './error-message.js'
+import { readImageBytes, replaceImageBytes, type ImageMessage } from './imagePayload'
+import { getErrorMessage } from './error-message'
+import { kkkLogger } from './logger'
 
 /**
  * 超高成图的分片。
@@ -15,9 +16,6 @@ import { getErrorMessage } from './error-message.js'
  * 视口宽度取的是 `#container` 的盒宽，页面上任何没被卡片盖住的区域都会一起进图。
  * 自己切是从元素截图的那张 png 上裁，不存在这个问题。
  */
-
-/** 每片之间的重叠像素：接缝处留一点重叠，读的时候不容易觉得漏了一行 */
-const OVERLAP = 0
 
 /**
  * 把一张过高的图按最大高度纵向切片。
@@ -46,7 +44,7 @@ export const sliceTallImage = async (image: ImageMessage, maxHeight: number): Pr
       const top = index * sliceHeight
       const remaining = height - top
       if (remaining <= 0) break
-      const extractHeight = Math.min(sliceHeight + (index === count - 1 ? 0 : OVERLAP), remaining)
+      const extractHeight = Math.min(sliceHeight, remaining)
       // 每片都重新走一次 sharp：png 编码器保留 alpha，圆角在首片和末片上照常成立
       const buffer = await sharp(bytes)
         .extract({ left: 0, top, width, height: extractHeight })
@@ -58,8 +56,7 @@ export const sliceTallImage = async (image: ImageMessage, maxHeight: number): Pr
     return slices.length > 0 ? slices : [image]
   } catch (error: unknown) {
     // 分片只是为了迁就上传限制，失败时把整张发出去，好过一张都发不出去
-    const hostLogger = globalThis.logger as { warn?: (message: string) => unknown } | undefined
-    hostLogger?.warn?.(`[Render] 成图分片失败，改为发送整张：${getErrorMessage(error)}`)
+    kkkLogger.warn(`[Render] 成图分片失败，改为发送整张：${getErrorMessage(error)}`)
     return [image]
   }
 }

@@ -18,7 +18,7 @@ const configMock = vi.hoisted(() => ({
 
 const mergeFileMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: commonMock
 }))
 
@@ -26,8 +26,8 @@ vi.mock('../../src/module/utils/Common.js', () => ({
 // 后一次会静默盖掉前一次。
 // importOriginal 只为拿到真的 wrapAmagiClient，不会拖上 amagi —— 那四个 fetcher 是
 // lazyFetcher，只在属性访问时才 require，而这里两个都被替身盖掉了。
-vi.mock('../../src/module/utils/amagiClient.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/amagiClient.js')>()
+vi.mock('../../src/module/utils/amagiClient', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/amagiClient')>()
   return {
     ...actual,
     bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
@@ -36,34 +36,34 @@ vi.mock('../../src/module/utils/amagiClient.js', async importOriginal => {
   }
 })
 
-vi.mock('../../src/module/utils/FFmpeg.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/FFmpeg.js')>()
+vi.mock('../../src/module/utils/FFmpeg', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/FFmpeg')>()
   return {
     ...actual,
     mergeFile: mergeFileMock
   }
 })
 
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class {},
   baseHeaders: {}
 }))
 
-vi.mock('../../src/runtime/host/config.js', () => ({
+vi.mock('../../src/runtime/host/config', () => ({
   default: { masterQQ: [] }
 }))
 
-vi.mock('../../src/module/utils/Render.js', () => ({
+vi.mock('../../src/module/utils/Render', () => ({
   Render: vi.fn()
 }))
 
 // 推送路径的投递出口。这份用例只关心「卡片有没有被渲出来」，不关心发给了谁；
 // 不挡掉它就会去碰宿主的 globalThis.Bot，在这里是 undefined。
-vi.mock('../../src/module/utils/masterMessage.js', () => ({
+vi.mock('../../src/module/utils/masterMessage', () => ({
   sendMasterMessage: vi.fn(async () => undefined)
 }))
 
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: {
     BotName: 'TRSS-Yunzai',
     BotVersion: 'test',
@@ -71,7 +71,7 @@ vi.mock('../../src/module/utils/Version.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: configMock
 }))
 
@@ -79,14 +79,15 @@ import type { BilibiliFetcher } from '@ikenxuan/amagi'
 import {
   normalizeCompressionOptions,
   normalizeLoopVideoOptions
-} from '../../src/module/utils/FFmpeg.js'
-import { wrapAmagiClient } from '../../src/module/utils/amagiClient.js'
-import { Render } from '../../src/module/utils/Render.js'
+} from '../../src/module/utils/FFmpeg'
+import { wrapAmagiClient } from '../../src/module/utils/amagiClient'
+import { Render } from '../../src/module/utils/Render'
 import {
   Base,
   isRemoteVideoTooLargeForUrlSend,
   uploadFile
-} from '../../src/module/utils/Base.js'
+} from '../../src/module/utils/Base'
+import type { BaseEvent, MessageTarget } from '../../src/module/utils/types'
 
 // default + bilibiliErrorCodeMap 同时给齐，getAmagiDependencies 才走短路分支、
 // 不去 require('@ikenxuan/amagi')；两个 fetcher 由上面的模块替身兜底。
@@ -95,15 +96,27 @@ const amagiDependencies = {
   bilibiliErrorCodeMap: {}
 }
 
+/**
+ * 私聊联系人替身。
+ *
+ * 包把 `friend` 声明成 icqq 的 `Friend` —— 带 `private _info` 的 class，测试里造不出结构
+ * 等价物。入参按 `MessageTarget` 收（`Base.ts` 的 `toMessageTarget` 真正读的就是这一层），
+ * `fs.upload` 改名时这里照样红。
+ * @param target 上传路径会从联系人上读到的那几个方法
+ * @returns 事件上的 `friend`
+ */
+const asFriend = (target?: MessageTarget): BaseEvent['friend'] => target as BaseEvent['friend']
+
+// 适配器形状照抄宿主 plugins/ICQQ-Plugin/index.js:62-65：id 是平台、name 是协议实现
 const createUploadEvent = (
-  reply?: (message: unknown) => Promise<unknown>,
-  friend?: object
-) => ({
+  reply?: BaseEvent['reply'],
+  friend?: MessageTarget
+): BaseEvent => ({
   isGroup: false,
   bot: {
-    adapter: { name: 'ICQQ' }
+    adapter: { id: 'QQ', name: 'ICQQ' }
   },
-  friend,
+  friend: asFriend(friend),
   reply
 })
 
@@ -343,10 +356,10 @@ describe('uploadFile 群文件分流', () => {
       reply,
       event: {
         isGroup: false,
-        bot: { adapter: { name: 'ICQQ' } },
-        friend: { fs: { upload } },
+        bot: { adapter: { id: 'QQ', name: 'ICQQ' } },
+        friend: asFriend({ fs: { upload } }),
         reply
-      }
+      } satisfies BaseEvent
     }
   }
 
@@ -423,10 +436,10 @@ describe('uploadFile 群文件分流', () => {
     const reply = vi.fn().mockResolvedValue({ message_id: 'sent' })
     const event = {
       isGroup: false,
-      bot: { adapter: { name: 'ICQQ' } },
-      friend: {},
+      bot: { adapter: { id: 'QQ', name: 'ICQQ' } },
+      friend: asFriend({}),
       reply
-    }
+    } satisfies BaseEvent
 
     await expect(uploadFile(
       event,

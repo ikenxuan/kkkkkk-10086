@@ -9,7 +9,7 @@
  * 这里刻意只依赖 `record.js`：`Render` 的调用链上谁都可能引它，
  * 拖进 Config 或渲染层会让一批单测要先摆 mock 才 import 得动。
  */
-import { isRecord } from './record.js'
+import { isRecord } from './record'
 
 type ImagePayload = Buffer | Uint8Array | string
 

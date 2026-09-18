@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isRecord } from '../../src/module/utils/record.js'
+import { isRecord } from '../../src/module/utils/record'
 
 /**
  * 合并前有 23 份同名实现，11 份排除数组、12 份不排除。两族都能通过类型检查，

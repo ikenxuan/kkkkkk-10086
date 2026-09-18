@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { PluginPath } from '@/dir'
-import { getBuildMetadata } from './build-metadata.js'
+import { getBuildMetadata } from './build-metadata'
 
 /**
  * 发布通道。

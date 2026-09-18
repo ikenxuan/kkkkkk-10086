@@ -23,10 +23,7 @@ const parseVersion = (value: string | undefined): number[] | null => {
   return [Number(matched[1]), Number(matched[2]), Number(matched[3] ?? 0)]
 }
 
-/**
- * 语义化比较。
- * @returns 负数表示 a 小于 b，0 表示相等，正数表示 a 大于 b
- */
+/** @returns 负数表示 a 小于 b，0 表示相等，正数表示 a 大于 b */
 const compareVersion = (a: number[], b: number[]): number => {
   for (let i = 0; i < 3; i++) {
     const diff = (a[i] ?? 0) - (b[i] ?? 0)

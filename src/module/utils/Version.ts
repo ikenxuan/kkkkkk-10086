@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { basename, join } from 'node:path'
 import { ClientPath, PluginPath } from '@/dir'
-import { isRecord } from './record.js'
+import { isRecord } from './record'
 
 interface PackageMetadata {
   version: string
@@ -12,13 +12,8 @@ const hostPackageJson = readPackageMetadata(join(ClientPath, 'package.json'))
 const pluginPath = PluginPath.replace(/\\/g, '/')
 const pluginName = basename(pluginPath)
 
-const getBotName = (): 'Miao-Yunzai' | 'TRSS-Yunzai' => {
-  try {
-    const globalWithBot = globalThis as typeof globalThis & { Bot?: { uin?: unknown } }
-    if (Array.isArray(globalWithBot.Bot?.uin)) return 'TRSS-Yunzai'
-  } catch { }
-  return 'Miao-Yunzai'
-}
+const getBotName = (): 'Miao-Yunzai' | 'TRSS-Yunzai' =>
+  typeof Bot !== 'undefined' && Array.isArray(Bot.uin) ? 'TRSS-Yunzai' : 'Miao-Yunzai'
 
 const BotVersion = hostPackageJson.version
 const clientPath = ClientPath

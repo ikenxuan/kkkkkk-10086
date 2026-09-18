@@ -1,22 +1,5 @@
-/**
- * `#kkk版本` 的运行环境快照采集。
- *
- * 本文件照搬上游 `karin-plugin-kkk` 的 `packages/core/src/module/utils/runtime-report.ts`，
- * 因为 `ktr/template/other/runtime` 的数据契约与上游一致。
- *
- * 与上游的差异（都是基础设施替换，数据形状一律照搬）：
- * - `node-karin` 的 `isDocker` / `logs()` / `Message` 本仓库没有，分别用
- *   `detectContainer()` / `sliceChangelog()` / `MessageEvent` 顶上
- * - `Root.*` -> `Version.*`
- * - `formatBytes` 上游在 `./Network/helpers`，本仓库没有，就近实现
- * - `event.bot.adapter` 的字段抹平交给 `getAdapterInfo()`（错误卡片那套表）
- * - 「并发与缓存」那一段是本仓库**独有**的（上游没有接口缓存和下载额度这两套设施），
- *   数据从 `ApiCache` / `DownloadBudget` 的只读快照来，本文件只做展示格式化
- * - `releaseType` 上游用「版本号是不是 x.y.z」判断，本仓库改用
- *   `getReleaseChannel()` 按 git 分支判断：release-please 配的是 `prerelease: false`，
- *   永远产不出带 `-` 的版本号，上游那个正则恒为 Stable。本仓库的契约也因此把
- *   `releaseType` 扩到了三档（多一个 `Dev`）
- */
+// `#kkk版本` 的运行环境快照，照搬上游 karin-plugin-kkk 的 runtime-report.ts（模板契约一致），只替换了宿主设施：
+// isDocker/logs()/Message → detectContainer/sliceChangelog/MessageEvent；「并发与缓存」段和按 git 分支判的 releaseType 是本仓库独有。
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -25,18 +8,17 @@ import { getBuildMetadata, formatBuildTime } from '@/module/tooling/build-metada
 import { getReleaseChannel } from '@/module/tooling/release-channel'
 import type { MessageEvent } from '@/types/message'
 
-import { getApiCacheSnapshot, type ApiCacheTier } from './ApiCache.js'
-import { getCdnProbeSnapshot } from './Network/CdnProbe.js'
-import { type CdnFailureKind, getCdnRegistrySnapshot } from './Network/CdnRegistry.js'
-import Config from './Config.js'
-import { getDegradedConfigSnapshot } from './configHealth.js'
-import { getDownloadBudgetSnapshot } from './Network/DownloadBudget.js'
-import { getParseCoordinatorSnapshot } from './ParseCoordinator.js'
-import { getAdapterInfo } from './ErrorHandler/adapter.js'
-import Version from './Version.js'
+import { getApiCacheSnapshot, type ApiCacheTier } from './ApiCache'
+import { getCdnProbeSnapshot } from './Network/CdnProbe'
+import { type CdnFailureKind, getCdnRegistrySnapshot } from './Network/CdnRegistry'
+import Config from './Config'
+import { getDegradedConfigSnapshot } from './configHealth'
+import { getDownloadBudgetSnapshot } from './Network/DownloadBudget'
+import { getParseCoordinatorSnapshot } from './ParseCoordinator'
+import { getAdapterInfo } from './ErrorHandler/adapter'
+import Version from './Version'
 
 /**
- * 把秒数排成适合诊断海报展示的紧凑时长。
  * @param seconds 原始秒数
  * @returns 形如 `2天 6小时 18分钟`
  */
@@ -55,7 +37,6 @@ const formatDuration = (seconds: number): string => {
 }
 
 /**
- * 字节数排成人类可读文本。上游从 `./Network/helpers` 引，本仓库没有那个模块。
  * @param bytes 字节数
  */
 const formatBytes = (bytes: number): string => {
@@ -70,13 +51,7 @@ const formatBytes = (bytes: number): string => {
   return `${value.toFixed(unit === 0 ? 0 : 2)} ${units[unit]}`
 }
 
-/**
- * 是不是跑在容器里。上游用 node-karin 导出的 `isDocker`，本仓库自己探。
- *
- * 两个信号都查：`/.dockerenv` 是 Docker 自己放的，但 podman / containerd
- * 不一定放，所以再看 cgroup 里有没有容器运行时的痕迹。探测失败一律当不是容器
- * ——这个字段只用于展示，猜错方向也不影响功能。
- */
+// /.dockerenv 只有 Docker 放，podman/containerd 要再看 cgroup；只用于展示，探测失败当不是容器
 const detectContainer = (): boolean => {
   try {
     if (fs.existsSync('/.dockerenv')) return true
@@ -86,24 +61,16 @@ const detectContainer = (): boolean => {
   }
 }
 
+const VERSION_HEADING = /^##\s+\[?v?\d+\.\d+\.\d+/
+
 /**
- * 从随包发布的 CHANGELOG.md 里截出最近若干个版本段。
- *
- * 上游用的是 node-karin 的 `logs()`，本仓库没有，这里按 `# 版本号` 这级标题切段。
- * 切不出来（标题格式不符）就整篇返回，好过给模板一个空串。
- *
+ * 按 release-please 的 `## [x.y.z](...)` 二级标题切出最近若干个版本段；切不出来整篇返回，好过给模板空串。
+ * 之前按 `# 版本号` 匹配一个都命中不到，`#kkk更新日志` 会把 60 KB 全量日志塞给模板。
  * @param content CHANGELOG.md 全文
  * @param length 要保留的版本段数量
  */
-const VERSION_HEADING = /^##\s+\[?v?\d+\.\d+\.\d+/
-
 const sliceChangelog = (content: string, length: number): string => {
   const lines = content.split(/\r?\n/)
-  // 本仓库的 CHANGELOG 是 release-please 的标准格式：首行是 `# Changelog`，
-  // 每个版本是 `## [2.36.0](compare 链接) - 标题` 这种二级标题，再往下的 `###`
-  // 才是「✨ 新功能」这类分类小标题。所以版本切点只认 `##` + 版本号（方括号可选）。
-  // 之前按 `# 版本号` 匹配，本仓库一个都命中不到，starts 为空直接整篇返回，
-  // `#kkk更新日志` 会把 60 KB 全量日志塞给模板。
   const starts = lines.reduce<number[]>((acc, line, index) => {
     if (VERSION_HEADING.test(line)) acc.push(index)
     return acc
@@ -115,9 +82,7 @@ const sliceChangelog = (content: string, length: number): string => {
 }
 
 /**
- * 从随包发布的 CHANGELOG 中提取指定数量的本地版本记录。
- * 读取失败时返回空字符串，让调用方决定降级展示或抛错。
- *
+ * 读取失败返回空串，由调用方决定降级展示还是抛错。
  * @param length 需要提取的版本数量
  */
 export const getLocalChangelog = (length: number): string => {
@@ -129,12 +94,7 @@ export const getLocalChangelog = (length: number): string => {
   }
 }
 
-/**
- * 适配器连上多久了。
- *
- * 导出是为了单测：这个函数里有个「秒 / 毫秒纪元」的单位判定，是最容易悄悄烂掉的那类逻辑，
- * 而它此前一个用例都没有 —— 正因如此，读一个宿主里根本不存在的字段这件事一直没人发现。
- */
+/** 导出只为单测：里面「秒 / 毫秒纪元」的单位判定最容易悄悄烂掉。 */
 export const getConnectedFor = (event: MessageEvent): string => {
   const adapter = event.bot?.adapter
   const adapterRecord = typeof adapter === 'object' && adapter !== null
@@ -144,30 +104,19 @@ export const getConnectedFor = (event: MessageEvent): string => {
     ? event.bot.stat as Record<string, unknown>
     : {}
 
-  // `adapter.connectTime` 是 Karin 侧的字段；宿主 TRSS-Yunzai 里**根本不存在**这个键
-  // （全量搜 plugins/adapter 和 lib 只有 Satori 的 reconnectTimer，无关），
-  // 所以这一格在 Yunzai 上恒为「未知」。Yunzai 的连接时刻在 `bot.stat.start_time`：
-  // OneBotv11 用事件的 `data.time`，ComWeChat / GSUIDCore / Milky / OPQBot 用
-  // `Date.now() / 1000` —— 七个适配器里六个有，单位都是**秒**。
+  // `adapter.connectTime` 是 Karin 字段，TRSS-Yunzai 里不存在（plugins/adapter 与 lib 全量搜过），此格在 Yunzai 恒为「未知」；
+  // Yunzai 的连接时刻在 `bot.stat.start_time`，七个适配器里六个有，单位都是秒。
   const stamp = [stat.start_time, adapterRecord.connectTime]
     .map(Number)
     .find(value => Number.isFinite(value) && value > 0)
   if (stamp === undefined) return '未知'
 
-  // 单位归一：秒级纪元约 1.7e9，毫秒级约 1.7e12。1e11 这条线把两者分得干干净净
-  // （对毫秒时间戳而言它对应 1973 年，对秒时间戳而言对应公元 5138 年）。
-  // 不归一就会把秒当毫秒算，得出「一万多天」这种离谱时长。
+  // 秒级纪元约 1.7e9、毫秒级约 1.7e12，1e11 这条线把两者分开；不归一会把秒当毫秒算出「一万多天」
   const startedAtMs = stamp < 1e11 ? stamp * 1000 : stamp
   return formatDuration(Math.max(0, (Date.now() - startedAtMs) / 1000))
 }
 
-/**
- * 下载桶名到卡上中文措辞的映射。
- *
- * 桶名就是解析上下文里的平台标识（`DownloadBudget` 的 `withDownloadBucket`），
- * 是英文的；诊断卡是给用户看的，不该出现 `xiaohongshu` 这种字段名。
- * 认不出的桶名**原样显示** —— 以后多一个平台时卡上会出现英文桶名，比消失好。
- */
+// 桶名是英文平台标识，卡是给用户看的；认不出的桶名原样显示，比消失好
 const DOWNLOAD_BUCKET_LABELS: Readonly<Record<string, string>> = {
   bilibili: '哔哩哔哩',
   douyin: '抖音',
@@ -182,12 +131,7 @@ const API_CACHE_TIER_LABELS: Readonly<Record<ApiCacheTier, string>> = {
   detail: '作品详情'
 }
 
-/**
- * CDN 失败性质到卡上中文措辞的映射。
- *
- * 四种性质在 `CdnRegistry` 里对惩罚的处理完全一样，区分开只为了让这张卡说得清
- * 「这个节点是怎么坏的」—— 「被限速」和「403 拒绝」的排查方向完全不同。
- */
+// 四种性质在 CdnRegistry 里惩罚一样，区分只为卡上说清「怎么坏的」：限速和 403 的排查方向完全不同
 const CDN_FAILURE_LABELS: Readonly<Record<CdnFailureKind, string>> = {
   blocked: '拒绝服务',
   missing: '资源缺失',
@@ -195,24 +139,14 @@ const CDN_FAILURE_LABELS: Readonly<Record<CdnFailureKind, string>> = {
   network: '连接失败'
 }
 
-/**
- * 配置文件所在目录到卡上中文措辞的映射。
- *
- * 两者的处置完全不同：用户配置坏了要用户自己去改，默认模板坏了是发布包的问题、
- * 该重装插件。认不出的目录名原样显示，理由同 {@link DOWNLOAD_BUCKET_LABELS}。
- */
+// 用户配置坏了要用户自己改，默认模板坏了是发布包问题该重装；认不出的目录名原样显示
 const CONFIG_ORIGIN_LABELS: Readonly<Record<string, string>> = {
   config: '用户配置',
   default_config: '默认模板'
 }
 
 /**
- * 惩罚剩余时长排成紧凑文本。
- *
- * 单独一个函数而不是复用上面的 `formatDuration`：那个的最小粒度是「秒」且不足
- * 一分钟时印整秒，而惩罚期是分钟量级、看的人关心的是「还要避开多久」，
- * 印成 `4.2分钟` 比 `252秒` 好读。
- *
+ * 不复用 formatDuration：惩罚期是分钟量级，`4.2分钟` 比 `252秒` 好读。
  * @param ms 剩余毫秒数
  */
 const formatPenaltyRemaining = (ms: number): string => {
@@ -222,11 +156,7 @@ const formatPenaltyRemaining = (ms: number): string => {
 }
 
 /**
- * 实测速度排成人类可读文本。
- *
- * 入参单位是 KB/s（`getCdnProbeSnapshot` 已经在那边除过 1024 并取整），
- * 所以这里只在超过 1024KB/s 时再进一档，不要再拿 `formatBytes` 从字节数算一遍。
- *
+ * 入参已是 KB/s（getCdnProbeSnapshot 那边除过 1024），只在超过 1024 时再进一档，别再拿 formatBytes 算一遍。
  * @param kbPerSecond 实测速度，KB/s
  */
 const formatProbeSpeed = (kbPerSecond: number): string => {
@@ -236,11 +166,7 @@ const formatProbeSpeed = (kbPerSecond: number): string => {
 }
 
 /**
- * 比率排成百分数文本。
- *
- * 夹到 0~1 再乘 100：这个字符串会被模板**直接当 CSS `width` 用**（和内存占用那根条同一套做法），
- * 越界值会画出一条溢出容器的进度条。
- *
+ * 夹到 0~1 再乘 100：这个字符串会被模板直接当 CSS `width` 用，越界会画出溢出容器的进度条。
  * @param ratio 0~1 的比率
  */
 const formatPercent = (ratio: number): string => {
@@ -254,8 +180,7 @@ const readEngines = (): { node?: string, karin?: string } => {
     const raw: unknown = JSON.parse(fs.readFileSync(path.join(Version.pluginPath, 'package.json'), 'utf8'))
     if (typeof raw !== 'object' || raw === null) return {}
     const pkg = raw as { engines?: Record<string, string>, karin?: { engines?: string } }
-    // 本仓库跑在 Yunzai 上，宿主要求写在 engines.yunzai；karin 那两个键留着是为了
-    // 与上游的字段来源对齐，真装到 Karin 上时照样能读出来
+    // 宿主要求写在 engines.yunzai；karin 两个键留着与上游字段来源对齐
     return { node: pkg.engines?.node, karin: pkg.engines?.yunzai ?? pkg.karin?.engines ?? pkg.engines?.karin }
   } catch {
     return {}
@@ -263,14 +188,8 @@ const readEngines = (): { node?: string, karin?: string } => {
 }
 
 /**
- * 采集 `#kkk版本` 使用的安全运行环境快照。
- *
- * 不采集账号、主机名、用户目录、网络地址、环境变量内容、启动参数或适配器鉴权信息，
- * 保证该命令在群聊中触发时不会把机器身份和凭据写进图片。
- *
- * 这里刻意不写返回类型标注：让 TS 推出字面量形状，
- * `Render('other/runtime', …)` 调用点就会拿契约来校验它。
- *
+ * 不采集账号、主机名、用户目录、网络地址、环境变量、启动参数或适配器鉴权信息：群里触发也不能把机器身份写进图片。
+ * 刻意不写返回类型标注：让 TS 推出字面量形状，`Render('other/runtime', …)` 调用点才拿契约校验它。
  * @param event 当前消息事件
  */
 export const collectRuntimeReport = (event: MessageEvent) => {
@@ -320,8 +239,7 @@ export const collectRuntimeReport = (event: MessageEvent) => {
       buildTime: buildMetadata?.buildTime ? formatBuildTime(buildMetadata.buildTime) : undefined,
       shortCommitHash: buildMetadata?.shortCommitHash
     },
-    // 只有解析失败过的文件才在名单里，所以这一格平时是空的、卡上什么都不画。
-    // 名单是进程级的：改好文件后要等 chokidar 触发重新解析才会摘掉。
+    // 只有解析失败过的文件才在名单里，名单是进程级的：改好文件后要等 chokidar 重新解析才摘掉
     configHealth: {
       degraded: degradedConfigs.length > 0,
       files: degradedConfigs.map(entry => ({
@@ -368,9 +286,8 @@ export const collectRuntimeReport = (event: MessageEvent) => {
     concurrency: {
       cache: {
         enabled: cacheSnapshot.enabled,
-        // withApiCache 目前**没有生产调用点**（见 ApiCache.ts 头部），也没人注册过
-        // enabled 解析器，所以 enabled 恒为 true 而各项计数恒为 0、sampled 恒为 false。
-        // 这个标记让模板显示「尚未产生请求」，而不是印一个 0/0 算出来的 0.0% 命中率。
+        // withApiCache 目前没有生产调用点（见 ApiCache.ts 头部），计数恒为 0；
+        // 这个标记让模板显示「尚未产生请求」，而不是印 0/0 算出的 0.0% 命中率
         sampled: cacheLookups > 0,
         hitRate: formatPercent(cacheSnapshot.hitRate),
         hits: cacheSnapshot.hits,
@@ -398,14 +315,7 @@ export const collectRuntimeReport = (event: MessageEvent) => {
           queued: bucket.queued
         }))
       },
-      /*
-        CDN 地址簿与测速缓存。这一格是「为什么这次下载特别慢」的排障入口：
-        被限速或返回 403 的节点会进惩罚期，画出来才看得见换过几次地址、现在避着谁。
-
-        只往外给主机名，完整地址一律不给：路径里带着鉴权签名，任何人拿到就能盗链，
-        而这张卡在群里也会被画出来。两个快照的 `host` 字段本来就只有主机名，
-        所以这里不需要额外裁剪，但新增字段时要守住这条线。
-      */
+      // 只往外给主机名，完整地址一律不给：路径里带鉴权签名，而这张卡在群里也会被画出来；新增字段时要守住这条线
       cdn: {
         resources: cdnSnapshot.resources,
         hosts: cdnSnapshot.hosts,
@@ -414,9 +324,7 @@ export const collectRuntimeReport = (event: MessageEvent) => {
         penalized: cdnSnapshot.penalized.map(entry => ({
           host: entry.host,
           failures: entry.failures,
-          // lastKind 只在「记着这个主机但还没失败过」时为 null，而这个列表只收
-          // 惩罚期内的主机（必然失败过至少一次），所以那个分支实际到不了；
-          // 仍然给兜底，免得以后快照口径变了在卡上印出 undefined
+          // 惩罚期内的主机必然失败过，lastKind 为 null 的分支实际到不了，兜底只防快照口径变了印出 undefined
           reason: entry.lastKind === null ? '未知' : CDN_FAILURE_LABELS[entry.lastKind],
           remaining: formatPenaltyRemaining(entry.penaltyRemainingMs)
         })),
@@ -424,27 +332,20 @@ export const collectRuntimeReport = (event: MessageEvent) => {
         probes: probeSnapshot.entries.map(entry => ({
           host: entry.host,
           speed: formatProbeSpeed(entry.kbPerSecond),
-          // 测不通时不印那个毫秒数。`ttfbMs` 在失败分支里是「失败前耗时」而不是首字节
-          // 时间（见 CdnProbe 的 `ok: false` 两处返回），照 TTFB 印出来会误导两次：
-          // 地址畸形那条是 0，印成 `0ms` 会被读成「快得测不出来」；而超时那条是整个
-          // 超时窗口，印出来又像是真握上了手。也不能一律写「超时」—— 403 同样是
-          // `ok: false`，它的耗时是真的。所以这里什么都不声称。
+          // 失败分支里 ttfbMs 是「失败前耗时」不是首字节时间（地址畸形是 0，超时是整个窗口），印出来会误导；
+          // 也不能一律写「超时」，403 的耗时是真的，所以什么都不声称
           ttfb: entry.ok ? `${entry.ttfbMs}ms` : '—',
           ok: entry.ok
         }))
       },
-      // 刻意只给计数，不给 runningFingerprints / queuedFingerprints：指纹是
-      // 平台 + 作品链接 + 群号拼出来的，而这张卡的前提是「群里触发也不会把
-      // 机器身份和用户数据画进图里」。谁在解析什么不属于运行环境诊断。
+      // 刻意只给计数不给指纹：指纹含作品链接 + 群号，谁在解析什么不属于运行环境诊断
       parse: {
-        // 协调器实例归 apps/tools.ts 所有，没加载时读不到（诊断卡据此写「未初始化」，
-        // 而不是画一排 0 —— 那会被读成「队列是空的」）
+        // 协调器实例归 apps/tools.ts 所有，没加载时读不到，诊断卡据此写「未初始化」而不是画一排 0
         available: parseSnapshot !== undefined,
         concurrency: parseSnapshot?.concurrency ?? 0,
         running: parseSnapshot?.running ?? 0,
         queued: parseSnapshot?.queued ?? 0,
-        // pending = 排队 + 在跑，也是去重的判据（同一指纹再来会挂到已有的那个上）。
-        // 单独给出来是因为 pending > running + queued 说不通，一眼能看出数字出错
+        // pending = 排队 + 在跑，也是去重判据；单独给出是因为 pending > running + queued 一眼能看出数字出错
         pending: parseSnapshot?.pending ?? 0
       }
     },

@@ -45,11 +45,11 @@ export interface RichTextInlineStyle {
   italic?: boolean
   /** 删除线 */
   strike?: boolean
-  /** 文字颜色（CSS color 值） */
+  /** CSS color 值 */
   color?: string
   /** 超链接地址 */
   link?: string
-  /** 字体大小（CSS font-size 值） */
+  /** CSS font-size 值 */
   fontSize?: string
 }
 
@@ -102,7 +102,7 @@ export interface RichTextLineBreakNode {
 /** 话题节点。B站动态中以 #话题名称# 形式呈现，带彩色文字。 */
 export interface RichTextTopicNode {
   type: 'topic'
-  /** 话题名称（不含#号） */
+  /** 不含 # 号 */
   text: string
 }
 
@@ -125,7 +125,7 @@ export interface RichTextLotteryNode {
 /** 网页链接节点。带SVG图标，显示链接的标题。 */
 export interface RichTextWebLinkNode {
   type: 'webLink'
-  /** 显示文本（如网页标题） */
+  /** 如网页标题 */
   text: string
   /** 跳转链接 */
   jumpUrl: string
@@ -139,7 +139,7 @@ export interface RichTextWebLinkNode {
  */
 export interface RichTextOpusLinkNode {
   type: 'opusLink'
-  /** 显示文本（如图文标题） */
+  /** 如图文标题 */
   text: string
   /** 跳转链接 */
   url: string
@@ -165,7 +165,7 @@ export interface RichTextViewPictureNode {
  */
 export interface RichTextHashtagNode {
   type: 'hashtag'
-  /** 话题文本（包含 # 号） */
+  /** 包含 # 号 */
   text: string
 }
 

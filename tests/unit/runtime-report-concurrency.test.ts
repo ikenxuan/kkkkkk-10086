@@ -12,20 +12,20 @@ import type { MessageEvent } from '../../src/types/message'
  * 这一格出错的典型形态是字段名对不上（`queued` 写成 `queue`），
  * 而那种错在 TS 里是编译期可见的、在运行时却会安静地变成 undefined。
  */
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: {}, cookies: {}, bilibili: {} }
 }))
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: '.', pluginName: 'test', version: '0.0.0', BotName: 'Yunzai', BotVersion: '3.1.3' }
 }))
-vi.mock('../../src/module/tooling/build-metadata.js', () => ({
+vi.mock('../../src/module/tooling/build-metadata', () => ({
   getBuildMetadata: () => undefined,
   formatBuildTime: (value: string) => value
 }))
-vi.mock('../../src/module/tooling/release-channel.js', () => ({
+vi.mock('../../src/module/tooling/release-channel', () => ({
   getReleaseChannel: () => 'Dev'
 }))
-vi.mock('../../src/module/utils/ErrorHandler/adapter.js', () => ({
+vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({
   getAdapterInfo: () => undefined
 }))
 
@@ -64,23 +64,23 @@ const cdnProbeSnapshot = vi.hoisted(() => ({
   value: { hosts: 0, entries: [] as Array<Record<string, unknown>> } as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/ApiCache.js', () => ({
+vi.mock('../../src/module/utils/ApiCache', () => ({
   getApiCacheSnapshot: () => cacheSnapshot.value
 }))
-vi.mock('../../src/module/utils/Network/DownloadBudget.js', () => ({
+vi.mock('../../src/module/utils/Network/DownloadBudget', () => ({
   getDownloadBudgetSnapshot: () => budgetSnapshot.value
 }))
-vi.mock('../../src/module/utils/ParseCoordinator.js', () => ({
+vi.mock('../../src/module/utils/ParseCoordinator', () => ({
   getParseCoordinatorSnapshot: () => parseSnapshot.value
 }))
-vi.mock('../../src/module/utils/Network/CdnRegistry.js', () => ({
+vi.mock('../../src/module/utils/Network/CdnRegistry', () => ({
   getCdnRegistrySnapshot: () => cdnRegistrySnapshot.value
 }))
-vi.mock('../../src/module/utils/Network/CdnProbe.js', () => ({
+vi.mock('../../src/module/utils/Network/CdnProbe', () => ({
   getCdnProbeSnapshot: () => cdnProbeSnapshot.value
 }))
 
-const { collectRuntimeReport } = await import('../../src/module/utils/runtime-report.js')
+const { collectRuntimeReport } = await import('../../src/module/utils/runtime-report')
 
 const event = { bot: { stat: {} } } as unknown as MessageEvent
 

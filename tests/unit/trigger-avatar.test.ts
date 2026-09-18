@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import type { MessageEvent } from '../../src/types/message.js'
-import { qqUserAvatarUrl, resolveTriggerAvatarUrl } from '../../src/module/utils/avatar.js'
+import type { MessageEvent } from '../../src/types/message'
+import { qqUserAvatarUrl, resolveTriggerAvatarUrl } from '../../src/module/utils/avatar'
 
 /**
  * 登录二维码中心那张头像（上游 e498c5f）。
@@ -13,8 +13,13 @@ import { qqUserAvatarUrl, resolveTriggerAvatarUrl } from '../../src/module/utils
  * 入参照宿主事件的形状写（`MessageEvent` 是本仓对 `@types/trss-yunzai` 那个
  * `GroupEvent | PrivateEvent` 的镜像），别退回裸对象字面量：
  * 形参是 `Pick<MessageEvent, 'user_id' | 'sender'>`，标上类型这些用例才真的在校验契约。
+ * @param fields 事件片段；`sender` 单独按 `Partial` 收 —— 包的 `sender` 十个字段全必填，
+ *   而这里要验的正是「只填了 user_id」和「连 user_id 都没填」这两种残缺形状
+ * @returns 交给 `resolveTriggerAvatarUrl` 的事件
  */
-const event = (fields: Partial<MessageEvent>): MessageEvent => fields as MessageEvent
+const event = (fields: Partial<Omit<MessageEvent, 'sender'>> & {
+  sender?: Partial<NonNullable<MessageEvent['sender']>>
+}): MessageEvent => fields as MessageEvent
 
 describe('qqUserAvatarUrl', () => {
   it('纯数字 QQ 号拼出头像地址', () => {

@@ -1,4 +1,4 @@
-import { importHost } from './import-host.js'
+import { importHost } from './import-host'
 
 export interface HostCommon {
   makeForwardMsg(event: unknown, messages: unknown[], title: string): unknown | Promise<unknown>

@@ -1,14 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import type { StatisticsPlatform } from '@/types/database'
+import { kkkLogger } from './logger'
 
 /**
  * 一次解析里产出的媒体的度量收集。
  *
  * 为什么要用 AsyncLocalStorage 而不是把时长顺着返回值传上来：时长是在平台类深处
  * 才知道的（抖音是 `aweme_detail.video.duration`、B站是 `infoData.data.data.duration`），
- * 而写库发生在 apps/tools.ts 的路由层。中间隔着 RESOURCES / Action / XiaohongshuHandler
- * 这些返回 `boolean | void` 的方法，要把时长传上来就得逐个改公共签名和它们的全部调用点。
+ * 而写库发生在 apps/tools.ts 的路由层。中间隔着各平台的 `parse` 这层返回
+ * `ParseAttempt` 的方法，要把时长传上来就得逐个改公共签名和它们的全部调用点。
  * 本仓已经有同样形状的先例 —— ErrorHandler/log-context.ts 用 ALS 把深处的日志
  * 收集到错误卡片，这里照它的路子走。
  *
@@ -97,13 +98,13 @@ export const runWithMediaMetrics = async <T>(
     return await storage.run(state, fn)
   } finally {
     if (state.dropped > 0) {
-      logger.debug(`[统计] 媒体记录超过 ${state.maxRecords} 条，丢弃了 ${state.dropped} 条`)
+      kkkLogger.debug(`[统计] 媒体记录超过 ${state.maxRecords} 条，丢弃了 ${state.dropped} 条`)
     }
     // 上报本身不该影响解析结果：这里的异常只记日志
     try {
       await onSettled(state.records)
     } catch (error) {
-      logger.error('[统计] 媒体度量落库失败', error)
+      kkkLogger.error('[统计] 媒体度量落库失败', error)
     }
   }
 }

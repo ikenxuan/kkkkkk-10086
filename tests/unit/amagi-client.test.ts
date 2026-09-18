@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Config 是唯一的替身。amagi 本体不 mock —— 那四个 fetcher 走 `createRequire`，
@@ -8,7 +8,7 @@ const configMock = vi.hoisted(() => ({
   request: {} as Record<string, unknown> | undefined
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: configMock
 }))
 
@@ -19,9 +19,14 @@ const {
   ensureAmagiEventBridge,
   softFetch,
   wrapAmagiClient
-} = await import('../../src/module/utils/amagiClient.js')
+} = await import('../../src/module/utils/amagiClient')
 
-const softErrorModule = await import('../../src/module/platform/common/softError.js')
+const softErrorModule = await import('../../src/module/platform/common/softError')
+
+const { listDisposers, runDisposers } = await import('../../src/module/hot-reload/index')
+
+/** 跨代运行时挂在 globalThis 上（`hot-reload/runtime.ts:22`），撤销用例靠这个键把每一代隔开 */
+const runtimeKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
 
 /** amagi 6.5.0 四平台内置 UA 的最高 Chrome 主版本号（bilibili 的 142） */
 const SHARED_UA_THRESHOLD = 142
@@ -424,15 +429,45 @@ describe('-352 记下风控信封的形状', () => {
 })
 
 describe('amagi 事件旁路日志', () => {
-  /** 假 emitter：`api:error` 的监听器会被存下来，好手动触发 */
-  const fakeModule = (listeners: Array<(data: unknown) => void>) => ({
-    amagiEvents: {
-      on: (_event: string, listener: (data: unknown) => void) => listeners.push(listener)
+  type Listener = (data: unknown) => void
+
+  /**
+   * 假 emitter：按事件名存监听器，好手动触发并数装了几次。
+   * @param listeners 监听器表，原地被改
+   * @param withOff 传 false 复现老版本 amagi —— emitter 上只有 `on`
+   */
+  const fakeModule = (listeners: Map<string, Listener[]>, withOff = true) => {
+    const on = (event: string, listener: Listener): void => {
+      const bucket = listeners.get(event) ?? []
+      bucket.push(listener)
+      listeners.set(event, bucket)
     }
-  }) as never
+    const off = (event: string, listener: Listener): void => {
+      const bucket = listeners.get(event) ?? []
+      const at = bucket.indexOf(listener)
+      // 按函数对象身份删：摘错了这里就找不到，等于把「重新构造箭头函数」那种写法钉住
+      if (at >= 0) bucket.splice(at, 1)
+      listeners.set(event, bucket)
+    }
+
+    return (withOff ? { amagiEvents: { on, off } } : { amagiEvents: { on } }) as never
+  }
+
+  /** 装好桥并返回监听器表 */
+  const bridge = (): Map<string, Listener[]> => {
+    const listeners = new Map<string, Listener[]>()
+    ensureAmagiEventBridge(fakeModule(listeners))
+    return listeners
+  }
+
+  const fire = (listeners: Map<string, Listener[]>, event: string, data: unknown): void => {
+    for (const listener of listeners.get(event) ?? []) listener(data)
+  }
 
   beforeEach(() => {
-    globalThis.logger = { warn: vi.fn() } as unknown as typeof logger
+    globalThis.logger = {
+      trace: vi.fn(), debug: vi.fn(), mark: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn()
+    } as unknown as typeof logger
   })
 
   /*
@@ -442,10 +477,9 @@ describe('amagi 事件旁路日志', () => {
     这唯一取值口守着 —— 静态 import 会拿到 index.mjs 里另一个空 emitter。
   */
   it('把真实业务码记成一行，而不是打成对象', () => {
-    const listeners: Array<(data: unknown) => void> = []
-    ensureAmagiEventBridge(fakeModule(listeners))
+    const listeners = bridge()
 
-    listeners[0]?.({
+    fire(listeners, 'api:error', {
       platform: 'douyin',
       methodType: 'videoWork',
       // 抖音失败信封的 code 恒为 500，真码只在这个字段上出现过一次
@@ -461,25 +495,186 @@ describe('amagi 事件旁路日志', () => {
 
   it('errorCode 缺席时写「无」而不是 undefined', () => {
     // 网络错误 / ck 失效 / 内容过滤三条路的 payload 上没有 status_code
-    const listeners: Array<(data: unknown) => void> = []
-    ensureAmagiEventBridge(fakeModule(listeners))
+    const listeners = bridge()
 
-    listeners[0]?.({ platform: 'douyin', methodType: 'videoWork', errorMessage: '抖音数据获取失败' })
+    fire(listeners, 'api:error', { platform: 'douyin', methodType: 'videoWork', errorMessage: '抖音数据获取失败' })
 
     expect(vi.mocked(globalThis.logger.warn).mock.calls.at(-1)?.[0]).toContain('errorCode=无')
   })
 
   it('装一次就够：同一个 emitter 不会让失败记两行', () => {
-    const listeners: Array<(data: unknown) => void> = []
+    const listeners = new Map<string, Listener[]>()
     const module = fakeModule(listeners)
 
     ensureAmagiEventBridge(module)
     ensureAmagiEventBridge(module)
 
-    expect(listeners).toHaveLength(1)
+    // 每个事件都只能有一个监听器，否则同一条 amagi 日志会被记成两行
+    for (const [event, bucket] of listeners) {
+      expect(bucket, `${event} 装了不止一次`).toHaveLength(1)
+    }
   })
 
   it('这个 amagi 版本没有 emitter 时静默跳过', () => {
     expect(() => ensureAmagiEventBridge({} as never)).not.toThrow()
+  })
+
+  describe('log:* 五条转发', () => {
+    // amagi 内部的日志全走事件总线，不订阅等于插件侧完全看不见它在干什么
+    it.each([
+      ['log:debug', 'debug'],
+      ['log:info', 'info'],
+      ['log:mark', 'mark'],
+      ['log:warn', 'warn'],
+      ['log:error', 'error']
+    ] as const)('%s 转发到 kkkLogger.%s', (event, level) => {
+      const listeners = bridge()
+
+      fire(listeners, event, { level: level === 'error' ? 'error' : 'info', message: '请求已发出', timestamp: new Date() })
+
+      const line = vi.mocked(globalThis.logger[level]).mock.calls.at(-1)?.[0] as string
+      expect(line).toContain('请求已发出')
+      // 上下文进消息体：LOG_ID 是定宽的，塞进去会被宿主 makeLogID 截断
+      expect(line).toContain('[amagi]')
+    })
+
+    it('级别按事件名定，不看 data.level', () => {
+      // 事件名才是订阅时就确定的事实；payload 里的 level 是上游另写的一份，可能对不上
+      const listeners = bridge()
+
+      fire(listeners, 'log:error', { level: 'info', message: '上游写岔了', timestamp: new Date() })
+
+      expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalled()
+      expect(vi.mocked(globalThis.logger.info)).not.toHaveBeenCalled()
+    })
+
+    it('老版本只有 api:error、从不 emit log:* 时照样能用', async () => {
+      // amagiEvents 是真 EventEmitter：订阅一个没人 emit 的事件名不会抛，
+      // 那些监听器只是永不触发。所以「老版本没有 log:*」不需要额外的兼容分支
+      const { EventEmitter } = await import('node:events')
+      const events = new EventEmitter()
+
+      expect(() => ensureAmagiEventBridge({ amagiEvents: events } as never)).not.toThrow()
+
+      events.emit('api:error', { platform: 'douyin', methodType: 'videoWork', errorMessage: '还能记' })
+
+      expect(vi.mocked(globalThis.logger.warn).mock.calls.at(-1)?.[0]).toContain('douyin/videoWork')
+    })
+
+    it('args 超大时被节流，不把采集窗口冲垮', () => {
+      // log-context 的环形缓冲丢最旧的，一条整响应体会把离故障最近的几行全挤掉
+      const listeners = bridge()
+      const huge = 'x'.repeat(50_000)
+
+      fire(listeners, 'log:info', { level: 'info', message: '响应体', args: [huge], timestamp: new Date() })
+
+      const line = vi.mocked(globalThis.logger.info).mock.calls.at(-1)?.[0] as string
+      expect(line.length).toBeLessThan(2000)
+      expect(line).toContain('已截断')
+    })
+
+    it('args 项数超限时记成条数', () => {
+      const listeners = bridge()
+
+      fire(listeners, 'log:info', { level: 'info', message: '多参数', args: [1, 2, 3, 4, 5], timestamp: new Date() })
+
+      expect(vi.mocked(globalThis.logger.info).mock.calls.at(-1)?.[0]).toContain('另有 2 项')
+    })
+
+    it('没有 args 时不拖个空尾巴', () => {
+      const listeners = bridge()
+
+      fire(listeners, 'log:info', { level: 'info', message: '干净一行', timestamp: new Date() })
+
+      expect(vi.mocked(globalThis.logger.info).mock.calls.at(-1)?.[0]).toBe('[amagi] 干净一行')
+    })
+
+    it('循环引用的 args 不把日志本身炸掉', () => {
+      const listeners = bridge()
+      const circular: Record<string, unknown> = { name: '自引用' }
+      circular.self = circular
+
+      expect(() => fire(listeners, 'log:warn', { level: 'warn', message: '带环', args: [circular], timestamp: new Date() })).not.toThrow()
+      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalled()
+    })
+
+    it('listener 内部抛错不外溢给业务', () => {
+      // 日志失败不能替换业务错误：emit 触发点在 amagi 的请求链路里
+      const listeners = bridge()
+      globalThis.logger = {
+        info: () => { throw new Error('logger 自己炸了') }
+      } as unknown as typeof logger
+
+      expect(() => fire(listeners, 'log:info', { level: 'info', message: '随便', timestamp: new Date() })).not.toThrow()
+    })
+  })
+
+  describe('跨代撤销', () => {
+    /**
+     * 换代等于换一张模块缓存表，`resetModules` 是最接近的替身：amagiClient 重新求值后拿到空的
+     * `bridgedEmitters` / `activeBridges`，并把 disposer 重新登记进当代 runtime。
+     * 每个用例各自换代是必须的 —— `runDisposers()` 会清空整张登记表，共用一份的话第二个用例就没得跑。
+     * @returns 重新求值后的 amagiClient 导出
+     */
+    const reloadAmagiClient = async (): Promise<typeof import('../../src/module/utils/amagiClient')> => {
+      vi.resetModules()
+      return await import('../../src/module/utils/amagiClient')
+    }
+
+    const apiError = { platform: 'douyin', methodType: 'videoWork', errorMessage: '抖音数据获取失败' }
+
+    afterEach(() => {
+      // 跨代状态挂 globalThis，不清会把这里登记 / 清空的那张表串给别的用例
+      delete (globalThis as Record<PropertyKey, unknown>)[runtimeKey]
+    })
+
+    it('模块级登记了 amagi:eventBridge', async () => {
+      await reloadAmagiClient()
+
+      expect(listDisposers()).toContain('amagi:eventBridge')
+    })
+
+    it('跑 disposer 真把监听摘了，重载后不会同一条记两行', async () => {
+      const listeners = new Map<string, Listener[]>()
+      const events = fakeModule(listeners)
+      const { ensureAmagiEventBridge: install } = await reloadAmagiClient()
+      install(events)
+
+      fire(listeners, 'api:error', apiError)
+      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledTimes(1)
+
+      expect((await runDisposers()).failed).toBe(0)
+      fire(listeners, 'api:error', apiError)
+
+      // 摘的必须是装上去的那个函数对象：改成重新构造一遍同样的箭头函数，这里就是两行
+      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledTimes(1)
+      expect(listeners.get('api:error')).toHaveLength(0)
+    })
+
+    it('撤销之后同一个 emitter 还能重新装上', async () => {
+      const listeners = new Map<string, Listener[]>()
+      const events = fakeModule(listeners)
+      const { ensureAmagiEventBridge: install } = await reloadAmagiClient()
+
+      install(events)
+      expect((await runDisposers()).failed).toBe(0)
+
+      // 少掉 bridgedEmitters.delete 的话守卫还记着这个 emitter，重装变成空操作、事件从此全丢
+      install(events)
+      fire(listeners, 'api:error', apiError)
+
+      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledTimes(1)
+    })
+
+    it('emitter 上没有 off 时撤销不算失败，只是摘不掉', async () => {
+      const listeners = new Map<string, Listener[]>()
+      const { ensureAmagiEventBridge: install } = await reloadAmagiClient()
+      install(fakeModule(listeners, false))
+
+      // runDisposers 自己 try/catch，抛错只体现在 failed 上，不会真扔出来
+      expect((await runDisposers()).failed).toBe(0)
+      // 老版本 amagi 没有 off：退化成摘不掉，重载后仍会重复记行，插件侧无解
+      expect(listeners.get('api:error')).toHaveLength(1)
+    })
   })
 })

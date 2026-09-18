@@ -1,46 +1,27 @@
-/**
- * 进程内的接口响应缓存。
- *
- * `withApiCache` 当前**没有生产调用点**：已经从 amagi 取数路径上摘掉，
- * 只剩 `tests/unit/api-cache.test.ts` 在驱动它。
- *
- * ## 为什么必须有 in-flight 合并
- *
- * `ParseCoordinator` 的去重指纹**包含 scope（群号）**，所以两个群同时发同一条链接
- * 得到两个不同指纹、不去重、两个解析任务真并发。这时纯 TTL 缓存救不了：两个任务
- * 几乎同时到达，双双 miss，双双打接口。合并同键的并发请求才是多群场景真正省下的那部分。
- *
- * ## 为什么键里必须有 Cookie 指纹
- *
- * 同一个 work-id 在登录态/未登录态下接口返回的内容不一样（清晰度档位、能不能拉评论、
- * 是不是被限流）。用户在锅巴里换了 Cookie 之后如果旧缓存还命中，表现就是
- * 「换了 Cookie 也没用」—— 一个查不出来的假象。指纹进键之后换 ck 天然让旧条目失联。
- * 写进键的是**短哈希**而不是 Cookie 原文：键会进日志、进诊断快照，原文一旦进去就是泄凭据。
- */
+// 进程内的接口响应缓存。`withApiCache` 目前只有 tests/unit/api-cache.test.ts 在驱动，已从 amagi 取数路径摘掉。
+// 两个不可省的设计：① in-flight 合并 —— ParseCoordinator 的去重指纹含 scope，多群同链接不去重、会双双 miss；
+// ② 键里带 Cookie 短哈希 —— 同一 work-id 在登录态下返回不同内容，不带指纹会表现成「换了 Cookie 也没用」；
+// 存哈希不存原文是因为键会进日志和诊断快照。
 import { createHash } from 'node:crypto'
 
-import { isRecord } from './record.js'
+import { isRecord } from './record'
+import { readErrorStatus } from './RequestGuard'
 
 /** 参与缓存的平台。刻意不 import `platform/common/userAgent` 的 `AmagiPlatform`：utils 不反向依赖 platform。 */
 export type ApiCachePlatform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 
 /**
- * TTL 档位。
- *
- * - `static` 准静态：表情清单、id 换算这类跟具体作品和账号都无关的数据
- * - `detail` 作品详情：按 id 定死的作品正文/元数据，5 分钟内只有计数会动
+ * TTL 档位：`static` 准静态（表情清单、id 换算，与作品和账号都无关），
+ * `detail` 作品详情（按 id 定死，5 分钟内只有计数会动）。
  */
 export type ApiCacheTier = 'static' | 'detail'
 
-/** 条目上限。防内存无界增长，超了按最久未用淘汰。 */
+/** 防内存无界增长，超了按最久未用淘汰。 */
 export const API_CACHE_CAPACITY = 128
 
 /**
- * 各档位的 TTL。
- *
- * 刻意写死在代码里、不暴露成锅巴旋钮：这两个值的合理区间是由**接口语义**定的
- * （表情清单按月变、作品正文发布后不再改），不是由用户口味定的。放出去只会让人调出
- * 「一天前的评论数」或者「每次都 miss」这两种没人想要的形态，而问题会表现成插件的 bug。
+ * 各档位的 TTL。刻意写死不暴露成锅巴旋钮：合理区间由接口语义定，不由用户口味定，
+ * 放出去只会调出「一天前的评论数」或「每次都 miss」，而问题会表现成插件的 bug。
  */
 export const API_CACHE_TTL_MS: Readonly<Record<ApiCacheTier, number>> = {
   static: 24 * 60 * 60 * 1000,
@@ -48,41 +29,22 @@ export const API_CACHE_TTL_MS: Readonly<Record<ApiCacheTier, number>> = {
 }
 
 /**
- * 失败缓存（negative caching）的 TTL：45 秒。
- *
- * 比成功档位短两个数量级。要治的是「被风控时用户反复发同一条链接、反复打接口、把风控
- * 搞得更严」；同时风控解除后最多 45 秒就自愈，不会让用户觉得插件坏了。
+ * 失败缓存（negative caching）。要治的是「被风控时反复发同一条链接、
+ * 把风控搞得更严」，同时风控解除后最多 45 秒自愈。
  */
 export const API_CACHE_NEGATIVE_TTL_MS = 45 * 1000
 
 /**
- * 缓存策略表 —— **白名单**，只有列在这里的方法才缓存，没列的一律直连。
+ * 缓存策略表 —— **白名单**，只有列在这里的方法才缓存，没列的一律直连。用白名单是为了让
+ * 「amagi 以后加了新方法」的默认行为是不缓存。键是 amagi v6 的英文 fetcher 原始方法名。
  *
- * 用白名单而不是黑名单，是为了让「amagi 以后加了新方法」的默认行为是**安全的**
- * （不缓存），而不是被误缓存。也刻意不做「方法名里有没有『表情』两个字」这种模糊匹配：
- * 猜错的代价是功能坏掉，而模糊匹配一定会在某个新方法上猜错。
- *
- * 键是 wrapper 收到的**原始方法名**，即 amagi v6 的英文 fetcher 方法名。
- *
- * ---
- *
- * ## 刻意**不**进白名单的接口，以及原因
- *
- * 这份清单和白名单一样重要 —— 它们不是「还没来得及加」，是加了会坏：
- *
- * - **`fetchVideoStreamUrl`（B站 playurl）**：返回的是**带时效签名的直链**，还会随登录态
- *   给不同清晰度档位。缓存它等于过一会儿发一条已经过期的下载地址出去。
- * - **`fetchLiveRoomInfo` / `fetchLiveRoomInitInfo` / `fetchUserLiveStatus`（B站）、
- *   `fetchLiveRoomInfo`（抖音）**：直播态本身就是要即时的，缓存会直接延迟开播推送。
- * - **抖音 `fetchUserProfile`**：这个接口在抖音这边**兼任直播态载体**（`push.ts` 拿它的
- *   `live_status` / `room_data` 判断有没有开播，见 `buildLivePushItem`），所以和上一条同理。
- *   B站 取用户信息走的是另一个方法 `fetchUserCard`，只返回 `card`（昵称/头像/粉丝数）、
- *   不含直播态，因此**是**白名单成员。方法名本身跨平台会撞（`fetchLiveRoomInfo` 三家都有、
- *   `fetchEmojiList` 四家都有），这正是策略表按「平台 + 方法名」而不是只按方法名配的原因。
- * - **`fetchUserVideoList`（抖音）/ `fetchUserDynamicList`（B站）/ `fetchUserFavoriteList` /
- *   `fetchUserRecommendList`**：推送轮询存在的意义就是发现新内容，缓存等于延迟推送。
- * - **`searchContent`**：只在添加订阅时一次性调用，没有重复调用可省。
- * - **登录态相关的一切**：见 {@link NEVER_CACHE_METHODS}。
+ * 刻意不进白名单的（加了会坏）：`fetchVideoStreamUrl` 返回带时效签名的直链；
+ * B站/抖音的 `fetchLiveRoomInfo`、`fetchLiveRoomInitInfo`、`fetchUserLiveStatus` 以及
+ * 抖音 `fetchUserProfile`（它兼任直播态载体，`push.ts` 靠它的 `live_status` 判开播；
+ * B站取用户信息走 `fetchUserCard`，不含直播态所以在白名单里）；各类列表/动态接口
+ * （推送轮询的意义就是发现新内容）；`searchContent`（只在订阅时调一次）；
+ * 登录态相关的一切见 {@link NEVER_CACHE_METHODS}。方法名跨平台会撞，所以策略表按
+ * 「平台 + 方法名」而不是只按方法名配。
  */
 export const API_CACHE_POLICY: Readonly<Record<ApiCachePlatform, Readonly<Record<string, ApiCacheTier>>>> = {
   douyin: {
@@ -102,10 +64,7 @@ export const API_CACHE_POLICY: Readonly<Record<ApiCachePlatform, Readonly<Record
   bilibili: {
     /** 表情包 packages，平台级清单 */
     fetchEmojiList: 'static',
-    /**
-     * av↔bv 是一个**固定双射**（算法换算，不随时间变），所以给最长档。
-     * 这条也是白名单里唯一一个和账号、内容都无关的纯换算。
-     */
+    /** av↔bv 是固定双射（算法换算，不随时间变），所以给最长档 */
     convertAvToBv: 'static',
     /** 稿件元数据按 bvid 定死 */
     fetchVideoInfo: 'detail',
@@ -119,10 +78,7 @@ export const API_CACHE_POLICY: Readonly<Record<ApiCachePlatform, Readonly<Record
     fetchArticleInfo: 'detail',
     /** 专栏正文按 cvid 定，发布后基本不改 */
     fetchArticleContent: 'detail',
-    /**
-     * 只返回 `card`（昵称/头像/粉丝数），**不含**直播态 —— 与抖音 `fetchUserProfile` 的关键区别。
-     * 动态推送一轮里同一个 UP 会被重复取好几次（每条动态一次），这里省得最多。
-     */
+    /** 只返回 `card`（昵称/头像/粉丝数）、不含直播态，与抖音 `fetchUserProfile` 的关键区别；推送一轮里同一 UP 会被重复取 */
     fetchUserCard: 'detail'
   },
   kuaishou: {
@@ -134,10 +90,7 @@ export const API_CACHE_POLICY: Readonly<Record<ApiCachePlatform, Readonly<Record
     fetchWorkComments: 'detail'
   },
   xiaohongshu: {
-    /**
-     * 原来**每次解析都重新拉一次**（`xiaohongshu.ts` 的 `Action`）。
-     * 这是全仓最典型的「准静态数据按作品详情的频率在拉」，也是这套缓存最直接的收益点。
-     */
+    /** 原来每次解析都重拉一次（`xiaohongshu.ts` 的 `parse`），这套缓存最直接的收益点 */
     fetchEmojiList: 'static',
     /** 笔记正文与图集按 note id 定死 */
     fetchNoteDetail: 'detail',
@@ -147,36 +100,15 @@ export const API_CACHE_POLICY: Readonly<Record<ApiCachePlatform, Readonly<Record
 }
 
 /**
- * **绝对不能缓存**的方法名。
+ * **绝对不能缓存**的方法名。运行时**不参与判定**（唯一依据是 {@link API_CACHE_POLICY} 白名单），
+ * 导出只为记录原因，并让 `tests/unit/api-cache.test.ts` 断言它和白名单交集为空 ——
+ * 做成运行时兜底反而会给误加白名单的人一份假安全。
  *
- * 这份清单在运行时**不参与判定** —— 判定的唯一依据是 {@link API_CACHE_POLICY} 这张白名单，
- * 没列进白名单就不缓存，所以这里是零。之所以还要把它写出来并导出：
- *
- * 1. 它记录了「为什么这几个特别危险」，下一个人想往白名单里加时能看见；
- * 2. `tests/unit/api-cache.test.ts` 断言它和白名单的**交集为空**。
- *
- * 刻意**不**做成运行时兜底（「在白名单里也强行不缓存」）：那样一来，误把
- * `checkQrcodeStatus` 加进白名单的人会得到一份「测试全绿、行为也正确」的假安全，
- * 而下一次有人删掉兜底时才炸。让白名单成为唯一真相，误加就当场被测试打回。
- *
- * ---
- *
- * 为什么这几个是最危险的：它们都是**有状态轮询**或**一次性凭据**。
- *
- * - `requestLoginQrcode` / `checkQrcodeStatus`（`platform/bilibili/login.ts`）：
- *   `checkQrcodeStatus` 是 `while (true)` + `sleep(3000)` 的轮询，靠返回码从 86101（未扫码）
- *   走到 86090（已扫待确认）再到 0（成功、随响应带回 set-cookie）。缓存住第一次的 86101
- *   就是**扫码登录永远停在「等待扫码」**，而且用户看不出原因。
- * - `fetchLoginStatus`（`platform/bilibili/genParams.ts`）：登录态与大会员判定，几乎每次
- *   下载/解析都调，正是那种「看着像热点、其实是凭据校验」的接口。缓存它会让刚设好 ck 的
- *   用户继续被当成未登录。
- * - `requestCaptchaFromVoucher` / `validateCaptchaResult`（`platform/bilibili/riskControl.ts`）：
- *   `v_voucher` 是**一次性**的，缓存 = 拿旧凭据反复换验证码，整条风控恢复链路直接失效。
- *
- * 抖音那四条是 passport 扫码登录（`platform/douyin/login.ts`，2.40 起改走 amagi 的
- * passport 接口、不再起 puppeteer）：`checkPassportQrcode` 是同一个形态的有状态轮询，
- * 缓存住第一次的 `new` 就永远停在「等待扫码」；发码/验码那两个的 `biz_trace_id`
- * 与验证码都是一次性的。快手和小红书没有登录链路（ck 手工设置）。
+ * 危险的共同点是**有状态轮询**或**一次性凭据**：`checkQrcodeStatus` / `checkPassportQrcode`
+ * 靠返回码从「未扫码」走到「成功」，缓存住第一次就是扫码登录永远停在等待扫码；
+ * `fetchLoginStatus` 缓存后刚设好 ck 的用户继续被当成未登录；`requestCaptchaFromVoucher` /
+ * `validateCaptchaResult` 的 `v_voucher` 是一次性的，缓存等于整条风控恢复链路失效。
+ * 快手和小红书没有登录链路（ck 手工设置）。
  */
 export const NEVER_CACHE_METHODS: Readonly<Record<ApiCachePlatform, readonly string[]>> = {
   douyin: ['requestPassportQrcode', 'checkPassportQrcode', 'sendPassportVerifyCode', 'validatePassportVerifyCode'],
@@ -186,35 +118,20 @@ export const NEVER_CACHE_METHODS: Readonly<Record<ApiCachePlatform, readonly str
 }
 
 /**
- * 值得做失败缓存的平台业务码。
+ * 值得做失败缓存的平台业务码。判定沿用 `platform/common/softError.ts` 那条：只收能确证的码。
  *
- * 判定标准沿用 `platform/common/softError.ts` 定下的那条：**只收能确证的码**。
- * 猜错的代价这边比软错误那边小（最多 45 秒），但方向一样 —— 宁可漏放行。
+ * 只有 B站 有码，因为 amagi 6.5.0 只在这条路径上把业务码透传到 `Result.code`，其余三家恒为 500；
+ * 500 不带业务语义，当风控缓存等于把含网络抖动在内的所有失败都缓存 45 秒。那三家只靠
+ * HTTP 4xx 通路（见 {@link classifyFailure}）。
  *
- * ## 为什么只有 B站 有码
- *
- * 和 `SOFT_ERROR_CODES` 是同一个原因：amagi 6.5.0 只在 B站 这条路径上把平台业务码
- * 透传到 `Result.code`，抖音/快手/小红书的失败 `Result.code` 恒为 500。500 是
- * 「这次请求失败了」、不带业务语义，把它当风控缓存等于把这三个平台的**所有**失败
- * （含网络抖动）都缓存 45 秒，正好是失败缓存最该避免的事。
- *
- * 这三个平台的失败缓存因此只靠 HTTP 4xx 那条通路（见 {@link classifyFailure}），
- * 那条不依赖 amagi 的码透传。
- *
- * ## 刻意**不**收 `-352`（风控校验失败）
- *
- * 本仓库对 -352 有一条**交互式恢复链路**：`platform/bilibili/riskControl.ts` 会申请
- * 极验验证码、等用户过验证，然后回一句「验证成功，请重新发送命令。」——
- * 用户接着做的事就是**在几秒内重发同一条链接**。要是 -352 被缓存 45 秒，这次重发会
- * 命中缓存里的旧 -352，于是拿着已经消耗掉的 `v_voucher` 再走一遍验证码流程，
- * 用户永远过不去。恰好是失败缓存最容易踩坏功能的形态，所以单独排除。
+ * 刻意不收 `-352`（风控校验失败）：`platform/bilibili/riskControl.ts` 有交互式恢复链路，
+ * 用户过完验证会在几秒内重发同一条链接，缓存住旧 -352 会让他拿着消耗掉的 `v_voucher`
+ * 再走一遍验证码流程，永远过不去。
  */
 const RISK_CONTROL_CODES: Readonly<Record<ApiCachePlatform, readonly number[]>> = {
   /**
-   * - `-412` 请求被拦截、`-509` / `-799` 请求过于频繁：纯限流/反爬，**没有**交互式恢复动作，
-   *   用户唯一能做的就是等 —— 正是失败缓存该拦下来的那种反复重试。
-   * - `-101` 账号未登录：Cookie 指纹在键里，用户换了 ck 会换键，所以缓存它不会造成
-   *   「设好 ck 还是说没登录」。
+   * `-412` / `-509` / `-799` 是纯限流反爬，没有交互式恢复动作，用户只能等；
+   * `-101` 账号未登录可以缓存，因为 Cookie 指纹在键里，换 ck 会换键。
    */
   bilibili: [-412, -509, -799, -101],
   douyin: [],
@@ -299,7 +216,7 @@ export const setApiCacheEnabledResolver = (resolver: (() => boolean) | undefined
   enabledResolver = resolver
 }
 
-/** 缓存总开关。没有配置项，默认开。 */
+/** 没有配置项，默认开。 */
 export const isApiCacheEnabled = (): boolean => {
   if (enabledResolver) return enabledResolver()
   return true
@@ -440,14 +357,6 @@ const readFailureCode = (value: unknown): number | undefined => {
   return numeric
 }
 
-/** 从错误对象上取 HTTP 状态码（axios 风格与裸 status 都认）。 */
-const readHttpStatus = (value: unknown): number | undefined => {
-  if (!isRecord(value)) return undefined
-  if (typeof value.status === 'number') return value.status
-  if (isRecord(value.response) && typeof value.response.status === 'number') return value.response.status
-  return undefined
-}
-
 /**
  * 一次失败该不该做失败缓存。
  *
@@ -471,7 +380,7 @@ const readHttpStatus = (value: unknown): number | undefined => {
  * @returns 该缓存时返回 true
  */
 const classifyFailure = (platform: ApiCachePlatform, failure: unknown): boolean => {
-  const status = readHttpStatus(failure)
+  const status = readErrorStatus(failure)
   if (status !== undefined) {
     if (status === 408) return false
     if (status >= 400 && status < 500) return true

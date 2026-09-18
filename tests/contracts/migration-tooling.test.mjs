@@ -7,6 +7,15 @@ import { fileURLToPath } from 'node:url'
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const packageJson = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
 
+// tsconfig 是 JSONC：tsc 允许注释，JSON.parse 不允许。这里剥掉整行 `//` 注释再解析
+// （本仓库的 tsconfig 只用这一种注释形式，不做块注释/行尾注释处理，避免误伤字符串里的 `//`）。
+const readJson = path => JSON.parse(
+  readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(line => !line.trim().startsWith('//'))
+    .join('\n')
+)
+
 const scriptSteps = (name) => String(packageJson.scripts?.[name] || '')
   .split('&&')
   .map((step) => step.trim())
@@ -49,60 +58,63 @@ test('project verification runs standard checks without generated output enforce
 })
 
 /**
- * 第三方二进制必须按路径直调，不许出现裸命令 / npx / pnpm exec。
+ * 二进制的调用方式按「拿错版本」还是「找不到命令」分级，不是一律路径直调。
  *
- * 宿主 Yunzai 是 pnpm workspace 根（pnpm-workspace.yaml 把 plugins 下的目录收成了
- * 成员），而 pnpm 的 publicHoistPattern 默认值就是 eslint 与 prettier 两个通配 ——
- * 已核对宿主 node_modules/.modules.yaml，生效的确实是这个默认值，而不是本插件
- * .npmrc 里声明的 sqlite3 与 express 两条。于是邻居插件 shareMusic 声明的
- * `eslint: latest` 把 10.x 提到了宿主根：
- *   插件 node_modules/eslint  -> 9.11.1（本仓锁定值）
- *   宿主根 node_modules/eslint -> 10.8.1
+ * 宿主 Yunzai 是 pnpm workspace 根，`pnpm exec` 与裸命令都沿目录链向上找
+ * node_modules/.bin，所以本地 .bin 一缺就会落到宿主根那一份上。区别在落空之后：
  *
- * 裸 `eslint` 会先找插件 node_modules/.bin，缺失时穿透到宿主根 .bin 拿到 10.x，
- * 结果是 lint 崩在谁都没碰过的文件上，且不报「版本不对」。
+ * - 宿主根**有**同名副本 -> 静默拿到别的版本，报错指向谁都没碰过的文件。
+ *   eslint 是这一类：邻居插件 shareMusic 声明 `eslint: latest`，store 里因此
+ *   同时躺着 9.39.5 与 10.9.1；eslint 又恰好是 pnpm publicHoistPattern 默认值
+ *   之一，只要哪次 install 没带上本插件 .npmrc 的覆盖，10.x 就会被提到宿主根。
+ *   这类必须路径直调：node 对入口路径参数只做 path.resolve(cwd, arg)，不做
+ *   node_modules 向上查找，宿主根装着同名包也不会命中。
+ * - 宿主根**没有**同名副本 -> 回落只会是「命令不存在」，响亮失败，不会把错版本
+ *   混进来。tsc / tsc-alias / vitest / rimraf / concurrently / ktr 都是这一类，
+ *   放行 `pnpm exec`。
  *
- * 按路径直调把这条路彻底堵掉：node 对**入口路径参数**只做
- * path.resolve(cwd, arg)，不做 node_modules 向上查找（向上查找只发生在
- * require/import 的裸说明符上）。实测过：
- *   node node_modules/nosuchpkg/bin/x.js
- *   -> Cannot find module 'E:\Yunzai\plugins\kkkkkk-10086\node_modules\nosuchpkg\bin\x.js'
- *      code: MODULE_NOT_FOUND
- * 即使宿主根同时装着同名包也不会命中。所以本地缺包时是响亮失败，
- * 而不是静默拿到错版本 —— 这正是想要的行为。
- *
- * 这条断言存在的理由：上面那套推理此前只以注释形式活着，
- * 而 react-template-build.test.ts 和本文件的另两处都明写了「不锁调用拼写」。
- * 于是任何一次「顺手把脚本改简洁」都能把裸命令放回来，而 check 链照样全绿 ——
- * 直到下一台装了 hoisted eslint 10 的机器上重现那个崩溃。
+ * npx 和 pnpm dlx 另算：它们会自己去下载解析，版本完全脱离 lockfile，一律禁止。
  */
-test('工具链脚本按路径直调本地二进制，不穿透到宿主根', () => {
-  // 这些都在 node_modules/.bin 里有同名 shim，是会被宿主根截胡的那一批
-  const hoistableBinaries = [
+test('工具链脚本按风险分级调用本地二进制，不穿透到宿主根', () => {
+  // 宿主根 .bin 里有同名副本，穿透后是静默换版本
+  const hostShadowedBinaries = [
     'eslint',
+    'prettier'
+  ]
+  // 宿主根没有同名副本，穿透后是「命令不存在」
+  const locallyResolvedBinaries = [
     'tsc',
     'tsc-alias',
     'vitest',
     'rimraf',
     'concurrently',
-    'ktr',
-    'prettier'
+    'ktr'
   ]
+  const guardedBinaries = [...hostShadowedBinaries, ...locallyResolvedBinaries]
 
   for (const [scriptName, rawScript] of Object.entries(packageJson.scripts ?? {})) {
     const script = String(rawScript)
 
-    // npx 会自己去下载/解析，pnpm exec 走的是 .bin 查找链，两者都绕过路径直调
     assert.doesNotMatch(
       script,
       /\bnpx\s/,
-      `${scriptName}: 不许用 npx，按 node node_modules/<pkg>/... 直调`
+      `${scriptName}: 不许用 npx，它自己解析版本，脱离 lockfile`
     )
     assert.doesNotMatch(
       script,
-      /\bpnpm\s+(exec|dlx)\s/,
-      `${scriptName}: 不许用 pnpm exec/dlx，它走 .bin 查找链，会被宿主根截胡`
+      /\bpnpm\s+dlx\s/,
+      `${scriptName}: 不许用 pnpm dlx，它自己下载版本，脱离 lockfile`
     )
+
+    // 单独一条：下面那个循环遇到 `pnpm ...` 会整步跳过，指望不上它兜住
+    for (const binary of hostShadowedBinaries) {
+      assert.doesNotMatch(
+        script,
+        new RegExp(`\\bpnpm\\s+exec\\s+${binary}\\b`),
+        `${scriptName}: "${binary}" 不许走 pnpm exec，宿主根有同名副本，` +
+        `本地 .bin 一缺就静默换版本。改成 node node_modules/${binary}/...`
+      )
+    }
 
     for (const step of script.split('&&').map(part => part.trim()).filter(Boolean)) {
       // `pnpm <script>` 是脚本引用而不是二进制调用，跳过
@@ -110,15 +122,14 @@ test('工具链脚本按路径直调本地二进制，不穿透到宿主根', ()
 
       const firstToken = step.split(/\s+/)[0]
       assert.ok(
-        !hoistableBinaries.includes(firstToken),
-        `${scriptName}: "${firstToken}" 是裸命令，本插件 node_modules/.bin 缺失时会` +
-        '穿透到宿主根拿到别的版本。改成 node node_modules/<pkg>/<entry>'
+        !guardedBinaries.includes(firstToken),
+        `${scriptName}: "${firstToken}" 是裸命令，连 pnpm exec 那层 lockfile 校验都没有。` +
+        '改成 pnpm exec <bin> 或 node node_modules/<pkg>/<entry>'
       )
     }
   }
 
-  // 正面钉住两个最要紧的：lint 和 typecheck 都在 check 链的最前面，
-  // 它们一旦拿到错版本，后面所有步骤的失败都会指向错误的方向。
+  // lint 在 check 链的最前面，拿到错版本会让后面所有步骤的失败都指向错误的方向
   assert.match(
     packageJson.scripts?.lint ?? '',
     /^node node_modules\/eslint\/bin\/eslint\.js\s/,
@@ -129,19 +140,40 @@ test('工具链脚本按路径直调本地二进制，不穿透到宿主根', ()
     /^node node_modules\/eslint\/bin\/eslint\.js\s/,
     'fix 必须和 lint 用同一个 eslint'
   )
+  // tsc 的拼写不锁，钉住查的是哪份 tsconfig 就够了
   assert.match(
     packageJson.scripts?.typecheck ?? '',
-    /^node node_modules\/typescript\/bin\/tsc\s/,
-    'typecheck 必须按路径直调本地 tsc'
+    /\btsc\b/,
+    'typecheck 必须调 tsc'
+  )
+  assert.match(
+    packageJson.scripts?.typecheck ?? '',
+    /-p tsconfig\.json --noEmit$/,
+    'typecheck 必须查 tsconfig.json 且 --noEmit'
   )
 
-  // eslint 的版本必须是精确值而不是范围：这个仓库的 lint 规则集
-  // （neostandard + typescript-eslint）对 eslint 大版本敏感，
-  // 让 ^ 或 latest 溜进来等于把上面那套防御的意义抵消掉。
+  // 主版本必须钉在 10（升级前那 33 条已在 eslint.config.js 里解掉，见下面 neostandard 那条）。
+  // 补丁位放开无碍，但不许放行 latest / * / 跨大版本范围。
   assert.match(
     packageJson.devDependencies?.eslint ?? '',
-    /^\d+\.\d+\.\d+$/,
-    'eslint 必须锁精确版本，不许 ^ / ~ / latest'
+    /^[~^]?10\.\d+\.\d+$/,
+    'eslint 主版本必须钉在 10，不许 latest / * / 跨大版本范围'
+  )
+
+  // neostandard 必须是不带范围符的精确版本：0.14.0-next.1 是唯一 peer 支持 eslint 10 的版本，
+  // 而它是预发布 —— 带 ^ 会漂到上游随后推的任意 next 版本上。
+  //
+  // 升 eslint 10 顺带解掉的两处（都在 eslint.config.js，别改回去）：
+  //   - 0.14 给每条 config 都写了显式 files 且都带 .ts 通配，原先「files 里没有 .ts 就算通用区块」
+  //     的 legacyRuleEntries 过滤器因此全部脱靶、legacyRules 静默变空，js 测试文件不再被降级成
+  //     warn（表现为多一条 no-new-func error）。改成按 config.name 点名 + 加载期自检。
+  //   - @stylistic/indent 追加了一条 ignoredNodes 选择器，放开「带返回类型标注、体是表达式的
+  //     箭头函数」的体内缩进。这个构造上 2.11.0 与 5.10.0 结论互斥（前者按参数列表续行算要 4
+  //     空格，后者按箭头函数本体算要 2），代码选哪边另一版都整片报错，所以两版都不管它。
+  assert.match(
+    packageJson.devDependencies?.neostandard ?? '',
+    /^\d+\.\d+\.\d+(-[\w.]+)?$/,
+    'neostandard 必须钉精确版本（不带 ^ / ~），当前唯一支持 eslint 10 的是预发布版'
   )
 })
 
@@ -149,14 +181,16 @@ test('test TypeScript project covers source, tests, and Vitest configuration', (
   const configPath = join(repositoryRoot, 'tsconfig.test.json')
   assert.equal(existsSync(configPath), true, 'tsconfig.test.json must exist')
 
-  const config = JSON.parse(readFileSync(configPath, 'utf8'))
+  const config = readJson(configPath)
   assert.equal(config.extends, './tsconfig.json')
   assert.equal(config.compilerOptions?.rootDir, '.')
   assert.equal(config.compilerOptions?.noEmit, true)
   assert.deepStrictEqual(config.include, [
     'src/**/*.ts',
     'tests/**/*.ts',
-    'vitest.config.ts'
+    'vitest.config.ts',
+    // 仓库根的 karin.template.ts 没有别的 tsconfig 覆盖，编辑器打开它会报假错
+    'karin.template.ts'
   ])
   assert.deepStrictEqual(config.exclude, [
     'node_modules',

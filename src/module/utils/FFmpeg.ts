@@ -1,15 +1,5 @@
 /**
- * FFmpeg 工具类
- *
- * 本文件基于以下开源项目实现：
- * - FFmpeg: https://github.com/FFmpeg/FFmpeg
- * - FFprobe: https://github.com/FFmpeg/FFmpeg
- *
- * 代码源自了以下项目的实现：
- * - ffmpeg | ffprobe : https://github.com/KarinJS/Karin/blob/main/packages/core/src/utils/system/ffmpeg.ts
- * - exec: https://github.com/KarinJS/Karin/blob/main/packages/core/src/utils/system/exec.ts
- * - stringifyError: https://github.com/KarinJS/Karin/blob/main/packages/core/src/utils/system/error.ts
- *
+ * FFmpeg 工具类，ffmpeg/ffprobe/exec/stringifyError 源自 KarinJS/Karin 的 packages/core/src/utils/system。
  */
 import {
   execFile as execFileCmd,
@@ -17,7 +7,8 @@ import {
   type ExecFileOptions
 } from 'node:child_process'
 import { stat } from 'node:fs/promises'
-import Common from './Common.js'
+import Common from './Common'
+import { kkkLogger } from './logger'
 
 export interface FFmpegExecResult {
   status: boolean
@@ -37,12 +28,8 @@ export interface FFmpegExecOptions extends ExecFileOptions {
 }
 
 /**
- * 一条 ffmpeg / ffprobe 命令的参数数组。
- *
- * 是数组而不是字符串：这两个函数走 `execFile`，参数逐个交给内核，
- * 不经过 shell。所以每个元素都是 ffmpeg 看到的**字面值** ——
- * 路径不要加引号（`'-i', path` 而不是 `'-i', '"path"'`），
- * 滤镜串里的单引号要保留（那是 ffmpeg 滤镜解析器自己的引号，不是 shell 的）。
+ * 一条 ffmpeg / ffprobe 命令的参数数组。走 `execFile` 不经过 shell，每个元素都是
+ * ffmpeg 看到的字面值：路径不要加引号，滤镜串里的单引号要保留。
  */
 export type FFmpegArgs = readonly string[]
 
@@ -123,12 +110,8 @@ export const normalizeLoopVideoOptions = (
 })
 
 /**
- * 「只读一个时长出来」的 ffprobe 参数。
- *
- * 抽成函数是因为这串参数在本文件和 UploadRecord.ts 里一共出现四次，
- * 逐处手抄 argv 数组比抄命令串更容易漏掉一两个元素（漏了不报错，
- * 只是 stdout 变成整份 format 信息，parseFloat 出来是 NaN）。
- *
+ * 「只读一个时长出来」的 ffprobe 参数。抽成函数是因为漏抄一两个 argv 元素不会报错，
+ * 只是 stdout 变成整份 format 信息、parseFloat 出来是 NaN。
  * @param filePath 媒体文件路径，原样传给 ffprobe，不需要加引号
  */
 export const durationProbeArgs = (filePath: string): string[] => [
@@ -177,7 +160,7 @@ class FFmpeg {
       case '二合一（视频 + 音频）': {
         const result = await ffmpeg(['-y', '-i', opt.path, '-i', String(opt.path2), '-c', 'copy', opt.resultPath])
         if (result && typeof result === 'object' && 'status' in result) {
-          result.status ? logger.mark(`视频合成成功！文件地址：${opt.resultPath}`) : logger.error(result)
+          result.status ? kkkLogger.mark(`视频合成成功！文件地址：${opt.resultPath}`) : kkkLogger.error(result)
           if (opt.callback) await opt.callback(result.status, opt.resultPath)
         }
         return /** @type {MergeFileResult<T>} */ (result)
@@ -200,7 +183,7 @@ class FFmpeg {
           opt.resultPath
         ])
         if (result && typeof result === 'object' && 'status' in result) {
-          result.status ? logger.mark(`视频合成成功！文件地址：${opt.resultPath}`) : logger.error(result)
+          result.status ? kkkLogger.mark(`视频合成成功！文件地址：${opt.resultPath}`) : kkkLogger.error(result)
           if (opt.callback) await opt.callback(result.status, opt.resultPath)
         }
         return /** @type {MergeFileResult<T>} */ (result)
@@ -230,11 +213,11 @@ class FFmpeg {
         ])
         if (result && typeof result === 'object' && 'status' in result) {
           if (result.status) {
-            logger.mark(`视频已压缩并保存到: ${normalized.resultPath}`)
+            kkkLogger.mark(`视频已压缩并保存到: ${normalized.resultPath}`)
             Common.removeFile(normalized.path)
           } else {
-            logger.error(normalized.path + ' 压缩失败！')
-            logger.error(result)
+            kkkLogger.error(normalized.path + ' 压缩失败！')
+            kkkLogger.error(result)
           }
         }
         return normalized.resultPath
@@ -262,15 +245,13 @@ const checkFFmpegAvailable = async (): Promise<boolean> => {
       }, 1000)
     })
   } catch (error) {
-    logger.error('FFmpeg工具检查失败:', error)
+    kkkLogger.error('FFmpeg工具检查失败:', error)
     return false
   }
 }
 
 /**
- * @description 执行 FFmpeg 命令
- *
- * 参数是数组、不经过 shell（理由见 `exec`）。每个元素都是 ffmpeg 看到的字面值：
+ * @description 执行 FFmpeg 命令。参数是数组、不经过 shell（理由见 `exec`），
  * 路径不要自己加引号，滤镜串整个作为一个元素传。
  *
  * @param args - 参数数组（不含 'ffmpeg' 本身）
@@ -299,9 +280,7 @@ export async function ffmpeg (
 }
 
 /**
- * @description 执行 FFprobe 命令
- *
- * 参数是数组、不经过 shell（理由见 `exec`）。
+ * @description 执行 FFprobe 命令。参数是数组、不经过 shell（理由见 `exec`）。
  *
  * @param args - 参数数组（不含 'ffprobe' 本身）
  * @param options - 执行选项
@@ -553,7 +532,7 @@ export const loopVideoWithTransition = async (
       }
     }
 
-    result.status ? logger.debug(`Live Photo 效果视频生成成功: ${outputPath}`) : logger.error('Live Photo 效果视频生成失败', result)
+    result.status ? kkkLogger.debug(`Live Photo 效果视频生成成功: ${outputPath}`) : kkkLogger.error('Live Photo 效果视频生成失败', result)
     return { success: result.status, context: mergeContext }
   }
 
@@ -566,7 +545,7 @@ export const loopVideoWithTransition = async (
     '-pix_fmt', 'yuv420p',
     outputPath
   ])
-  result.status ? logger.debug(`Live Photo 效果视频生成成功: ${outputPath}`) : logger.error('Live Photo 效果视频生成失败', result)
+  result.status ? kkkLogger.debug(`Live Photo 效果视频生成成功: ${outputPath}`) : kkkLogger.error('Live Photo 效果视频生成失败', result)
   return { success: result.status }
 }
 
@@ -591,41 +570,25 @@ export interface RecordLiveStreamResult {
 }
 
 /**
- * 录制进程 stdout/stderr 的缓冲上限。
- *
- * `exec` 里那句「maxBuffer 保持 Node 默认的 1MB」是给 `-version` 这类短命令定的，
- * 长任务不能沿用：`execFile` 的 maxBuffer 一满就直接 kill 进程，表现出来是
- * 「录了几分钟以后神秘失败」，而不是任何一条能搜到的报错。
- *
- * 导出是为了让测试断言同一个数字，而不是在两边各抄一遍字面量。
+ * 录制进程 stdout/stderr 的缓冲上限。`execFile` 的 maxBuffer 一满就直接 kill 进程，
+ * 表现成「录了几分钟以后神秘失败」，所以长任务不能沿用 `exec` 那边的 Node 默认 1MB。
  */
 export const RECORD_LIVE_STREAM_MAX_BUFFER = 16 * 1024 * 1024
 
 /**
- * 外层 `timeout` 相对 `-t` 留出的余量。
- *
- * 正常情况下永远是 `-t` 先到、ffmpeg 自己干净退出（`error === null`）；
- * 这个余量让 `timeout` 只在 ffmpeg 卡死（比如上游 TCP 半开、既不发数据也不断开）
- * 时才兜底开枪。余量太小的话，收尾写 index 的那一两秒就会被误杀成半成品。
+ * 外层 `timeout` 相对 `-t` 留出的余量，只在 ffmpeg 卡死（上游 TCP 半开）时兜底开枪。
+ * 余量太小会把收尾写 index 的那一两秒误杀成半成品。
  */
 export const RECORD_LIVE_STREAM_TIMEOUT_GRACE_MS = 30_000
 
 /**
  * 把请求头拼成 ffmpeg 的输入侧选项。
  *
- * 为什么 User-Agent 单独走 `-user_agent` 而不是塞进 `-headers`：ffmpeg 的 http
- * 协议自带一个 `user_agent` 选项，默认值 `Lavf/<版本>` 是**一定会发**的。
- * 如果再往 `-headers` 里写一行 `User-Agent:`，请求上就出现两个 UA 头，
- * 而做 UA 校验的 CDN 认哪一个取决于它自己的实现 —— 表现成「同样的头，浏览器能拉、
- * ffmpeg 随机 403」。`-user_agent` 是覆盖那个内置值，不会重复。
- *
- * 其余头统一走 `-headers`（CRLF 分隔的多行）而不是逐个映射成 ffmpeg 专用 flag：
- * 调用方传进来的是任意 Record，做名字到 flag 的映射表就意味着表里没有的头会被
- * 静默丢掉，而 Referer 这种「丢了就 403」的头最不该静默丢。
- *
- * 头名/头值里的 CR、LF 一律剔除：这些值来自远端页面（房间 URL 拼出来的 Referer），
- * 放任换行进去等于让远端往 header 块里插任意头。和 `exec` 用 execFile 挡 shell 注入
- * 是同一类防线，只是这次的注入面在 HTTP 协议层。
+ * User-Agent 单独走 `-user_agent` 而不是塞进 `-headers`：ffmpeg 的 http 协议自带
+ * `user_agent` 选项且一定会发，再写一行就有两个 UA 头，做 UA 校验的 CDN 认哪一个看实现，
+ * 表现成「ffmpeg 随机 403」。其余头统一走 `-headers`，做名字到 flag 的映射表会让表外的头
+ * （比如「丢了就 403」的 Referer）被静默丢掉。头名/头值里的 CR、LF 一律剔除，
+ * 这些值来自远端页面，放任换行进去等于让远端往 header 块里插任意头。
  */
 const buildLiveStreamHeaderArgs = (headers?: Record<string, string>): string[] => {
   if (!headers) return []
@@ -652,11 +615,8 @@ const buildLiveStreamHeaderArgs = (headers?: Record<string, string>): string[] =
 }
 
 /**
- * `stat` 出文件字节数，拿不到就算 0。
- *
- * 吞掉异常是有意的：这个函数只在判定「录出来的东西能不能用」时被调用，
- * ENOENT（ffmpeg 压根没开始写）和 0 字节（开了文件但没拉到数据）在语义上
- * 都是同一个结论 —— 没东西。
+ * `stat` 出文件字节数，拿不到就算 0。吞异常是有意的：ENOENT 和 0 字节在调用处
+ * 是同一个结论 —— 没东西。
  */
 const statRecordedBytes = async (filePath: string): Promise<number> => {
   try {
@@ -668,24 +628,16 @@ const statRecordedBytes = async (filePath: string): Promise<number> => {
 }
 
 /**
- * 录制直播流到本地文件。
+ * 录制直播流到本地文件。不复用 `Network/download-pipeline.ts` 的 `isLiveStream` 支路，
+ * 那条是「抓前 10MB 或前 120 秒」的探针而不是录制器。
  *
- * 为什么走 ffmpeg 而不复用 `Network/download-pipeline.ts` 的 `isLiveStream` 支路：
- * 那条支路硬编码 120s abort、到 10MB 就 abort、关掉低速守卫、并把 `ERR_CANCELED`
- * 当成功 —— 完整语义是「抓直播流的前 10MB 或前 120 秒」，是个探针而不是录制器。
+ * `-c copy` 不转码；`-t` 交给 ffmpeg 自己按时长收口（只有它知道当前帧时间戳到哪了）；
+ * `-loglevel error -nostats` 关掉进度刷屏，否则 stderr 顶满 `RECORD_LIVE_STREAM_MAX_BUFFER`
+ * 会让进程被 Node 杀掉。
  *
- * 三个关键取舍：
- * - `-c copy` 不转码。直播流本来就是可用的编码，重编一遍只换来 CPU 开销和画质损失。
- * - `-t` 交给 ffmpeg 自己按时长收口，外层不数字节。ffmpeg 是唯一知道「当前帧的
- *   时间戳到哪了」的一方，靠外层按字节猜时长在码率波动的直播上必然偏。
- * - `-loglevel error -nostats` 关掉进度刷屏。不关的话 ffmpeg 会持续往 stderr 写
- *   进度行，把 `maxBuffer` 顶满，进程被 Node 杀掉（见 `RECORD_LIVE_STREAM_MAX_BUFFER`）。
- *
- * **容器限制**：优先传 flv 地址。flv 是流式容器，进程被 SIGTERM 打断后已写入的部分
- * 仍然可播；mp4 的 moov atom 是收尾时才写的，中途被打断整个文件就废了，m3u8 同理
- * （拿到的是残缺分片序列）。抖音的 `flv_pull_url` 和 B站直播的原生形态都是 flv，
- * 所以不需要转封装。**如果调用方传的是 mp4/m3u8，下面那条「半成功」路径返回的
- * `success: true` 只代表文件有字节，不代表它能播** —— 转封装不在这个函数的职责里。
+ * **容器限制**：优先传 flv —— 它是流式容器，SIGTERM 打断后已写入部分仍可播；mp4 的 moov
+ * atom 收尾才写、m3u8 拿到的是残缺分片，中途打断整个文件就废了。调用方传 mp4/m3u8 时
+ * 「半成功」路径的 `success: true` 只代表文件有字节，不代表能播，转封装不在本函数职责内。
  *
  * @param options 录制参数
  * @returns 录制结果；`success` 为 true 时 `bytes` 一定大于 0
@@ -701,13 +653,11 @@ export const recordLiveStream = async (
   // 前置校验用 checkFFmpegAvailable 而不是等 execFile 报 ENOENT：后者的错误里
   // 只有 `code: 'ENOENT'` 和 spawnargs，日志上和「输出目录不存在」长得差不多。
   if (!await checkFFmpegAvailable()) {
-    logger.error(`${operation}失败：FFmpeg 工具未安装或不可用`)
+    kkkLogger.error(`${operation}失败：FFmpeg 工具未安装或不可用`)
     return { success: false, filePath: outputPath, durationMs: Date.now() - startedAt, bytes: 0 }
   }
 
-  // 下限 1 秒：`-t 0` 是「什么都不录」，负数直接让 ffmpeg 报参数错。
-  // 调用方传了个 0 或负值时，让它录 1 秒然后按内容判定，比抛异常更贴合
-  // 「录多少算多少」的语义。小数是合法的（`-t 1.5`），不取整。
+  // 下限 1 秒：`-t 0` 是「什么都不录」，负数直接让 ffmpeg 报参数错。小数合法，不取整。
   const durationSeconds = Math.max(1, maxDurationMs / 1000)
 
   const result = await ffmpeg([
@@ -730,33 +680,27 @@ export const recordLiveStream = async (
   const durationMs = Date.now() - startedAt
 
   if (result.status) {
-    logger.mark(`${operation}完成：${outputPath}（${bytes} 字节 / ${durationMs}ms）`)
+    kkkLogger.mark(`${operation}完成：${outputPath}（${bytes} 字节 / ${durationMs}ms）`)
     return { success: true, filePath: outputPath, durationMs, bytes }
   }
 
-  // 半成功。`exec` 那边 `status: !error`，而「录制被外层 timeout 的 SIGTERM 打断」
-  // 一定带 error —— 直接按失败处理会把一个能用的录像丢掉。
-  // 判据换成「盘上有没有内容」而不是「进程是怎么退出的」，flv 的流式特性让这个
-  // 判据成立（见函数注释里的容器限制）。
+  // 半成功。`exec` 那边 `status: !error`，而「被外层 timeout 的 SIGTERM 打断」一定带 error，
+  // 按失败处理会丢掉一份能用的录像；flv 的流式特性让「盘上有没有内容」成为更准的判据。
   if (bytes > 0) {
-    logger.warn(`${operation}被中断，但文件可用：${outputPath}（${bytes} 字节 / ${durationMs}ms）`)
+    kkkLogger.warn(`${operation}被中断，但文件可用：${outputPath}（${bytes} 字节 / ${durationMs}ms）`)
     return { success: true, filePath: outputPath, durationMs, bytes }
   }
 
-  logger.error(`${operation}失败：${outputPath} 没有任何内容`, result)
+  kkkLogger.error(`${operation}失败：${outputPath} 没有任何内容`, result)
   return { success: false, filePath: outputPath, durationMs, bytes }
 }
 
 /**
- * @description 执行一个可执行文件，参数以数组传入、不经过 shell
+ * @description 执行一个可执行文件，参数以数组传入、不经过 shell。
  *
- * 用 `execFile` 而不是 `exec`：后者把整条命令串交给 `/bin/sh`（Windows 是 cmd.exe），
- * 于是拼进命令的每一个远端字符串都成了潜在的注入点。实测过标题里带一对反引号时
- * POSIX sh 在双引号内仍做命令替换，payload 会真的执行。`execFile` 把 argv 逐个
- * 交给内核，参数里有什么字符都只是那个参数的字面内容，注入面直接消失。
- *
- * `utils/filename.ts` 的清洗仍然保留 —— 那层管的是「能否安全落盘」
- * （文件系统非法字符、长度、控制字符），和这里的注入防护是两件事。
+ * 用 `execFile` 而不是 `exec`：后者把命令串交给 shell，拼进去的远端字符串都成了注入点
+ * （实测标题里的反引号会真的执行）；execFile 逐个把 argv 交给内核，参数里有什么都只是字面值。
+ * `utils/filename.ts` 的清洗仍保留 —— 那层管「能否安全落盘」，和这里的注入防护是两件事。
  *
  * @param file - 可执行文件路径
  * @param args - 参数数组，每个元素都是被执行程序看到的字面值
@@ -789,7 +733,7 @@ function exec (
 ): Promise<FFmpegExecResult | boolean> {
   return new Promise(resolve => {
     if (options?.log) {
-      logger.info([
+      kkkLogger.info([
         '[exec] 执行命令:',
         `pwd: ${options?.cwd || process.cwd()}`,
         `file: ${file}`,
@@ -800,15 +744,14 @@ function exec (
       ].join('\n'))
     }
 
-    // 执行命令。maxBuffer 保持 Node 默认的 1MB —— 迁移前的 `exec` 也是这个默认值，
-    // 这轮只换执行方式、不顺手改行为。真撞到 ENOBUFS 再单独调。
+    // 执行命令。maxBuffer 保持 Node 默认的 1MB，与迁移前的 `exec` 一致，只换执行方式不改行为。
     execFileCmd(file, [...args], options ?? {}, (error, stdout, stderr) => {
       if (options?.log) {
         const info = stringifyError(error || undefined)
         if (info && typeof info === 'object' && 'message' in info && info.message) {
           info.message = `\x1b[91m${info.message}\x1b[0m`
         }
-        logger.info([
+        kkkLogger.info([
           '[exec] 执行结果:',
           `stderr: ${stderr.toString()}`,
           `stdout: ${stdout.toString()}`,
@@ -840,10 +783,8 @@ function exec (
 }
 
 /**
- * 诊断日志用的错误序列化结果。
- *
- * 三个具名字段固定存在（可能是 undefined），其余是 Node 挂在错误上的
- * 诊断字段，有就带上。
+ * 诊断日志用的错误序列化结果。三个具名字段固定存在（可能是 undefined），
+ * 其余是 Node 挂在错误上的诊断字段，有就带上。
  */
 interface SerializedExecError extends Record<string, unknown> {
   name: string | undefined
@@ -854,21 +795,10 @@ interface SerializedExecError extends Record<string, unknown> {
 /**
  * 把 `execFile` 的错误转成能被 `JSON.stringify` 打出来的普通对象。
  *
- * 为什么必须手动摘字段：`name` / `message` / `stack` 在 `Error` 上是**不可枚举**的，
- * 所以 `JSON.stringify(new Error('boom'))` 的结果是 `{}` —— 直接把错误塞进日志
- * 等于什么都没打。
- *
- * 为什么要 `...error`：原来这里只保留 name/message/stack，而 `ExecFileException`
- * 上真正能定位问题的是那些**可枚举**的自有字段，全被丢掉了。实测两种失败形状：
- * - ffmpeg 没装：`code: 'ENOENT'`、`syscall: 'spawn'`、`path`、`spawnargs`
- * - ffmpeg 退出码非 0：`code: 3`、`killed`、`signal`、`cmd`
- *
- * `code` 是这里面最关键的一个 —— 它区分「程序没找到」和「程序跑了但报错」，
- * 而原来的实现让这两种情况在日志里长得几乎一样。用展开而不是逐个列举，
- * 是因为将来 Node 往错误上加字段时这里不用跟着改。
- *
- * 传 undefined 时三个字段都返回 undefined，这是有意的：`JSON.stringify` 会丢掉
- * 值为 undefined 的属性，所以命令成功那条路径打出来是 `error: {}`，一眼可辨。
+ * 必须手动摘字段：`name`/`message`/`stack` 在 `Error` 上不可枚举，`JSON.stringify(new Error())`
+ * 会得到 `{}`。用 `...error` 是为了保住 `ExecFileException` 上可枚举的自有字段（最关键的是 `code`，
+ * 它区分「程序没找到」和「程序跑了但报错」），且将来 Node 加字段时这里不用改。
+ * 传 undefined 时三个字段都返回 undefined，`JSON.stringify` 会丢掉它们，成功那条打出来是 `error: {}`。
  *
  * @param error `execFile` 回调给的错误，命令成功时传 undefined
  * @returns 可直接交给 `JSON.stringify` 的普通对象

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { sanitizeFilename, sanitizeFilenameSegment } from '../../src/module/utils/filename.js'
+import { sanitizeFilename, sanitizeFilenameSegment } from '../../src/module/utils/filename'
 
 /**
  * 这些名字来自远端作品标题（抖音 preview_title、B站 share_copy / desc、快手 caption、
@@ -20,6 +20,9 @@ describe('sanitizeFilenameSegment', () => {
   it.each([
     ['反引号命令替换', '视频`touch PWNED`标题'],
     ['$() 命令替换', '视频$(touch PWNED)标题'],
+    // 字面量 ${} 正是这条用例的 payload：清洗器要中和的就是 shell 变量展开，
+    // 换成模板串会当场求值成未定义变量，把被测输入本身弄没
+    // eslint-disable-next-line no-template-curly-in-string
     ['${} 变量展开', '视频${HOME}标题'],
     ['分号串命令', '视频;touch PWNED;'],
     ['& 后台执行', '视频&touch PWNED&'],
@@ -32,7 +35,7 @@ describe('sanitizeFilenameSegment', () => {
     ['cmd 变量展开', '视频%CD%标题'],
     ['cmd 转义符', '视频^&touch PWNED'],
     ['重定向', '视频>out.txt<in.txt'],
-    ['子 shell', '视频(touch PWNED)'],
+    ['子 shell', '视频(touch PWNED)']
   ])('中和 %s', (_name, payload) => {
     expect(sanitizeFilenameSegment(payload)).not.toMatch(SHELL_METACHARACTERS)
   })

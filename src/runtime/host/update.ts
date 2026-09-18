@@ -1,4 +1,4 @@
-import { importHost } from './import-host.js'
+import { importHost } from './import-host'
 
 export interface HostUpdateInstance {
   e: unknown

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import express from 'express'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: {
     amagi: { cookies: {} },
     cookies: {},
@@ -14,7 +14,7 @@ vi.mock('../../src/module/utils/Config.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: {
     validateVideoRequest: () => null,
     getVideoPreview: () => undefined,
@@ -29,7 +29,7 @@ const routeFactories = {
   createXiaohongshuRoutes: () => express.Router()
 }
 
-let serverModule: typeof import('../../src/module/server/index.js')
+let serverModule: typeof import('../../src/module/server/index')
 const temporaryDirectories: string[] = []
 
 const closeServer = async (server: Server): Promise<void> => {
@@ -59,7 +59,7 @@ afterEach(async () => {
 })
 
 beforeAll(async () => {
-  serverModule = await import('../../src/module/server/index.js')
+  serverModule = await import('../../src/module/server/index')
 })
 
 describe('createPluginServer', () => {

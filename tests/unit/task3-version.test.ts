@@ -22,7 +22,7 @@ describe('Version package metadata path', () => {
 
     try {
       process.chdir(hostRoot)
-      const { default: Version } = await import('../../src/module/utils/Version.js')
+      const { default: Version } = await import('../../src/module/utils/Version')
 
       expect(Version.BotVersion).toBe('0.0.1')
       // 不写死版本号：这条用例要证明的是「BotVersion 取宿主的、version 取插件自己的」

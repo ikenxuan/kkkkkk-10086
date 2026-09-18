@@ -1,10 +1,16 @@
-import { MAX_MEDIA_TASK_TIMEOUT_MS } from './MediaTasks.js'
-import { withDownloadBucket } from './Network/DownloadBudget.js'
+import { MAX_MEDIA_TASK_TIMEOUT_MS } from './MediaTasks'
+import { withDownloadBucket } from './Network/DownloadBudget'
+import {
+  isParseSucceeded,
+  isParseUnresolved,
+  ParseUnresolvedSignal,
+  type ParseAttempt
+} from './parse-outcome'
 import {
   ParseScheduler,
   type ParseSchedulerSnapshot,
   type ParseTask
-} from './ParseScheduler.js'
+} from './ParseScheduler'
 
 export type ParseScopeType = 'group' | 'private'
 
@@ -27,9 +33,11 @@ export interface ParseJobIdentity {
   platform: string
   target: ParseTarget
   scope: ParseScope
+  /** 只参与排队准入，不参与 fingerprint 去重。 */
+  owner?: string | number
 }
 
-export type ParseReactionState = 'processing' | 'succeeded' | 'failed'
+export type ParseReactionState = 'queued' | 'processing' | 'succeeded' | 'failed'
 
 export interface ParseReactionPort {
   setState: (state: ParseReactionState) => void | PromiseLike<void>
@@ -37,41 +45,16 @@ export interface ParseReactionPort {
 
 export interface ParseCoordinatorOptions {
   concurrency?: number
-  /**
-   * 整次解析的硬预算。不传就走 {@link DEFAULT_PARSE_TIMEOUT_MS}。
-   *
-   * 传之前先想清楚：这是**最外层**的守卫，它必须比里面最慢的那条支线更能等。
-   * 传一个比 `MAX_MEDIA_TASK_TIMEOUT_MS` 小的值等于把内层预算作废。
-   */
+  /** 整次解析的硬预算，默认 {@link DEFAULT_PARSE_TIMEOUT_MS}；这是最外层守卫，传得比 MAX_MEDIA_TASK_TIMEOUT_MS 小等于作废内层预算。 */
   timeoutMs?: number
 }
 
-/**
- * 发送/上传那一段留出的余量。
- *
- * 视频下载支线自己就能合法跑满 `MAX_MEDIA_TASK_TIMEOUT_MS`（10 分钟），而下载完成
- * **不等于**这次解析完成：字节落盘之后还要走上传（`Config.upload.filelimit` 默认
- * 1536MB，这一步同样按分钟计），以及发送、临时文件清理。外层预算必须装得下
- * 「下载跑满 + 上传」这个最坏情形，否则最重的那条支线永远走不到终点。
- *
- * 取 2 分钟而不是更多：这是余量而不是第二个业务预算 —— 内层每条支线都已经有
- * 自己的守卫了，外层只负责兜「所有内层守卫都没能收场」的情况，留太多等于让一次
- * 死掉的解析长时间占着并发位。
- */
+// 下载支线可合法跑满 MAX_MEDIA_TASK_TIMEOUT_MS，之后还有上传/发送/清理；
+// 这只是余量不是第二个业务预算，留太多会让死掉的解析长期占并发位。
 const PARSE_DISPATCH_HEADROOM_MS = 120_000
 
-/**
- * 一次解析的默认硬预算。
- *
- * **从内层最大预算推导，不是一个独立选定的数字**：外层守卫必须严格晚于内层最重的
- * 支线放弃，否则两者赛跑 —— 外层先炸的话，表情反馈会在超时点翻 ERROR 而视频随后
- * 照样发出去（用户看到「失败了但又成功了」）；同时指纹被提前从 pending 里摘掉，
- * 同一条链接重发会再跑一整次完整解析，并发计数也提前释放，真实并发超过配置值。
- *
- * 所以这里只允许写成「内层上限 + 收尾余量」的形式。要调，调
- * {@link PARSE_DISPATCH_HEADROOM_MS}，不要把这里换成字面量 —— 那样 MediaTasks
- * 那边一改上限，这个不变量就会静默失效。
- */
+// 不变量：外层守卫必须严格晚于内层最重支线放弃，否则表情先翻 ERROR 而视频随后照发、指纹提前摘除、并发提前释放。
+// 只允许写成「内层上限 + 收尾余量」，要调就调 PARSE_DISPATCH_HEADROOM_MS，不要换成字面量。
 export const DEFAULT_PARSE_TIMEOUT_MS = MAX_MEDIA_TASK_TIMEOUT_MS + PARSE_DISPATCH_HEADROOM_MS
 
 const FINGERPRINT_VERSION = 'parse:v1:'
@@ -148,7 +131,7 @@ const notifyReaction = (
   try {
     Promise.resolve(port.setState(state)).catch(ignoreReactionFailure)
   } catch {
-    // Reactions are status hints; the in-memory scheduler remains authoritative.
+    // 表情只是状态提示，调度器才是权威
   }
 }
 
@@ -158,42 +141,36 @@ export class ParseCoordinator {
   constructor (options: ParseCoordinatorOptions = {}) {
     this.scheduler = new ParseScheduler({
       concurrency: options.concurrency,
-      // 显式落一个默认值，而不是把 undefined 传下去让 ParseScheduler 退到
-      // guard 的 60s：那个 60s 是「一次网络请求」的尺度，装不下一次完整解析。
+      // 不把 undefined 传下去：ParseScheduler 会退到 guard 的 60s，那是单次网络请求的尺度
       timeoutMs: options.timeoutMs ?? DEFAULT_PARSE_TIMEOUT_MS
     })
   }
 
   submit<T> (
     identity: ParseJobIdentity,
-    task: ParseTask<T>,
+    task: ParseTask<ParseAttempt<T>>,
     reaction?: ParseReactionPort
   ): Promise<T> {
     const fingerprint = createParseFingerprint(identity)
 
-    // 下载连接预算的桶标签就在这里落地：identity.platform 是全仓库唯一一处
-    // 「一次解析属于哪个平台」的权威来源，而 withDownloadBucket 用 AsyncLocalStorage
-    // 把它铺到整条调用链上 —— downloadFile / downloadVideo / processImageUrl /
-    // buildLivePhotoMessages 这些深层 helper 因此不用改签名就能记入正确的桶。
-    //
-    // 套在 scheduler.submit 的任务闭包**里面**而不是外面：run() 必须在任务真的开始
-    // 执行时进入，这样任务内部创建的所有异步资源才继承得到上下文。套在外面的话，
-    // 排队期间上下文早就退出了，被调度器延后启动的任务会落到 default 桶。
-    // 两层闭包都得把 signal 接住再往里递。以前这里是两个零参箭头函数，
-    // guard 递进来的取消信号直接掉在地上：超时点上外层 Promise reject 了，
-    // 真实任务却毫无察觉地跑到底，继续占着连接和内存。
+    // withDownloadBucket 必须套在任务闭包里面：run() 在任务真正开始时进入，排队后启动的任务才继承得到桶上下文。
+    // 两层闭包都要把 signal 接住往里递；'queued' 只能走 onEnqueue，去重命中的一方进不来所以不会重复发。
     return this.scheduler.submit(fingerprint, async signal => await withDownloadBucket(identity.platform, async () => {
       notifyReaction(reaction, 'processing')
 
       try {
         const result = await task(signal)
+        if (isParseUnresolved(result)) throw new ParseUnresolvedSignal(result)
+        if (!isParseSucceeded(result)) {
+          throw new TypeError('parse task must return an explicit parse outcome')
+        }
         notifyReaction(reaction, 'succeeded')
-        return result
+        return result.value as T
       } catch (error) {
         notifyReaction(reaction, 'failed')
         throw error
       }
-    }))
+    }), identity.owner, () => notifyReaction(reaction, 'queued'))
   }
 
   getSnapshot (): ParseSchedulerSnapshot {
@@ -201,26 +178,13 @@ export class ParseCoordinator {
   }
 }
 
-/**
- * 当前在用的那个协调器。
- *
- * 诊断卡要读解析队列的实时数字，但协调器实例是 `apps/tools.ts` 的模块级 const，
- * 而 `runtime-report.ts` 不能反过来引 apps 层（apps 引 utils，反向引会成环，
- * 且 tools.ts 一加载就会注册命令、读一遍配置）。所以由 tools.ts 主动登记，
- * 报告侧只读这个引用 —— 和 ApiCache / DownloadBudget 那两套「模块级单例导出只读快照」
- * 是同一个形状，只是实例的所有权在 apps 层，多一次登记动作。
- */
+// 协调器实例归 apps/tools.ts 所有，runtime-report 不能反向引 apps 层（成环且触发命令注册），所以由 tools.ts 主动登记。
 let activeCoordinator: ParseCoordinator | undefined
 
 export const setActiveParseCoordinator = (coordinator: ParseCoordinator | undefined): void => {
   activeCoordinator = coordinator
 }
 
-/**
- * 解析队列的只读快照。
- *
- * 返回 undefined 表示还没有协调器登记（比如只加载了 utils 层的单元测试环境），
- * 诊断卡据此写「未初始化」而不是画一排 0 —— 后者会被读成「队列是空的」。
- */
+/** 返回 undefined 表示还没有协调器登记（如只加载 utils 层的单测），诊断卡据此写「未初始化」而不是画一排 0。 */
 export const getParseCoordinatorSnapshot = (): ParseSchedulerSnapshot | undefined =>
   activeCoordinator?.getSnapshot()

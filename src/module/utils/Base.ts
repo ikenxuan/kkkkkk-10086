@@ -8,26 +8,27 @@ import {
   classifyCdnFailure,
   reportCdnFailure,
   resolveCdnCandidates
-} from './Network/CdnRegistry.js'
-import { Networks, baseHeaders } from './Network/index.js'
-import { mergeFile } from './FFmpeg.js'
-import { sendMasterMessage } from './masterMessage.js'
-import { Render } from './Render.js'
-import Version from './Version.js'
-import Config from './Config.js'
+} from './Network/CdnRegistry'
+import { Networks, baseHeaders } from './Network/index'
+import { mergeFile } from './FFmpeg'
+import { sendMasterMessage } from './masterMessage'
+import { Render } from './Render'
+import Version from './Version'
+import Config from './Config'
 import { buildSharedUserAgentHeader } from '@/module/platform/common/userAgent'
-import Common from './Common.js'
-import { sanitizeFilename } from './filename.js'
-import { getAdapterInfo } from './ErrorHandler/adapter.js'
-import { getActiveLogEntries } from './ErrorHandler/log-context.js'
-import { collectApiDiagnostics, pick, scrubStackPaths } from './ErrorHandler/diagnostics.js'
-import { buildContextLogEntries, buildEventContextLogEntries, toErrorCardPlatform } from './ErrorHandler/render.js'
+import Common from './Common'
+import { sanitizeFilename } from './filename'
+import { getAdapterInfo } from './ErrorHandler/adapter'
+import { getActiveLogEntries } from './ErrorHandler/log-context'
+import { collectApiDiagnostics, pick, scrubStackPaths } from './ErrorHandler/diagnostics'
+import { buildContextLogEntries, buildEventContextLogEntries, toErrorCardPlatform } from './ErrorHandler/render'
 import { getBuildMetadata, formatBuildTime } from '@/module/tooling/build-metadata'
 import type { MessageEvent } from '@/types/message'
 import fs from 'fs'
-import { getErrorMessage } from './error-message.js'
-import { isRecord } from './record.js'
-import type { AmagiDependencies, AmagiModule, AmagiProxyClient, ApiErrorRecord, BaseEvent, DownloadFileOptions, MessageTarget, UploadFileDependencies, UploadFileOptions, VideoDownloadOptions } from './types.js'
+import { getErrorMessage } from './error-message'
+import { isRecord } from './record'
+import type { AmagiDependencies, AmagiModule, AmagiProxyClient, ApiErrorRecord, BaseEvent, DownloadFileOptions, MessageTarget, UploadFileDependencies, UploadFileOptions, VideoDownloadOptions } from './types'
+import { kkkLogger } from './logger'
 
 const require = createRequire(import.meta.url)
 let defaultAmagiModule: AmagiModule | undefined
@@ -99,7 +100,7 @@ const parsePushTargets = (groupWithBot: string[]): Array<{ groupId: string, botI
 const getPushAdapterInfo = (targets: Array<{ botId: string }>): ReturnType<typeof getAdapterInfo> => {
   for (const { botId } of targets) {
     if (!botId) continue
-    const bot = (globalThis.Bot as Record<string, unknown> | undefined)?.[botId]
+    const bot = typeof Bot === 'undefined' ? undefined : Bot[botId]
     if (!bot) continue
     const info = getAdapterInfo({ bot } as MessageEvent)
     if (info) return info
@@ -163,7 +164,7 @@ const buildApiErrorImage = async (
     // 定时推送这条路径上 sendMasterMessage 是唯一的投递通道，这里让异常冒出去
     // 就等于整个报错静默消失，只在宿主控制台留一行调度器日志。
     const reason = getErrorMessage(renderError)
-    logger.warn(`[Base] 接口错误图片渲染失败，使用文本回退: ${reason}`)
+    kkkLogger.warn(`[Base] 接口错误图片渲染失败，使用文本回退: ${reason}`)
     return [
       `KKK接口调用出错: ${method}`,
       `错误: ${name}: ${message}`,
@@ -187,8 +188,6 @@ const toApiErrorRecord = (error: AmagiError): ApiErrorRecord => ({
 })
 
 /**
- * 给一个平台的 fetcher 包上错误卡片。
- *
  * `amagiClient` 只负责把失败信封抛成 {@link AmagiError}，卡片留在这里 —— 因为渲染要用
  * 每实例的 `self.e`（发给谁）和 `self.pushContext`（印不印群号），两者都进不了模块级单例。
  *
@@ -291,7 +290,7 @@ const wrapFetcherWithErrorCard = <T extends object> (
  * 下载文件配置选项
  * @typedef {Object} downLoadFileOptions
  * @property {string} title 文件名
- * @property {import('axios').RawAxiosRequestHeaders & import('./index.js').MethodsHeaders | import('axios').AxiosHeaders} [headers] 用于下载文件的请求头
+ * @property {import('axios').RawAxiosRequestHeaders & import('./index').MethodsHeaders | import('axios').AxiosHeaders} [headers] 用于下载文件的请求头
  * @property {boolean} [isLiveStream] 是否为直播流
  * @property {number} [liveStreamMaxSize] 直播流最大下载大小(字节)
  * @property {number} [liveStreamMaxDurationMs] 直播流最长抓取时长(毫秒)
@@ -299,7 +298,7 @@ const wrapFetcherWithErrorCard = <T extends object> (
  */
 
 export class Base {
-  /** 事件对象。子类沿用旧实现在构造后重新赋值，故不可设为 readonly */
+  /** 子类沿用旧实现在构造后重新赋值，故不可设为 readonly */
   e: BaseEvent | undefined
   /**
    * 当前正在处理的推送订阅。
@@ -317,8 +316,6 @@ export class Base {
   pushContext: { groupWithBot: string[] } | undefined
   headers: AxiosRequestConfig['headers']
   /**
-   * amagi 客户端。
-   *
    * 用 `AmagiProxyClient` 而不是 `AmagiClient`：下面的 Proxy 真的会把 `bilibili` /
    * `douyin` 两个 fetcher 交出去，所以这里如实声明，否则它们在子类里都是 `unknown`、
    * 根本调用不了。
@@ -419,7 +416,6 @@ export class Base {
   }
 
   /**
-   * 处理转发消息
    * @param {*} forwardmsg - 转发消息内容
    * @returns {*} 处理后的消息或null
    */
@@ -437,7 +433,6 @@ export class Base {
   }
 
   /**
-   *
    * @param {unknown[]|string} msg 消息
    * @param {unknown[]} btns 按钮数组
    * @returns
@@ -535,7 +530,6 @@ const readMessageId = (value: unknown): string => {
 }
 
 /**
- * 直接发送远端视频地址。
  * @param {*} e 消息事件
  * @param {string} videoUrl 视频直链
  * @param {uploadFileOptions} [options] 上传参数
@@ -559,7 +553,7 @@ const sendVideoUrl = async (
       : await e.reply?.(videoMessage || videoUrl)
     return wasMessageSent(status)
   } catch (error) {
-    logger.warn(`视频URL发送失败，回退本地下载上传: ${getErrorMessage(error)}`)
+    kkkLogger.warn(`视频URL发送失败，回退本地下载上传: ${getErrorMessage(error)}`)
     return false
   }
 }
@@ -602,7 +596,7 @@ export const isRemoteVideoTooLargeForUrlSend = (sizeInMB: number): boolean => {
  * @returns {false} 恒为 false，供调用处直接 return
  */
 const failGroupFileChannel = (botAdapter: string, sizeInMB: number): false => {
-  logger.error(`群文件上传通道不可用：${botAdapter} 的当前会话没有对应的上传接口，${sizeInMB.toFixed(1)}MB 的文件未能发出`)
+  kkkLogger.error(`群文件上传通道不可用：${botAdapter} 的当前会话没有对应的上传接口，${sizeInMB.toFixed(1)}MB 的文件未能发出`)
   return false
 }
 
@@ -625,7 +619,7 @@ export const uploadFile = async (
 
   if (Config.upload?.compress && file.totalBytes > (Config.upload.compresstrigger || 100)) {
     const duration = await mergeFile('获取指定视频文件时长', { path: file.filepath, resultPath: '' })
-    logger.warn(logger.yellow(`视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩...`))
+    kkkLogger.warn(logger.yellow(`视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩...`))
 
     const compressMsg = `视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩至${Config.upload.compressvalue} MB...`
     const msg1 = isActiveMessage && options?.activeOption
@@ -644,7 +638,7 @@ export const uploadFile = async (
     newFileSize = await Common.getVideoFileSize(file.filepath)
     const compressTime = ((Date.now() - startTime) / 1000).toFixed(1)
 
-    logger.debug(`压缩完成: ${file.totalBytes.toFixed(1)}MB → ${newFileSize.toFixed(1)}MB`)
+    kkkLogger.debug(`压缩完成: ${file.totalBytes.toFixed(1)}MB → ${newFileSize.toFixed(1)}MB`)
 
     // 发送压缩结果消息，引用的是上面那条压缩提示。
     // id 原样传给 segment.reply，不能 String() 包一层：宿主自己就是原样传的
@@ -661,7 +655,7 @@ export const uploadFile = async (
   const botAdapter = dependencies.resolveBotAdapter(e)
 
   if (Version.BotName === 'TRSS-Yunzai' && botAdapter === 'LagrangeCore') {
-    logger.warn('TRSS-Yunzai & Lagrange插件暂不支持上传视频，请使用ws链接Lagrange.Onebot')
+    kkkLogger.warn('TRSS-Yunzai & Lagrange插件暂不支持上传视频，请使用ws链接Lagrange.Onebot')
     return false
   }
 
@@ -701,7 +695,7 @@ export const uploadFile = async (
   const useBase64Video = Config.upload.videoSendMode === 'base64' || Config.upload.sendbase64
   if (useBase64Video && !useGroupFile) {
     File = `base64://${fs.readFileSync(file.filepath).toString('base64')}`
-    logger.mark('已开启base64转换...')
+    kkkLogger.mark('已开启base64转换...')
   } else {
     File = useGroupFile ? file.filepath : `file://${file.filepath}`
   }
@@ -710,7 +704,7 @@ export const uploadFile = async (
   try {
     const msgType = isActiveMessage ? '主动' : '被动'
     const uploadType = useGroupFile ? '群文件' : '消息'
-    logger.mark(`${msgType}消息: ${newFileSize.toFixed(1)}MB 通过${uploadType}上传`)
+    kkkLogger.mark(`${msgType}消息: ${newFileSize.toFixed(1)}MB 通过${uploadType}上传`)
 
     const target = isActiveMessage && options?.activeOption?.uin
       ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
@@ -749,7 +743,7 @@ export const uploadFile = async (
     if (options && options.active === false) {
       await e.reply?.('视频文件上传失败' + JSON.stringify(error, null, 2))
     }
-    logger.error('视频文件上传错误,' + String(error))
+    kkkLogger.error('视频文件上传错误,' + String(error))
     return false
   } finally {
     // 用 if 而不是 `a && b && c` 链：宿主的 logger.info 最终落到 log4js 的
@@ -758,7 +752,7 @@ export const uploadFile = async (
     // 后面的 setTimeout 从来没注册过 —— removeCache 默认是 true，而这里是普通解析
     // 路径（downloadVideo -> uploadFile）唯一的删除点，于是缓存视频只增不减。
     if (Config.app.removeCache) {
-      logger.info(`文件 ${file.filepath} 将在 10 分钟后删除`)
+      kkkLogger.info(`文件 ${file.filepath} 将在 10 分钟后删除`)
       setTimeout(() => Common.removeFile(file.filepath), 10 * 60 * 1000)
     }
   }
@@ -790,15 +784,15 @@ const probeVideoSize = async (
     } catch (error: unknown) {
       const kind = classifyCdnFailure(error)
       if (kind !== null) reportCdnFailure(url, kind)
-      logger.debug(`[下载] 体积探测失败（${getErrorMessage(error)}），换下一个地址`)
+      kkkLogger.debug(`[下载] 体积探测失败（${getErrorMessage(error)}），换下一个地址`)
     }
   }
-  logger.debug('[下载] 所有候选地址都没能探到体积，按未知体积继续')
+  kkkLogger.debug('[下载] 所有候选地址都没能探到体积，按未知体积继续')
   return undefined
 }
 
 /**
- * 下载视频并上传到群
+ * 下载后上传到群
  * @param {*} e 事件
  * @param {downloadFileOptions} downloadOpt 下载参数
  * @param {uploadFileOptions} [uploadOpt] 上传参数
@@ -809,8 +803,6 @@ export const downloadVideo = async (
   downloadOpt: VideoDownloadOptions,
   uploadOpt?: UploadFileOptions
 ): Promise<boolean> => {
-  // 获取文件大小。
-  //
   // 这一步**不能**决定整次解析的生死：它只是为了拿体积做上传前的准入判断，而拿不到体积
   // 下游本来就有「未知体积」这条分支（见下面 fileSizeContent === 0 的处理）。
   // 以前这里是 `await ...getHeaders()` 裸调，节点回 403 时重试三次然后抛，
@@ -855,14 +847,14 @@ export const downloadVideo = async (
   const canSendRemoteVideo = downloadOpt.video_url && !uploadOpt?.forceLocal && !Config.upload.compress && !blockedBySize && (botAdapter === 'QQBot' || remoteUrlRequestedByUser)
 
   if (blockedBySize) {
-    logger.mark(`视频大小 (${fileSizeInMB} MB) 超出 ${botAdapter} 消息段上限，跳过URL直发，改走下载上传`)
+    kkkLogger.mark(`视频大小 (${fileSizeInMB} MB) 超出 ${botAdapter} 消息段上限，跳过URL直发，改走下载上传`)
   } else if (canSendRemoteVideo && fileSizeContent === 0) {
     // 探不到体积是常态（源站不给 content-range），不是异常，所以用 debug 而不是 warn。
     // 留这条是为了日后排查「这么大的视频怎么还走了URL直发」时有迹可循
-    logger.debug('视频体积未知（未取到 content-range），仍尝试远程URL直发')
+    kkkLogger.debug('视频体积未知（未取到 content-range），仍尝试远程URL直发')
   }
   if (canSendRemoteVideo && await sendVideoUrl(e, downloadOpt.video_url, uploadOpt)) {
-    logger.mark(`视频大小 (${fileSizeInMB} MB) 已通过URL发送，跳过本地下载`)
+    kkkLogger.mark(`视频大小 (${fileSizeInMB} MB) 已通过URL发送，跳过本地下载`)
     return true
   }
 
@@ -898,6 +890,10 @@ export const downloadFile = async (
   opt: DownloadFileOptions
 ): Promise<FileInfo> => {
   const startTime = Date.now()
+  // 进度回调挂在 axios stream 的 data 事件上，一个 50MB 的视频能触发几百上千次。
+  // 两个游标都是这次下载私有的，跨下载共享会让第二个文件的开头几十个百分点不打印。
+  let lastPct = -1
+  let lastPulseAt = 0
   const { filepath, totalBytes } = await new Networks({
     url: videoUrl,
     headers: opt.headers ?? baseHeaders,
@@ -916,26 +912,34 @@ export const downloadFile = async (
     const isValidTotal = typeof totalBytes === 'number' && !isNaN(totalBytes) && isFinite(totalBytes) && totalBytes > 1 && totalBytes !== -1
 
     if (!isValidTotal) {
+      // 总大小未知就算不出百分点，而这条脉冲条本来也只表示「还活着」，
+      // 所以按 1 秒心跳节流：按整 MB 节流的话，慢速直播流可能几分钟不动一次，看着像卡死。
+      const now = Date.now()
+      if (now - lastPulseAt < 1000) return
+      lastPulseAt = now
       const pulse = Math.sin(elapsed * 2) * 0.5 + 0.5
       const fillCount = Math.floor(pulse * barLen * 0.6) + Math.floor(barLen * 0.2)
       const anim = '█'.repeat(fillCount) + '░'.repeat(barLen - fillCount)
-      logger.info(`⬇️  ${opt.title} [${anim}] ${color('#00BFFF')(dlMB)} MB | ${speed} MB/s 下载中...\r`)
+      kkkLogger.info(`⬇️  ${opt.title} [${anim}] ${color('#00BFFF')(dlMB)} MB | ${speed} MB/s 下载中...\r`)
     } else {
       const pct = Math.min(100, Math.max(0, downloaded / totalBytes * 100))
+      const pctInt = Math.floor(pct)
+      if (pctInt === lastPct) return
+      lastPct = pctInt
       const fill = Math.floor(pct / 100 * barLen)
       const bar = `[${'█'.repeat(Math.max(0, fill))}${'░'.repeat(Math.max(0, barLen - fill))}]`
       const totalMB = (totalBytes / 1048576).toFixed(1)
       if (isLiveStream) {
         // 直播流：橙色进度条
-        logger.info(`⬇️  ${opt.title} ${color('#FFA500')(bar)} ${color('#FFA500')(pct.toFixed(1) + '%')} ${dlMB}/${totalMB} MB | ${speed} MB/s 直播流\r`)
+        kkkLogger.info(`⬇️  ${opt.title} ${color('#FFA500')(bar)} ${color('#FFA500')(pct.toFixed(1) + '%')} ${dlMB}/${totalMB} MB | ${speed} MB/s 直播流\r`)
       } else {
         // 普通文件：红→绿渐变进度条
         const hex = `#${Math.floor(255 - 255 * pct / 100).toString(16).padStart(2, '0')}${Math.floor(255 * pct / 100).toString(16).padStart(2, '0')}00`
-        // 计算剩余时间，防止速度过快/过慢导致异常
+        // 防止速度过快/过慢导致异常
         const remainingBytes = Math.max(0, totalBytes - downloaded)
         const remain = speedNum > 0.01 && remainingBytes > 0 ? remainingBytes / (speedNum * 1048576) : 0
         const time = remain > 3600 ? `${Math.floor(remain / 3600)}h ${Math.floor((remain % 3600) / 60)}min` : remain > 60 ? `${Math.floor(remain / 60)}min ${Math.floor(remain % 60)}s` : remain > 0 ? `${Math.floor(remain)}s` : '0s'
-        logger.info(`⬇️  ${opt.title} ${color(hex)(bar)} ${color(hex)(pct.toFixed(1) + '%')} ${dlMB}/${totalMB} MB | ${speed} MB/s 剩余: ${time}\r`)
+        kkkLogger.info(`⬇️  ${opt.title} ${color(hex)(bar)} ${color(hex)(pct.toFixed(1) + '%')} ${dlMB}/${totalMB} MB | ${speed} MB/s 剩余: ${time}\r`)
       }
     }
   }, 0, {
@@ -951,7 +955,7 @@ export const downloadFile = async (
 }
 
 /**
- * 处理文件名长度，保留文件扩展名
+ * 保留文件扩展名
  *
  * 清洗规则统一在 utils/filename.ts：这个名字来自远端作品标题，除了文件系统非法
  * 字符，shell 元字符（反引号、$、;、& 等）也一起剔掉。注入这条路已经由

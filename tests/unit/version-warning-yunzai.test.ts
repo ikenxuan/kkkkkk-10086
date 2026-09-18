@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
 
-import { VersionWarning } from '../../ktr/template/other/version_warning/components/VersionWarning.js'
+import { VersionWarning } from '../../ktr/template/other/version_warning/components/VersionWarning'
 
 describe('Yunzai version warning template', () => {
   it('renders Yunzai ecosystem guidance instead of Karin-only upgrade instructions', () => {

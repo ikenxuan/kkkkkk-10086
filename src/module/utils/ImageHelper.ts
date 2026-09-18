@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import axios, { type AxiosRequestConfig } from 'axios'
-import Common from './Common.js'
-import Config from './Config.js'
-import { runWithDownloadSlot } from './Network/DownloadBudget.js'
-import { getErrorMessage } from './error-message.js'
-import { sanitizeFilenameSegment } from './filename.js'
-import { baseHeaders } from './Network/index.js'
+import Common from './Common'
+import Config from './Config'
+import { runWithDownloadSlot } from './Network/DownloadBudget'
+import { getErrorMessage } from './error-message'
+import { sanitizeFilenameSegment } from './filename'
+import { baseHeaders } from './Network/index'
+import { kkkLogger } from './logger'
 
 const IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp)$/i
 
@@ -61,7 +62,7 @@ const scheduleImageDelete = (filePath: string): void => {
   if (!Config.app.removeCache) return
   setTimeout(() => {
     Common.removeFile(filePath, true).catch((error: unknown) => {
-      logger.debug(`[ImageHelper] 删除临时图片失败: ${getErrorMessage(error)}`)
+      kkkLogger.debug(`[ImageHelper] 删除临时图片失败: ${getErrorMessage(error)}`)
     })
   }, 10 * 60 * 1000)
 }
@@ -85,7 +86,7 @@ export const processImageUrl = async (
     scheduleImageDelete(filePath)
     return `file://${filePath}`
   } catch (error: unknown) {
-    logger.warn(`[ImageHelper] 图片处理失败，回退原始地址: ${getErrorMessage(error)}`)
+    kkkLogger.warn(`[ImageHelper] 图片处理失败，回退原始地址: ${getErrorMessage(error)}`)
     return imageUrl
   }
 }

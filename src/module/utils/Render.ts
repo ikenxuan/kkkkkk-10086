@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto'
+import sharp from 'sharp'
 import puppeteer from '@/runtime/host/puppeteer'
 import { getBuildMetadata } from '@/module/tooling/build-metadata'
-import { sliceTallImage } from './imageSlicer.js'
+import { sliceTallImage } from './imageSlicer'
 import { getInstallState, getReleaseChannel } from '@/module/tooling/release-channel'
-import { Config, Common } from './index.js'
-import { renderReactTemplate, resolveReactTemplateRoute } from './react-template/index.js'
-import type { ReactTemplateRoute, TemplateParams } from './react-template/types.js'
-import Version from './Version.js'
-import type { ImageMessage } from './imagePayload.js'
-import { getErrorMessage } from './error-message.js'
+import { Config } from './index'
+import { resolveRenderTheme } from './coverTheme'
+import { renderReactTemplate, resolveReactTemplateRoute } from './react-template/index'
+import type { ReactTemplateRoute, TemplateParams } from './react-template/types'
+import Version from './Version'
+import { readImageBytes, type ImageMessage } from './imagePayload'
+import { getErrorMessage } from './error-message'
+import { kkkLogger } from './logger'
+import { getUpdateState } from './update-check'
 
 const getRenderScale = (pct = 1): number => {
   const renderScale = Math.min(2, Math.max(0.5, Number(Config.app.renderScale) / 100))
@@ -50,6 +54,33 @@ const captureImages = async (
 }
 
 /**
+ * 尺寸走 sharp 而不是上游那样手读 PNG 头的魔数偏移：手读只认 png，
+ * 以后这条线上换了编码就会静默读成 unknown。
+ *
+ * 一条日志不值一次渲染失败：读不到字节跳过那一片，sharp 抛错则整条日志不打。
+ *
+ * @param images 成图消息段；`false`（截图失败）时什么都不打
+ */
+const logImageStats = async (images: ImageMessage[] | false): Promise<void> => {
+  if (!images) return
+  try {
+    const lines: string[] = []
+    for (const [index, image] of images.entries()) {
+      const bytes = readImageBytes(image)
+      if (!bytes) continue
+      const { format, width, height } = await sharp(bytes).metadata()
+      const sizeMb = (bytes.length / (1024 * 1024)).toFixed(3)
+      const dimensions = width && height ? `${width}x${height}` : 'unknown'
+      lines.push(`  [${index + 1}] 类型: ${format ?? 'unknown'}, 大小: ${sizeMb}MB, 尺寸: ${dimensions}`)
+    }
+    if (!lines.length) return
+    kkkLogger.debug(`[Render] 图片处理完成，准备入队发送:\n共 ${images.length} 张图片:\n${lines.join('\n')}`)
+  } catch (error: unknown) {
+    kkkLogger.debug(`[Render] 成图统计失败，跳过入队日志：${getErrorMessage(error)}`)
+  }
+}
+
+/**
  * 渲染一张模板图。
  *
  * `templatePath` 收窄成 {@link ReactTemplateRoute}，写错路由名不用等运行时抛错；
@@ -61,11 +92,11 @@ export const Render = async <R extends ReactTemplateRoute> (
   templatePath: R,
   params: TemplateParams<R> = {} as TemplateParams<R>
 ): Promise<ImageMessage[] | false> => {
-  const useDarkTheme = Common.useDarkTheme()
   const reactRoute = resolveReactTemplateRoute(templatePath)
   if (!reactRoute) {
     throw new Error(`[Render] 未注册 React 模板路由：${templatePath}`)
   }
+  const useDarkTheme = await resolveRenderTheme(reactRoute, params)
   // 页脚的版本信息一律带上（上游 ac96199：所有图片强制展示底部版本信息）。
   //
   // 页脚的短提交号取构建时烘进 build-metadata.json 的源码提交：
@@ -89,7 +120,7 @@ export const Render = async <R extends ReactTemplateRoute> (
     releaseType: getReleaseChannel(),
     poweredBy: Version.BotName,
     frameworkVersion: Version.BotVersion,
-    hasUpdate: false
+    hasUpdate: getUpdateState().hasUpdate
   }
 
   let rendered: Awaited<ReturnType<typeof renderReactTemplate>>
@@ -133,6 +164,9 @@ export const Render = async <R extends ReactTemplateRoute> (
   } finally {
     await rendered.cleanup()
   }
+
+  await logImageStats(images)
+
   // 成图原样返回：`captureImages` 拿到的就是带 alpha 的 png，圆角外那圈透明像素
   // 到这里为止没有任何再编码的环节。以后要在这条线上加后处理，先确认它保得住 alpha，
   // 否则四角会变成白三角（`imageSlicer.ts` 开头记了宿主分片是怎么把它弄没的）。

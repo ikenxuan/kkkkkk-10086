@@ -20,19 +20,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { upload as uploadSchemas } from '../../src/module/guoba/schemas/upload.js'
+import { upload as uploadSchemas } from '../../src/module/guoba/schemas/upload'
 import {
   MAX_DOWNLOAD_CONCURRENCY,
   MIN_DOWNLOAD_CONCURRENCY
-} from '../../src/module/utils/Network/DownloadBudget.js'
+} from '../../src/module/utils/Network/DownloadBudget'
 import {
   DEFAULT_SLOW_FLOOR_BYTES,
   DEFAULT_SUSTAIN_MS,
   SAMPLE_INTERVAL_MS
-} from '../../src/module/utils/Network/DownloadWatchdog.js'
-import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDownloader.js'
-import { Cfg } from '../../src/module/utils/Config.js'
-import type { UploadConfig } from '../../src/types/config.js'
+} from '../../src/module/utils/Network/DownloadWatchdog'
+import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDownloader'
+import { Cfg } from '../../src/module/utils/Config'
+import type { UploadConfig } from '../../src/types/config'
 
 /**
  * `UploadConfig` 的键清单。

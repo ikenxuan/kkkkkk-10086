@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: { removeFile: vi.fn() }
 }))
 
@@ -16,7 +16,7 @@ globalThis.logger = {
   warn: vi.fn()
 } as unknown as typeof logger
 
-const { ffmpeg, ffprobe, durationProbeArgs } = await import('../../src/module/utils/FFmpeg.js')
+const { ffmpeg, ffprobe, durationProbeArgs } = await import('../../src/module/utils/FFmpeg')
 
 /**
  * 一个假的「ffmpeg」：把收到的 argv 原样打成 JSON。

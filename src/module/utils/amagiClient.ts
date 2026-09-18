@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { inspect } from 'node:util'
 import type {
-  ApiErrorEventData,
+  AmagiEventMap,
   BilibiliFetcher,
   DouyinFetcher,
   KuaishouFetcher,
@@ -9,18 +10,18 @@ import type {
   XiaohongshuFetcher
 } from '@ikenxuan/amagi'
 import type { ProxyAuth } from '@/types/config'
+import { registerDisposer } from '@/module/hot-reload/index'
 import { AmagiError } from '@/module/platform/common/softError'
 import { buildSharedUserAgentHeader } from '@/module/platform/common/userAgent'
 import Config from '@/module/utils/Config'
 import { isRecord } from '@/module/utils/record'
+import { kkkLogger } from './logger'
 
-/**
- * 两个都是重导出而**不是**本地新定义。
- *
- * `AmagiError` 定义第二份会让 `instanceof` 跨模块失效，而
- * `platform/bilibili/riskControl.ts` 与 `softFetch` 的白名单判定都按它 match。
- */
+// 重导出而非本地新定义：`AmagiError` 定义第二份会让 riskControl / softFetch 的 `instanceof` 跨模块失效
 export { AmagiError, softFetch } from '@/module/platform/common/softError'
+
+/** 本文件所有日志的上下文；`[amagi]` 以前是每条手写的字面量前缀 */
+const amagiLogger = kkkLogger.child('amagi')
 
 /** amagi 的 Result 信封：`success`(boolean) / `code` / `message` 三键同时在 */
 const isResultEnvelope = (value: unknown): value is Result<unknown> =>
@@ -30,31 +31,23 @@ const isResultEnvelope = (value: unknown): value is Result<unknown> =>
   'message' in value
 
 /**
- * 只抛，不渲染错误卡片。
+ * 这里只抛不渲染错误卡片：推送路径没有事件对象，ErrorHandler 兜底走 `getBotId(ctx.event)` 发不出去，
+ * 而 `sendMasterMessage` 从 `Config.pushlist` 推 botId，卡片必须留在调用侧。
  *
- * 卡片留在调用侧，因为两条投递通道不可互换：`sendMasterMessage` 从 `Config.pushlist`
- * 推 botId（无事件也能发），而 ErrorHandler 兜底走 `getBotId(ctx.event)` —— 推送路径
- * 的事件是 undefined，一张都发不出去。搬进来会让定时推送的告警彻底消失。
- */
-/**
- * -352 到达时把信封的**键名**记下来（不记值，里面有 cookie 指纹一类东西）。
- *
- * 放在这里而不是 riskControl：那个策略的 `match` 要求 `readRiskVoucher(error)` 非空，
- * 没有 voucher 的 -352 根本进不到它的 `handle`（`ErrorHandler/handler.ts:33` 直接 continue），
- * 日志写在里面等于永远不执行。而实测的 -352 响应体只有 `{code, message, ttl}`、
- * 没有 `data` —— 也就是说「取不到 voucher」才是常态，正是这条日志要留证的情形。
+ * -352 到达时只记信封的键名（值里有 cookie 指纹）。放这里而不是 riskControl：
+ * 那个策略的 `match` 要求 voucher 非空，而实测 -352 响应体只有 `{code, message, ttl}`，
+ * 「取不到 voucher」才是常态，写在里面等于永远不执行。
  */
 const logRiskControlShape = (result: Extract<Result<unknown>, { success: false }>): void => {
   if (result.code !== -352) return
   try {
     const keysOf = (value: unknown): string =>
       isRecord(value) ? Object.keys(value).join(',') || '(空对象)' : String(value)
-    logger.warn(
-      `[amagi] -352 风控信封形状: data={${keysOf(result.data)}} error={${keysOf(result.error)}}`
+    amagiLogger.warn(
+      `-352 风控信封形状: data={${keysOf(result.data)}} error={${keysOf(result.error)}}`
     )
   } catch {
-    // 宿主没注入 logger 时（单测、或加载早期）不能让留证把错误本身带崩：
-    // 已有用例「白名单外的 -352 继续抛 AmagiError」正是在无 logger 下跑的
+    // 单测 / 加载早期没有 logger，留证不能把错误本身带崩
   }
 }
 
@@ -65,15 +58,12 @@ const toAmagiError = (result: Extract<Result<unknown>, { success: false }>): Ama
     ? rawError.amagiMessage
     : ''
 
-  // 上游把 util.inspect(..., { colors: true }) 的结果塞进 message。这里只放人读的那句：
-  // message 会流进错误卡片和 SoftFailureResult，ANSI 转义在 HTML 里是一串乱码。
+  // 上游把 util.inspect(..., { colors: true }) 塞进 message，ANSI 转义在错误卡片 HTML 里是乱码，只放人读的那句
   return new AmagiError(result.code, result.message || amagiMessage || '请求失败', result.data, rawError)
 }
 
 /**
- * 递归代理所有嵌套对象的方法，把 `success !== true` 的信封统一抛成 {@link AmagiError}。
- *
- * 四平台统一处理，不像 `utils/Base.ts` 那样只特判两个方法名。
+ * 递归代理所有嵌套对象的方法，把 `success !== true` 的信封统一抛成 {@link AmagiError}；
  * 非信封返回值原样透传。
  */
 export const wrapAmagiClient = <T extends object> (client: T): T => {
@@ -101,11 +91,8 @@ export const wrapAmagiClient = <T extends object> (client: T): T => {
 }
 
 /**
- * 传给 amagi fetcher 的请求配置。
- *
- * `auth` 写 `ProxyAuth` 而不是 `unknown`：amagi 的 `RequestConfig` 是
- * `Omit<AxiosRequestConfig, …>`，`unknown` 过不了 `AxiosProxyConfig.auth` 的赋值检查，
- * 于是每个调用点都是 TS2769。旧的 `api.ts` 看不出来是因为它把 fetcher 收窄成了本地类型。
+ * `auth` 写 `ProxyAuth` 而不是 `unknown`：amagi 的 `RequestConfig` 是 `Omit<AxiosRequestConfig, …>`，
+ * `unknown` 过不了 `AxiosProxyConfig.auth` 的赋值检查。
  */
 export interface AmagiRequestConfig {
   timeout: number
@@ -118,23 +105,19 @@ export interface AmagiRequestConfig {
   }
 }
 
-/**
- * 每次调用现算，**不做模块级快照**。
- *
- * 所以不需要移植上游的 `reloadConfig` / `configSignature` /
- * `registerAmagiReloadListener` / `export let` 重绑 —— 那套是为它「client 是模块级单例、
- * 配置在构造时读一次」的形状服务的，这里没有陈旧配置可言。
- */
+// 每次调用现算、不做模块级快照，所以不需要上游那套 reloadConfig / configSignature 重绑
 export const buildAmagiRequestConfig = (): AmagiRequestConfig => ({
   timeout: Config.request?.timeout || 15000,
-  // 不透传 Config 的 UA。本机 request.yaml 可能锁着 Chrome/125 而 amagi 内置 bilibili 是 142，
-  // 透传会把 UA 降级、Sec-Ch-Ua 跟着降 —— 那正是 B站 gaia 风控（-352）看的信号。
-  // buildSharedUserAgentHeader 取四平台阈值里最高的，只有配置值比所有内置都新才敢覆盖。
+  // 不透传 Config 的 UA：本机可能锁着 Chrome/125 而 amagi 内置 bilibili 是 142，
+  // 透传会把 UA 和 Sec-Ch-Ua 一起降级，那正是 B站 -352 看的信号
   headers: { ...buildSharedUserAgentHeader() },
   proxy: Config.request?.proxy?.switch
     ? { host: Config.request.proxy.host, port: Number(Config.request.proxy.port), protocol: Config.request.proxy.protocol, auth: Config.request.proxy.auth }
     : false
 })
+
+/** 本插件订阅的 amagi 事件 */
+type BridgedEvent = 'api:error' | 'log:info' | 'log:warn' | 'log:error' | 'log:debug' | 'log:mark'
 
 interface AmagiModule {
   bilibiliFetcher: BilibiliFetcher
@@ -143,51 +126,130 @@ interface AmagiModule {
   xiaohongshuFetcher: XiaohongshuFetcher
   /** 抖音二次验证方式判定。纯函数，不在 fetcher 接口上 */
   isSmsCodeVerifyWay: (typeof import('@ikenxuan/amagi'))['isSmsCodeVerifyWay']
-  /** 可选：老版本 amagi 没有导出它，缺了也不该让取数失败 */
-  amagiEvents?: { on: (event: 'api:error', listener: (data: ApiErrorEventData) => void) => unknown }
+  /** 老版本 amagi 没有导出它，缺了也不该让取数失败 */
+  amagiEvents?: {
+    on: <K extends BridgedEvent> (event: K, listener: (data: AmagiEventMap[K]) => void) => unknown
+    /** 同样写成可选：老版本的 emitter 上可能只有 `on`，那就退化成摘不掉 */
+    off?: <K extends BridgedEvent> (event: K, listener: (data: AmagiEventMap[K]) => void) => unknown
+  }
 }
+
+/** amagi 的事件总线；`node_modules` 不参与换代，所以跨代是同一个实例 */
+type AmagiEmitter = NonNullable<AmagiModule['amagiEvents']>
 
 const require = createRequire(import.meta.url)
 let amagiModule: AmagiModule | undefined
-/** 按 emitter 实例记，同一个不会装两遍监听器（会让每次失败记两行）。同 log-context 的 hookedLoggers */
+/** 同一个 emitter 不装两遍监听器，否则每次失败记两行 */
 const bridgedEmitters = new WeakSet<object>()
 
+/** 本代装出去的桥，跟着模块换代重置；换代时按它逐条摘 */
+const activeBridges: Array<{ events: AmagiEmitter, detach: Array<() => void> }> = []
+
+/** amagi 的 `log:*` 事件到本插件日志级别的映射；amagi 没有 trace / fatal */
+const LOG_EVENT_LEVELS = [
+  ['log:debug', 'debug'],
+  ['log:info', 'info'],
+  ['log:mark', 'mark'],
+  ['log:warn', 'warn'],
+  ['log:error', 'error']
+] as const
+
 /**
- * 把 amagi 的 `api:error` 落进日志。
+ * 转发 `log:*` 的 `args` 时单条的字符上限。
  *
- * 抖音失败信封的 `code` 恒为 500 —— amagi 的 `createErrorResponse` 不传第三参，
- * 原始响应体连同 `status_code` 一起被扔掉。真实业务码只在这个事件的 `errorCode`
- * 上出现过一次，没人订阅就永久丢失，错误卡片上只剩那个没有信息量的 500。
- *
- * emitter 必须从 {@link loadAmagiModule} 拿：静态 `import` 会命中 amagi exports 的
- * `import` 条件走到 `index.mjs`，那里是**另一个** emitter 实例，监听器永不触发。
- *
- * 沿用 {@link logRiskControlShape} 的两条约定：值可能带 cookie 指纹所以只记有限字段，
- * 以及 logger 缺失时不能把业务带崩。
- *
- * 导出只为让单测能喂一个假 module —— 在 vitest 下 `require('@ikenxuan/amagi')` 会命中
- * exports 的 `development` 条件、解析到未发布的 `src/index.ts`，真 emitter 拿不到。
+ * `LogEventData.args` 可能是整个响应体，而 `log-context` 的环形缓冲是**丢最旧的**
+ * （`log-context.ts:78`）：一条超大日志会把离故障最近的几行全挤掉。这里先压到
+ * 采集预算（64KB）的零头，够看清是哪次请求、又不至于冲垮采集窗口。
+ */
+const AMAGI_ARGS_MAX_CHARS = 500
+
+/** 同理，只取前几项，剩下的记成条数 */
+const AMAGI_ARGS_MAX_ITEMS = 3
+
+/**
+ * 把 amagi 事件的附加参数压成一行。
+ * @param args 事件里的附加参数
+ * @returns 压缩后的单行文本；没有参数时是空串
+ */
+const summarizeAmagiArgs = (args: unknown[] | undefined): string => {
+  if (!args?.length) return ''
+  const shown = args.slice(0, AMAGI_ARGS_MAX_ITEMS).map(value => {
+    // inspect 带深度 / 长度上限，circular 和巨型数组都不会先膨胀成大字符串再被截断
+    const text = typeof value === 'string'
+      ? value
+      : inspect(value, { depth: 1, maxArrayLength: 5, maxStringLength: AMAGI_ARGS_MAX_CHARS, breakLength: Infinity })
+    return text.length > AMAGI_ARGS_MAX_CHARS
+      ? `${text.slice(0, AMAGI_ARGS_MAX_CHARS)}…(已截断)`
+      : text
+  })
+  const omitted = args.length - shown.length
+  return `${shown.join(' ')}${omitted > 0 ? ` …(另有 ${omitted} 项)` : ''}`
+}
+
+/**
+ * 抖音失败信封的 `code` 恒为 500，真实业务码只在 `api:error` 事件的 `errorCode` 上出现一次，
+ * 没人订阅就永久丢失；`log:*` 五条同理 —— amagi 内部的日志全走事件总线，不订阅等于插件侧全瞎。
+ * emitter 必须从 {@link loadAmagiModule} 拿：静态 `import` 走 `index.mjs`，
+ * 那是另一个 emitter 实例。导出只为让单测能喂假 module（vitest 下 require 会命中
+ * `development` 条件解析到未发布的 `src/index.ts`）。
  */
 export const ensureAmagiEventBridge = (module: AmagiModule): void => {
   const events = module.amagiEvents
-  // 这个 amagi 版本没有 emitter：取数照常，只是没有旁路日志
   if (!events || bridgedEmitters.has(events)) return
   bridgedEmitters.add(events)
 
-  events.on('api:error', data => {
+  // 摘的必须是装上去的那个函数对象，所以每个 handler 先落成命名 const；
+  // 重新写一遍同样的箭头函数 `off` 不掉
+  const detach: Array<() => void> = []
+
+  const onApiError = (data: AmagiEventMap['api:error']): void => {
     try {
-      // 抖音只有「HTTP 通了且回了 JSON」时 errorCode 才是真业务码；网络错误、
-      // ck 失效、内容过滤三条路它是 undefined，此时真码在信封的 code 上。
-      logger.warn(
-        `[amagi] api:error ${String(data.platform)}/${String(data.methodType)} errorCode=${String(data.errorCode ?? '无')} message=${String(data.errorMessage ?? '')}`
+      // 抖音只有「HTTP 通了且回了 JSON」时 errorCode 才是真业务码，网络错误 / ck 失效 / 内容过滤时是 undefined
+      amagiLogger.warn(
+        `api:error ${String(data.platform)}/${String(data.methodType)} errorCode=${String(data.errorCode ?? '无')} message=${String(data.errorMessage ?? '')}`
       )
     } catch {
       // 留证不能替换业务错误
     }
-  })
+  }
+  events.on('api:error', onApiError)
+  detach.push(() => events.off?.('api:error', onApiError))
+
+  for (const [event, level] of LOG_EVENT_LEVELS) {
+    // 级别按订阅的事件名定，不看 data.level：老版本 amagi 少某几条 log:* 时，
+    // `on` 只是挂个永不触发的监听器，不会抛
+    const onLog = (data: AmagiEventMap['log:info']): void => {
+      try {
+        const extra = summarizeAmagiArgs(data.args)
+        amagiLogger[level](`${String(data.message ?? '')}${extra ? ` ${extra}` : ''}`)
+      } catch {
+        // 留证不能替换业务错误
+      }
+    }
+    events.on(event, onLog)
+    detach.push(() => events.off?.(event, onLog))
+  }
+
+  activeBridges.push({ events, detach })
 }
 
-/** amagi 的 package exports 在 Vite 下解析失败，沿用 api.ts 的 CommonJS 兜底 */
+/**
+ * emitter 活在 `node_modules` 里、不跟着换代，而 `bridgedEmitters` 是模块级的：
+ * 换代后守卫是个空 WeakSet，同一个 emitter 会再被装一遍 —— 每重载一次同一条 amagi
+ * 日志就多记一行，旧代的 `amagiLogger` 闭包也永不释放。
+ *
+ * 只摘自己装的那几条，绝不 `removeAllListeners()`：那是共享实例，amagi 自己和别的插件也挂着监听器。
+ * `bridgedEmitters.delete` 是为了不换代就 dispose 的场合（换代拿到的本就是新 WeakSet）。
+ * 老版本 amagi 的 emitter 上没有 `off` 时退化成摘不掉，重载后仍会重复记行，插件侧无解。
+ */
+registerDisposer('amagi:eventBridge', () => {
+  for (const { events, detach } of activeBridges.splice(0)) {
+    for (const off of detach) off()
+    bridgedEmitters.delete(events)
+  }
+})
+
+/** amagi 的 package exports 在 Vite 下解析失败，走 CommonJS 兜底 */
 const loadAmagiModule = (): AmagiModule => {
   amagiModule ??= require('@ikenxuan/amagi') as AmagiModule
   ensureAmagiEventBridge(amagiModule)
@@ -195,18 +257,9 @@ const loadAmagiModule = (): AmagiModule => {
 }
 
 /**
- * amagi 导出的枚举常量表，以及拼番剧流地址的那个函数。
- *
- * 三个枚举（`DynamicType` / `MajorType` / `AdditionalType`）都是**按成员名读**的，
- * 而 `require(...) as ...` 是断言不是校验：上游把 `LIVE_RCMD` 改个名，require 照样成功、
- * 类型检查照样全绿，运行时拿到 `undefined`，而 `undefined === item.type` 永远为假 ——
- * 对应那类动态就从推送里静默消失。拦这件事的是 `tests/contracts/amagi-enums.test.ts`：
- * 它扫源码得出全仓读到的成员清单，再拿真包逐个核。
- *
- * 三张表都把**实际读到的成员**逐个列出来，而不是只写 `Record<string, string>`：
- * 本仓开着 `noUncheckedIndexedAccess`，只给索引签名的话每个 `DynamicType.AV`
- * 都是 `string | undefined`，四十多个比较点要么全加非空断言、要么全变成永假比较。
- * 索引签名同时留着，因为真包导出的成员比这几个多。
+ * 三个枚举都按成员名读，而 `require(...) as ...` 是断言不是校验：上游改名后运行时拿到 `undefined`，
+ * 对应类型的动态从推送里静默消失，拦它的是 `tests/contracts/amagi-enums.test.ts`。
+ * 成员逐个列出而不只写索引签名：`noUncheckedIndexedAccess` 下索引签名会让每个比较点都是 `string | undefined`。
  */
 export interface AmagiEnumRuntime {
   bilibiliApiUrls: {
@@ -237,14 +290,8 @@ export interface AmagiEnumRuntime {
 }
 
 /**
- * 取 amagi 的枚举常量表。
- *
- * 先直接 require 包名；Vite / vitest 下这一步会命中 amagi exports 的 `development`
- * 条件、跟到未发布的 `src/index.ts` 而抛错，于是从稳定导出的 `axios` 子路径反推 CJS 产物。
- *
- * 两级都不成就让它抛：amagi 在 `dependencies` 里，装不上本身就是要修的事。
- * 这里刻意**没有**手写兜底副本 —— 副本没有任何编译期约束，上游改名后它会安静地
- * 把对应类型的动态从推送里抹掉，比加载期报错难查得多（上游同样没有兜底）。
+ * Vite / vitest 下直接 require 会命中 `development` 条件抛错，于是从稳定导出的 `axios` 子路径反推 CJS 产物。
+ * 两级都不成就让它抛，刻意不写手写兜底副本：副本没有编译期约束，上游改名后会安静地抹掉动态。
  */
 export const loadAmagiEnums = (): AmagiEnumRuntime => {
   try {
@@ -255,10 +302,7 @@ export const loadAmagiEnums = (): AmagiEnumRuntime => {
   }
 }
 
-/**
- * 首次属性访问时才 require amagi 并包装。
- * 让 `import` 这个模块不再有加载期副作用，否则任何引它的测试都会拖上 amagi 整份 dist。
- */
+// 首次属性访问才 require amagi，否则任何引它的测试都会拖上 amagi 整份 dist
 const lazyFetcher = <T extends object> (create: () => T): T => {
   let resolved: T | undefined
   const inner = (): Record<string | symbol, unknown> => {
@@ -281,11 +325,8 @@ export const kuaishouFetcher = lazyFetcher(() => wrapAmagiClient(loadAmagiModule
 export const xiaohongshuFetcher = lazyFetcher(() => wrapAmagiClient(loadAmagiModule().xiaohongshuFetcher))
 
 /**
- * amagi 的四条免鉴权抖音接口（ikenxuan/amagi#188）：不要 cookie、不算签名，回原样 JSON。
- *
- * 这份结构类型是临时的 —— 那个 PR 还没进正式版本号，`DouyinFetcher` 里就没有这四个方法，
- * 直接点过不了 tsc。amagi 正式发版后连 {@link douyinGuest} 一起删掉、调用点改回直接点
- * `douyinFetcher`，才能重新拿到改名保护。
+ * amagi 的四条免鉴权抖音接口（ikenxuan/amagi#188）。临时结构类型：PR 还没进正式版本号，
+ * `DouyinFetcher` 里没有这四个方法。正式发版后连 {@link douyinGuest} 一起删掉、改回直接点 `douyinFetcher`。
  */
 export interface DouyinGuestFetcher {
   fetchGuestUserInfo: (options: { unique_id: string }, cookie?: string, requestConfig?: AmagiRequestConfig) => Promise<unknown>
@@ -295,8 +336,7 @@ export interface DouyinGuestFetcher {
 }
 
 /**
- * 取一条免鉴权接口，装的 amagi 没有它时给 `undefined` —— `lazyFetcher` 是裸透传 Proxy，
- * 方法不存在就是 `undefined(...)`，给 `undefined` 才能让调用方走各自的兜底。
+ * 装的 amagi 没有该接口时给 `undefined`：`lazyFetcher` 是裸透传 Proxy，方法不存在就是 `undefined(...)`。
  * @param method 方法名
  */
 export const douyinGuest = <K extends keyof DouyinGuestFetcher> (method: K): DouyinGuestFetcher[K] | undefined => {
@@ -305,16 +345,8 @@ export const douyinGuest = <K extends keyof DouyinGuestFetcher> (method: K): Dou
 }
 
 /**
- * 抖音二次验证的方式判定。
- *
- * 四个 passport 取数方法都在 `douyinFetcher` 上（因此天然过 {@link wrapAmagiClient}，
- * 失败统一抛 `AmagiError`），只有这个纯函数是模块级裸导出。
- *
- * 仍然从这里转口而不是让调用点直接 `import { isSmsCodeVerifyWay } from '@ikenxuan/amagi'`：
- * 那样写会让任何 import 到调用点的单测在 **Vite 解析阶段**就失败 —— amagi 的 exports map
- * 里 `development` 条件指向未发布的 `src/index.ts`，`vi.mock` 都来不及生效（实测
- * `packageEntryFailure`）。走这里则沿用 `loadAmagiModule` 的 CommonJS 兜底，且首次调用
- * 才真的 require。
+ * 不让调用点直接 `import { isSmsCodeVerifyWay } from '@ikenxuan/amagi'`：那会让单测在 Vite 解析阶段就失败，
+ * `vi.mock` 来不及生效。走这里沿用 `loadAmagiModule` 的 CommonJS 兜底且首次调用才 require。
  * @param verifyWay 服务端下发的 verify_way
  */
 export const isSmsCodeVerifyWay = (verifyWay: string): boolean =>

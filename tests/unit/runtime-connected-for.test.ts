@@ -12,24 +12,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // runtime-report 会拉起 Config（构造时读 yaml）等一串模块，这里只测取时长这一个纯函数，
 // 把重依赖全替掉，避免测试去碰真实配置目录。
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: {}, cookies: {}, bilibili: {} }
 }))
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: '.', pluginName: 'test', version: '0.0.0', BotName: 'Yunzai', BotVersion: '3.1.3' }
 }))
-vi.mock('../../src/module/tooling/build-metadata.js', () => ({
+vi.mock('../../src/module/tooling/build-metadata', () => ({
   getBuildMetadata: () => undefined,
   formatBuildTime: (value: string) => value
 }))
-vi.mock('../../src/module/tooling/release-channel.js', () => ({
+vi.mock('../../src/module/tooling/release-channel', () => ({
   getReleaseChannel: () => 'Dev'
 }))
-vi.mock('../../src/module/utils/ErrorHandler/adapter.js', () => ({
+vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({
   getAdapterInfo: () => undefined
 }))
 
-const { getConnectedFor } = await import('../../src/module/utils/runtime-report.js')
+const { getConnectedFor } = await import('../../src/module/utils/runtime-report')
 
 /** 固定「现在」，让时长断言不受真实时钟影响 */
 const NOW_MS = 1_760_000_000_000

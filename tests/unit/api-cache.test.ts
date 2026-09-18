@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  */
 
 // ApiCache 不再读 Config；替身留着，避免将来重新引入时测试碰真实配置目录。
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: {} as Record<string, unknown> }
 }))
 
@@ -30,7 +30,7 @@ const {
   resetApiCache,
   resolveApiCacheTier,
   withApiCache
-} = await import('../../src/module/utils/ApiCache.js')
+} = await import('../../src/module/utils/ApiCache')
 
 type Platform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 

@@ -7,6 +7,7 @@
 
 import type { BilibiliFetcher, DouyinFetcher } from '@ikenxuan/amagi'
 import type { FileTitle } from '@/types/platform'
+import type { MessageEvent } from '@/types/message'
 import type { AxiosRequestConfig } from 'axios'
 
 export interface AmagiClient {
@@ -23,19 +24,13 @@ export interface AmagiDependencies extends AmagiModule {
   douyinFetcher: DouyinFetcher
 }
 
-/** `Base` 及其子类构造函数接受的事件对象 */
-export interface BaseEvent {
-  isGroup?: boolean
-  group?: object
-  friend?: object
-  bot?: {
-    online_status?: number
-    adapter?: string | { name?: string }
-    version?: { app_name?: string }
-    config?: { markdown?: { type?: number } }
-  }
-  reply?: (message: unknown) => Promise<unknown>
-}
+/**
+ * `Base` 及其子类构造函数接受的事件对象。
+ *
+ * 只挑 `Base` 真正读的那几个键：整份 `MessageEvent` 收不住这条路径 —— 错误卡片、
+ * 上传器这些调用点手里常常只有 `{ bot }` 或 `{ reply }` 这么大一块。
+ */
+export type BaseEvent = Pick<MessageEvent, 'isGroup' | 'group' | 'friend' | 'bot' | 'reply'>
 
 export interface MessageTarget {
   fs?: { upload?: (file: string) => Promise<unknown> }

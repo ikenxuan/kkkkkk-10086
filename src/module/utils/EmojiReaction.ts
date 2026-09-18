@@ -1,14 +1,15 @@
 import type { EmojiId, MessageEvent, MessageId } from '@/types/message'
-import Config from './Config.js'
-import { getErrorMessage } from './error-message.js'
+import Config from './Config'
+import { getErrorMessage } from './error-message'
+import { kkkLogger } from './logger'
 
 const PLATFORM_EMOJI_IDS = {
-  qq: { EYES: 128064, PROCESSING: 366, SUCCESS: 389, ERROR: 379 },
+  qq: { EYES: 424, PROCESSING: 366, SUCCESS: 389, ERROR: 379 },
   discord: { EYES: '👀', PROCESSING: '⏳', SUCCESS: '✅', ERROR: '❌' },
   other: { EYES: 128064, PROCESSING: 366, SUCCESS: 389, ERROR: 379 }
 } as const
 
-type EmojiType = keyof typeof PLATFORM_EMOJI_IDS.qq
+export type EmojiType = keyof typeof PLATFORM_EMOJI_IDS.qq
 const EMOJI_TYPES: EmojiType[] = ['EYES', 'PROCESSING', 'SUCCESS', 'ERROR']
 
 const getMessageId = (event?: MessageEvent): MessageId | undefined => {
@@ -53,7 +54,7 @@ const getAdapterLabels = (event: MessageEvent): string[] => {
     adapter?.platform,
     adapter?.name,
     adapter?.version,
-    // Yunzai exposes the concrete protocol implementation here on some adapters.
+    // 部分适配器把协议端的真名放在这里。
     event.bot?.version?.app_name
   ])
 }
@@ -240,7 +241,7 @@ export const setEmojiReaction = async (
   try {
     return await setByBotMethod(event, emojiId, isSet)
   } catch (error: unknown) {
-    logger.debug(`[EmojiReaction] 设置表情回应失败（已忽略）: ${getErrorMessage(error)}`)
+    kkkLogger.debug(`[EmojiReaction] 设置表情回应失败（已忽略）: ${getErrorMessage(error)}`)
     return false
   }
 }
