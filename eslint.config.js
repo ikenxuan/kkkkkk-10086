@@ -29,11 +29,62 @@ const globals = {
 }
 
 const standardConfig = neostandard({ ts: true, globals, ignores })
-const legacyRuleEntries = standardConfig.filter(config =>
-  Object.keys(config.rules ?? {}).length > 0 &&
-  !config.files?.some(pattern => pattern.includes('.ts')) &&
-  !config.ignores?.some(pattern => pattern.includes('*.js'))
-)
+
+// 下面那个降级区块要的是 standard 规则集里「与 TS 无关的通用部分」。这里按 name 精确点名，
+// 不靠 files / ignores 的形状去猜。原来的判据是「files 里没有 .ts 就算通用区块」，
+// 而 neostandard 0.14 给每条 config 都补上了显式 files 且都带 .ts 通配，
+// 于是一条都挑不中 —— legacyRules 静默变空，降级区块等于没配，
+// tests/ 里的 js/mjs 立刻从 warning 变 error（实测多出 no-new-func 那条）。
+// name 在 0.13.0 和 0.14.0-next.1 里逐字相同，是这两个版本间唯一稳定的抓手。
+const LEGACY_RULE_BLOCK_NAMES = [
+  'neostandard/base',
+  'neostandard/modernization-since-standard-17',
+  'neostandard/style',
+  'neostandard/style/modernization-since-standard-17'
+]
+
+// 刻意排除的三条：neostandard/ts（.ts 专属，降级它就是自废门禁，见下面降级区块的注释）、
+// neostandard/jsx 与 neostandard/style/jsx（只作用于 jsx/tsx，本仓 lint 范围里没有这类文件）。
+
+// 实测两个版本挑出来的规则条数一致：0.13.0 / 0.14.0-next.1 都是 159 条（去重后 155）。
+// 下限取 150，留一点上游微调的余量，同时保证「整块消失」这种脱靶必被抓到。
+const LEGACY_RULE_COUNT_FLOOR = 150
+
+/**
+ * 校验上面那份区块名单还挑得中东西，脱靶就让 lint 直接崩。
+ *
+ * 这个过滤器脱靶是静默的，而且朝危险方向失效：legacyRules 变空只表现为
+ * tests/ 的 js/mjs 文件从 warning 升成 error（或者反过来，某天多挑中 neostandard/ts
+ * 就把 .ts 的门禁整片降级成 warning，`pnpm lint` 照样退出 0）。
+ * 两种都不该等到有人读 lint 输出才发现，所以在加载期就断言。
+ *
+ * 两道检查：
+ * 1. 名单里每个 name 都还在 neostandard 的输出里（区块改名 / 拆分会被抓到）；
+ * 2. 挑出来的规则总数不低于 LEGACY_RULE_COUNT_FLOOR（区块被掏空会被抓到）。
+ */
+const assertLegacyBlocksAreCurrent = (config, names, rules) => {
+  const present = new Set(config.map(entry => entry.name))
+  const missing = names.filter(name => !present.has(name))
+  if (missing.length > 0) {
+    throw new Error(
+      'eslint.config.js: neostandard 里找不到这些区块名（上游改了区块划分？）：\n  ' +
+      missing.join('\n  ') + '\n' +
+      '当前实际的区块名是：\n  ' +
+      config.map(entry => entry.name ?? '(未命名)').join('\n  ') + '\n' +
+      '按新名字更新 LEGACY_RULE_BLOCK_NAMES，不要改回按 files 形状过滤。'
+    )
+  }
+
+  const count = Object.keys(rules).length
+  if (count < LEGACY_RULE_COUNT_FLOOR) {
+    throw new Error(
+      `eslint.config.js: legacyRules 只挑中 ${count} 条规则，低于下限 ${LEGACY_RULE_COUNT_FLOOR}。\n` +
+      '区块名还在但规则被搬走了，降级区块已经形同虚设。逐块核对 neostandard 的输出后再调下限。'
+    )
+  }
+}
+
+const legacyRuleEntries = standardConfig.filter(config => LEGACY_RULE_BLOCK_NAMES.includes(config.name))
 const legacyPlugins = Object.assign(
   {},
   ...legacyRuleEntries.map(config => config.plugins ?? {})
@@ -48,9 +99,44 @@ const legacyRules = Object.fromEntries(
     })
 )
 
+assertLegacyBlocksAreCurrent(standardConfig, LEGACY_RULE_BLOCK_NAMES, legacyRules)
+
+// @stylistic/indent 的选项从 neostandard 的输出里原样取出，只追加一条 ignoredNodes 选择器。
+// 不手抄一份默认值：flat config 的规则项是整体替换而非合并，手抄就把上游的默认值钉死在这里；
+// 而且 2.11.0 与 5.10.0 的 option schema 不同（5.x 多了 StaticBlock / tabLength 等键），
+// 照抄任一版都会在另一版上炸 schema 校验。
+const stylisticIndentEntry = standardConfig
+  .map(config => config.rules?.['@stylistic/indent'])
+  .filter(entry => entry !== undefined)
+  .at(-1)
+
+if (stylisticIndentEntry === undefined) {
+  throw new Error(
+    'eslint.config.js: neostandard 不再配置 @stylistic/indent，下面那条追加 ignoredNodes 的覆盖无从下手。\n' +
+    '先确认上游换成了什么规则，再决定这条豁免要不要跟着搬。'
+  )
+}
+
+// 追加的选择器放开「带返回类型标注、函数体是表达式（不是 {}）的箭头函数」的体内缩进。
+// 这个构造上 @stylistic/indent 两版结论相反且互斥：2.11.0 按参数列表续行算要 4 空格，
+// 5.10.0 按箭头函数本体算要 2 空格。代码只能选一边，选哪边另一版都整片报错，
+// 所以两版都不管它。:not(BlockStatement) 是必要的限定 —— 少了它会把带返回类型的箭头函数
+// 整个 {} 体都放开，等于关掉本仓大半函数体内部的缩进检查；分歧只出在换行写的表达式体上。
+const stylisticIndentIgnoringArrowExpressionBody = [
+  stylisticIndentEntry[0],
+  stylisticIndentEntry[1],
+  {
+    ...stylisticIndentEntry[2],
+    ignoredNodes: [
+      ...(stylisticIndentEntry[2]?.ignoredNodes ?? []),
+      'ArrowFunctionExpression[returnType] > .body:not(BlockStatement)'
+    ]
+  }
+]
+
 const ALIAS_MESSAGE = '不要使用跳出当前目录的相对导入（"./../x.js" 这种等价写法也算）。请使用以 src/ 为根的 "@/" 别名，例如 "@/module/utils/index"，不带扩展名。'
 
-const EXTENSION_MESSAGE = '相对导入必须带扩展名，同目录写成 "./x.js"。tsconfig 的 moduleResolution: "Bundler" 会放过 "./x"，但编译产物是直接交给 node ESM 跑的，缺扩展名就是运行时 ERR_MODULE_NOT_FOUND——lint 和 tsc 都拦不住，只会在用户机器上炸。'
+const EXTENSION_MESSAGE = '同目录相对导入一律不带扩展名（"./x"），".js" 与 ".ts" 都不许写。扩展名由构建链末端的 tsc-alias resolveFullPaths（tsconfig.json 的 "tsc-alias" 段）在 lib/ 里补成 .js，`pnpm test:dist` 的契约测试守着这条链（resolveFullPaths 开关与 ./record 说明符）。'
 
 const DYNAMIC_IMPORT_MESSAGE = '动态 import() 不要写相对路径，一律用 "@/" 别名（不带扩展名）。tsc-alias 会把动态导入里的别名连相对路径带扩展名一起补好。'
 
@@ -116,6 +202,16 @@ const assertStripTypesListIsCurrent = entrypoints => {
 
 assertStripTypesListIsCurrent(STRIP_TYPES_ENTRYPOINTS)
 
+// oxlint 共存过渡：三条导入护栏已经翻译进 oxlint.config.ts，但 eslint 这一侧本批不改行为。
+// eslint-plugin-oxlint 还没装（本仓在宿主 workspace 里，不能 pnpm install），现在写 import
+// 会让 pnpm lint 在配置加载期就 ERR_MODULE_NOT_FOUND。装完包后往下面这个数组末尾追加：
+//
+//   import oxlint from 'eslint-plugin-oxlint'        // 顶部
+//   ...oxlint.configs['flat/recommended']            // 数组，必须展开
+//
+// 只能用 'flat/recommended'（oxlint 的 correctness 分类，249 条）。'flat/all'（897 条）会把
+// no-restricted-imports 一起关掉——那是下面三条导入护栏的载体，等于 eslint 侧门禁整片清空；
+// 它还关 no-new-func，会把 tests/ 那 9 条 warning 基线打成 8 条。
 export default [
   ...neostandard({ ts: true, globals, ignores }),
   {
@@ -127,6 +223,7 @@ export default [
       'comma-dangle': ['warn', 'never'],
       'arrow-body-style': 'off',
       indent: ['warn', 2, { SwitchCase: 1 }],
+      '@stylistic/indent': stylisticIndentIgnoringArrowExpressionBody,
       'space-before-function-paren': 'warn',
       semi: ['warn', 'never'],
       'no-trailing-spaces': 'warn',
@@ -134,6 +231,11 @@ export default [
     }
   },
   {
+    // 只覆盖纯 JS：neostandard 的 ts 配置已经给 .ts 上了同一批规则且是 error 级，
+    // 而 legacyRules 把每条规则都压成 'warn'。把 .ts 并进来等于自废门禁——
+    // 实测 tests/ 的 13 条 error 会有 11 条降级成 warning，`pnpm lint` 照样退出 0。
+    // 另外还会把主区块特意关掉的 camelcase 重新打开（测试 fixture 照抄接口字段，
+    // 一开就是 59 条噪声），并让基础 no-unused-vars 和 TS 版重复报同一处。
     files: [
       'tests/**/*.{js,mjs,cjs}',
       '*.{js,mjs,cjs}'
@@ -155,7 +257,8 @@ export default [
       'no-restricted-imports': ['error', {
         patterns: [
           { regex: '(^|/)\\.\\.(/|$)', message: ALIAS_MESSAGE },
-          { regex: '^\\.(?!.*\\.(js|mjs|cjs|json)$)', message: EXTENSION_MESSAGE }
+          // 拦「末段带了扩展名」的相对导入（.js 也拦），只放行 .mjs/.cjs/.json；扩展名由 tsc-alias resolveFullPaths 补。
+          { regex: '^\\.(?!.*\\.(mjs|cjs|json)$).*/[^/]*\\.[^/]*$', message: EXTENSION_MESSAGE }
         ]
       }],
       // no-restricted-imports 的 visitor 只有 Import/ExportNamed/ExportAllDeclaration，
