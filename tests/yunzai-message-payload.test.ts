@@ -3,18 +3,18 @@ import { Readable } from 'node:stream'
 
 vi.stubGlobal('logger', { debug: vi.fn(), warn: vi.fn() })
 vi.mock('@ikenxuan/qrcode', () => ({ scan: vi.fn(async (image: Buffer) => image.toString()) }))
-vi.mock('../src/module/utils/Base.js', () => ({ Base: class Base {} }))
-vi.mock('../src/module/utils/Config.js', () => ({
+vi.mock('../src/module/utils/Base', () => ({ Base: class Base {} }))
+vi.mock('../src/module/utils/Config', () => ({
   default: { app: { removeCache: false, Theme: 0 } }
 }))
-vi.mock('../src/module/utils/Network/index.js', () => ({
+vi.mock('../src/module/utils/Network/index', () => ({
   Networks: class Networks {}
 }))
-vi.mock('../src/module/utils/Version.js', () => ({
+vi.mock('../src/module/utils/Version', () => ({
   default: { clientPath: process.cwd(), pluginName: 'kkkkkk-10086' }
 }))
 
-const { default: Common } = await import('../src/module/utils/Common.js')
+const { default: Common } = await import('../src/module/utils/Common')
 
 describe('Yunzai message payload compatibility', () => {
   it('extracts a link from a single message segment', async () => {

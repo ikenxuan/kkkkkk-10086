@@ -19,24 +19,24 @@ vi.stubGlobal('logger', {
 vi.mock('@ikenxuan/qrcode', () => ({
   scan: vi.fn(async () => 'https://v.douyin.com/qr-code-link/')
 }))
-vi.mock('../../src/module/utils/Base.js', () => ({
+vi.mock('../../src/module/utils/Base', () => ({
   Base: class Base {
     get botadapter (): string { return 'QQBot' }
   }
 }))
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: { removeCache: false, Theme: 0 } }
 }))
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class Networks {
     async getData (): Promise<Buffer> { return Buffer.from('image-bytes') }
   }
 }))
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { clientPath: process.cwd(), pluginName: 'kkkkkk-10086' }
 }))
 
-const { default: Common } = await import('../../src/module/utils/Common.js')
+const { default: Common } = await import('../../src/module/utils/Common')
 
 /** `#解析` 本身留在 msg 里：取不到引用内容时它就是 getReplyMessage 的返回值 */
 const eventWith = (msgElements: unknown): never => ({

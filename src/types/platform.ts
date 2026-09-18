@@ -1,4 +1,4 @@
-import type { UploadConfig } from './config.js'
+import type { UploadConfig } from './config'
 
 export type Platform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 
