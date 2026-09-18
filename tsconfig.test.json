@@ -5,8 +5,9 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "noUncheckedIndexedAccess": false,
-    "baseUrl": ".",
     "types": ["node", "react", "react-dom", "trss-yunzai"],
+    // 不设 baseUrl：TS 6.0 起它已被移除（error TS5102），而从 4.1 开始 paths 就不再依赖它 ——
+    // 下面这些映射都以 "./" 开头，没有 baseUrl 时按本配置文件所在目录解析，结果完全一样。
     "paths": {
       "@/*": ["./src/*"],
       "@karinjs/template-react": ["./src/template-sdk/index.ts"],
@@ -16,7 +17,10 @@
   "include": [
     "src/**/*.ts",
     "tests/**/*.ts",
-    "vitest.config.ts"
+    "vitest.config.ts",
+    // 仓库根的构建/测试配置文件：根 tsconfig.json 只 include src/**/*，
+    // 编辑器打开它们时没有覆盖的配置会报假错，纳进这套（本来就是 noEmit）即可。
+    "karin.template.ts"
   ],
   "exclude": [
     "node_modules",
