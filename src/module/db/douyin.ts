@@ -21,7 +21,8 @@ import type {
   RunResult,
   TableColumnInfo
 } from '@/types/database'
-import { KEEP_PER_TARGET } from './retention.js'
+import { KEEP_PER_TARGET } from './retention'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** shouldFilter 读取的推送项字段 */
 export interface DouyinFilterPushItem {
@@ -70,19 +71,19 @@ export class DouyinDBBase {
 
   async init (): Promise<this> {
     try {
-      logger.debug(logger.green('--------------------------[DouyinDB] 开始初始化数据库--------------------------'))
-      logger.debug('[DouyinDB] 正在连接数据库...')
+      kkkLogger.debug(logger.green('--------------------------[DouyinDB] 开始初始化数据库--------------------------'))
+      kkkLogger.debug('[DouyinDB] 正在连接数据库...')
       await fs.promises.mkdir(path.dirname(this.dbPath), { recursive: true })
       this.db = new sqlite3.Database(this.dbPath)
       await this.createTables()
-      logger.debug('[DouyinDB] 数据库模型同步成功')
-      logger.debug('[DouyinDB] 正在同步配置订阅...')
-      logger.debug('[DouyinDB] 配置项数量:', Config.pushlist.douyin?.length || 0)
+      kkkLogger.debug('[DouyinDB] 数据库模型同步成功')
+      kkkLogger.debug('[DouyinDB] 正在同步配置订阅...')
+      kkkLogger.debug('[DouyinDB] 配置项数量:', Config.pushlist.douyin?.length || 0)
       await this.syncConfigSubscriptions(Config.pushlist.douyin || [])
-      logger.debug('[DouyinDB] 配置订阅同步成功')
-      logger.debug(logger.green('--------------------------[DouyinDB] 初始化数据库完成--------------------------'))
+      kkkLogger.debug('[DouyinDB] 配置订阅同步成功')
+      kkkLogger.debug(logger.green('--------------------------[DouyinDB] 初始化数据库完成--------------------------'))
     } catch (error) {
-      logger.error('[DouyinDB] 数据库初始化失败:', error)
+      kkkLogger.error('[DouyinDB] 数据库初始化失败:', error)
       throw error
     }
     return this
@@ -173,7 +174,7 @@ export class DouyinDBBase {
     const hasPushType = columns.some(column => column.name === 'pushType')
     if (hasPushType) return
 
-    logger.mark('[DouyinDB] 迁移 AwemeCaches 表，增加 pushType 字段')
+    kkkLogger.mark('[DouyinDB] 迁移 AwemeCaches 表，增加 pushType 字段')
     await this.runQuery('ALTER TABLE AwemeCaches RENAME TO AwemeCaches_old')
     await this.runQuery(`CREATE TABLE AwemeCaches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -192,9 +193,36 @@ export class DouyinDBBase {
     await this.runQuery('DROP TABLE AwemeCaches_old')
   }
 
+  /**
+   * 关闭连接，幂等。热重载换代前由 `db:connections` disposer 调用。
+   *
+   * 先摘 `this.db` 再 close：close 期间进来的查询要走包装器的 null 守卫快速失败，
+   * 而不是排到一个正在关的句柄上。
+   * @returns close 回调报错（未完成语句会给 SQLITE_BUSY）时 reject，不吞
+   */
+  async close (): Promise<void> {
+    const db = this.db
+    if (!db) return
+    this.db = null
+    await new Promise<void>((resolve, reject) => {
+      db.close((err: Error | null) => {
+        if (err) {
+          reject(err)
+        } else {
+          resolve()
+        }
+      })
+    })
+  }
+
   runQuery (sql: string, params: unknown[] = []): Promise<RunResult> {
     return new Promise((resolve, reject) => {
-      this.db?.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
+      // 没有这道守卫，`this.db?.run(...)` 在连接关闭后不调 run，回调永不触发，Promise 永久挂起
+      if (!this.db) {
+        reject(new Error('[DouyinDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
         if (err) {
           reject(err)
         } else {
@@ -206,7 +234,11 @@ export class DouyinDBBase {
 
   getQuery<T> (sql: string, params: unknown[] = []): Promise<T | undefined> {
     return new Promise((resolve, reject) => {
-      this.db?.get<T>(sql, params, (err, row) => {
+      if (!this.db) {
+        reject(new Error('[DouyinDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.get<T>(sql, params, (err, row) => {
         if (err) {
           reject(err)
         } else {
@@ -218,7 +250,11 @@ export class DouyinDBBase {
 
   allQuery<T> (sql: string, params: unknown[] = []): Promise<T[]> {
     return new Promise((resolve, reject) => {
-      this.db?.all<T>(sql, params, (err, rows) => {
+      if (!this.db) {
+        reject(new Error('[DouyinDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.all<T>(sql, params, (err, rows) => {
         if (err) {
           reject(err)
         } else {
@@ -379,6 +415,18 @@ export class DouyinDBBase {
     return cache
   }
 
+  /**
+   * 查某条作品对某群是否已推过。四个参数拼成的正是 AwemeCaches 的
+   * `UNIQUE(aweme_id, sec_uid, groupId, pushType)` 去重键 —— 同一条 aweme_id 会被
+   * 多个订阅号（sec_uid）转载/搬运，光按 aweme_id+groupId 判会把「作者甲推过」误当成
+   * 「作者乙也推过」而漏推，所以 sec_uid 必须进判定。
+   *
+   * @param aweme_id 作品 ID
+   * @param sec_uid 作品所属订阅号，参与去重键（同作品跨号各算一份）
+   * @param groupId 目标群号
+   * @param pushType 推送类型（post/favorite/recommend），同作品在不同类型下是独立去重键
+   * @returns 该键已存在返回 true
+   */
   async isAwemePushed (
     aweme_id: string,
     sec_uid: string,
@@ -525,7 +573,7 @@ export class DouyinDBBase {
         const sec_uid = subscription.sec_uid
         if (!configUsers.has(sec_uid)) {
           await this.unsubscribeDouyinUser(groupId, sec_uid)
-          logger.mark(`已删除群组 ${groupId} 对抖音用户 ${sec_uid} 的订阅`)
+          kkkLogger.mark(`已删除群组 ${groupId} 对抖音用户 ${sec_uid} 的订阅`)
         }
       }
     }
@@ -538,7 +586,7 @@ export class DouyinDBBase {
         await this.runQuery('DELETE FROM FilterWords WHERE sec_uid = ?', [sec_uid])
         await this.runQuery('DELETE FROM FilterTags WHERE sec_uid = ?', [sec_uid])
         await this.runQuery('DELETE FROM DouyinUsers WHERE sec_uid = ?', [sec_uid])
-        logger.mark(`已删除抖音用户 ${sec_uid} 的记录及相关过滤设置（不再被任何群组订阅）`)
+        kkkLogger.mark(`已删除抖音用户 ${sec_uid} 的记录及相关过滤设置（不再被任何群组订阅）`)
       }
     }
   }
@@ -646,11 +694,11 @@ export class DouyinDBBase {
     // 使用 PushItem.sec_uid 而不是 PushItem.Detail_Data.sec_uid
     const sec_uid = PushItem.sec_uid
     if (!sec_uid) {
-      logger.warn(`推送项缺少 sec_uid 参数: ${JSON.stringify(PushItem)}`)
+      kkkLogger.warn(`推送项缺少 sec_uid 参数: ${JSON.stringify(PushItem)}`)
       return false // 如果没有 sec_uid，默认不过滤
     }
     const { filterMode, filterWords, filterTags } = await this.getFilterConfig(sec_uid)
-    logger.debug(`
+    kkkLogger.debug(`
       获取用户${PushItem.remark}（${PushItem.sec_uid}）的过滤配置：
       过滤模式：${filterMode}
       过滤词：${filterWords}
@@ -661,7 +709,7 @@ export class DouyinDBBase {
     const hasFilterTag = filterTags.some(
       filterTag => tags.some(tag => tag === filterTag)
     )
-    logger.debug(`
+    kkkLogger.debug(`
       作者：${PushItem.remark}
       检查内容：${desc}
       命中词：[${filterWords.join('], [')}]
@@ -672,7 +720,7 @@ export class DouyinDBBase {
       `)
     if (filterMode === 'blacklist') {
       if (hasFilterWord || hasFilterTag) {
-        logger.warn(`
+        kkkLogger.warn(`
           作品内容命中黑名单规则，已过滤该作品不再推送
           作品地址：${logger.yellow(PushItem.Detail_Data.share_url)}
           命中的黑名单词：[${filterWords.join('], [')}]
@@ -690,7 +738,7 @@ export class DouyinDBBase {
       if (hasFilterWord || hasFilterTag) {
         return false
       }
-      logger.warn(`
+      kkkLogger.warn(`
         作品内容未命中白名单规则，已过滤该作品不再推送
         作品地址：${logger.yellow(PushItem.Detail_Data.share_url)}
         命中的黑名单词：[${filterWords.join('], [')}]

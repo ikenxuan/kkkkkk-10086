@@ -4,6 +4,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import Version from '@/module/utils/Version'
 import type { LivePreviewRow, RunResult } from '@/types/database'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 一条待录制的直播预览，`enqueue` 的入参 */
 export interface LivePreviewTicket {
@@ -51,7 +52,7 @@ export class LivePreviewDBBase {
       this.db = new sqlite3.Database(this.dbPath)
       await this.createTables()
     } catch (error) {
-      logger.error('[LivePreviewDB] 数据库初始化失败:', error)
+      kkkLogger.error('[LivePreviewDB] 数据库初始化失败:', error)
       throw error
     }
     return this
@@ -78,9 +79,36 @@ export class LivePreviewDBBase {
     )
   }
 
+  /**
+   * 关闭连接，幂等。热重载换代前由 `db:connections` disposer 调用。
+   *
+   * 先摘 `this.db` 再 close：close 期间进来的查询要走包装器的 null 守卫快速失败，
+   * 而不是排到一个正在关的句柄上。
+   * @returns close 回调报错（未完成语句会给 SQLITE_BUSY）时 reject，不吞
+   */
+  async close (): Promise<void> {
+    const db = this.db
+    if (!db) return
+    this.db = null
+    await new Promise<void>((resolve, reject) => {
+      db.close((err: Error | null) => {
+        if (err) {
+          reject(err)
+        } else {
+          resolve()
+        }
+      })
+    })
+  }
+
   runQuery (sql: string, params: unknown[] = []): Promise<RunResult> {
     return new Promise((resolve, reject) => {
-      this.db?.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
+      // 没有这道守卫，`this.db?.run(...)` 在连接关闭后不调 run，回调永不触发，Promise 永久挂起；`stopLivePreviewQueue()` 超时放手后 drain 回头写账本正好踩这条链
+      if (!this.db) {
+        reject(new Error('[LivePreviewDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
         if (err) {
           reject(err)
         } else {
@@ -92,7 +120,11 @@ export class LivePreviewDBBase {
 
   allQuery<T> (sql: string, params: unknown[] = []): Promise<T[]> {
     return new Promise((resolve, reject) => {
-      this.db?.all<T>(sql, params, (err, rows) => {
+      if (!this.db) {
+        reject(new Error('[LivePreviewDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.all<T>(sql, params, (err, rows) => {
         if (err) {
           reject(err)
         } else {

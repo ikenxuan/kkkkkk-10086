@@ -12,8 +12,9 @@ import express, {
 import Config from '@/module/utils/Config'
 import Common from '@/module/utils/Common'
 import Version from '@/module/utils/Version'
-import { sendNotFound } from './response.js'
-import { renderVideoPreviewPage } from './video-preview.js'
+import { sendNotFound } from './response'
+import { renderVideoPreviewPage } from './video-preview'
+import { kkkLogger } from '@/module/utils/logger'
 
 interface VideoPreview {
   filename: string
@@ -240,11 +241,45 @@ export const startPluginServer = (
   } = options
   const app = createPluginServer(dependencies)
   serverInstance = app.listen(port, () => {
-    logger.info(`[${Version.pluginName}] API 服务已启动：http://127.0.0.1:${port}`)
-    logger.info(`[${Version.pluginName}] 视频预览：http://127.0.0.1:${port}${SSR_PREFIX}/video/<filename>`)
+    kkkLogger.info(`[${Version.pluginName}] API 服务已启动：http://127.0.0.1:${port}`)
+    kkkLogger.info(`[${Version.pluginName}] 视频预览：http://127.0.0.1:${port}${SSR_PREFIX}/video/<filename>`)
   })
   serverInstance.on('error', error => {
-    logger.error(`[${Version.pluginName}] API 服务启动失败`, error)
+    kkkLogger.error(`[${Version.pluginName}] API 服务启动失败`, error)
   })
   return serverInstance
+}
+
+/**
+ * 关掉 API 服务并放掉端口。
+ *
+ * 热重载要用：`serverInstance` 是模块级的，新一代拿到的是 `null`，
+ * 于是 `startPluginServer` 会对同一个端口再 `listen` 一次并撞上 `EADDRINUSE`。
+ * 所以换代前必须由这里把旧代的监听关掉。
+ *
+ * 等 `close` 回调而不是发完就走：`listen` 的句柄没真正释放时，
+ * 新一代的 `listen` 依旧会撞端口。
+ * @param timeoutMs 等 `close` 回调的最长时间；掐完连接只差一次 TCP 关闭往返，
+ *   3 秒是留给半关闭 socket 的余量，比 livePreview 那种等业务收尾的短一个量级
+ * @returns 关掉了监听时为 true（超时放手也算，此时端口未必已经放掉）；本来就没起服务时为 false
+ */
+export const stopPluginServer = async (timeoutMs = 3_000): Promise<boolean> => {
+  const server = serverInstance
+  if (!server) return false
+  serverInstance = null
+
+  const closed = new Promise<void>(resolve => { server.close(() => resolve()) })
+  // close 只停止接受新连接，回调要等既有连接全部断开才触发。空闲的 keep-alive
+  // 连接 Node 自己会收，没结束的响应不会 —— SSE 路由（createVideoEvents）只在预览
+  // 被移除或文件消失时才 res.end()，用户正看着的预览不满足这条件，换代撞在看预览
+  // 的中途，挂着的就是这条响应。不主动掐掉，上面那个 promise 永远不会 resolve；
+  // 切断在传的流是换代的必然代价。
+  server.closeAllConnections()
+  await Promise.race([
+    closed,
+    // 还有 socket 卡在半关闭时也得放手：runDisposers 串行 await 且无超时，
+    // 卡在这一条会让登记得更早的副作用全都撤不掉
+    new Promise<void>(resolve => { setTimeout(resolve, timeoutMs).unref?.() })
+  ])
+  return true
 }

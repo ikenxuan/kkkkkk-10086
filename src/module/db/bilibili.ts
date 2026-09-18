@@ -20,7 +20,8 @@ import type {
   GroupRow,
   RunResult
 } from '@/types/database'
-import { KEEP_PER_TARGET } from './retention.js'
+import { KEEP_PER_TARGET } from './retention'
+import { kkkLogger } from '@/module/utils/logger'
 
 interface AmagiDynamicTypes {
   AV: string
@@ -104,19 +105,19 @@ export class BilibiliDBBase {
 
   async init (): Promise<this> {
     try {
-      logger.debug(logger.green('--------------------------[BilibiliDB] 开始初始化数据库--------------------------'))
-      logger.debug('[BilibiliDB] 正在连接数据库...')
+      kkkLogger.debug(logger.green('--------------------------[BilibiliDB] 开始初始化数据库--------------------------'))
+      kkkLogger.debug('[BilibiliDB] 正在连接数据库...')
       await fs.promises.mkdir(path.dirname(this.dbPath), { recursive: true })
       this.db = new sqlite3.Database(this.dbPath)
       await this.createTables()
-      logger.debug('[BilibiliDB] 数据库模型同步成功')
-      logger.debug('[BilibiliDB] 正在同步配置订阅...')
-      logger.debug('[BilibiliDB] 配置项数量:', Config.pushlist.bilibili?.length || 0)
+      kkkLogger.debug('[BilibiliDB] 数据库模型同步成功')
+      kkkLogger.debug('[BilibiliDB] 正在同步配置订阅...')
+      kkkLogger.debug('[BilibiliDB] 配置项数量:', Config.pushlist.bilibili?.length || 0)
       await this.syncConfigSubscriptions(Config.pushlist.bilibili || [])
-      logger.debug('[BilibiliDB] 配置订阅同步成功')
-      logger.debug(logger.green('--------------------------[BilibiliDB] 初始化数据库完成--------------------------'))
+      kkkLogger.debug('[BilibiliDB] 配置订阅同步成功')
+      kkkLogger.debug(logger.green('--------------------------[BilibiliDB] 初始化数据库完成--------------------------'))
     } catch (error) {
-      logger.error('[BilibiliDB] 数据库初始化失败:', error)
+      kkkLogger.error('[BilibiliDB] 数据库初始化失败:', error)
       throw error
     }
     return this
@@ -196,9 +197,36 @@ export class BilibiliDBBase {
     }
   }
 
+  /**
+   * 关闭连接，幂等。热重载换代前由 `db:connections` disposer 调用。
+   *
+   * 先摘 `this.db` 再 close：close 是异步的，这期间进来的查询要走包装器的 null 守卫
+   * 快速失败，而不是排到一个正在关的句柄上。
+   * @returns close 回调报错（未完成语句会给 SQLITE_BUSY）时 reject，不吞 —— 吞掉等于把没释放的文件锁藏起来
+   */
+  async close (): Promise<void> {
+    const db = this.db
+    if (!db) return
+    this.db = null
+    await new Promise<void>((resolve, reject) => {
+      db.close((err: Error | null) => {
+        if (err) {
+          reject(err)
+        } else {
+          resolve()
+        }
+      })
+    })
+  }
+
   runQuery (sql: string, params: unknown[] = []): Promise<RunResult> {
     return new Promise((resolve, reject) => {
-      this.db?.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
+      // 没有这道守卫，`this.db?.run(...)` 在连接关闭后不调 run，回调永不触发，Promise 永久挂起
+      if (!this.db) {
+        reject(new Error('[BilibiliDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
         if (err) {
           reject(err)
         } else {
@@ -210,7 +238,11 @@ export class BilibiliDBBase {
 
   getQuery<T> (sql: string, params: unknown[] = []): Promise<T | undefined> {
     return new Promise((resolve, reject) => {
-      this.db?.get<T>(sql, params, (err, row) => {
+      if (!this.db) {
+        reject(new Error('[BilibiliDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.get<T>(sql, params, (err, row) => {
         if (err) {
           reject(err)
         } else {
@@ -222,7 +254,11 @@ export class BilibiliDBBase {
 
   allQuery<T> (sql: string, params: unknown[] = []): Promise<T[]> {
     return new Promise((resolve, reject) => {
-      this.db?.all<T>(sql, params, (err, rows) => {
+      if (!this.db) {
+        reject(new Error('[BilibiliDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.all<T>(sql, params, (err, rows) => {
         if (err) {
           reject(err)
         } else {
@@ -469,7 +505,7 @@ export class BilibiliDBBase {
         const host_mid = subscription.host_mid
         if (!configUps.has(host_mid)) {
           await this.unsubscribeBilibiliUser(groupId, host_mid)
-          logger.mark(`已删除群组 ${groupId} 对UP主 ${host_mid} 的订阅`)
+          kkkLogger.mark(`已删除群组 ${groupId} 对UP主 ${host_mid} 的订阅`)
         }
       }
     }
@@ -482,7 +518,7 @@ export class BilibiliDBBase {
         await this.runQuery('DELETE FROM FilterWords WHERE host_mid = ?', [host_mid])
         await this.runQuery('DELETE FROM FilterTags WHERE host_mid = ?', [host_mid])
         await this.runQuery('DELETE FROM BilibiliUsers WHERE host_mid = ?', [host_mid])
-        logger.mark(`已删除UP主 ${host_mid} 的记录及相关过滤设置（不再被任何群组订阅）`)
+        kkkLogger.mark(`已删除UP主 ${host_mid} 的记录及相关过滤设置（不再被任何群组订阅）`)
       }
     }
   }
@@ -616,14 +652,14 @@ export class BilibiliDBBase {
         // 与旧实现一致：缺失字段时直接抛错，由调用方处理
         text += dynamicData.orig!.modules!.module_dynamic!.major!.archive!.title + ''
       } else {
-        logger.debug(`提取子动态文本和tag：https://t.bilibili.com/${dynamicData.id_str}`)
+        kkkLogger.debug(`提取子动态文本和tag：https://t.bilibili.com/${dynamicData.id_str}`)
         try {
           text += dynamicData.orig!.modules!.module_dynamic!.major!.opus!.summary!.text + ' '
           for (const node of dynamicData.orig!.modules!.module_dynamic!.major!.opus!.summary!.rich_text_nodes!) {
             tags.push(node.orig_text as string)
           }
         } catch (error) {
-          logger.error(`提取子动态文本和tag失败：${error}`)
+          kkkLogger.error(`提取子动态文本和tag失败：${error}`)
         }
       }
     }
@@ -632,14 +668,14 @@ export class BilibiliDBBase {
 
   async shouldFilter (PushItem: BilibiliFilterPushItem, extraTags: string[] = []): Promise<boolean> {
     const { filterMode, filterWords, filterTags } = await this.getFilterConfig(PushItem.host_mid)
-    logger.debug(`
+    kkkLogger.debug(`
       获取用户${PushItem.remark}（${PushItem.host_mid}）的过滤配置：
       过滤模式：${filterMode}
       过滤词：${filterWords}
       过滤标签：${filterTags}
       `)
     const { text: mainText, tags: mainTags } = await this.extractTextAndTags(PushItem.Dynamic_Data)
-    logger.debug(`
+    kkkLogger.debug(`
       提取主动态的文本和标签：
       文本：${mainText}
       标签：[${mainTags.join('][')}]
@@ -656,7 +692,7 @@ export class BilibiliDBBase {
     const hasFilterTag = filterTags.some(
       filterTag => allTags.some(tag => tag.includes(filterTag))
     )
-    logger.debug(`
+    kkkLogger.debug(`
     UP主UID：${PushItem.host_mid}
     检查内容：${allText}
     检查标签：${allTags.join(', ')}
@@ -669,7 +705,7 @@ export class BilibiliDBBase {
     `)
     if (filterMode === 'blacklist') {
       if (hasFilterWord || hasFilterTag) {
-        logger.warn(`
+        kkkLogger.warn(`
         动态内容命中黑名单规则，已过滤该动态不再推送
         动态地址：${logger.yellow(`https://t.bilibili.com/${PushItem.Dynamic_Data.id_str}`)}
         命中的黑名单词：[${filterWords.join('], [')}]
@@ -687,7 +723,7 @@ export class BilibiliDBBase {
       if (hasFilterWord || hasFilterTag) {
         return false
       }
-      logger.warn(`
+      kkkLogger.warn(`
         动态内容未命中白名单规则，已过滤该动态不再推送
         动态地址：${logger.yellow(`https://t.bilibili.com/${PushItem.Dynamic_Data.id_str}`)}
         当前白名单词：[${filterWords.join('], [')}]

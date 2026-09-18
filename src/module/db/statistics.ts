@@ -18,6 +18,7 @@ import type {
   SumResult
 } from '@/types/database'
 import type { MediaRecord } from '@/module/utils/media-metrics'
+import { kkkLogger } from '@/module/utils/logger'
 
 const PLATFORMS: StatisticsPlatform[] = ['douyin', 'bilibili', 'kuaishou', 'xiaohongshu']
 
@@ -49,15 +50,15 @@ export class StatisticsDBBase {
 
   async init (): Promise<this> {
     try {
-      logger.debug(logger.green('--------------------------[StatisticsDB] 开始初始化数据库--------------------------'))
+      kkkLogger.debug(logger.green('--------------------------[StatisticsDB] 开始初始化数据库--------------------------'))
       await fs.promises.mkdir(path.dirname(this.dbPath), { recursive: true })
       this.db = new sqlite3.Database(this.dbPath)
       await this.createTables()
       await this.initGlobalStatistics()
       await this.syncHistoryFromStats()
-      logger.debug(logger.green('--------------------------[StatisticsDB] 初始化数据库完成--------------------------'))
+      kkkLogger.debug(logger.green('--------------------------[StatisticsDB] 初始化数据库完成--------------------------'))
     } catch (error) {
-      logger.error('[StatisticsDB] 数据库初始化失败:', error)
+      kkkLogger.error('[StatisticsDB] 数据库初始化失败:', error)
       throw error
     }
     return this
@@ -147,9 +148,36 @@ export class StatisticsDBBase {
     }
   }
 
+  /**
+   * 关闭连接，幂等。热重载换代前由 `db:connections` disposer 调用。
+   *
+   * 先摘 `this.db` 再 close：close 期间进来的查询要走包装器的 null 守卫快速失败，
+   * 而不是排到一个正在关的句柄上。
+   * @returns close 回调报错（未完成语句会给 SQLITE_BUSY）时 reject，不吞
+   */
+  async close (): Promise<void> {
+    const db = this.db
+    if (!db) return
+    this.db = null
+    await new Promise<void>((resolve, reject) => {
+      db.close((err: Error | null) => {
+        if (err) {
+          reject(err)
+        } else {
+          resolve()
+        }
+      })
+    })
+  }
+
   runQuery (sql: string, params: unknown[] = []): Promise<RunResult> {
     return new Promise((resolve, reject) => {
-      this.db?.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
+      // 没有这道守卫，`this.db?.run(...)` 在连接关闭后不调 run，回调永不触发，Promise 永久挂起
+      if (!this.db) {
+        reject(new Error('[StatisticsDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
         if (err) {
           reject(err)
         } else {
@@ -161,7 +189,11 @@ export class StatisticsDBBase {
 
   getQuery<T> (sql: string, params: unknown[] = []): Promise<T | undefined> {
     return new Promise((resolve, reject) => {
-      this.db?.get<T>(sql, params, (err, row) => {
+      if (!this.db) {
+        reject(new Error('[StatisticsDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.get<T>(sql, params, (err, row) => {
         if (err) {
           reject(err)
         } else {
@@ -173,7 +205,11 @@ export class StatisticsDBBase {
 
   allQuery<T> (sql: string, params: unknown[] = []): Promise<T[]> {
     return new Promise((resolve, reject) => {
-      this.db?.all<T>(sql, params, (err, rows) => {
+      if (!this.db) {
+        reject(new Error('[StatisticsDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
+        return
+      }
+      this.db.all<T>(sql, params, (err, rows) => {
         if (err) {
           reject(err)
         } else {
