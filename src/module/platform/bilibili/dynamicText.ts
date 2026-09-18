@@ -14,7 +14,6 @@ import {
   type RichTextInlineStyle,
   type RichTextNode
 } from '@kkk/richtext'
-import { escapeHtml } from '@/module/utils/html'
 
 const urlRegex = /https?:\/\/[-\w._~:/?#[\]@!$&'()*+,;=%]+/g
 
@@ -44,11 +43,6 @@ export interface BilibiliDanmakuItem {
   content?: string
 }
 
-/** 渲染选项 */
-export interface BilibiliDynamicTextOptions {
-  useDarkTheme?: boolean
-}
-
 /** React 模板使用的用户名元数据，避免把带 HTML 的旧 username 字符串传入模板。 */
 export const getUsernameMetadata = (member: {
   name?: string
@@ -69,155 +63,9 @@ export const getUsernameMetadata = (member: {
   }
 }
 
-const linkColor = (useDarkTheme: boolean): string => useDarkTheme ? '#58B0D5' : '#006A9E'
-
 const normalizeInputText = (text: string | undefined): string => String(text || '').replace(/<br\s*\/?>/gi, '\n')
 
-const buildColoredText = (text: string, useDarkTheme: boolean, title?: string): string => {
-  const escaped = escapeHtml(text)
-  const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
-  return `<span class="bili-rich-text-node" style="color: ${linkColor(useDarkTheme)};"${titleAttr}>${escaped}</span>`
-}
-
-const buildEmoji = (text: string, emoji?: BilibiliRichTextEmoji): string => {
-  const url = emoji?.gif_url || emoji?.icon_url
-  if (!url) return escapeHtml(text)
-  const scale = emoji?.size === 2 || emoji?.size === 3 ? 2 : 1
-  return `<img src="${escapeHtml(url)}" alt="${escapeHtml(text)}" style="height: ${scale === 2 ? 120 : 80}px; margin: 0 0 -14px 0;" />`
-}
-
-const parsePlainText = (text: string | undefined, useDarkTheme: boolean): string => {
-  const nodes: string[] = []
-  const parts = String(text || '').split(/(\r?\n)/)
-
-  for (const part of parts) {
-    if (part === '\n' || part === '\r\n') {
-      nodes.push('<br>')
-      continue
-    }
-    if (!part) continue
-
-    let lastIndex = 0
-    for (const match of part.matchAll(urlRegex)) {
-      if (match.index > lastIndex) nodes.push(escapeHtml(part.slice(lastIndex, match.index)))
-      const url = match[0]
-      nodes.push(buildColoredText(url, useDarkTheme, url))
-      lastIndex = match.index + url.length
-    }
-    if (lastIndex < part.length) nodes.push(escapeHtml(part.slice(lastIndex)))
-  }
-
-  return nodes.join('')
-}
-
-const buildNodeHtml = (node: BilibiliRichTextNode | undefined, useDarkTheme: boolean): string => {
-  const matchText = node?.orig_text || node?.text || ''
-  if (!matchText) return ''
-
-  switch (node?.type) {
-    case 'RICH_TEXT_NODE_TYPE_TEXT':
-      return parsePlainText(matchText, useDarkTheme)
-    case 'topic':
-    case 'RICH_TEXT_NODE_TYPE_TOPIC':
-      return buildColoredText(matchText, useDarkTheme, '话题')
-    case 'RICH_TEXT_NODE_TYPE_AT':
-      return buildColoredText(matchText, useDarkTheme, '用户')
-    case 'RICH_TEXT_NODE_TYPE_LOTTERY':
-      return buildColoredText(matchText, useDarkTheme, '抽奖')
-    case 'RICH_TEXT_NODE_TYPE_WEB':
-      return buildColoredText(node?.text || matchText, useDarkTheme, matchText)
-    case 'RICH_TEXT_NODE_TYPE_EMOJI':
-      return buildEmoji(matchText, node?.emoji)
-    case 'RICH_TEXT_NODE_TYPE_VOTE':
-      return buildColoredText(node?.text || matchText, useDarkTheme, '投票')
-    case 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE':
-      return buildColoredText(matchText, useDarkTheme, '查看图片')
-    default:
-      return parsePlainText(matchText, useDarkTheme)
-  }
-}
-
-/**
- * 动态正文 + rich_text_nodes -> 模板可直接渲染的 HTML 字符串；`text` 允许已替换过的 <br>
- * @param text 动态正文，允许传入已替换过的 <br>
- * @param richTextNodes B 站 rich_text_nodes
- * @param options 渲染选项
- */
-export const formatBilibiliDynamicText = (
-  text: string | undefined,
-  richTextNodes: BilibiliRichTextNode[] | undefined = [],
-  options: BilibiliDynamicTextOptions = {}
-): string => {
-  const rawText = normalizeInputText(text)
-  const nodes = Array.isArray(richTextNodes) ? richTextNodes : []
-  const useDarkTheme = Boolean(options.useDarkTheme)
-
-  if (!nodes.length) return parsePlainText(rawText, useDarkTheme)
-
-  if (!rawText) {
-    return nodes.map(node => buildNodeHtml(node, useDarkTheme)).join('')
-  }
-
-  const result: string[] = []
-  let currentPos = 0
-
-  for (const node of nodes) {
-    const matchText = node?.orig_text || node?.text || ''
-    if (!matchText) continue
-
-    const matchPos = rawText.indexOf(matchText, currentPos)
-    if (matchPos === -1) continue
-
-    if (matchPos > currentPos) {
-      result.push(parsePlainText(rawText.slice(currentPos, matchPos), useDarkTheme))
-    }
-
-    result.push(buildNodeHtml(node, useDarkTheme))
-    currentPos = matchPos + matchText.length
-  }
-
-  if (currentPos < rawText.length) {
-    result.push(parsePlainText(rawText.slice(currentPos), useDarkTheme))
-  }
-
-  return result.join('')
-}
-
-/**
- * 视频简介 desc_v2 -> HTML 字符串，desc_v2 缺失时用 `fallback` 纯文本
- * @param descV2 视频简介节点列表
- * @param fallback desc_v2 缺失时使用的纯文本简介
- * @param options 渲染选项
- */
-export const formatBilibiliVideoDescText = (
-  descV2: BilibiliDescV2Item[] | undefined = [],
-  fallback = '',
-  options: BilibiliDynamicTextOptions = {}
-): string => {
-  if (!Array.isArray(descV2) || descV2.length === 0) {
-    return formatBilibiliDynamicText(fallback, [], options)
-  }
-
-  const nodes = descV2.map(item => {
-    const rawText = item?.raw_text || ''
-    if (item?.type === 2) {
-      return {
-        type: 'RICH_TEXT_NODE_TYPE_AT',
-        orig_text: rawText.startsWith('@') ? rawText : `@${rawText}`,
-        text: rawText.startsWith('@') ? rawText : `@${rawText}`
-      }
-    }
-    return {
-      type: 'RICH_TEXT_NODE_TYPE_TEXT',
-      orig_text: rawText,
-      text: rawText
-    }
-  })
-
-  return formatBilibiliDynamicText('', nodes, options)
-}
-
-/** 对应 HTML 版的 {@link parsePlainText}，但不塞颜色：配色是模板的事（`renderRichTextToReact` 按节点类型上样式），生产方只说清「这段是链接」 */
+/** 纯文本 → 富文本节点；链接节点只标类型不塞颜色，配色是模板的事（`renderRichTextToReact` 按节点类型上样式） */
 const buildPlainTextNodes = (text: string | undefined): RichTextNode[] => {
   const nodes: RichTextNode[] = []
   const parts = String(text || '').split(/(\r?\n)/)
@@ -242,7 +90,7 @@ const buildPlainTextNodes = (text: string | undefined): RichTextNode[] => {
   return nodes
 }
 
-/** B 站富文本节点 → 富文本节点，逐类对应 {@link buildNodeHtml} 的那个 switch */
+/** B 站富文本节点 → 富文本节点，按 `type` 逐类映射 */
 const buildRichTextNodes = (node: BilibiliRichTextNode | undefined): RichTextNode[] => {
   const matchText = node?.orig_text || node?.text || ''
   if (!matchText) return []
@@ -256,11 +104,11 @@ const buildRichTextNodes = (node: BilibiliRichTextNode | undefined): RichTextNod
     case 'RICH_TEXT_NODE_TYPE_LOTTERY':
       return [createLotteryNode(matchText)]
     case 'RICH_TEXT_NODE_TYPE_WEB':
-      // HTML 版把 orig_text 放 title、text 放正文，富文本里正好是 jumpUrl 和 text
+      // B 站这类节点把跳转地址放 orig_text（即 matchText）、展示文字放 text，和 createWebLinkNode(text, jumpUrl) 的顺序正好相反
       return [createWebLinkNode(node?.text || matchText, matchText)]
     case 'RICH_TEXT_NODE_TYPE_EMOJI': {
       const url = node?.emoji?.gif_url || node?.emoji?.icon_url
-      // 拿不到图就退回文字，跟 HTML 版的 buildEmoji 一致
+      // 拿不到图就退回文字
       if (!url) return [createTextNode(matchText)]
       return [createEmojiNode(matchText, url, {
         scale: node?.emoji?.size === 2 || node?.emoji?.size === 3 ? 2 : 1
@@ -277,8 +125,7 @@ const buildRichTextNodes = (node: BilibiliRichTextNode | undefined): RichTextNod
 }
 
 /**
- * 动态正文 + rich_text_nodes -> React 模板要的 {@link RichTextDocument}，是 {@link formatBilibiliDynamicText} 的富文本版：那个返回 HTML 字符串，React 模板拿到字符串会在 `document.nodes.map()` 上抛。
- * 交织逻辑跟 HTML 版逐行对齐，只把「拼字符串」换成「push 节点」；`text` 允许已替换过的 `<br>`。
+ * 动态正文 + rich_text_nodes -> React 模板要的 {@link RichTextDocument}；模板对它做 `document.nodes.map()`，传字符串会当场抛。
  * @param text 动态正文，允许传入已替换过的 `<br>`
  * @param richTextNodes B 站 rich_text_nodes
  */
@@ -320,7 +167,7 @@ export const formatBilibiliDynamicRichText = (
 }
 
 /**
- * 视频简介 desc_v2 -> {@link RichTextDocument}，{@link formatBilibiliVideoDescText} 的富文本版；`bilibili/videoInfo` 契约要的就是这个类型，传 HTML 字符串版会炸
+ * 视频简介 desc_v2 -> {@link RichTextDocument}；`bilibili/videoInfo` 契约要的就是这个类型
  * @param descV2 视频简介节点列表
  * @param fallback desc_v2 缺失时使用的纯文本简介
  */

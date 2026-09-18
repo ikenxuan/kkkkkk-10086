@@ -100,8 +100,7 @@ vi.mock('../../src/module/platform/bilibili/index', () => ({
 }))
 
 vi.mock('../../src/module/platform/bilibili/dynamicText', () => ({
-  formatBilibiliDynamicText: vi.fn(),
-  formatBilibiliVideoDescText: vi.fn(),
+  formatBilibiliVideoDescRichText: vi.fn(),
   getHotBilibiliDanmaku: vi.fn(() => [])
 }))
 
