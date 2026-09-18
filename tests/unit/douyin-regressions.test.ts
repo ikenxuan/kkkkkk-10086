@@ -4,7 +4,7 @@ const configMock = vi.hoisted(() => {
   const douyin = {
     douyinTip: [] as string[],
     sendContent: [] as string[],
-    push: { shareType: 'video' }
+    push: { shareType: 'download' }
   }
   return {
     app: { parseTip: true },
@@ -172,7 +172,7 @@ beforeEach(() => {
   configMock.app.parseTip = true
   configMock.douyin.douyinTip = []
   configMock.douyin.sendContent = []
-  configMock.douyin.push.shareType = 'video'
+  configMock.douyin.push.shareType = 'download'
   configMock.getConfig.mockClear()
   douyinDataMock.mockReset()
   douyinCommentsMock.mockReset()

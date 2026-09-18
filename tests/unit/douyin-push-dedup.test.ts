@@ -30,10 +30,15 @@ const douyinFetcherStub = vi.hoisted(() => new Proxy({}, {
 const renderMock = vi.hoisted(() => vi.fn())
 const getDouyinIdMock = vi.hoisted(() => vi.fn())
 const shouldFilterMock = vi.hoisted(() => vi.fn())
+/** 二维码分享链接不该再打网络请求，这个替身只用来证明那次 302 跟随已经没了 */
+const getLocationMock = vi.hoisted(() => vi.fn())
+const isDouyinArticleMock = vi.hoisted(() => vi.fn())
+const isDouyinImageMock = vi.hoisted(() => vi.fn())
+const isDouyinVideoMock = vi.hoisted(() => vi.fn())
 const configMock = vi.hoisted(() => ({
   app: {},
   cookies: { douyin: '' },
-  douyin: { push: { shareType: 'video', parsedynamic: false } },
+  douyin: { push: { shareType: 'download', parsedynamic: false } },
   pushlist: { douyin: [] },
   upload: { filelimit: 100 }
 }))
@@ -60,7 +65,7 @@ vi.mock('../../src/module/utils/index', () => ({
     }
   },
   baseHeaders: {},
-  Networks: class {},
+  Networks: class { getLocation = getLocationMock },
   Render: renderMock,
   Config: configMock,
   Common: {
@@ -105,9 +110,9 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
 
 vi.mock('../../src/module/platform/douyin/workType', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => ''),
-  isDouyinArticle: vi.fn(() => false),
-  isDouyinImage: vi.fn(() => false),
-  isDouyinVideo: vi.fn(() => true),
+  isDouyinArticle: isDouyinArticleMock,
+  isDouyinImage: isDouyinImageMock,
+  isDouyinVideo: isDouyinVideoMock,
   normalizeArticleImages: vi.fn(() => []),
   parseJsonSafely: vi.fn(() => ({}))
 }))
@@ -184,6 +189,11 @@ beforeEach(() => {
   vi.clearAllMocks()
   cacheStore.clear()
   configMock.douyin.push.parsedynamic = false
+  configMock.douyin.push.shareType = 'download'
+
+  isDouyinArticleMock.mockReturnValue(false)
+  isDouyinImageMock.mockReturnValue(false)
+  isDouyinVideoMock.mockReturnValue(true)
 
   // 三个 mock 共享 cacheStore，模拟真库的同一张表
   addAwemeCacheMock.mockImplementation(async (awemeId: string, secUid: string, groupId: string, pushType = 'post') => {
@@ -326,4 +336,117 @@ describe('抖音推送的已推标记时机', () => {
     expect(sendMsgMock).not.toHaveBeenCalled()
     expect(addAwemeCacheMock).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', '999', 'post')
   })
+})
+
+/**
+ * 推送卡片二维码里的那条链接。
+ *
+ * 四个分支各有各的地址来源，且都不许再打网络请求：跟完 `share_url` 的 302 只是多出一串
+ * 追踪参数，二维码密度更高更难扫。其中「图文 + download」原先直读 `video.play_addr.uri`，
+ * 而图文作品根本没有 `video`，整条推送会以 TypeError 收场。
+ */
+describe('抖音推送卡片的分享链接', () => {
+  /** `url_list[2]` 那条包装地址带 file_id，`buildDouyinPlayUrl` 会把它带进播放地址 */
+  const videoDetail = () => ({
+    play_addr: {
+      uri: 'video-uri',
+      url_list: [
+        'https://v3-web.douyinvod.com/signed.mp4',
+        'https://v26-web.douyinvod.com/backup.mp4',
+        'https://www.douyin.com/aweme/v1/play/?video_id=video-uri&file_id=FID-1'
+      ]
+    },
+    play_addr_h264: { url_list: ['https://v3-web.douyinvod.com/h264.mp4'] },
+    bit_rate: []
+  })
+
+  /**
+   * `share_url` 故意与规范短链不同：两者相等的话，「用了接口给的 share_url」和
+   * 「自己拼了规范短链」这两种结果在断言上分不开。
+   * @param video 作品的 video 字段，图文作品传 undefined
+   */
+  const sharePushItem = (video?: Record<string, unknown>) => ({
+    remark: '博主',
+    sec_uid: 'sec-1',
+    create_time: Date.now(),
+    targets: [{ groupId: '999', botId: 'bot-1' }],
+    pushType: 'post' as const,
+    avatar_img: 'avatar',
+    living: false,
+    Detail_Data: {
+      aweme_id: 'work-1',
+      share_url: 'https://v.douyin.com/short-link/',
+      desc: '作品',
+      author: { nickname: '博主' },
+      statistics: { digg_count: 1, comment_count: 2, share_count: 3, collect_count: 4 },
+      video,
+      user_info: userProfile
+    }
+  })
+
+  /** 卡片 payload 的 share_url 就是模板塞进二维码的值（`value={props.share_url}`） */
+  const renderedShareUrl = (): unknown => renderMock.mock.calls[0]?.[1]?.share_url
+
+  let sendMsgMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    sendMsgMock = vi.fn().mockResolvedValue({ message_id: 'msg-1' })
+    globalThis.Bot = {
+      'bot-1': { pickGroup: vi.fn(() => ({ sendMsg: sendMsgMock })) }
+    } as unknown as typeof Bot
+  })
+
+  it('web 模式的视频作品用规范作品页短链，不再跟 share_url 的 302', async () => {
+    configMock.douyin.push.shareType = 'web'
+
+    expect(await new DouYinpush().getdata({ 'post_work-1': sharePushItem(videoDetail()) } as never)).toBe(true)
+
+    expect(renderedShareUrl()).toBe('https://www.douyin.com/video/work-1')
+    expect(getLocationMock).not.toHaveBeenCalled()
+  })
+
+  it('download 模式的视频作品用播放地址，扫码直接拿到视频流', async () => {
+    configMock.douyin.push.shareType = 'download'
+
+    expect(await new DouYinpush().getdata({ 'post_work-1': sharePushItem(videoDetail()) } as never)).toBe(true)
+
+    expect(renderedShareUrl()).toBe('https://aweme.snssdk.com/aweme/v1/play/?video_id=video-uri&file_id=FID-1')
+    expect(getLocationMock).not.toHaveBeenCalled()
+  })
+
+  it('download 模式下 play_addr 缺 uri 时退回作品页，而不是接口给的 share_url', async () => {
+    configMock.douyin.push.shareType = 'download'
+    const video = { ...videoDetail(), play_addr: { url_list: [] } }
+
+    expect(await new DouYinpush().getdata({ 'post_work-1': sharePushItem(video) } as never)).toBe(true)
+
+    expect(renderedShareUrl()).toBe('https://www.douyin.com/video/work-1')
+  })
+
+  for (const shareType of ['web', 'download'] as const) {
+    it(`${shareType} 模式的图文作品用 /note/ 短链，没有 video 字段也不抛`, async () => {
+      configMock.douyin.push.shareType = shareType
+      isDouyinVideoMock.mockReturnValue(false)
+      isDouyinImageMock.mockReturnValue(true)
+
+      expect(await new DouYinpush().getdata({ 'post_work-1': sharePushItem() } as never)).toBe(true)
+
+      expect(renderedShareUrl()).toBe('https://www.douyin.com/note/work-1')
+      // 抛在渲染阶段的话卡片根本发不出去，也就不会写已推标记
+      expect(sendMsgMock).toHaveBeenCalledTimes(1)
+      expect(addAwemeCacheMock).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', '999', 'post')
+      expect(getLocationMock).not.toHaveBeenCalled()
+    })
+
+    it(`${shareType} 模式的专栏作品用 /article/ 短链`, async () => {
+      configMock.douyin.push.shareType = shareType
+      isDouyinVideoMock.mockReturnValue(false)
+      isDouyinArticleMock.mockReturnValue(true)
+
+      expect(await new DouYinpush().getdata({ 'post_work-1': sharePushItem() } as never)).toBe(true)
+
+      expect(renderedShareUrl()).toBe('https://www.douyin.com/article/work-1')
+      expect(getLocationMock).not.toHaveBeenCalled()
+    })
+  }
 })

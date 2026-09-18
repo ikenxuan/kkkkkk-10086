@@ -1,10 +1,12 @@
-import { Base, baseHeaders, Networks, Render, Config, Common, downloadVideo } from '@/module/utils/index'
+import { Base, baseHeaders, Render, Config, Common, downloadVideo } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/types'
 import { cleanOldDynamicCache, douyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
 import type { DouyinIdData } from './getid'
 import { getDouyinID, pickDouyinVideoSource } from './index'
+// 不从 './index' 取：那个 barrel 在单测里被整体替身掉，漏导出一个符号就静默变成 undefined
+import { buildDouyinPlayUrl } from './videoQuality'
 import { resolveDouyinUserByShortId } from './resolveUser'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { buildDouyinWorkImageMessages } from './work-images'
@@ -337,21 +339,16 @@ export class DouYinpush extends Base {
           webRid: Detail_Data.room_data?.owner?.web_rid || liveItem?.owner?.web_rid || ''
         }))
       } else {
-        const realUrl = Config.douyin?.push?.shareType === 'web' && await new Networks({
-          url: workData.share_url,
-          headers: {
-            ...douyinBaseHeaders(),
-            Referer: 'https://www.douyin.com',
-            Cookie: ''
-          }
-        }).getLocation()
-        const shareUrl = Config.douyin?.push?.shareType === 'web'
-          // getLocation() 拿不到跳转地址时返回 false，而契约里 share_url 必填 string、
-          // 模板又直接把它塞进二维码 `value={props.share_url}`，所以得退回作品页地址
-          ? realUrl || workData.share_url
-          : workData.video.play_addr.uri
-            ? `https://aweme.snssdk.com/aweme/v1/play/?video_id=${workData.video.play_addr.uri}&ratio=1080p&line=0`
-            : workData.share_url
+        const workPageUrl = `https://www.douyin.com/video/${actualAwemeId}`
+        // 一律用无追踪参数的规范短链：跟完 share_url 的 302 只是多出一串追踪参数，白搭一次请求还拉高二维码密度
+        const shareUrl = isArticle
+          ? `https://www.douyin.com/article/${actualAwemeId}`
+          : isImage
+            ? `https://www.douyin.com/note/${actualAwemeId}`
+            : Config.douyin?.push?.shareType === 'web'
+              ? workPageUrl
+              // 直链模式让扫码直接拿到视频流；接口没给 play_addr 时退回作品页，模板契约的 share_url 不接受空串
+              : buildDouyinPlayUrl(workData.video?.play_addr) || workPageUrl
 
         // 喜欢/推荐列表有专用卡片：通用卡只有一个作者区，装不下
         // 「甲喜欢了乙的作品」里的甲。source_user_info 就是甲（订阅者）。
@@ -455,7 +452,7 @@ export class DouYinpush extends Base {
            * 一是 302 会落到 cjjd14.com 这类 CDN，返回非 MP4 字节，下下来放不出来；
            * 二是 `getLongLink()` 用的是完整 GET，为了拿最终 URL 把整条视频缓冲了一遍。
            */
-          const downloadUrl = pickDouyinVideoSource(workData.video, {
+          const downloadUrl = workData.video && pickDouyinVideoSource(workData.video, {
             autoResolution: Config.douyin.autoResolution,
             // 读 .length 不是守卫：bit_rate 缺失时这行日志自己就抛，
             // 而且抛在下面把它交给 douyinProcessVideos 之前。

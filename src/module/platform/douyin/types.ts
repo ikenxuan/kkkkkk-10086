@@ -373,13 +373,13 @@ export interface DouyinWorkDetailData extends DouyinDetailData {
   statistics: NonNullable<PushDouyinAweme['statistics']>
   /**
    * 这个接口只服务 `push.ts` 那一处 `Detail_Data as DouyinWorkDetailData`。
-   * 断言不做任何运行时检查，所以在这里把字段写成必填，等于凭空把
-   * `DouyinDetailData.video.bit_rate?` 的可选性洗掉 —— 推送路径因此拿到
-   * 「一定有」的假保证，上游删字段时在 `bit_rate.length` 上直接抛。
-   * 可选性必须与被断言的源类型一致。
+   * 断言不做任何运行时检查，所以这里的可选性必须与被断言的源类型
+   * `PushDouyinAweme['video']` 逐字一致 —— 收紧一格就是凭空发一张「一定有」的假保证：
+   * 图文作品根本没有 `video`，写成必填时 `video.play_addr.uri` 这种裸链在四道 typecheck
+   * 下全绿，线上照样 TypeError；`bit_rate` 少个 `?` 则在 `bit_rate.length` 上抛。
    */
-  video: {
-    play_addr: DouyinVideoAddress & { uri: string }
+  video?: {
+    play_addr?: DouyinVideoAddress
     play_addr_h264?: DouyinVideoAddress
     bit_rate?: DouyinBitRate[]
   }
