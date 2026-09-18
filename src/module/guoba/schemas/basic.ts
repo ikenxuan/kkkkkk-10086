@@ -25,6 +25,7 @@ export const basic: GuobaSchema[] = [
   num('app.parseConcurrency', '解析并发数', 1, 16, '路', '控制同时解析任务数，建议保持默认 2 路'),
   sw('app.EmojiReply', '表情回应', '适配器或平台不支持时可关闭'),
   sw('app.removeCache', '删除视频缓存', '自动删除下载到本地的视频缓存。保存目录云崽下的temp/kkkkkk-10086/kkkdownload，若要关闭请随时留意硬盘容量'),
+  sw('app.updateCheck', '自动检查更新', '每 6 小时检查一次插件更新，发现新版本时私聊主人推送更新日志。同一个版本只提醒一次，修改后重启生效'),
   sw('app.sendforwardmsg', '发送合并转发消息', '发送合并转发消息，可能多用于抖音解析'),
   sw('app.fakeForward', '伪造合并转发消息', '开启后使用触发者身份展示转发'),
   select('app.errorLogSendTo', '错误日志接收者', [

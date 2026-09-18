@@ -1,5 +1,5 @@
-export type { VideoQuality } from './platform.js'
-import type { VideoQuality } from './platform.js'
+export type { VideoQuality } from './platform'
+import type { VideoQuality } from './platform'
 
 export type ConfigSource = 'config' | 'default_config'
 
@@ -34,6 +34,7 @@ export interface AppConfig {
   videoTool?: boolean
   defaulttool?: boolean
   removeCache?: boolean
+  updateCheck?: boolean
   priority?: number
   sendforwardmsg?: boolean
   Theme?: number

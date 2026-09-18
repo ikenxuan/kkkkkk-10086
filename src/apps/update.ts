@@ -1,11 +1,14 @@
 import { execFileSync } from 'node:child_process'
 
 import { PluginPath } from '@/dir'
-import { Render } from '@/module/utils/index'
+import { Config, Render } from '@/module/utils/index'
+import { kkkLogger } from '@/module/utils/logger'
+import { checkRemoteVersion, type UpdateCheckResult } from '@/module/utils/update-check'
 import Version from '@/module/utils/Version'
 // 宿主导出的类名是小写的 update，这里改名以便与本文件的 update 方法区分
 import { update as HostUpdate } from '@/runtime/host/update'
 import type { CommandEvent } from '@/types/message'
+import type { PluginTask } from 'trss-yunzai'
 
 /** git 探测的超时时间，和 release-channel.ts 取同一个量级：别让卡住的 git 冻死 bot */
 const GIT_TIMEOUT_MS = 2000
@@ -15,6 +18,16 @@ const LOG_LIMIT = 100
 
 /** 宿主 getLog 会跳过的合并提交前缀 */
 const MERGE_SUBJECT = 'Merge branch'
+
+/**
+ * 远端比本地多出来的那些提交。
+ *
+ * `checkRemoteVersion()` 内部刚 `git fetch` 过，这个 ref 已经是新的，读它不再走一次网络。
+ */
+const REMOTE_RANGE = 'HEAD..@{upstream}'
+
+/** 更新检测的定时间隔：每 6 小时（秒 分 时 日 月 星期） */
+const CHECK_CRON = '0 0 */6 * * *'
 
 /**
  * 读插件目录的 git 提交。
@@ -30,12 +43,21 @@ const MERGE_SUBJECT = 'Merge branch'
  *
  * 失败返回 `null` 而不是空数组：调用方要能区分「不是 git 安装 / git 跑挂了」和
  * 「确实一条提交都没有」，前者该提示用户，后者只是空列表。
+ *
+ * @param range 提交范围（如 `HEAD..@{upstream}`）；不传时读本地历史，与宿主 getLog 等价
+ * @returns 提交列表；git 不可用或命令失败时为 `null`
  */
-const readGitCommits = (): Array<{ hash: string, date: string, subject: string }> | null => {
+const readGitCommits = (range?: string): Array<{ hash: string, date: string, subject: string }> | null => {
   try {
     const raw = execFileSync(
       'git',
-      ['log', `-${LOG_LIMIT}`, '--pretty=%h||%ad||%s', '--date=format:%F %T'],
+      [
+        'log',
+        `-${LOG_LIMIT}`,
+        '--pretty=%h||%ad||%s',
+        '--date=format:%F %T',
+        ...(range ? [range] : [])
+      ],
       {
         cwd: PluginPath,
         encoding: 'utf8',
@@ -74,6 +96,68 @@ const commitsToMarkdown = (commits: Array<{ hash: string, date: string, subject:
   return lines.join('\n').trim()
 }
 
+/**
+ * 「有新版本」的提醒消息，定时任务和 `#kkk检查更新` 共用。
+ *
+ * 提交取远端那一侧（{@link REMOTE_RANGE}）而不是本地 `git log`：提醒里要展示的是
+ * 「更新能拿到什么」，本地已有的提交对主人没有信息量。
+ *
+ * 卡片缺席时只发文案：`Render()` 渲染失败返回的是 `false`，把它当消息段发出去
+ * 只会让适配器收到一个认不出的东西。
+ *
+ * @param result `checkRemoteVersion()` 的结论
+ * @returns 摊平好的消息段数组，首段是文案
+ */
+const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> => {
+  const remoteVersion = result.remoteVersion ?? ''
+  const text = [
+    `检测到 ${Version.pluginName} 有新版本`,
+    `当前版本：${result.localVersion}`,
+    `最新版本：${remoteVersion}`,
+    '发送 #kkk更新 即可更新'
+  ].join('\n')
+
+  const commits = readGitCommits(REMOTE_RANGE)
+  if (!commits?.length) {
+    kkkLogger.warn('[更新检测] 读不到远端的新提交，只发送文字提醒')
+    return [text]
+  }
+
+  const img = await Render('other/changelog', {
+    markdown: commitsToMarkdown(commits),
+    Tip: true,
+    localVersion: result.localVersion,
+    remoteVersion
+  })
+  if (!img) {
+    kkkLogger.warn('[更新检测] 更新日志卡片渲染失败，只发送文字提醒')
+    return [text]
+  }
+
+  // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉
+  // （实测现场记在 `utils/masterMessage.ts:88-102`）
+  return [text, ...img]
+}
+
+/**
+ * 私聊主人。
+ *
+ * 没复用 `utils/masterMessage.ts` 的 `sendMasterMessage`：它的文案是硬编码的
+ * 「推送任务出错」，那是推送错误路径在用的，跟更新提醒不是一回事。
+ *
+ * 判方法在不在而不是判 `Version.BotName`：要的就是 `sendMasterMsg` 本身，
+ * 拿名字反推等于多一层猜测。
+ *
+ * @param segments 已经摊平好的消息段
+ */
+const sendToMaster = async (segments: unknown[]): Promise<void> => {
+  if (typeof Bot?.sendMasterMsg !== 'function') {
+    kkkLogger.warn('[更新检测] 宿主没有 Bot.sendMasterMsg，更新提醒未能发出')
+    return
+  }
+  await Bot.sendMasterMsg(segments as never)
+}
+
 export class kkkUpdate extends plugin<'message'> {
   constructor () {
     super({
@@ -93,11 +177,75 @@ export class kkkUpdate extends plugin<'message'> {
           // 和「更新」是同一份数据来源，跟帮助页没有关系。
           reg: /^#?kkk更新日志$/,
           fnc: 'updateLog'
+        },
+        {
+          reg: /^#kkk检查更新$/,
+          fnc: 'checkUpdate'
         }
       ]
     })
+
+    const task: PluginTask[] = []
+    this.task = task
+    if (Config.app.updateCheck) {
+      task.push({
+        cron: CHECK_CRON,
+        name: '[kkkkkk-10086] 插件更新检测',
+        fnc: async () => { await this.checkUpdateTask() },
+        log: true
+      })
+    }
   }
 
+  /**
+   * 定时检测：只有真的该提醒才出声。
+   *
+   * 上游那套「回复提醒消息即执行更新」（`hooks.message.friend` + `kkk:update:msgId`）
+   * 没有跟：宿主 TRSS-Yunzai 只有按 `rule[]` 正则匹配这一条派发路径，没有「回复某条
+   * 消息触发」的等价钩子。所以提醒里直接把 `#kkk更新` 这条命令写出来。
+   */
+  private async checkUpdateTask (): Promise<void> {
+    try {
+      const result = await checkRemoteVersion()
+      if (result.status !== 'update') {
+        // locked 是「这个版本已经提醒过」，latest / unknown 更没什么可说的。
+        // 定时任务路径上多发一条就是给主人刷屏，网络不通尤其会天天撞上。
+        kkkLogger.debug(`[更新检测] 本轮结论 ${result.status}${result.reason ? `：${result.reason}` : ''}`)
+        return
+      }
+      await sendToMaster(await buildUpdateNotice(result))
+    } catch (error: unknown) {
+      kkkLogger.error('[更新检测] 定时检测出错', error)
+    }
+  }
+
+  /** `#kkk检查更新`：主人主动问一次，四种结论都回报 */
+  async checkUpdate (e: CommandEvent): Promise<boolean> {
+    if (!e.isMaster) return false
+
+    const result = await checkRemoteVersion()
+    // locked 只表示「定时任务已经提醒过这个版本」，主人主动问的时候那跟他无关，
+    // 所以和 update 一样出卡片
+    if (result.status === 'update' || result.status === 'locked') {
+      await e.reply!(await buildUpdateNotice(result))
+      return true
+    }
+    if (result.status === 'latest') {
+      await e.reply!(`当前已是最新版本 ${result.localVersion}`)
+      return true
+    }
+    await e.reply!(`检查更新失败：${result.reason ?? '未知原因'}`)
+    return true
+  }
+
+  /**
+   * `#kkk更新`：转交宿主的更新流程。
+   *
+   * 这里不调 `clearUpdateLock()`：`up.update()` 是异步且不返回结果的（下面那行没有 await，
+   * 宿主也不给结论），装成功没成功判断不出来。而提醒锁本来就不会挡住新版本 ——
+   * `checkRemoteVersion` 在本地版本追上锁定版本时会自己解锁（`update-check.ts:299`）。
+   * 反过来在这里盲清锁，只会让更新失败的用户每 6 小时再收一次同一条提醒。
+   */
   async update (e: CommandEvent): Promise<boolean> {
     // 更新是主人专属；非主人直接放行，让后面的插件有机会处理
     if (!e.isMaster) return false

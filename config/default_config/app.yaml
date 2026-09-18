@@ -10,6 +10,9 @@ defaulttool: true
 # 缓存删除，非必要不修改！
 removeCache: true
 
+# 自动检查插件更新，每 6 小时一次。发现新版本时私聊主人推送更新日志，同一个版本只提醒一次
+updateCheck: true
+
 # 自定义优先级，「默认解析」关闭后才会生效。修改后重启生效
 priority: 800
 
