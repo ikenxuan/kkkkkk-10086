@@ -1,0 +1,300 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+/** `node:module` 的替身：要模拟「这个 Node 没有 registerHooks」和「装钩子时抛错」两种 */
+const registerHooks = vi.hoisted(() => vi.fn())
+vi.mock('node:module', () => ({ registerHooks }))
+
+const loggerMock = vi.hoisted(() => ({
+  trace: vi.fn(), debug: vi.fn(), mark: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn()
+}))
+vi.mock('../../src/module/utils/logger', () => ({ kkkLogger: loggerMock }))
+
+const runtimeKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
+
+const resetRuntime = (): void => {
+  delete (globalThis as Record<PropertyKey, unknown>)[runtimeKey]
+}
+
+/** `process.versions.node` 是只读的，只能用 defineProperty 临时改 */
+const withNodeVersion = async (version: string, fn: () => Promise<void> | void): Promise<void> => {
+  const original = process.versions.node
+  Object.defineProperty(process.versions, 'node', { value: version, configurable: true })
+  try {
+    await fn()
+  } finally {
+    Object.defineProperty(process.versions, 'node', { value: original, configurable: true })
+  }
+}
+
+beforeEach(() => {
+  resetRuntime()
+  vi.clearAllMocks()
+  vi.resetModules()
+})
+
+describe('Node 版本不足时降级', () => {
+  it('低于 22.15 时不装钩子，只提示升级，不抛错', async () => {
+    await withNodeVersion('22.14.0', async () => {
+      const { installGenerationHooks, isHotReloadSupported } = await import('../../src/module/hot-reload/hooks')
+
+      expect(isHotReloadSupported()).toBe(false)
+      expect(installGenerationHooks()).toBe(false)
+      // 热重载是增益功能，装不上也不能让整个插件加载不起来
+      expect(registerHooks).not.toHaveBeenCalled()
+
+      const notice = loggerMock.info.mock.calls.map(call => String(call[0])).join('\n')
+      expect(notice).toContain('22.15.0')
+      expect(notice).toContain('22.14.0')
+    })
+  })
+
+  it('版本不足时 reloadPlugin 明确拒绝，不去 import 入口', async () => {
+    await withNodeVersion('22.14.0', async () => {
+      const { reloadPlugin } = await import('../../src/module/hot-reload/reload')
+      const result = await reloadPlugin()
+
+      expect(result.ok).toBe(false)
+      expect(result.reason).toContain('22.15.0')
+      expect(result.generation).toBe(0)
+      expect(result.disposed).toBe(0)
+    })
+  })
+
+  it('满足版本时装一次钩子，重复调用不叠加', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
+
+      expect(installGenerationHooks()).toBe(true)
+      expect(installGenerationHooks()).toBe(true)
+      // 每调一次 registerHooks 就往链上多挂一层，而钩子读的是跨代共享的当前代次，
+      // 换代不需要换钩子
+      expect(registerHooks).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('registerHooks 抛错时降级而不是崩', async () => {
+    registerHooks.mockImplementationOnce(() => { throw new Error('hooks 被环境摘掉了') })
+    await withNodeVersion('22.18.0', async () => {
+      const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
+      expect(installGenerationHooks()).toBe(false)
+      expect(loggerMock.error).toHaveBeenCalled()
+    })
+  })
+})
+
+describe('resolve 钩子的行为', () => {
+  /** 取出注册进去的那个 resolve 钩子，直接拿假的 nextResolve 驱动它 */
+  const captureResolveHook = async (): Promise<
+    (specifier: string, context: { parentURL?: string }, next: (s: string, c: unknown) => { url: string }) => { url: string }
+  > => {
+    const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
+    installGenerationHooks()
+    const hooks = registerHooks.mock.calls[0]?.[0] as {
+      resolve: (specifier: string, context: { parentURL?: string }, next: (s: string, c: unknown) => { url: string }) => { url: string }
+    }
+    return hooks.resolve
+  }
+
+  it('第 0 代不打标：启动时的 URL 保持原样，免得平白多一层查询参数', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const resolve = await captureResolveHook()
+      const { CodePath } = await import('../../src/dir')
+      const { pathToFileURL } = await import('node:url')
+      const target = pathToFileURL(`${CodePath}/module/utils/Config.js`).href
+
+      const result = resolve('./Config.js', {}, () => ({ url: target }))
+      expect(result.url).toBe(target)
+    })
+  })
+
+  it('换代后给插件模块打标，放过第三方包', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const resolve = await captureResolveHook()
+      const { CodePath } = await import('../../src/dir')
+      const { pathToFileURL } = await import('node:url')
+      const runtime = (globalThis as unknown as Record<PropertyKey, { generation: number }>)[runtimeKey]!
+      runtime.generation = 4
+
+      const own = pathToFileURL(`${CodePath}/module/utils/Config.js`).href
+      expect(resolve('./Config.js', {}, () => ({ url: own })).url).toContain('kkk=4')
+
+      const dep = pathToFileURL(`${CodePath}/../node_modules/@ikenxuan/amagi/index.js`).href
+      expect(resolve('@ikenxuan/amagi', {}, () => ({ url: dep })).url).toBe(dep)
+    })
+  })
+
+  it('子模块跟随父模块的代次，而不是当前代', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const resolve = await captureResolveHook()
+      const { CodePath } = await import('../../src/dir')
+      const { pathToFileURL } = await import('node:url')
+      const runtime = (globalThis as unknown as Record<PropertyKey, { generation: number }>)[runtimeKey]!
+      runtime.generation = 9
+
+      const parent = `${pathToFileURL(`${CodePath}/apps/tools.js`).href}?kkk=2`
+      const child = pathToFileURL(`${CodePath}/module/utils/Config.js`).href
+      // 同一张模块图里混代会让同一个单例存两份
+      expect(resolve('./Config.js', { parentURL: parent }, () => ({ url: child })).url).toContain('kkk=2')
+    })
+  })
+})
+
+describe('reloadPlugin 编排顺序', () => {
+  /** 入口一跑就会初始化数据库、装宿主补丁、起 API 服务，单测里只能注入替身 */
+  const loadReload = async () => await import('../../src/module/hot-reload/reload')
+
+  it('先撤旧代再进新代，且入口 URL 带新代次', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const { registerDisposer } = await import('../../src/module/hot-reload/disposers')
+
+      const order: string[] = []
+      registerDisposer('patch', () => { order.push('dispose') })
+
+      let seenUrl = ''
+      const result = await reloadPlugin({
+        importEntry: async url => {
+          order.push('import')
+          seenUrl = url
+          return {}
+        }
+      })
+
+      expect(result.ok).toBe(true)
+      expect(result.generation).toBe(1)
+      expect(result.disposed).toBe(1)
+      // 顺序反了的话新代会在旧代的补丁、端口监听、录制队列都还在的前提下装第二份
+      expect(order).toEqual(['dispose', 'import'])
+      expect(seenUrl).toContain('kkk=1')
+      // 插件根的 index.js 只有一行 re-export，它自己不参与换代，所以必须直接进 lib/index.js
+      expect(seenUrl).toMatch(/index\.js/)
+    })
+  })
+
+  it('入口加载失败时如实返回，不把异常抛给调用点', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+
+      const result = await reloadPlugin({
+        importEntry: async () => { throw new Error('新代有语法错误') }
+      })
+
+      expect(result.ok).toBe(false)
+      expect(result.reason).toContain('新代有语法错误')
+      expect(loggerMock.error).toHaveBeenCalled()
+    })
+  })
+
+  it('拒绝重入：第二次重载不会和第一次交错', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const { registerDisposer } = await import('../../src/module/hot-reload/disposers')
+
+      let releaseDisposer: (() => void) | undefined
+      registerDisposer('slow', async () => {
+        await new Promise<void>(resolve => { releaseDisposer = resolve })
+      })
+
+      const first = reloadPlugin({ importEntry: async () => ({}) })
+      // 等第一次真的卡在 disposer 上，而不是数事件循环回合
+      await vi.waitFor(() => expect(releaseDisposer).toBeTypeOf('function'))
+
+      const second = await reloadPlugin({ importEntry: async () => ({}) })
+      expect(second.ok).toBe(false)
+      expect(second.reason).toContain('已有一次重载正在进行')
+
+      releaseDisposer?.()
+      expect((await first).ok).toBe(true)
+    })
+  })
+
+  it('重载成功后代次单调递增', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const { currentGeneration } = await import('../../src/module/hot-reload/runtime')
+
+      expect(currentGeneration()).toBe(0)
+      expect((await reloadPlugin({ importEntry: async () => ({}) })).generation).toBe(1)
+      expect((await reloadPlugin({ importEntry: async () => ({}) })).generation).toBe(2)
+      expect(currentGeneration()).toBe(2)
+    })
+  })
+
+  it('入口进完了才驱动宿主，结果挂在 host 上', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+
+      const order: string[] = []
+      const result = await reloadPlugin({
+        importEntry: async () => { order.push('import'); return {} },
+        reloadHost: async () => {
+          order.push('host')
+          return { status: 'reloaded' as const, registered: 6 }
+        }
+      })
+
+      // 反过来的话宿主那次 import 会真把入口副作用（建库、装补丁、起服务）跑第二遍
+      expect(order).toEqual(['import', 'host'])
+      expect(result.host).toEqual({ status: 'reloaded', registered: 6 })
+    })
+  })
+
+  it('宿主那步降级或回滚都不翻 ok', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+
+      for (const status of ['unsupported', 'rolledBack'] as const) {
+        const result = await reloadPlugin({
+          importEntry: async () => ({}),
+          reloadHost: async () => ({ status, reason: '宿主换了形状', registered: 0 })
+        })
+        // 模块代次已经换成功了，命令表照旧不等于重载失败
+        expect(result.ok).toBe(true)
+        expect(result.host?.status).toBe(status)
+      }
+    })
+  })
+
+  it('宿主那步抛错被收成 failed，不冒泡掀掉整次重载', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+
+      const result = await reloadPlugin({
+        importEntry: async () => ({}),
+        reloadHost: async () => { throw new Error('宿主 loader 炸了') }
+      })
+
+      // 旧代的副作用早撤了，这里让异常漏出去等于回不去也没重建
+      expect(result.ok).toBe(true)
+      expect(result.host).toEqual({ status: 'failed', reason: '宿主 loader 炸了', registered: 0 })
+    })
+  })
+
+  it('入口失败时根本不碰宿主', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+
+      const reloadHost = vi.fn(async () => ({ status: 'reloaded' as const, registered: 1 }))
+      const result = await reloadPlugin({
+        importEntry: async () => { throw new Error('新代有语法错误') },
+        reloadHost
+      })
+
+      expect(result.ok).toBe(false)
+      expect(result.host).toBeUndefined()
+      // 新代都没进来，卸了旧 app 再拿新代注册只会把命令表也一起弄坏
+      expect(reloadHost).not.toHaveBeenCalled()
+    })
+  })
+
+  it('只注入 importEntry 时整步跳过，不放行真实宿主通路', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+
+      // 真实 reloadHostPlugin 自己就是一次真实入口 import，替身会被它绕过去
+      const result = await reloadPlugin({ importEntry: async () => ({}) })
+      expect(result.ok).toBe(true)
+      expect(result.host).toBeUndefined()
+    })
+  })
+})

@@ -1,6 +1,12 @@
-import { loadApps } from './module/loader/index.js'
-import Common from './module/utils/Common.js'
-import Config from './module/utils/Config.js'
+import { loadApps } from './module/loader/index'
+import Common from './module/utils/Common'
+import Config from './module/utils/Config'
+import { currentGeneration, installGenerationHooks, registerDisposer } from '@/module/hot-reload/index'
+import { kkkLogger } from '@/module/utils/logger'
+
+// 必须在其余 import 之前生效才有意义：钩子只影响它装上之后的 resolve，
+// 这里是插件模块图的根，从这一句往下的动态 import 才带得上代次
+installGenerationHooks()
 
 // 初始化数据库
 const { initAllDatabases } = await import('@/module/db/index')
@@ -15,15 +21,39 @@ const dirs = [
 // 并行创建所有目录
 try {
   await Promise.all(dirs.map(dir => Common.mkdir(dir)))
-  logger.info('所有目录创建成功')
+  kkkLogger.info('所有目录创建成功')
 } catch (e) {
-  logger.error('创建目录失败', e)
+  kkkLogger.error('创建目录失败', e)
+}
+
+/*
+  宿主形状变化时只放弃补丁，不能阻断本插件 apps 加载。
+
+  补丁句柄要登记成 disposer：热重载的顺序必须是「旧代 restore → 新代 install」。
+  反过来的话新代会看到旧代留下的 marker 而直接复用旧代那份 restore，
+  之后旧代再撤一次就把补丁整个掀掉，singleCD 放行从此失效。
+*/
+try {
+  const { installHostLoaderPatch } = await import('@/module/loader/host-loader-patch')
+  const patch = await installHostLoaderPatch()
+  if (patch.installed) {
+    registerDisposer('hostLoaderPatch', () => {
+      const status = patch.restore()
+      // conflict 表示补丁方法被第三方换过，这一代没能干净撤下来 —— 留个可观测的日志，
+      // 否则下一代装上去的补丁会叠在别人的包装上，谁都看不出来
+      if (status === 'conflict') {
+        kkkLogger.warn('[宿主 loader 补丁] 撤销时发现方法已被第三方替换，未完全还原')
+      }
+    })
+  }
+} catch (error) {
+  kkkLogger.error('[宿主 loader 补丁] 安装异常，已跳过', error)
 }
 
 // 加载apps
 const { apps, failedFiles } = await loadApps()
 for (const { file, error } of failedFiles) {
-  logger.error(`载入插件错误：${file}`, error)
+  kkkLogger.error(`载入插件错误：${file}`, error)
 }
 
 /*
@@ -36,17 +66,24 @@ for (const { file, error } of failedFiles) {
   停在启动阶段。失败只记日志，恢复不了不该拖垮插件本身。
 */
 const { restoreLivePreviewQueue } = await import('@/module/platform/common/livePreview')
-restoreLivePreviewQueue().catch(error => logger.error('[直播预览] 队列恢复失败', error))
+restoreLivePreviewQueue().catch(error => kkkLogger.error('[直播预览] 队列恢复失败', error))
 
 export { apps }
 
-logger.info('---------- ₍˄·͈༝·͈˄*₎◞ ̑̑ -----------')
-logger.info('kkkkkk-10086初始化~')
-logger.info('Created By ikenxuan')
-logger.info('交流群：795874649')
-logger.info('---------------------------------')
+// 横幅只在进程首次加载时打。热重载每换一代都重打一遍五行，刷屏且会让人误以为 Bot 重启了
+if (currentGeneration() === 0) {
+  kkkLogger.info('---------- ₍˄·͈༝·͈˄*₎◞ ̑̑ -----------')
+  kkkLogger.info('kkkkkk-10086初始化~')
+  kkkLogger.info('Created By ikenxuan')
+  kkkLogger.info('交流群：795874649')
+  kkkLogger.info('---------------------------------')
+} else {
+  kkkLogger.info(`kkkkkk-10086 已重载（第 ${currentGeneration()} 代）`)
+}
 
 if (Config.app.APIServer) {
-  const { startPluginServer } = await import('@/module/server/index')
+  const { startPluginServer, stopPluginServer } = await import('@/module/server/index')
   startPluginServer()
+  // `serverInstance` 是模块级的，新代拿到的是 null，不关掉旧代的监听就会撞 EADDRINUSE
+  registerDisposer('pluginServer', () => stopPluginServer())
 }
