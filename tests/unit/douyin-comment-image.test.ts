@@ -16,7 +16,7 @@ const networksOptions = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 const getHeadersMock = vi.hoisted(() => vi.fn())
 const requestMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Config: { douyin: { subCommentLimit: 3 }, cookies: { douyin: '' } },
   baseHeaders: {},
   Networks: class Networks {
@@ -26,14 +26,14 @@ vi.mock('../../src/module/utils/index.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: () => ({}),
   douyinFetcher: { fetchCommentReplies: vi.fn(async () => ({ data: { comments: null } })) }
 }))
 
 vi.mock('heic-convert', () => ({ default: vi.fn(async () => Buffer.from('jpeg-bytes')) }))
 
-const { douyinComments } = await import('../../src/module/platform/douyin/comments.js')
+const { douyinComments } = await import('../../src/module/platform/douyin/comments')
 const { default: convert } = await import('heic-convert')
 
 /** 不给 cid / aweme_id：`fetchReplyComments` 会当场返回 []，这份用例不碰子评论 */

@@ -6,7 +6,9 @@ import { getErrorMessage } from '@/module/utils/error-message'
 import { isRecord } from '@/module/utils/record'
 import { readImageBytes } from '@/module/utils/imagePayload'
 import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/avatar'
+import type { MessageEvent } from '@/types/message'
 import { Common, Config, Render } from '@/module/utils/index'
+import { kkkLogger } from '@/module/utils/logger'
 
 /**
  * 下面五个阈值原样取自上游 3cf285ae（`platform/douyin/login.ts`），逐条的来历：
@@ -40,14 +42,10 @@ const REQUIRED_COOKIES = ['sessionid', 'sessionid_ss', 'sid_guard', 'uid_tt', 'u
  * 登录流程使用的事件对象。
  *
  * 继承 `AvatarTriggerEvent` 的理由同 `bilibili/login.ts`：二维码中心那张头像要按
- * 宿主事件真实声明过的字段取，而不是自己编一个形状。
+ * 宿主事件真实声明过的字段取，而不是自己编一个形状。`bot.recallMsg` 的声明见
+ * `@/types/trss-yunzai`。
  */
-export interface DouyinLoginEvent extends AvatarTriggerEvent {
-  reply: (message: unknown, quote?: boolean) => Promise<unknown>
-  bot?: {
-    recallMsg?: (event: unknown, id: unknown) => Promise<unknown>
-  }
-}
+export type DouyinLoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> & Required<Pick<MessageEvent, 'reply'>>
 
 /** 登录选项 */
 export interface DouyinLoginOptions {
@@ -82,7 +80,7 @@ const step = async <T> (label: string, call: () => Promise<T>): Promise<StepResu
   try {
     return { ok: true, value: await call() }
   } catch (error) {
-    logger.error(`[抖音登录] ${label}失败`, error)
+    kkkLogger.error(`[抖音登录] ${label}失败`, error)
     return { ok: false, message: `${label}失败：${getErrorMessage(error)}` }
   }
 }
@@ -118,7 +116,7 @@ const createMessageTracker = (e: DouyinLoginEvent) => {
         try {
           await e.bot?.recallMsg?.(e, id)
         } catch (error) {
-          logger.debug(`[抖音登录] 撤回消息失败: ${getErrorMessage(error)}`)
+          kkkLogger.debug(`[抖音登录] 撤回消息失败: ${getErrorMessage(error)}`)
         }
       }))
     }
@@ -156,7 +154,7 @@ const handleSecondVerify = async (
   const smsWay = verify.verifyWays.find(way => isSmsCodeVerifyWay(way.verifyWay))
   if (verify.verifyWays.length > 0 && !smsWay) {
     const ways = verify.verifyWays.map(way => way.verifyWay).join('、')
-    logger.warn(`[抖音登录] 服务端给出的验证方式均不支持: ${ways}`)
+    kkkLogger.warn(`[抖音登录] 服务端给出的验证方式均不支持: ${ways}`)
     await tracker.send(`账号触发了二次验证，但当前仅支持短信验证码，服务端给出的方式为：${ways}`)
     return false
   }
@@ -180,7 +178,7 @@ const handleSecondVerify = async (
 
   const bizTraceId = sendResult.biz_trace_id
   const verifyWay = sendResult.verify_way
-  logger.mark(`[抖音登录] 二次验证方式: ${verifyWay}`)
+  kkkLogger.mark(`[抖音登录] 二次验证方式: ${verifyWay}`)
   const target = sendResult.mobile || smsWay?.mobile || '扫码设备绑定的手机号'
   let prompt = `此次登录需要二次验证\n6 位数验证码已发送至 ${target}\n请在 ${CODE_INPUT_TIMEOUT} 秒内直接回复该验证码`
 
@@ -215,7 +213,7 @@ const handleSecondVerify = async (
     session.cookie = checkResult.cookie
 
     if (checkResult.ok) {
-      logger.mark('[抖音登录] 二次验证通过')
+      kkkLogger.mark('[抖音登录] 二次验证通过')
       await tracker.send('验证通过，正在完成登录…')
       return true
     }
@@ -239,11 +237,11 @@ const persistCookie = (cookie: string): void => {
   const present = new Set(cookie.split(';').map(pair => pair.split('=')[0]?.trim() ?? ''))
   const missing = REQUIRED_COOKIES.filter(name => !present.has(name))
   if (missing.length > 0) {
-    logger.warn(`[抖音登录] 以下 cookie 未在本次登录中下发：${missing.join(', ')}`)
+    kkkLogger.warn(`[抖音登录] 以下 cookie 未在本次登录中下发：${missing.join(', ')}`)
   }
 
   Config.modify('cookies', 'douyin', cookie)
-  logger.mark('[抖音登录] 登录凭证已保存至 cookies.yaml')
+  kkkLogger.mark('[抖音登录] 登录凭证已保存至 cookies.yaml')
 }
 
 /**
@@ -278,7 +276,7 @@ export const dylogin = async (
     const session: LoginSession = { cookie: qrcodeData.cookie, token: qrcodeData.token }
     // expire_time 是绝对 Unix 秒，剩余时长直接用 expires_in
     const validFor = qrcodeData.expires_in
-    logger.mark(`[抖音登录] 二维码已获取，有效期 ${validFor} 秒`)
+    kkkLogger.mark(`[抖音登录] 二维码已获取，有效期 ${validFor} 秒`)
 
     const rendered = await Render('douyin/qrcodeImg', {
       share_url: qrcodeData.content,
@@ -356,17 +354,17 @@ export const dylogin = async (
 
         case 'busy':
           // 服务端限频，parser 已经把间隔翻倍，这里只记录不打扰用户
-          logger.debug(`[抖音登录] 轮询被限频，${result.interval} ms 后重试: ${result.message}`)
+          kkkLogger.debug(`[抖音登录] 轮询被限频，${result.interval} ms 后重试: ${result.message}`)
           break
 
         case 'risk':
-          logger.warn(`[抖音登录] 命中风控: ${result.message}`)
+          kkkLogger.warn(`[抖音登录] 命中风控: ${result.message}`)
           await tracker.recallAll()
           await e.reply(`登录请求被抖音风控拦截：${result.message}\n请稍后再试`, true)
           return true
 
         case 'unknown':
-          logger.warn(`[抖音登录] 未知的轮询状态: ${result.message}`)
+          kkkLogger.warn(`[抖音登录] 未知的轮询状态: ${result.message}`)
           break
       }
 
@@ -376,7 +374,7 @@ export const dylogin = async (
     await tracker.recallAll()
     await e.reply(scanned ? '等待手机确认超时，登录已取消' : '登录超时！二维码已失效！', true)
   } catch (error) {
-    logger.error('[抖音登录] 登录流程出错', error)
+    kkkLogger.error('[抖音登录] 登录流程出错', error)
     await tracker.recallAll()
     await e.reply('登录过程出错，请查看控制台日志', true)
   }

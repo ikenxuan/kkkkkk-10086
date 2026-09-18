@@ -12,7 +12,7 @@
  * `docs/upstream-sync.md` 的「待查：推送路径的空 cookie」一节一起更新。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const configMock = vi.hoisted(() => ({
   // 必须非空：空串会让「传了配置 cookie」和「传了 ''」两组断言同时为真，测试恒真
@@ -67,9 +67,9 @@ const handles = vi.hoisted(() => ({
 /** `buildAmagiRequestConfig()` 的替身返回值，只用来认第三个实参真的到位 */
 const requestConfig = vi.hoisted(() => ({ timeout: 15_000 }))
 
-vi.mock('../../src/module/utils/index.js', async () => {
+vi.mock('../../src/module/utils/index', async () => {
   const { sanitizeFilename, sanitizeFilenameSegment } =
-    await import('../../src/module/utils/filename.js')
+    await import('../../src/module/utils/filename')
 
   return {
     Base: class {
@@ -95,19 +95,30 @@ vi.mock('../../src/module/utils/index.js', async () => {
     processImageUrl: handles.processImageUrl,
     sanitizeFilename,
     sanitizeFilenameSegment,
-    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
+    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
+    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+    wasMessageSent: (status: unknown): boolean => {
+      if (typeof status !== 'object' || status === null) return false
+      const { message_id, data, error } = status as Record<string, unknown>
+      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+      if (Array.isArray(message_id) && message_id.length > 0) return true
+      if (Array.isArray(data) && data.length > 0) return true
+      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+      return true
+    }
   }
 })
 
 // 真 amagi 绝不能被加载：vitest 下 `require('@ikenxuan/amagi')` 会走 exports map 的
 // development 条件，解析到未发布的 src/index.ts，一加载就是 MODULE_NOT_FOUND。
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: { fetchVideoInfo: handles.moduleFetchVideoInfo },
   buildAmagiRequestConfig: vi.fn(() => requestConfig)
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
   bilibiliDB: {
     shouldFilter: handles.shouldFilter,
@@ -115,24 +126,24 @@ vi.mock('../../src/module/db/index.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   bilibiliComments: handles.bilibiliComments,
   checkCk: handles.checkCk,
   genParams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
 // 挡住 FFmpeg → runtime/host/config 那条链：宿主的 lib/config/config.js 在测试里不存在
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn(() => 'forward') }
 }))
 
@@ -156,8 +167,8 @@ globalThis.segment = {
   reply: (value: unknown) => ({ type: 'reply', value })
 } as unknown as typeof segment
 
-const { Bilibili } = await import('../../src/module/platform/bilibili/bilibili.js')
-const { Bilibilipush } = await import('../../src/module/platform/bilibili/push.js')
+const { Bilibili } = await import('../../src/module/platform/bilibili/bilibili')
+const { Bilibilipush } = await import('../../src/module/platform/bilibili/push')
 
 /** `this.amagi.bilibili` 的替身：只列被测路径会调到的方法，多调一个当场炸出来 */
 const amagiBilibili = new Proxy({
@@ -328,9 +339,9 @@ describe('推送路径的 cookie 实参（Bilibilipush.getdata）', () => {
   })
 })
 
-describe('视频解析路径的 cookie 实参（Bilibili.RESOURCES one_video）', () => {
+describe('视频解析路径的 cookie 实参（Bilibili.parse one_video）', () => {
   const parse = async (): Promise<void> => {
-    await newParser('one_video').RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 } as never)
+    await newParser('one_video').parse({ type: 'one_video', bvid: 'BV1test', p: 1 } as never)
   }
 
   it('fetchComments 不带 cookie（与上游分叉的那一处）', async () => {
@@ -364,7 +375,7 @@ describe('视频解析路径的 cookie 实参（Bilibili.RESOURCES one_video）'
   })
 })
 
-describe('动态解析路径的 cookie 实参（Bilibili.RESOURCES dynamic_info）', () => {
+describe('动态解析路径的 cookie 实参（Bilibili.parse dynamic_info）', () => {
   /*
     走纯文动态而不是 `DYNAMIC_TYPE_UNSUPPORTED`：`fetchUserCard` 现在是懒取的
     （挪进了正文支线，见 bilibili.ts 的 getUserCard），落进 switch 的 default
@@ -390,7 +401,7 @@ describe('动态解析路径的 cookie 实参（Bilibili.RESOURCES dynamic_info�
 
   const parse = async (): Promise<void> => {
     handles.fetchDynamicDetail.mockResolvedValue(dynamicDetail)
-    await newParser('dynamic_info').RESOURCES({ type: 'dynamic_info', dynamic_id: 'dyn-1' } as never)
+    await newParser('dynamic_info').parse({ type: 'dynamic_info', dynamic_id: 'dyn-1' } as never)
   }
 
   it('fetchComments 不带 cookie（与上游分叉的那一处）', async () => {

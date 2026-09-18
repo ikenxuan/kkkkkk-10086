@@ -2,11 +2,7 @@ import common from '@/runtime/host/common'
 
 import type { BaseEvent } from '@/module/utils/types'
 
-/**
- * 转发第一条节点上的房间信息。
- *
- * 空串统一表示「取不到」，对应那一行整行不渲染 —— 印一个 `标题：undefined` 比不印更难看。
- */
+/** 转发第一条节点上的房间信息。空串表示「取不到」，对应行整行不渲染 */
 export interface LiveRoomHeadline {
   /** 封面优先，没有封面时用主播头像；两个都没有就不放图 */
   imageUrl: string
@@ -19,12 +15,8 @@ export interface LiveRoomHeadline {
 }
 
 /**
- * 一条要贴给用户的直播拉流地址。
- *
- * 抖音那边的 `DouyinLiveStreamEntry`（`douyin/live.ts`）结构上兼容这个形状，
- * 但两边不共用一个类型：抖音的 `protocol` 是 `'flv' | 'hls'` 的字面量联合，
- * B站那条只按画质 `qn` 列一维、协议由取数层自己定，收窄成同一个联合会逼着
- * 其中一边说谎。这里只声明「排版要读的那几个字段」。
+ * 一条要贴给用户的拉流地址，只声明排版要读的字段。
+ * 不与 `douyin/live.ts` 的 `DouyinLiveStreamEntry` 共用类型：抖音 `protocol` 是字面量联合，B站按 `qn` 列一维、协议由取数层定，收窄成同一联合会逼一边说谎。
  */
 export interface LiveStreamEntry {
   /** 档位标识，只用来排序，不进展示 */
@@ -36,12 +28,7 @@ export interface LiveStreamEntry {
   url: string
 }
 
-/**
- * 协议标签：给人看的写法，不是接口里的键名。
- *
- * `hls` 要显示成 `M3U8` —— 用户复制这条地址是去丢给播放器的，播放器认的是 m3u8
- * 这个说法；表里没有的（B站的 `ts` / `fmp4`）直接大写，比硬塞一个猜的名字诚实。
- */
+/** 协议的展示名：`hls` 显示成播放器认的 `M3U8`；表外的（B站 `ts`/`fmp4`）直接大写 */
 const PROTOCOL_LABELS: Record<string, string> = {
   flv: 'FLV',
   hls: 'M3U8'
@@ -57,25 +44,8 @@ const PROTOCOL_ICONS: Record<string, string> = {
 }
 
 /**
- * 把拉流地址清单做成一条合并转发。
- *
- * ## 版式
- *
- * 第一条节点是房间信息（图 + 标题 + 作者 + 在线人数 + 在线地址），之后**一条节点一个地址**。
- *
- * 一条节点一个地址不是随手定的：一个直播间展开 FLV + M3U8 就是六到八条带签名参数的长链，
- * 全塞进一条消息在手机上是一坨没法读的字符；散成节点，用户能单独长按复制想要的那一档。
- *
- * 协议是第一排序键、画质是第二：同一个协议的几档挨在一起，用户挑完协议只用在相邻几行里
- * 比画质。反过来按画质分组会让 FLV 和 M3U8 交替出现，复制时要跳着找。
- *
- * ## 为什么不判适配器
- *
- * `common.makeForwardMsg` 在 TRSS-Yunzai 上恒可用：`lib/common/common.js` 优先走
- * `e.group/friend.makeForwardMsg`，兜底走 `lib/bot.js` 的 `Bot.makeForwardMsg`，
- * 而后者只是 `return { type: 'node', data: msg }` —— 不抛，也不会返回空。
- * 所以不支持合并转发的适配器（QQBot / KOOKBot）最坏是渲染形态难看，
- * 不会翻成错误卡片。为它们写一条降级分支等于凭空多一份要维护的行为。
+ * 拉流地址清单做成合并转发：第一条节点是房间信息，之后一条节点一个地址（六到八条带签名的长链塞一条消息在手机上没法读，散开才能单独长按复制），协议为第一排序键、画质第二。
+ * 不判适配器：`common.makeForwardMsg` 在 TRSS-Yunzai 上恒可用（lib/common/common.js 兜底走 `Bot.makeForwardMsg`，只返回 node、不抛），不支持的适配器最坏是难看。清单为空返回 undefined，调用点跳过发送。
  * @param e 触发这次解析的事件
  * @param headline 第一条节点的房间信息
  * @param entries 地址清单
@@ -95,19 +65,12 @@ export const buildLiveStreamForward = async (
     nodes.push(`${icon}${label}_${entry.qualityName}：${entry.url}`)
   }
 
-  /*
-    第三个参数（转发描述）刻意传空串。宿主 `lib/common/common.js` 的 makeForwardMsg 里
-    `if (dec) forwardMsg.push({ message: dec })` —— 空串就是「不要这条额外节点」。
-    给了它的话转发里会多出一条「某某 的直播间信息」，而版式要求的是七条、第一条就是房间信息。
-  */
+  // 转发描述刻意传空串：宿主 lib/common/common.js 里 `if (dec) forwardMsg.push(...)`，给了会多出一条额外节点
   return await common.makeForwardMsg(e, nodes, '')
 }
 
 /**
- * 拼第一条节点。
- *
- * 图片和文字放同一条节点的一个数组里 —— 拆成两条会让「图」和「它的说明」在转发列表里
- * 分成两行，点进去才对得上。
+ * 拼第一条节点。图片和文字放同一节点：拆成两条会让图和说明在转发列表里分两行
  * @param headline 房间信息
  * @returns 一条节点的内容
  */
@@ -125,11 +88,8 @@ const buildHeadlineNode = (headline: LiveRoomHeadline): unknown => {
 }
 
 /**
- * 协议优先、原顺序其次。
- *
- * 用 `PROTOCOL_ORDER` 的下标排，表外的协议给一个比表长的名次统一排到最后 ——
- * 用 `indexOf` 的 -1 会把它们排到最前面，那是最容易写错的一处。
- * 同协议内不再排序：入参已经是按画质从高到低给的（见 `listDouyinLiveStreams`）。
+ * 协议优先、原顺序其次。表外协议给比表长的名次排到最后（直接用 `indexOf` 的 -1 会排到最前）。
+ * 同协议内不再排序：入参已按画质从高到低给（见 `listDouyinLiveStreams`）。
  * @param entries 地址清单
  * @returns 排好序的新数组
  */

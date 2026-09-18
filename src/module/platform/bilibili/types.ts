@@ -6,12 +6,13 @@
  * 改叫 `BilibiliResource*`，因为 barrel 里 `getid.js` 的那份才是规范定义。
  */
 
-import type { bilibiliComments } from './comments.js'
-import type { BilibiliArticleCategoryInput, BilibiliDescV2Item, buildBilibiliArticleRichText, formatBilibiliVideoDescRichText } from './dynamicText.js'
+import type { bilibiliComments } from './comments'
+import type { BilibiliArticleCategoryInput, BilibiliDescV2Item, buildBilibiliArticleRichText, formatBilibiliVideoDescRichText } from './dynamicText'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
 import type { Render } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/types'
 import type { MessageEvent } from '@/types/message'
+import type { Client } from 'trss-yunzai'
 
 // ==================== 来自 bilibili.ts ====================
 
@@ -46,9 +47,13 @@ export interface BilibiliConstructorData extends Partial<BilibiliResourceIdData>
   USER?: { STATUS?: string }
 }
 
-export type BilibiliEvent = BaseEvent & {
-  reply: (message: unknown, options?: unknown) => Promise<unknown>
-}
+/**
+ * 解析路径上的事件。
+ *
+ * 与 `BaseEvent` 的唯一区别是 `reply` 必填 —— 这条路径由命令触发，宿主一定注入了它，
+ * `parse()` 开头还要把它换成计数用的包装。
+ */
+export type BilibiliEvent = BaseEvent & Required<Pick<BaseEvent, 'reply'>>
 
 export interface BilibiliDash {
   video?: Array<BilibiliVideoStream & { base_url: string }>
@@ -539,6 +544,7 @@ export interface PushDynamicMajor {
 }
 
 export interface DynamicModule {
+  additional?: DynamicAdditional | null
   desc?: { rich_text_nodes?: DynamicRichTextNode[], text?: string }
   major?: PushDynamicMajor
   topic?: { id?: string | number, name?: string } | null
@@ -620,7 +626,7 @@ export type BilibiliDynamicItem = BiliUserDynamic['data']['items'][number]
 
 export type RenderResult = Awaited<ReturnType<typeof Render>>
 
-export type BotClient = NonNullable<(typeof Bot)[string]>
+export type BotClient = Client
 
 export type BotGroup = ReturnType<BotClient['pickGroup']>
 
@@ -628,9 +634,13 @@ export type GroupSendable = Parameters<BotGroup['sendMsg']>[0]
 
 export type ForwardNodes = Parameters<typeof Bot.makeForwardMsg>[0]
 
-export interface BilibiliPushEvent extends MessageEvent {
-  group_name?: string
-}
+/**
+ * 推送路径上的事件，整份就是 `MessageEvent`。
+ *
+ * 留着这个别名是因为「推送路径的 e 可能压根不存在」是这条链的语义（定时任务没有事件对象），
+ * 调用点都写成 `BilibiliPushEvent | undefined`。
+ */
+export type BilibiliPushEvent = MessageEvent
 
 export interface BilibiliPushTarget {
   groupId: string

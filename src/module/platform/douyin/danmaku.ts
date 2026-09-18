@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { isRecord } from '@/module/utils/record'
 import { escapeHtml } from '@/module/utils/html'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** A single Douyin danmaku item. */
 export interface DouyinDanmakuElem {
@@ -70,19 +71,13 @@ export interface DouyinCommandOptions {
   timeout?: number
 }
 
-/**
- * 执行一条 ffmpeg / ffprobe 命令。
- *
- * 参数是数组而不是命令串：底层走 `execFile`，argv 逐个交给内核、不经过 shell
- * （理由见 `utils/FFmpeg.ts` 的 `exec`）。所以每个元素都是被执行程序看到的
- * 字面值 —— 路径不加引号，滤镜串整串作为一个元素。
- */
+/** 执行一条 ffmpeg / ffprobe 命令。参数是 argv 数组而非命令串：底层走 `execFile` 不经过 shell（理由见 `utils/FFmpeg.ts` 的 `exec`），每个元素都是程序看到的字面值，路径不加引号、滤镜串整串一个元素 */
 export type DouyinCommandRunner = (
   args: readonly string[],
   options?: DouyinCommandOptions
 ) => Promise<DouyinCommandResult | boolean>
 
-/** Host-neutral options. All host services can be dependency-injected. */
+/** 与宿主无关的选项，所有宿主服务都可注入 */
 export interface DouyinDanmakuOptions {
   danmakuArea?: number
   verticalMode?: DouyinVerticalMode
@@ -92,11 +87,11 @@ export interface DouyinDanmakuOptions {
   removeSource?: boolean
   videoCodec?: DouyinVideoCodec
   danmakuFontSize?: DouyinDanmakuFontSize
-  /** Directory for ASS, HTML, and PNG intermediates. */
+  /** ASS / HTML / PNG 中间产物的目录 */
   tempDir?: string
-  /** A caller-owned list shared with other work in the same parse cycle. */
+  /** 调用方持有的列表，同一轮解析里的其它工作共用 */
   emojiList?: readonly DouyinEmojiInfo[]
-  /** Preferred emoji fetcher name. */
+  /** 首选的表情 fetcher 名 */
   emojiFetcher?: DouyinEmojiFetcher
   /** Compatibility alias for integration code. */
   fetchEmoji?: DouyinEmojiFetcher
@@ -158,12 +153,7 @@ export interface DouyinFfmpegPlanInput {
 }
 
 export interface DouyinFfmpegPlan {
-  /**
-   * ffmpeg 的参数数组，直接交给 `DouyinCommandRunner`。
-   *
-   * 原来是一条拼好的命令串（带手写引号），现在是 argv：不经过 shell，
-   * 所以路径里的空格、引号、元字符都不需要转义。
-   */
+  /** ffmpeg 的 argv，直接交给 `DouyinCommandRunner`；不经过 shell，路径里的空格 / 引号 / 元字符都不用转义 */
   args: string[]
   filter: string
   filterComplex?: string
@@ -336,10 +326,7 @@ const readEmojiUrl = (item: EmojiApiItem): string => {
   return typeof firstUrl === 'string' ? firstUrl : ''
 }
 
-/**
- * Normalize an injected Douyin emoji response. A missing or failed fetcher is
- * intentionally treated as an empty list so importing this module never starts a network request.
- */
+/** 归一化注入的抖音表情响应。fetcher 缺失或失败一律按空列表处理，让引入本模块不触发任何网络请求 */
 export async function fetchDouyinEmojiList (
   fetcher?: DouyinEmojiFetcher
 ): Promise<DouyinEmojiInfo[]> {
@@ -843,15 +830,7 @@ const escapeFilterPath = (path: string): string => path
   .replace(/,/g, '\\,')
 
 /**
- * 单个 argv 元素的清洗。
- *
- * 以前这里是 `quoteCommandArgument`：给值补一层双引号、把内部的 `"` 转义，
- * 因为命令要交给 shell。现在命令走 `execFile`（参数逐个交给内核，不经过 shell），
- * 引号必须去掉 —— 留着的话 ffmpeg 会把字面量的 `"` 当成文件名的一部分，
- * 于是所有路径都变成打不开的 `"video.mp4"`。
- *
- * 只保留控制字符的剔除：`\0` 会让 Node 直接抛 ERR_INVALID_ARG_VALUE，
- * 换行在路径里本来就不合法，早剔掉比让 ffmpeg 报一个难懂的错好。
+ * 单个 argv 元素的清洗：只剔控制字符，不加引号。命令走 `execFile` 不经过 shell，引号会被 ffmpeg 当成文件名的一部分；`\0` 会让 Node 抛 ERR_INVALID_ARG_VALUE，换行在路径里本就不合法。
  */
 const sanitizeArgument = (value: string): string => value.replace(/[\r\n\0]/g, '')
 
@@ -1089,10 +1068,7 @@ const removeTemporaryFile = async (path: string): Promise<void> => {
   }
 }
 
-/**
- * Burn generated ASS/PNG overlays with the repository FFmpeg helpers.
- * Every integration failure returns false so callers can continue sending the original video.
- */
+/** 用仓库的 FFmpeg 辅助把生成的 ASS / PNG 叠层烧进视频。所有集成失败都返回 false，调用方继续发原视频 */
 export async function burnDouyinDanmaku (
   videoPath: string,
   danmakuList: readonly DouyinDanmakuElem[],
@@ -1159,11 +1135,8 @@ export async function burnDouyinDanmaku (
     }
     return succeeded
   } catch (error) {
-    // 这里的 false 是真正的控制流——弹幕烧录是可选步骤，失败就退回没有弹幕的原视频，
-    // 所以不该往上抛。但原先是个连日志都没有的裸 catch：ffmpeg 或滤镜脚本持续失败时，
-    // 用户只会发现弹幕一直不出现，而任何地方都查不到原因。
-    // common/danmaku.ts:201 的写法就是这个样子，这里之前是唯一的例外。
-    logger.error('[Danmaku] 抖音弹幕烧录失败', error)
+    // false 是真正的控制流：烧录是可选步骤，失败退回原视频、不上抛；但不能再是裸 catch，否则持续失败时查不到原因（同 common/danmaku.ts:201）
+    kkkLogger.error('[Danmaku] 抖音弹幕烧录失败', error)
     return false
   } finally {
     await Promise.all(temporaryFiles.map(removeTemporaryFile))

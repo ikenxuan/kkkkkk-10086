@@ -16,14 +16,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Cfg } from '../../src/module/utils/Config.js'
-import type { DouyinPushItem } from '../../src/types/config.js'
+import { Cfg } from '../../src/module/utils/Config'
+import type { DouyinPushItem } from '../../src/types/config'
 
 const fixtureRoot = join(process.cwd(), 'tests', 'fixtures', 'config')
 const temporaryDirectories: string[] = []
 const configurations: Cfg[] = []
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   getDouyinDB: async () => null,
   getBilibiliDB: async () => null
 }))

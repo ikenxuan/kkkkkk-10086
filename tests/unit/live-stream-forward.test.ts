@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
  */
 const makeForwardMsg = vi.fn((_event: unknown, messages: unknown[], title: string) => ({ messages, title }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg }
 }))
 
@@ -14,9 +14,9 @@ globalThis.segment = {
   image: (file: string) => ({ type: 'image', file })
 } as never
 
-const { buildLiveStreamForward } = await import('../../src/module/platform/common/liveStreamForward.js')
-type LiveStreamEntry = import('../../src/module/platform/common/liveStreamForward.js').LiveStreamEntry
-type LiveRoomHeadline = import('../../src/module/platform/common/liveStreamForward.js').LiveRoomHeadline
+const { buildLiveStreamForward } = await import('../../src/module/platform/common/liveStreamForward')
+type LiveStreamEntry = import('../../src/module/platform/common/liveStreamForward').LiveStreamEntry
+type LiveRoomHeadline = import('../../src/module/platform/common/liveStreamForward').LiveRoomHeadline
 
 const event = { group_id: 1 } as never
 

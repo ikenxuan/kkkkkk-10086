@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const getLongLink = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class {
     getLongLink = getLongLink
   },
@@ -17,7 +17,7 @@ globalThis.logger = {
   debug: loggerDebug
 } as unknown as typeof logger
 
-const { default: GetKuaishouID } = await import('../../src/module/platform/kuaishou/getid.js')
+const { default: GetKuaishouID } = await import('../../src/module/platform/kuaishou/getid')
 
 beforeEach(() => {
   getLongLink.mockReset()
@@ -68,18 +68,23 @@ describe('GetKuaishouID', () => {
     getLongLink.mockResolvedValue('https://example.com/not-kuaishou')
 
     expect(await GetKuaishouID('https://v.kuaishou.com/share')).toBeUndefined()
-    expect(loggerWarn).toHaveBeenCalledWith('无法获取作品ID')
+    // 日志要带平台前缀和长链：这条 warn 是「快手链接没解析出作品」唯一的排查线索
+    expect(loggerWarn).toHaveBeenCalledWith('[快手链接] 无法获取作品ID，无法识别的链接: https://example.com/not-kuaishou')
   })
 
-  it('reports an empty photoId parameter as a work without an id', async () => {
-    getLongLink.mockResolvedValue('https://www.kuaishou.com/fw/photo/abc?photoId=&fid=1')
+  it('returns undefined and warns for an empty photoId parameter', async () => {
+    const longLink = 'https://www.kuaishou.com/fw/photo/abc?photoId=&fid=1'
+    getLongLink.mockResolvedValue(longLink)
 
-    expect(await GetKuaishouID('https://v.kuaishou.com/share')).toEqual({
-      type: 'one_work',
-      id: undefined,
-      photoId: undefined,
-      P: '快手'
-    })
-    expect(loggerWarn).not.toHaveBeenCalled()
+    expect(await GetKuaishouID('https://v.kuaishou.com/share')).toBeUndefined()
+    expect(loggerWarn).toHaveBeenCalledWith(`[快手链接] 无法获取作品ID，无法识别的链接: ${longLink}`)
+  })
+
+  it('returns undefined and warns when a photo link has no photoId parameter', async () => {
+    const longLink = 'https://www.kuaishou.com/fw/photo/abc?fid=1'
+    getLongLink.mockResolvedValue(longLink)
+
+    expect(await GetKuaishouID('https://v.kuaishou.com/share')).toBeUndefined()
+    expect(loggerWarn).toHaveBeenCalledWith(`[快手链接] 无法获取作品ID，无法识别的链接: ${longLink}`)
   })
 })

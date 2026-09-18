@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildMediaMetricsView } from '../../src/module/platform/common/mediaMetricsView.js'
-import type { MediaMetricsPlatformSummary, MediaMetricsSummary } from '../../src/types/database.js'
+import { buildMediaMetricsView } from '../../src/module/platform/common/mediaMetricsView'
+import type { MediaMetricsPlatformSummary, MediaMetricsSummary } from '../../src/types/database'
 
 const platform = (
   overrides: Partial<MediaMetricsPlatformSummary> = {}

@@ -12,7 +12,7 @@ import {
   type RichTextDocument,
   type RichTextNode
 } from '@kkk/richtext'
-import type { XiaohongshuAtUser, XiaohongshuComment, XiaohongshuEmoji, XiaohongshuPicture, XiaohongshuTag, XiaohongshuUserInfo } from './types.js'
+import type { XiaohongshuAtUser, XiaohongshuComment, XiaohongshuEmoji, XiaohongshuPicture, XiaohongshuTag, XiaohongshuUserInfo } from './types'
 
 interface EmojiTab {
   collection?: Array<{ emoji?: Array<{ image_name?: string, image?: string }> }>

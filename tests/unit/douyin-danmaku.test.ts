@@ -1,13 +1,12 @@
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const screenshotMock = vi.hoisted(() => vi.fn())
 const screenshotFileMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/runtime/host/puppeteer.js', () => ({
+vi.mock('../../src/runtime/host/puppeteer', () => ({
   default: {
     screenshot: screenshotMock,
     screenshots: vi.fn(),
@@ -46,7 +45,7 @@ import {
   type DouyinDanmakuElem,
   type DouyinEmojiInfo,
   type DouyinStripRenderRequest
-} from '../../src/module/platform/douyin/danmaku.js'
+} from '../../src/module/platform/douyin/danmaku'
 
 const temporaryDirectories: string[] = []
 

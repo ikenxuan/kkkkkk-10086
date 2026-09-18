@@ -14,19 +14,19 @@ const sendErrorToAllMasters = vi.hoisted(() => vi.fn(async () => undefined))
  */
 const renderErrorReport = vi.hoisted(() => vi.fn(async () => ({ card: 'rendered-image' })))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   bilibiliFetcher: { requestCaptchaFromVoucher, validateCaptchaResult },
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: {
     cookies: { bilibili: 'configured-cookie' },
     request: {}
   }
 }))
 
-vi.mock('../../src/module/utils/ErrorHandler/index.js', () => ({
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({
   registerErrorStrategy,
   renderErrorReport,
   sendErrorToMaster,
@@ -44,7 +44,7 @@ globalThis.logger = {
   debug: vi.fn()
 } as unknown as typeof logger
 
-const { bilibiliRiskControlStrategy } = await import('../../src/module/platform/bilibili/riskControl.js')
+const { bilibiliRiskControlStrategy } = await import('../../src/module/platform/bilibili/riskControl')
 
 beforeEach(() => {
   vi.clearAllMocks()

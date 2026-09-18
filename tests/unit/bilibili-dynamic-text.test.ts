@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { RichTextDocument } from '@kkk/richtext'
-import * as dynamicTextModule from '../../src/module/platform/bilibili/dynamicText.js'
+import * as dynamicTextModule from '../../src/module/platform/bilibili/dynamicText'
 
 type ArticleOpus = Parameters<ArticleDynamicTextApi['buildBilibiliArticleRichText']>[0]
 

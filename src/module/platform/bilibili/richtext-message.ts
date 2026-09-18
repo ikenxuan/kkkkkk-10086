@@ -1,4 +1,4 @@
-import type { BilibiliRichTextForwardNode } from './dynamicText.js'
+import type { BilibiliRichTextForwardNode } from './dynamicText'
 
 export interface BilibiliRichTextSegmentFactory {
   text: (value: string) => unknown

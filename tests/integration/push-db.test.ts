@@ -5,11 +5,11 @@ import { join } from 'node:path'
 import sqlite3 from 'sqlite3'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: join(tmpdir(), 'kkkkkk-pushdb-unused') }
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { pushlist: { douyin: [], bilibili: [] } }
 }))
 
@@ -24,9 +24,9 @@ globalThis.logger = {
   yellow: (message: string) => message
 } as unknown as typeof logger
 
-const { DouyinDBBase } = await import('../../src/module/db/douyin.js')
-const { BilibiliDBBase } = await import('../../src/module/db/bilibili.js')
-const { KEEP_PER_TARGET } = await import('../../src/module/db/retention.js')
+const { DouyinDBBase } = await import('../../src/module/db/douyin')
+const { BilibiliDBBase } = await import('../../src/module/db/bilibili')
+const { KEEP_PER_TARGET } = await import('../../src/module/db/retention')
 
 type PushDatabase = InstanceType<typeof DouyinDBBase> | InstanceType<typeof BilibiliDBBase>
 
@@ -422,28 +422,28 @@ describe('database singletons', () => {
       }
     }
 
-    vi.doMock('../../src/module/db/statistics.js', () => ({
+    vi.doMock('../../src/module/db/statistics', () => ({
       StatisticsDBBase: class extends CountingDB {
         constructor () {
           super('statistics')
         }
       }
     }))
-    vi.doMock('../../src/module/db/douyin.js', () => ({
+    vi.doMock('../../src/module/db/douyin', () => ({
       DouyinDBBase: class extends CountingDB {
         constructor () {
           super('douyin')
         }
       }
     }))
-    vi.doMock('../../src/module/db/bilibili.js', () => ({
+    vi.doMock('../../src/module/db/bilibili', () => ({
       BilibiliDBBase: class extends CountingDB {
         constructor () {
           super('bilibili')
         }
       }
     }))
-    vi.doMock('../../src/module/db/livePreview.js', () => ({
+    vi.doMock('../../src/module/db/livePreview', () => ({
       LivePreviewDBBase: class extends CountingDB {
         constructor () {
           super('livePreview')
@@ -451,7 +451,7 @@ describe('database singletons', () => {
       }
     }))
 
-    const db = await import('../../src/module/db/index.js')
+    const db = await import('../../src/module/db/index')
 
     const [statisticsA, statisticsB] = await Promise.all([db.getStatisticsDB(), db.getStatisticsDB()])
     const [douyinA, douyinB] = await Promise.all([db.getDouyinDB(), db.getDouyinDB()])
@@ -475,10 +475,10 @@ describe('database singletons', () => {
     expect(db.bilibiliDB).toBe(bilibiliA)
     expect(db.statisticsDB).toBe(statisticsA)
 
-    vi.doUnmock('../../src/module/db/statistics.js')
-    vi.doUnmock('../../src/module/db/douyin.js')
-    vi.doUnmock('../../src/module/db/bilibili.js')
-    vi.doUnmock('../../src/module/db/livePreview.js')
+    vi.doUnmock('../../src/module/db/statistics')
+    vi.doUnmock('../../src/module/db/douyin')
+    vi.doUnmock('../../src/module/db/bilibili')
+    vi.doUnmock('../../src/module/db/livePreview')
     vi.resetModules()
   })
 })

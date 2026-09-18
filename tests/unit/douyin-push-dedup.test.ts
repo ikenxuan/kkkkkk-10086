@@ -49,7 +49,7 @@ const addAwemeCacheMock = vi.hoisted(() => vi.fn())
 const hasHistoryMock = vi.hoisted(() => vi.fn())
 const isAwemePushedMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
@@ -75,7 +75,7 @@ vi.mock('../../src/module/utils/index.js', () => ({
   Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
   douyinDB: {
     shouldFilter: shouldFilterMock,
@@ -88,22 +88,22 @@ vi.mock('../../src/module/db/index.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
+vi.mock('../../src/module/platform/douyin/index', () => ({
   getDouyinID: getDouyinIdMock,
   douyinProcessVideos: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/douyin/getid.js', () => ({
+vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: getDouyinIdMock
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: douyinFetcherStub,
   douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/douyin/workType.js', () => ({
+vi.mock('../../src/module/platform/douyin/workType', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => ''),
   isDouyinArticle: vi.fn(() => false),
   isDouyinImage: vi.fn(() => false),
@@ -112,14 +112,14 @@ vi.mock('../../src/module/platform/douyin/workType.js', () => ({
   parseJsonSafely: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -137,7 +137,7 @@ globalThis.logger = {
   red: (value: string) => value
 } as unknown as typeof logger
 
-const { DouYinpush } = await import('../../src/module/platform/douyin/push.js')
+const { DouYinpush } = await import('../../src/module/platform/douyin/push')
 
 /** 缓存键与真库的唯一索引对齐 */
 const cacheKey = (awemeId: string, secUid: string, groupId: string, pushType: string): string =>

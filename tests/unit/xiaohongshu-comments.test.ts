@@ -4,12 +4,12 @@ const configMock = vi.hoisted(() => ({
   xiaohongshu: {} as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
 // ImageHelper 会连带把宿主 runtime 拉进来（lib/config/config.js 在源码树里不存在），
 // 而这组用例只走纯数据转换，不碰图片下载
-vi.mock('../../src/module/utils/ImageHelper.js', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: vi.fn() }))
 
-const { buildRenderComments } = await import('../../src/module/platform/xiaohongshu/comments.js')
+const { buildRenderComments } = await import('../../src/module/platform/xiaohongshu/comments')
 
 beforeEach(() => {
   configMock.xiaohongshu = { numcomment: 10 }

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
-import type { AmagiProxyClient } from '../../src/module/utils/types.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
+import type { AmagiProxyClient } from '../../src/module/utils/types'
 
 /**
  * 方法名取自生产代码用的同一份 fetcher 声明。下面的假 handle 与期望数组都靠 `satisfies` 钉在它上面，
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   makeForwardMsg: vi.fn(),
   extractBilibiliArticleImages: vi.fn(),
   formatBilibiliArticleBody: vi.fn(),
-  /** 按 RESOURCES 的调用顺序声明，下面用它的键序当「实际调用了哪些方法」的期望 */
+  /** 按 parse 的调用顺序声明，下面用它的键序当「实际调用了哪些方法」的期望 */
   bilibiliApi: {
     fetchDynamicDetail: vi.fn(),
     fetchUserCard: vi.fn(),
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index.js', () => {
+vi.mock('../../src/module/utils/index', () => {
   class Base {}
 
   return {
@@ -57,7 +57,7 @@ vi.mock('../../src/module/utils/index.js', () => {
 })
 
 // 取数一律走注入的 this.amagi.bilibili；模块级 fetcher 被碰到就是接线错了，所以让它直接抛
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, {
     get: (_target, prop) => {
@@ -67,33 +67,33 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   bilibiliComments: vi.fn(() => []),
   checkCk: vi.fn(),
   genParams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/article.js', () => ({
+vi.mock('../../src/module/platform/bilibili/article', () => ({
   extractBilibiliArticleImages: mocks.extractBilibiliArticleImages,
   formatBilibiliArticleBody: mocks.formatBilibiliArticleBody
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { Bilibili } from '../../src/module/platform/bilibili/bilibili.js'
+import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
 
 const dynamicInfo = {
   data: {
@@ -217,7 +217,7 @@ describe('Bilibili article dynamic integration', () => {
       headers: {}
     })
 
-    await subject.RESOURCES({ type: 'dynamic_info', dynamic_id: '999' })
+    await subject.parse({ type: 'dynamic_info', dynamic_id: '999' })
 
     expect(mocks.bilibiliApi.fetchDynamicDetail).toHaveBeenCalledWith({ dynamic_id: '999', typeMode: 'strict' }, 'SESSDATA=test', {})
     expect(mocks.bilibiliApi.fetchArticleInfo).toHaveBeenCalledWith({ id: '42', typeMode: 'strict' }, 'SESSDATA=test', {})

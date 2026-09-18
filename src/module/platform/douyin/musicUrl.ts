@@ -1,12 +1,7 @@
 /** 原声 music 对象的读取：真实 id、mp3 候选、候选判活。 */
 
+import { kkkLogger } from '@/module/utils/logger'
 import { isRecord } from '@/module/utils/record'
-
-/**
- * 裸写 `logger?.debug?.()` 会 ReferenceError（可选链挡不住未声明标识符），
- * 写 `globalThis.logger` 又过不了类型（宿主是 `const logger`），所以显式窄化一次。
- */
-const hostLogger = (globalThis as { logger?: { debug?: (message: string) => void } }).logger
 
 interface DouyinMusicLike {
   play_url?: { uri?: string, url_list?: string[] }
@@ -32,11 +27,23 @@ export const getDouyinMusicId = (music: unknown): string => {
 
   if (typeof m.id === 'number' && Number.isFinite(m.id)) {
     if (!Number.isSafeInteger(m.id)) {
-      hostLogger?.debug?.(`[抖音原声] mid / id_str 都没有，只能退回已丢精度的 id: ${m.id}`)
+      kkkLogger.debug(`[抖音原声] mid / id_str 都没有，只能退回已丢精度的 id: ${m.id}`)
     }
     return String(m.id)
   }
   return pick(m.id) ?? ''
+}
+
+/** 取背景音乐播放地址，优先直链，其次 extra 里的原曲地址 */
+export const getDouyinMusicUrl = (music?: DouyinMusicLike): string => {
+  if (!music) return ''
+  if (music.play_url?.uri) return music.play_url.uri
+  try {
+    const extra: unknown = JSON.parse(music.extra || '{}')
+    return isRecord(extra) && typeof extra.original_song_url === 'string' ? extra.original_song_url : ''
+  } catch {
+    return ''
+  }
 }
 
 /**
@@ -101,9 +108,9 @@ export const pickReachableMusicUrl = async (
         } catch { /* 读不完无所谓，状态码已说明可达 */ }
         return url
       }
-      hostLogger?.debug?.(`[抖音原声] 候选不可用 HTTP ${res.status}：${url}`)
+      kkkLogger.debug(`[抖音原声] 候选不可用 HTTP ${res.status}：${url}`)
     } catch {
-      hostLogger?.debug?.(`[抖音原声] 候选探测失败：${url}`)
+      kkkLogger.debug(`[抖音原声] 候选探测失败：${url}`)
     } finally {
       clearTimeout(timer)
     }

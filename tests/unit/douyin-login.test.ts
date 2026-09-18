@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AmagiError } from '../../src/module/platform/common/softError.js'
+import { AmagiError } from '../../src/module/platform/common/softError'
 
 /**
  * `platform/douyin/login.ts` 的行为护栏。
@@ -44,7 +44,7 @@ const doubles = vi.hoisted(() => ({
   writeFileSync: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: {
     requestPassportQrcode: doubles.requestPassportQrcode,
     checkPassportQrcode: doubles.checkPassportQrcode,
@@ -55,7 +55,7 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Config: { modify: doubles.modify },
   Common: {
     tempDri: { default: '/tmp/kkk' },
@@ -65,7 +65,7 @@ vi.mock('../../src/module/utils/index.js', () => ({
   Render: doubles.Render
 }))
 
-vi.mock('../../src/module/utils/imagePayload.js', () => ({
+vi.mock('../../src/module/utils/imagePayload', () => ({
   readImageBytes: doubles.readImageBytes
 }))
 
@@ -81,7 +81,7 @@ globalThis.logger = {
   debug: vi.fn()
 } as unknown as typeof logger
 
-const { dylogin } = await import('../../src/module/platform/douyin/login.js')
+const { dylogin } = await import('../../src/module/platform/douyin/login')
 
 /** amagi 的成功信封 */
 const ok = (data: unknown) => ({ success: true, code: 200, message: 'success', data })
@@ -126,7 +126,7 @@ const createEvent = () => {
   return {
     replies,
     recalled,
-    reply: vi.fn(async (message: unknown, _quote?: boolean) => {
+    reply: vi.fn().mockImplementation(async (message: unknown) => {
       replies.push(message)
       nextId++
       return { message_id: `msg-${nextId}` }

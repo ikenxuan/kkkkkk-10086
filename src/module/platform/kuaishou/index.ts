@@ -1,6 +1,6 @@
-import KuaiShou from './kuaishou.js'
-import KuaishouData from './getdata.js'
-import GetKuaishouID from './getid.js'
-import comments from './comments.js'
+import KuaiShou from './kuaishou'
+import KuaishouData from './getdata'
+import GetKuaishouID from './getid'
+import comments from './comments'
 
 export { KuaiShou, KuaishouData, GetKuaishouID, comments }

@@ -7,6 +7,7 @@ import {
   type RichTextDocument,
   type RichTextNode
 } from '@kkk/richtext'
+import type { DynamicOidData } from './types'
 
 interface BilibiliCommentEmote {
   url: string
@@ -62,14 +63,7 @@ export interface BilibiliCommentsData {
   }
 }
 
-/**
- * 表情占位符 → 行内表情节点。
- *
- * `content.emote` 是以 `[笑哭]` 这种字面量为键的表，把正文按这些键切开，
- * 命中的片段出 emoji 节点交给模板渲染 `<img>`，其余按普通文本走。
- * 原实现是直接把 `<img src=…>` 拼进字符串的，而模板走的是
- * `renderRichTextToReact(props.message)`，拼出来的标签只会被当纯文本印在卡片上。
- */
+/** 按 `content.emote` 的键（`[笑哭]` 字面量）把正文切成 emoji 节点与文本；模板走 `renderRichTextToReact`，拼 `<img>` 字符串只会被当纯文本印出 */
 const splitByEmote = (text: string, emote: Record<string, BilibiliCommentEmote> | undefined): RichTextNode[] => {
   const names = Object.keys(emote ?? {}).filter(name => emote?.[name]?.url && text.includes(name))
   if (names.length === 0) return splitByLineBreak(text)
@@ -124,11 +118,7 @@ const buildCommentPictures = (content: BilibiliCommentContent): string[] =>
 const buildCommentLocation = (reply: BilibiliCommentReply): string =>
   reply.reply_control?.location?.replace(/^IP属地[:：]?\s*/, '') || ''
 
-/**
- * 大会员昵称颜色。原实现把整个昵称包成 `<span style=…>` 塞进 `uname`，
- * 而模板是 `uname` 出纯文本、颜色单独读 `unameColor`，
- * 于是那串 span 标签会连同尖括号一起印在卡片上。
- */
+/** 大会员昵称颜色。模板是 `uname` 出纯文本、颜色单独读 `unameColor`，不能把 span 拼进昵称 */
 const buildUnameColor = (member: BilibiliCommentMember): string | null =>
   member.vip?.vipStatus === 1 ? (member.vip.nickname_color || '#FB7299') : null
 
@@ -149,29 +139,8 @@ const buildSubComment = (reply: BilibiliCommentReply, upperMid: string) => ({
 })
 
 /**
- * B站评论数据 → `bilibili/comment` 契约的 `CommentsData`。
- *
- * 这里刻意不写返回类型标注：让 TS 推出字面量形状，五个
- * `Render('bilibili/comment', …)` 调用点就都会拿契约来校验它。
- *
- * 整个函数是从 art-template 时代重写的——原实现把等级图标 SVG、大会员 span、
- * 表情 `<img>`、`<br>` 全拼成 HTML 字符串塞进 `uname` / `message`，而 React 模板
- * 自己就会按 `level` 取 `/image/bilibili/level/lv{n}.svg`、按 `unameColor` 上色、
- * 用 `renderRichTextToReact` 渲染富文本，拼好的标签只会被当纯文本印出来。
- * 更要紧的是三处类型对不上，卡片根本渲染不出来：
- *
- * - `ctime` 原来给的是「3小时前」这种成品文案，而模板是
- *   `formatBilibiliCommentTime(ctime: number)`：`fromUnixTime('3小时前')` 得到
- *   Invalid Date，最后一行 `format(...)` 直接抛 RangeError，B站评论卡片必崩
- * - `like` 过万时原来被改写成 '1.2w' 字符串，而模板自己会做这个换算，
- *   拿到字符串就是 `count > 10000` 恒假、原样印出 '1.2w'
- * - 配图原来只留 `img_src` 一个字段，模板读的是 `pictures: string[]`，
- *   所以带图评论一张图都不显示
- *
- * 另外原来 code 为 404（评论区关闭）时返回 `null`，而模板是
- * `props.data.CommentsData.length > 0` 无守卫访问，同样直接崩；
- * 现在统一返回空数组，模板会走「暂无评论数据」那一支。
- *
+ * B站评论数据 → `bilibili/comment` 契约的 `CommentsData`，按点赞降序。刻意不写返回类型标注，让每个 `Render('bilibili/comment', …)` 调用点拿契约校验字面量形状。
+ * 契约要点：`ctime` 是秒级数字（模板 `fromUnixTime`，给文案会抛 RangeError）、`like` 是数字（模板自己换算过万）、配图是 `pictures: string[]`；评论区关闭时返回空数组，模板无守卫访问 `.length`。
  * @param commentsData 评论接口响应
  * @returns 契约形状的评论列表，按点赞降序
  */
@@ -204,4 +173,42 @@ export function bilibiliComments (commentsData: BilibiliCommentsData | undefined
       }
     })
     .sort((a, b) => b.like - a.like)
+}
+
+/**
+ * @param type - 动态类型字符串
+ * @returns 评论接口要的 type 参数；未知类型按视频（1）兜底
+ */
+export function mapping_table (type: string): number {
+  const typeMap: Record<string, string[]> = {
+    1: ['DYNAMIC_TYPE_AV', 'DYNAMIC_TYPE_PGC', 'DYNAMIC_TYPE_UGC_SEASON'],
+    11: ['DYNAMIC_TYPE_DRAW'],
+    12: ['DYNAMIC_TYPE_ARTICLE'],
+    17: ['DYNAMIC_TYPE_LIVE_RCMD', 'DYNAMIC_TYPE_FORWARD', 'DYNAMIC_TYPE_WORD', 'DYNAMIC_TYPE_COMMON_SQUARE'],
+    19: ['DYNAMIC_TYPE_MEDIALIST']
+  }
+  for (const key in typeMap) {
+    if (typeMap[key] && typeMap[key].includes(type)) {
+      return parseInt(key, 10)
+    }
+  }
+  return 1
+}
+
+/**
+ * @param dynamicINFO - 动态详情响应
+ * @returns 评论区 oid：纯文 / 转发动态用动态自身的 id_str，其余优先 basic 里的 comment_id_str、rid_str
+ */
+export const oid = (dynamicINFO: DynamicOidData): string => {
+  switch (dynamicINFO.data.item.type) {
+    case 'DYNAMIC_TYPE_WORD':
+    case 'DYNAMIC_TYPE_FORWARD': {
+      return dynamicINFO.data.item.id_str
+    }
+    default: {
+      return dynamicINFO.data.item.basic?.comment_id_str ||
+        dynamicINFO.data.item.basic?.rid_str ||
+        dynamicINFO.data.item.id_str
+    }
+  }
 }

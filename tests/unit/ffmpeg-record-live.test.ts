@@ -31,7 +31,7 @@ vi.mock('node:child_process', () => ({
   execFile: childProcessMock.execFile
 }))
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: { removeFile: vi.fn() }
 }))
 
@@ -47,7 +47,7 @@ const {
   recordLiveStream,
   RECORD_LIVE_STREAM_MAX_BUFFER,
   RECORD_LIVE_STREAM_TIMEOUT_GRACE_MS
-} = await import('../../src/module/utils/FFmpeg.js')
+} = await import('../../src/module/utils/FFmpeg')
 
 type ExecFileCallback = (
   error: ExecFileException | null,
@@ -125,7 +125,7 @@ beforeEach(() => {
       ? writeFile(outputPath, Buffer.alloc(behaviour.writeBytes))
       : Promise.resolve()
 
-    void write.then(() => callback(behaviour.error, '', ''))
+    write.then(() => callback(behaviour.error, '', ''))
   })
 })
 

@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
-import type { DynamicAdditional } from '../../src/module/platform/bilibili/types.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
+import type { DynamicAdditional } from '../../src/module/platform/bilibili/types'
 
 const mocks = vi.hoisted(() => ({
   render: vi.fn(),
   processImageUrl: vi.fn(),
   makeForwardMsg: vi.fn(),
+  shouldFilter: vi.fn(),
+  addDynamicCache: vi.fn(),
   bilibiliApi: {
     fetchDynamicDetail: vi.fn(),
-    fetchUserCard: vi.fn()
+    fetchUserCard: vi.fn(),
+    fetchEmojiList: vi.fn()
   },
   config: {
     getConfig: vi.fn(),
@@ -16,14 +19,20 @@ const mocks = vi.hoisted(() => ({
     bilibili: {
       bilibiliTip: ['动态'] as string[],
       sendContent: [] as string[],
-      bilibilinumcomments: 0
+      bilibilinumcomments: 0,
+      push: { parsedynamic: false }
     },
-    cookies: { bilibili: 'SESSDATA=test' }
+    cookies: { bilibili: 'SESSDATA=test' },
+    pushlist: { bilibili: [] },
+    upload: {}
   }
 }))
 
-vi.mock('../../src/module/utils/index.js', () => {
-  class Base {}
+vi.mock('../../src/module/utils/index', () => {
+  class Base {
+    e: unknown
+    headers: Record<string, string> = {}
+  }
 
   return {
     Base,
@@ -36,17 +45,28 @@ vi.mock('../../src/module/utils/index.js', () => {
       convertTimestampToDateTime: () => '2026-08-18 08:00:00',
       getCurrentTime: () => '2026-08-18 08:01:00',
       useDarkTheme: () => false,
-      removeFile: vi.fn()
+      removeFile: vi.fn(),
+      tempDri: { images: '', video: '' }
     },
     baseHeaders: {},
     downloadFile: vi.fn(),
     uploadFile: vi.fn(),
     downloadVideo: vi.fn(),
-    processImageUrl: mocks.processImageUrl
+    processImageUrl: mocks.processImageUrl,
+    sanitizeFilenameSegment: (value: string) => value,
+    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
   }
 })
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
+  cleanOldDynamicCache: vi.fn(),
+  bilibiliDB: {
+    shouldFilter: mocks.shouldFilter,
+    addDynamicCache: mocks.addDynamicCache
+  }
+}))
+
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, {
     get: (_target, prop) => {
@@ -56,27 +76,29 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   bilibiliComments: vi.fn(() => []),
   checkCk: vi.fn(),
   genParams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { Bilibili, buildBilibiliAdditionalCard } from '../../src/module/platform/bilibili/bilibili.js'
+import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
+import { Bilibilipush } from '../../src/module/platform/bilibili/push'
+import { buildBilibiliAdditionalCard } from '../../src/module/platform/bilibili/dynamic-card'
 
 /** 四份原始卡片逐字段照 bilibili-API-collect 的 `module_dynamic.additional` 抄，用 satisfies 钉在 src 侧类型上。 */
 const reserveAdditional = {
@@ -193,7 +215,7 @@ const renderDynamic = async (type: string, additional: unknown): Promise<Record<
     headers: {}
   })
 
-  await subject.RESOURCES({ type: 'dynamic_info', dynamic_id: '888' })
+  await subject.parse({ type: 'dynamic_info', dynamic_id: '888' })
 
   const route = `bilibili/dynamic/${type}`
   const call = mocks.render.mock.calls.find(([called]) => called === route)
@@ -350,6 +372,118 @@ describe('动态渲染载荷带上 additional', () => {
     mocks.render.mockResolvedValue({ type: 'poster' })
     mocks.bilibiliApi.fetchUserCard.mockResolvedValue(userProfile)
     const absent = await renderDynamic('DYNAMIC_TYPE_DRAW', undefined)
+    expect(absent.additional).toBeUndefined()
+  })
+})
+
+describe('推送载荷带上 additional', () => {
+  /** 一条最小可渲染的推送项；分支只看顶层 dynamic_type，additional 直接挂在 module_dynamic 上 */
+  const pushList = (dynamicType: string, additional: unknown) => ({
+    'dyn-1': {
+      remark: '测试UP',
+      host_mid: 10086,
+      create_time: 1_723_900_000,
+      targets: [{ groupId: '999', botId: 'bot-1' }],
+      avatar_img: 'https://i.example.com/avatar.jpg',
+      dynamic_type: dynamicType,
+      Dynamic_Data: {
+        id_str: 'dyn-1',
+        type: dynamicType,
+        modules: {
+          module_author: {
+            mid: 10086,
+            name: '测试UP',
+            face: 'https://i.example.com/avatar.jpg',
+            pendant: { image: '' },
+            pub_time: '刚刚',
+            pub_ts: 1_723_900_000
+          },
+          module_dynamic: {
+            // topic 必须是 null：非 null 会让 DRAW 分支去 unshift 话题节点，与本组用例无关
+            topic: null,
+            desc: { text: '动态正文', rich_text_nodes: [] },
+            major: { opus: { pics: [], summary: { text: '动态正文', rich_text_nodes: [] } } },
+            additional
+          },
+          module_stat: { like: { count: 8 }, comment: { count: 7 }, forward: { count: 6 } }
+        }
+      }
+    }
+  }) as never
+
+  /** 跑一遍定时推送链路，回传该路由拿到的载荷。 */
+  const pushDynamic = async (dynamicType: string, additional: unknown): Promise<Record<string, unknown>> => {
+    const subject = new Bilibilipush()
+    Object.assign(subject, { amagi: { bilibili: mocks.bilibiliApi } })
+
+    await subject.getdata(pushList(dynamicType, additional))
+
+    const route = `bilibili/dynamic/${dynamicType}`
+    const call = mocks.render.mock.calls.find(([called]) => called === route)
+    expect(call, `未渲染 ${route}`).toBeDefined()
+    return call![1] as Record<string, unknown>
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('logger', {
+      debug: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      mark: vi.fn(),
+      blue: (value: unknown) => String(value),
+      cyan: (value: unknown) => String(value),
+      green: (value: unknown) => String(value),
+      red: (value: unknown) => String(value),
+      yellow: (value: unknown) => String(value)
+    })
+    vi.stubGlobal('segment', {
+      text: vi.fn((text: string) => ({ type: 'text', text })),
+      image: vi.fn((url: string) => ({ type: 'image', url }))
+    })
+    vi.stubGlobal('Bot', {
+      'bot-1': { pickGroup: vi.fn(() => ({ sendMsg: vi.fn().mockResolvedValue({ message_id: 'msg-1' }) })) },
+      makeForwardMsg: mocks.makeForwardMsg
+    })
+
+    mocks.config.getConfig.mockReturnValue({})
+    mocks.config.bilibili.push.parsedynamic = false
+    mocks.shouldFilter.mockResolvedValue(false)
+    mocks.processImageUrl.mockImplementation(async (url: string) => `processed:${url}`)
+    mocks.makeForwardMsg.mockResolvedValue({ type: 'forward' })
+    mocks.render.mockResolvedValue([{ type: 'image' }])
+    mocks.bilibiliApi.fetchUserCard.mockResolvedValue(userProfile)
+    mocks.bilibiliApi.fetchEmojiList.mockResolvedValue({ data: { data: { packages: [] } } })
+  })
+
+  it('图文动态推送把视频跳转卡片传进 Render', async () => {
+    const payload = await pushDynamic('DYNAMIC_TYPE_DRAW', ugcAdditional)
+    expect(payload.additional).toEqual(buildBilibiliAdditionalCard(ugcAdditional))
+    expect(payload.additional).toMatchObject({ type: 'ADDITIONAL_TYPE_UGC', ugc: { play: '12.6万', danmaku: '1061' } })
+  })
+
+  it('纯文动态推送把预约卡片传进 Render', async () => {
+    const payload = await pushDynamic('DYNAMIC_TYPE_WORD', reserveAdditional)
+    expect(payload.additional).toEqual(buildBilibiliAdditionalCard(reserveAdditional))
+    expect(payload.additional).toMatchObject({ type: 'ADDITIONAL_TYPE_RESERVE', reserve: { buttonText: '预约' } })
+  })
+
+  it('投票卡与通用卡走推送链路同样生效', async () => {
+    const draw = await pushDynamic('DYNAMIC_TYPE_DRAW', voteAdditional)
+    expect(draw.additional).toEqual(buildBilibiliAdditionalCard(voteAdditional))
+
+    const word = await pushDynamic('DYNAMIC_TYPE_WORD', commonAdditional)
+    expect(word.additional).toEqual(buildBilibiliAdditionalCard(commonAdditional))
+  })
+
+  it('additional 为 null 或缺失时推送载荷里不带它', async () => {
+    const nulled = await pushDynamic('DYNAMIC_TYPE_DRAW', null)
+    // 键要在、值要是 undefined：漏传字段和显式 undefined 在这里必须区分开
+    expect(nulled).toHaveProperty('additional')
+    expect(nulled.additional).toBeUndefined()
+
+    const absent = await pushDynamic('DYNAMIC_TYPE_WORD', undefined)
     expect(absent.additional).toBeUndefined()
   })
 })

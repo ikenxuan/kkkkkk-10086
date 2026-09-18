@@ -1,6 +1,8 @@
 import type { VideoQuality } from '@/types/config'
 
-import { parseJsonSafely } from './workType.js'
+import { at } from '@/module/utils/record'
+import { parseJsonSafely } from './workType'
+import { kkkLogger } from '@/module/utils/logger'
 
 /**
  * 抖音清晰度档位，从高到低。
@@ -253,7 +255,7 @@ const groupByQualityLevel = <T extends DouyinBitRateItem>(videos: T[]): Map<Douy
   for (const video of videos) {
     const level = getDouyinQualityLevel(video)
     if (!level) {
-      logger.debug(`[douyin] 认不出清晰度档位，跳过该源：gear_name=${video.gear_name}`)
+      kkkLogger.debug(`[douyin] 认不出清晰度档位，跳过该源：gear_name=${video.gear_name}`)
       continue
     }
     const bucket = grouped.get(level)
@@ -288,12 +290,13 @@ const buildFallbackOrder = (target: DouyinQualityLevel): DouyinQualityLevel[] =>
  * 排第一，装得下就会被选中；装不下则顺着同档的 SDR 孪生往下走，不用降档。
  * @param videos - `aweme_detail.video.bit_rate` 数组
  * @param options - 挑源参数
- * @returns 长度为 1 的数组，元素为选中的视频源
+ * @returns 选中的视频源
+ * @throws 一条源都没有时抛，交给调用方回退顶层 `play_addr_h264`
  */
 export const douyinProcessVideos = <T extends DouyinBitRateItem>(
   videos: T[],
   options: DouyinVideoPickOptions = {}
-): [T] => {
+): T => {
   // dash 是 App 端流媒体专用，下载和 Web 播放都只认 mp4
   const candidates = videos.filter(video => video.format !== 'dash')
   if (candidates.length === 0) {
@@ -301,7 +304,7 @@ export const douyinProcessVideos = <T extends DouyinBitRateItem>(
     // 旧实现在这里走 reduce 会抛「Reduce of empty array」，报错信息看不出是接口没给源。
     const fallback = videos[0]
     if (!fallback) throw new Error('接口没有返回任何视频源')
-    return [fallback]
+    return fallback
   }
 
   const quality = options.videoQuality || 'adapt'
@@ -330,13 +333,75 @@ export const douyinProcessVideos = <T extends DouyinBitRateItem>(
     // 组内已按体积降序，第一条不超限的就是该档位里码率最高的可用源
     const picked = grouped.get(level)?.find(video => video.play_addr.data_size <= sizeLimitBytes)
     if (picked) {
-      logger.debug(`[douyin] 选中 ${level}，体积 ${(picked.play_addr.data_size / (1024 * 1024)).toFixed(2)}MB`)
-      return [picked]
+      kkkLogger.debug(`[douyin] 选中 ${level}，体积 ${(picked.play_addr.data_size / (1024 * 1024)).toFixed(2)}MB`)
+      return picked
     }
   }
 
   // 没有任何档塞得进上限（或所有源的档位都认不出），退回体积最小的那条，至少让它有机会发出去
   const smallest = candidates.reduce((min, video) => video.play_addr.data_size < min.play_addr.data_size ? video : min)
-  logger.debug(`[douyin] 无档位满足体积上限，退回最小源 ${(smallest.play_addr.data_size / (1024 * 1024)).toFixed(2)}MB`)
-  return [smallest]
+  kkkLogger.debug(`[douyin] 无档位满足体积上限，退回最小源 ${(smallest.play_addr.data_size / (1024 * 1024)).toFixed(2)}MB`)
+  return smallest
+}
+/** 优先 url_list[0] 的签名直链：[2] 是 aweme/v1/play 包装地址，302 可能落到返回非 MP4 字节的坏 CDN */
+export const pickDouyinPlayUrl = (playAddr?: { url_list?: string[] }): string =>
+  playAddr?.url_list?.[0] || playAddr?.url_list?.[1] || playAddr?.url_list?.[2] || ''
+
+/** 自动画质关掉、或自动挑选没选出东西时，按什么顺序回退取下载地址 */
+export type DouyinVideoFallbackAddr = 'firstBitRate' | 'h264'
+
+export interface DouyinVideoSourceOptions extends DouyinVideoPickOptions {
+  /** 关掉时整条不进自动挑选，直接走 `fallbackOrder` */
+  autoResolution?: boolean
+  /**
+   * `bit_rate` 为空列表时跳过自动挑选。
+   *
+   * 解析侧传 `true`：空列表时 `douyinProcessVideos` 会抛，而它还能退回顶层 `play_addr_h264`。
+   * 推送侧传 `false`：那边是**故意**让日志行与挑选一起抛出去的（见调用点注释），不能替它加守卫。
+   */
+  skipAutoWhenEmptyBitRate?: boolean
+  /** 自动挑选真正开跑前打的那行 debug；两条链路的文案缩进不同，所以留给调用方给字面量 */
+  describeSources?: (bitRateCount: number) => string
+  /** 自动挑选没结果时的回退取址顺序，逐个取第一个非空 */
+  fallbackOrder: readonly DouyinVideoFallbackAddr[]
+}
+
+export interface DouyinVideoSourceResult<T extends DouyinBitRateItem> {
+  /** 下载用的地址，一条都取不到时是空串 */
+  url: string
+  /** 自动挑选选中的那一路；没进自动挑选时是 `undefined` */
+  selected?: T
+}
+
+/**
+ * 解析与推送两条链路共用的视频源挑选：按配置决定进不进自动画质，再取下载地址。
+ *
+ * 两边的差异全部参数化（空列表守卫、回退取址顺序、debug 文案、画质配置键），
+ * 行为与合并前逐字一致。**选中那一路回写 `video.bit_rate` 只有解析侧要做**，
+ * 那是调用点的副作用，不下沉进来。
+ * @param video - `aweme_detail.video`，只读 `bit_rate` 与 `play_addr_h264`
+ * @param options - 两条链路的差异都在这里
+ * @returns 下载地址与选中的那一路视频源
+ * @throws 自动挑选内部抛出的错误原样向上抛，由调用方的 try/catch 接住
+ */
+export const pickDouyinVideoSource = <T extends DouyinBitRateItem> (
+  video: { bit_rate?: T[], play_addr_h264?: DouyinPlayAddrLike },
+  options: DouyinVideoSourceOptions
+): DouyinVideoSourceResult<T> => {
+  const bitRates = video.bit_rate ?? []
+  const skipAuto = options.skipAutoWhenEmptyBitRate === true && bitRates.length === 0
+  if (options.autoResolution && !skipAuto) {
+    if (options.describeSources) kkkLogger.debug(options.describeSources(bitRates.length))
+    const picked = douyinProcessVideos(bitRates, {
+      videoQuality: options.videoQuality,
+      maxAutoVideoSize: options.maxAutoVideoSize,
+      filelimit: options.filelimit
+    })
+    return { url: pickDouyinPlayUrl(picked.play_addr), selected: picked }
+  }
+  for (const addr of options.fallbackOrder) {
+    const url = pickDouyinPlayUrl(addr === 'firstBitRate' ? at(bitRates)?.play_addr : video.play_addr_h264)
+    if (url) return { url }
+  }
+  return { url: '' }
 }

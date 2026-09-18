@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/live-room.js'
-import type { CommandEvent } from '../../src/types/message.js'
+import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/live-room'
+import type { CommandEvent } from '../../src/types/message'
 
 /**
  * `common/liveRecord.ts` 的行为护栏。
@@ -48,7 +48,7 @@ const config = vi.hoisted(() => ({
   upload: {} as { usefilelimit?: boolean, filelimit?: number }
 }))
 
-vi.mock('../../src/module/utils/index.js', async () => ({
+vi.mock('../../src/module/utils/index', async () => ({
   Config: config,
   Base: doubles.Base,
   Common: {
@@ -61,21 +61,21 @@ vi.mock('../../src/module/utils/index.js', async () => ({
   baseHeaders: { 'User-Agent': 'test-ua' },
   // 文件名清洗用真的：这一步会真的改文件名（`「」` 之外还有一堆元字符），
   // 自己手写一个 identity 替身等于把「名字到底长什么样」这件事从断言里抹掉。
-  sanitizeFilenameSegment: (await import('../../src/module/utils/filename.js')).sanitizeFilenameSegment,
+  sanitizeFilenameSegment: (await import('../../src/module/utils/filename')).sanitizeFilenameSegment,
   uploadFile: doubles.uploadFile
 }))
 
-vi.mock('../../src/module/utils/FFmpeg.js', () => ({
+vi.mock('../../src/module/utils/FFmpeg', () => ({
   recordLiveStream: doubles.recordLiveStream
 }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
+vi.mock('../../src/module/platform/douyin/index', () => ({
   getDouyinID: doubles.getDouyinID
 }))
 
 // 裸 fetcher 上只列被测那条路用到的两个方法：写成 Proxy 的话每次属性访问都是一个新
 // `vi.fn()`，断言永远拿不到收到调用的那一份。
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: {
     fetchLiveRoomInfo: doubles.fetchLiveRoomInfo,
     fetchUserProfile: doubles.fetchUserProfile
@@ -84,15 +84,15 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
-vi.mock('../../src/module/platform/douyin/live-room.js', () => ({
+vi.mock('../../src/module/platform/douyin/live-room', () => ({
   resolveDouyinLiveRoom: doubles.resolveDouyinLiveRoom
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   getBilibiliID: doubles.getBilibiliID
 }))
 
-vi.mock('../../src/module/platform/bilibili/live-stream.js', () => ({
+vi.mock('../../src/module/platform/bilibili/live-stream', () => ({
   fetchBilibiliLiveStream: doubles.fetchBilibiliLiveStream
 }))
 
@@ -101,9 +101,9 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { LIVE_RECORD_MAX_DURATION_MS, recordLiveRoom } =
-  await import('../../src/module/platform/common/liveRecord.js')
-const { DEFAULT_PARSE_TIMEOUT_MS } = await import('../../src/module/utils/ParseCoordinator.js')
-const { runWithMediaMetrics } = await import('../../src/module/utils/media-metrics.js')
+  await import('../../src/module/platform/common/liveRecord')
+const { DEFAULT_PARSE_TIMEOUT_MS } = await import('../../src/module/utils/ParseCoordinator')
+const { runWithMediaMetrics } = await import('../../src/module/utils/media-metrics')
 const DOUYIN_URL = 'https://live.douyin.com/26139686'
 const BILIBILI_URL = 'https://live.bilibili.com/1017'
 

@@ -27,18 +27,18 @@ const fakeDB = vi.hoisted(() => ({
   })
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   getLivePreviewDB: async () => fakeDB
 }))
 
 const resolveLiveSource = vi.hoisted(() => vi.fn())
-vi.mock('../../src/module/platform/common/liveRecord.js', () => ({ resolveLiveSource }))
+vi.mock('../../src/module/platform/common/liveRecord', () => ({ resolveLiveSource }))
 
 const recordLiveStream = vi.hoisted(() => vi.fn())
-vi.mock('../../src/module/utils/FFmpeg.js', () => ({ recordLiveStream }))
+vi.mock('../../src/module/utils/FFmpeg', () => ({ recordLiveStream }))
 
 const uploadFile = vi.hoisted(() => vi.fn(async () => true))
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Common: {
     mkdir: vi.fn(async () => true),
     tempDri: { video: '/tmp/video/' },
@@ -49,7 +49,7 @@ vi.mock('../../src/module/utils/index.js', () => ({
   uploadFile
 }))
 
-vi.mock('../../src/module/utils/media-metrics.js', () => ({
+vi.mock('../../src/module/utils/media-metrics', () => ({
   fromMilliseconds: (value: number) => value,
   reportMedia: vi.fn()
 }))
@@ -57,10 +57,11 @@ vi.mock('../../src/module/utils/media-metrics.js', () => ({
 const {
   __awaitLivePreviewIdle,
   __resetLivePreviewQueue,
+  stopLivePreviewQueue,
   enqueueLivePreview,
   livePreviewRoomKey,
   restoreLivePreviewQueue
-} = await import('../../src/module/platform/common/livePreview.js')
+} = await import('../../src/module/platform/common/livePreview')
 
 /** 一个够用的事件替身：会话三件套 + reply */
 const event = (options: { selfId?: string, groupId?: string, userId?: string } = {}) => ({
@@ -382,5 +383,82 @@ describe('restoreLivePreviewQueue', () => {
     expect(recordLiveStream).toHaveBeenCalledTimes(1)
     // 两个会话各收到一条视频
     expect(group).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('stopLivePreviewQueue 跨代安全', () => {
+  it('关闸后不再起新的消费循环', async () => {
+    arrangeSuccess()
+    await stopLivePreviewQueue()
+
+    await enqueueLivePreview(event() as never, 'douyin', '123456', 'https://live.douyin.com/123456')
+
+    // 关了闸就不该再录：旧代关闸之后新代才去读账本，两代同时录的窗口就是这样堵上的
+    expect(recordLiveStream).not.toHaveBeenCalled()
+  })
+
+  it('等正在录的那一项收尾之后才返回', async () => {
+    arrangeSuccess()
+    let finishRecording: (() => void) | undefined
+    recordLiveStream.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finishRecording = resolve })
+      return { success: true, filePath: '/tmp/video/a.flv', durationMs: 15000, bytes: 3355443 }
+    })
+
+    const enqueued = enqueueLivePreview(
+      event() as never, 'douyin', '123456', 'https://live.douyin.com/123456'
+    )
+    await enqueued
+    // 等录制真的进到 FFmpeg 那一步，而不是数事件循环回合
+    await vi.waitFor(() => expect(recordLiveStream).toHaveBeenCalledTimes(1))
+
+    let stopped = false
+    const stopping = stopLivePreviewQueue().then(() => { stopped = true })
+    await Promise.resolve()
+    // 录制还没结束，stop 不该先返回 —— 先返回就等于新代可以在旧代还在录的时候开工
+    expect(stopped).toBe(false)
+
+    finishRecording?.()
+    await stopping
+    expect(stopped).toBe(true)
+  })
+
+  it('待处理的项丢回账本，新代能原样捡回去', async () => {
+    arrangeSuccess()
+    let finishRecording: (() => void) | undefined
+    recordLiveStream.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finishRecording = resolve })
+      return { success: true, filePath: '/tmp/video/a.flv', durationMs: 15000, bytes: 3355443 }
+    })
+
+    await enqueueLivePreview(event() as never, 'douyin', '111', 'https://live.douyin.com/111')
+    await vi.waitFor(() => expect(recordLiveStream).toHaveBeenCalledTimes(1))
+    // 第二个房间排在队里等，它就是「待处理」的那一项
+    await enqueueLivePreview(event() as never, 'douyin', '222', 'https://live.douyin.com/222')
+
+    const stopping = stopLivePreviewQueue()
+    finishRecording?.()
+    const pending = await stopping
+    expect(pending).toBe(1)
+
+    // 丢掉不等于丢失：那一行在账本里仍是 pending
+    expect(rows.some(row => row.roomKey === 'douyin:222')).toBe(true)
+
+    // 新代重新求值相当于一张干净的内存队列，再从账本捡回去
+    __resetLivePreviewQueue()
+    const restored = await restoreLivePreviewQueue()
+    expect(restored).toBeGreaterThanOrEqual(1)
+    await __awaitLivePreviewIdle()
+  })
+
+  it('__resetLivePreviewQueue 会把闸放回去，否则后续用例全部录不动', async () => {
+    arrangeSuccess()
+    await stopLivePreviewQueue()
+    __resetLivePreviewQueue()
+    rows.length = 0
+
+    await enqueueLivePreview(event() as never, 'douyin', '333', 'https://live.douyin.com/333')
+    await __awaitLivePreviewIdle()
+    expect(recordLiveStream).toHaveBeenCalledTimes(1)
   })
 })

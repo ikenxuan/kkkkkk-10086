@@ -15,6 +15,7 @@ import { getErrorMessage } from '@/module/utils/error-message'
 import { firstUrl } from '@/module/utils/record'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import type { DouyinComment, DouyinSubComment, ExtraSearchText, RawTextExtra } from '@/module/utils/template-contracts'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 表情项 */
 export interface DouyinEmoji {
@@ -53,14 +54,7 @@ export interface DouyinCommentsPayload {
 }
 
 /**
- * 处理结果。
- *
- * `CommentsData` 是**扁平数组**，直接就是模板 `douyin/comment` 要的那个字段。
- * 旧实现返回 `{ jsonArray }`，调用点把整个包装对象塞给 `CommentsData`：
- * 模板里 `props.data.CommentsData.length`（Comment.tsx:590）读到 undefined，
- * `undefined > 0` 是 false 而不是抛错，于是走「暂无评论数据」分支 ——
- * 不崩，但**静默出一张空评论图**。实测确认过：这个包装渲染 success=true。
- * 线上真正的崩溃点是 payload 缺 `Statistics`，见调用点注释。
+ * 处理结果。`CommentsData` 是扁平数组，直接就是模板 `douyin/comment` 要的那个字段：塞包装对象进去时模板里 `CommentsData.length` 读到 undefined，不崩但静默出一张空评论图。
  */
 export interface DouyinCommentResult {
   CommentsData: DouyinComment[]
@@ -105,13 +99,7 @@ const extractSearchText = (textExtra: RawTextExtra[] | undefined): ExtraSearchTe
   return searchItems.length > 0 ? searchItems : null
 }
 
-/**
- * 提取评论正文中的搜索词范围。
- *
- * 抖音会把高亮搜索词单独放在 `text_extra` 里，但用户实际看到的是「正文里某一段文字高亮」，
- * 所以不能只把它单独透传给模板，而要把范围信息重新合回正文解析流程。
- * 只保留原文片段与 search_text 完全一致的那些，避免范围异常时把正文切错位。
- */
+/** 提取正文中的搜索词范围：抖音把高亮词单独放在 `text_extra`，要合回正文解析流程；只保留原文片段与 search_text 完全一致的，避免范围异常把正文切错位 */
 const extractSearchTokens = (textExtra: RawTextExtra[] | undefined, text: string): DouyinSearchToken[] => {
   if (!Array.isArray(textExtra) || textExtra.length === 0 || !text) return []
 
@@ -140,10 +128,7 @@ interface UserInfoResponse {
 }
 
 /**
- * 根据抖音 `sec_uid` 反查当前昵称，生成正文里可匹配的 @ 标记。
- *
- * 评论正文里只有 `@昵称`，稳定 ID 在 `text_extra` 里，所以先把 ID 换成 `@昵称 + userId`，
- * 后面解析时才能把普通文本切成 mention 节点。昵称长的排前面，避免短昵称先匹配上截断长的。
+ * 按 `sec_uid` 反查当前昵称，生成正文里可匹配的 `@昵称` 标记；昵称长的排前面，避免短昵称先匹配上截断长的。
  * 接口没有历史昵称，改过名的 @ 会匹配不上，只能按纯文本渲染。
  */
 const resolveMentionTokens = async (userIds: string[] | null): Promise<DouyinMentionToken[]> => {
@@ -161,7 +146,7 @@ const resolveMentionTokens = async (userIds: string[] | null): Promise<DouyinMen
       if (!nickname || userInfo.data.user.sec_uid !== secUid) return null
       return { text: `@${nickname}`, userId: secUid }
     } catch (error) {
-      logger.warn(`[抖音] 获取 sec_uid 为 ${secUid} 的用户信息失败，该 @ 按纯文本渲染`, error)
+      kkkLogger.warn(`[抖音] 获取 sec_uid 为 ${secUid} 的用户信息失败，该 @ 按纯文本渲染`, error)
       return null
     }
   }))
@@ -171,15 +156,7 @@ const resolveMentionTokens = async (userIds: string[] | null): Promise<DouyinMen
     .sort((a, b) => b.text.length - a.text.length)
 }
 
-/**
- * 把抖音评论原始文本解析成共享富文本 JSON。
- *
- * 刻意不拼 HTML：
- * - 普通文本原样放进 text 节点，由 React 渲染时自动转义
- * - 换行符转成 lineBreak 节点，保留原来的视觉换行
- * - 平台表情转成 emoji 节点，图片 URL 交给模板侧渲染器再做协议白名单
- * - @ 用户与搜索词转成对应节点，模板侧只负责套样式
- */
+/** 把评论原始文本解析成共享富文本 JSON，刻意不拼 HTML：文本节点由 React 转义，换行 / 表情 / @ / 搜索词各转成对应节点，模板侧只套样式 */
 const buildDouyinRichText = async (
   text: string,
   emojiData: RichTextEmojiDefinition[],
@@ -258,16 +235,8 @@ const buildDouyinRichText = async (
 }
 
 /**
- * 单张评论图片的 HEIC 转 JPG。
- *
- * 上游用 heic-decode + jpeg-js，这里沿用本仓库既有的 heic-convert，行为一致。
- *
- * **不抛**：取不到或转不动就退回原图地址，也就是按「非 HEIC」处理 —— 探测失败最常见
- * 的原因是网络抖动，跟这张图是不是 HEIC 无关，而 HEIC 在评论区本就是少数。
- * 裸抛的代价是整批评论图一起没：调用点在 `for...of` 里，异常一穿透，前面已经解析好、
- * 已经拉完子评论的评论连同 `commentsData` 一起随栈销毁，`Render` 压根不执行，
- * 用户侧连一句提示都没有（同 `Base.probeVideoSize` 当年那个 bug）。
- * `heic-convert` 拿到非 HEIC 输入也会抛 `TypeError`，所以这层兜底无论如何都得有。
+ * 单张评论图片的 HEIC 转 JPG（沿用本仓库既有的 heic-convert）。不抛：取不到或转不动就退回原图地址，探测失败多半是网络抖动，且 `heic-convert` 拿到非 HEIC 输入也会抛 TypeError。
+ * 裸抛的代价是整批评论图一起没：调用点在 `for...of` 里，异常一穿透 `Render` 压根不执行，用户侧连一句提示都没有。
  */
 const processCommentImage = async (imageUrl: string | null | undefined): Promise<string | null> => {
   if (!imageUrl) return null
@@ -277,9 +246,7 @@ const processCommentImage = async (imageUrl: string | null | undefined): Promise
       url: imageUrl,
       type: 'arraybuffer',
       headers: { ...baseHeaders, Referer: 'https://www.douyin.com/', Cookie: '' },
-      // 这次探测唯一的作用是读 content-type，失败就当非 HEIC 走下去。所以宁可快速
-      // 失败也不要重试放大：默认的 3 秒 × 4 次尝试 + 1/2/3 秒退避最坏 18 秒，而默认
-      // 5 条主评论、每条最多 5 条子评论是串行探测的。
+      // 只为读 content-type，失败就当非 HEIC 走下去；不重试：默认 3 秒 × 4 次 + 退避最坏 18 秒，而评论是串行探测的
       headersTimeout: 8000,
       maxRetries: 0
     }).getHeaders()
@@ -301,7 +268,7 @@ const processCommentImage = async (imageUrl: string | null | undefined): Promise
   } catch (error: unknown) {
     // 只记一句话：这条路上的 AxiosError 直接交给 logger 会把 ClientRequest / Agent
     // 整棵对象树打出来，几百行噪声盖掉真正要看的东西。
-    logger.warn(`[抖音] 评论配图处理失败，按原图渲染：${getErrorMessage(error)}`)
+    kkkLogger.warn(`[抖音] 评论配图处理失败，按原图渲染：${getErrorMessage(error)}`)
     return imageUrl
   }
 }
@@ -316,11 +283,7 @@ interface CommentRepliesResponse {
   data: { comments: RawDouyinComment[] | null }
 }
 
-/**
- * 拉取一条评论下的子评论并转成模板要的形状。
- *
- * 拉不到就返回空数组：子评论是锦上添花，不能因为它失败就让整张评论图渲染不出来。
- */
+/** 拉取一条评论下的子评论并转成模板要的形状。拉不到返回空数组：子评论是锦上添花，不能让它拖垮整张评论图 */
 const fetchReplyComments = async (
   awemeId: string | undefined,
   commentId: string | undefined,
@@ -338,7 +301,7 @@ const fetchReplyComments = async (
       typeMode: 'strict'
     }, Config.cookies.douyin, buildAmagiRequestConfig()) as CommentRepliesResponse
   } catch (error) {
-    logger.warn(`[抖音] 获取评论 ${commentId} 的子评论失败，该楼只渲染主评论`, error)
+    kkkLogger.warn(`[抖音] 获取评论 ${commentId} 的子评论失败，该楼只渲染主评论`, error)
     return []
   }
 
@@ -400,9 +363,7 @@ export async function douyinComments (
   let id = 1
   for (const comment of data.data.comments) {
     const text = comment.text
-    // `|| null` 不是多余的：下游 `sticker ?? undefined` 与 `if (sticker)` 都按
-    // 「有没有贴纸」分支，而 firstUrl 取不到时给的是空串 —— 空串会作为一个
-    // 存在的值落进渲染数据里，所以这里要收回 null。
+    // `|| null` 不多余：下游按「有没有贴纸」分支，firstUrl 取不到给的是空串，会当成存在的值落进渲染数据
     const sticker = firstUrl(comment.sticker?.animate_url) || null
     const imageurl = comment.image_list?.[0]?.origin_url?.url_list?.[0] ?? null
     const userintextlongid = extractMentionSecUids(comment.text_extra)
@@ -441,9 +402,7 @@ export async function douyinComments (
     })
   }
 
-  // 点赞多的排前面，作者评论再置顶。
-  // digg_count 保持数字，格式化成「1.2w」是模板的事（formatDouyinCommentDiggCount）——
-  // 旧实现在这里就地改成字符串，模板侧再比较就会按字典序乱序。
+  // 点赞多的排前面，作者评论再置顶。digg_count 保持数字，格式化成「1.2w」是模板的事，改成字符串后比较会按字典序乱序
   commentsData.sort((a, b) => b.digg_count - a.digg_count)
 
   const indexLabelTypeOne = commentsData.findIndex(comment => comment.label_type === 1)

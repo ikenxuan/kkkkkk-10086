@@ -5,30 +5,30 @@ const configMock = vi.hoisted(() => ({
   xiaohongshu: {} as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/Network/index.js', () => ({ baseHeaders: {} }))
-vi.mock('../../src/module/utils/Render.js', () => ({ Render: vi.fn() }))
-vi.mock('../../src/module/utils/Common.js', () => ({ default: { removeFile: vi.fn() } }))
-vi.mock('../../src/module/utils/ImageHelper.js', () => ({ processImageUrl: vi.fn() }))
-vi.mock('../../src/runtime/host/common.js', () => ({ default: { makeForwardMsg: vi.fn() } }))
-vi.mock('../../src/module/platform/xiaohongshu/livePhoto.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
+vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: vi.fn() } }))
+vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/runtime/host/common', () => ({ default: { makeForwardMsg: vi.fn() } }))
+vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn(),
   pickXiaohongshuImageUrl: vi.fn()
 }))
-vi.mock('../../src/module/utils/Base.js', () => ({
+vi.mock('../../src/module/utils/Base', () => ({
   Base: class {},
   downloadVideo: vi.fn()
 }))
 // 任何方法都返回 undefined，与旧的 `getXiaohongshuData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   xiaohongshuFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-const { selectVideoStream } = await import('../../src/module/platform/xiaohongshu/xiaohongshu.js')
+const { selectVideoStream } = await import('../../src/module/platform/xiaohongshu/xiaohongshu')
 
 /** 造一条流：分辨率决定画质档，size 决定同档内的取舍 */
 const stream = (width: number, height: number, sizeMB: number, tag: string) => ({

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 interface FakeVideoStream {
   [key: string]: unknown
@@ -20,60 +20,87 @@ const configMock = vi.hoisted(() => ({
 const headersByUrl = vi.hoisted(() => new Map<string, Record<string, string>>())
 /** 需要抛错的 url，用于覆盖体积获取失败分支 */
 const failingUrls = vi.hoisted(() => new Set<string>())
+/** Networks#getData 的固定响应，番剧取流那一跳读它 */
+const networksData = vi.hoisted(() => ({ value: {} as unknown }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
-  Base: class {
-    e: unknown
-    headers: Record<string, string> = {}
-  },
-  baseHeaders: {},
-  Config: configMock,
-  Common: { tempDri: { images: '', video: '', default: '' }, useDarkTheme: () => false },
-  Render: vi.fn(),
-  Networks: class {
-    url: string
-    constructor (options: { url: string }) {
-      this.url = options.url
-    }
+// 文件名清洗透传真实实现：零依赖纯函数，塞假的只会和真实清洗行为漂移
+vi.mock('../../src/module/utils/index', async () => {
+  const { sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
+  return {
+    sanitizeFilenameSegment,
+    Base: class {
+      e: unknown
+      headers: Record<string, string> = {}
+    },
+    baseHeaders: {},
+    Config: configMock,
+    Common: {
+      tempDri: { images: '', video: '', default: '' },
+      useDarkTheme: () => false,
+      count: (value: unknown) => String(value ?? 0),
+      getCurrentTime: () => '2026-09-10 12:00:00'
+    },
+    Render: vi.fn(),
+    Networks: class {
+      url: string
+      constructor (options: { url: string }) {
+        this.url = options.url
+      }
 
-    async getHeaders (): Promise<Record<string, string>> {
-      if (failingUrls.has(this.url)) throw new Error(`headers unavailable for ${this.url}`)
-      return headersByUrl.get(this.url) ?? {}
-    }
-  },
-  mergeFile: vi.fn(),
-  downloadFile: vi.fn(),
-  downloadVideo: vi.fn(),
-  uploadFile: vi.fn(),
-  processImageUrl: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
-}))
+      async getHeaders (): Promise<Record<string, string>> {
+        if (failingUrls.has(this.url)) throw new Error(`headers unavailable for ${this.url}`)
+        return headersByUrl.get(this.url) ?? {}
+      }
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+      async getData (): Promise<unknown> {
+        return networksData.value
+      }
+    },
+    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
+    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+    wasMessageSent: (status: unknown): boolean => {
+      if (typeof status !== 'object' || status === null) return false
+      const { message_id, data, error } = status as Record<string, unknown>
+      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+      if (Array.isArray(message_id) && message_id.length > 0) return true
+      if (Array.isArray(data) && data.length > 0) return true
+      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+      return true
+    },
+    mergeFile: vi.fn(),
+    downloadFile: vi.fn(),
+    downloadVideo: vi.fn(),
+    uploadFile: vi.fn(),
+    processImageUrl: vi.fn(),
+    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+  }
+})
+
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   bilibiliComments: vi.fn(),
   checkCk: vi.fn(),
   genParams: vi.fn()
 }))
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -85,12 +112,14 @@ globalThis.logger = {
   mark: vi.fn()
 } as unknown as typeof logger
 
+const { Bilibili } = await import('../../src/module/platform/bilibili/bilibili')
+const { dedupeBilibiliVideoStreams } = await import('../../src/module/platform/bilibili/stream')
 const {
-  Bilibili,
   bilibiliProcessVideos,
-  dedupeBilibiliVideoStreams,
   getvideosize
-} = await import('../../src/module/platform/bilibili/bilibili.js')
+} = await import('../../src/module/platform/bilibili/videoQuality')
+const { Render, downloadVideo } = await import('../../src/module/utils/index')
+const { checkCk } = await import('../../src/module/platform/bilibili/index')
 
 /** 构造一个带 content-range 的响应头，size 单位 MB */
 const contentRange = (sizeInMB: number): Record<string, string> => ({
@@ -99,11 +128,237 @@ const contentRange = (sizeInMB: number): Record<string, string> => ({
 
 const stream = (id: number, base_url: string): FakeVideoStream => ({ id, base_url })
 
+const dynamicFixture = (type: string, majorType = 'MAJOR_TYPE_NONE') => ({
+  data: {
+    data: {
+      item: {
+        type,
+        id_str: '123456',
+        basic: {},
+        modules: {
+          module_author: { mid: 1, name: 'tester', pendant: {} },
+          module_dynamic: { major: { type: majorType, opus: { summary: { text: '', rich_text_nodes: [] } } } },
+          module_stat: { like: { count: 0 }, comment: { count: 0 }, forward: { count: 0 } }
+        }
+      }
+    }
+  }
+})
+
+const userCardFixture = {
+  data: { data: { card: { name: 'tester', attention: 0 }, follower: 0, like_num: 0 } }
+}
+
+const bangumiInfoFixture = (episodes: unknown[] = []) => ({
+  data: {
+    result: {
+      actors: '',
+      cover: '',
+      episodes,
+      evaluate: '',
+      link: '',
+      new_ep: {},
+      season_id: 1,
+      season_title: 'test season',
+      stat: {},
+      styles: [],
+      subtitle: '',
+      title: 'test season'
+    }
+  }
+})
+
+const bangumiSubject = (reply: ReturnType<typeof vi.fn>, episodes: unknown[] = []) => {
+  const fetchBangumiInfo = vi.fn(async () => bangumiInfoFixture(episodes))
+  const instance = new Bilibili({ reply } as never, { type: 'bangumi_video_info' })
+  Object.assign(instance, {
+    amagi: { bilibili: { fetchBangumiInfo } },
+    mkMsg: (content: unknown) => content
+  })
+  return instance
+}
+
+const oneVideoInfoFixture = {
+  data: {
+    data: {
+      aid: 1,
+      bvid: 'BV1test',
+      cid: 2,
+      ctime: 0,
+      desc: '',
+      duration: 1,
+      owner: { mid: 1, name: 'tester', face: '' },
+      pages: [],
+      pic: '',
+      stat: { coin: 0, like: 0, share: 0, view: 0, favorite: 0, danmaku: 0, reply: 0 },
+      title: 'test video'
+    }
+  }
+}
+
+const oneVideoSubject = (reply: ReturnType<typeof vi.fn>) => {
+  const fetchVideoInfo = vi.fn(async () => oneVideoInfoFixture)
+  const fetchVideoStreamUrl = vi.fn(async () => ({
+    data: { durl: [{ url: 'https://example.com/video.mp4', size: 1024 }] }
+  }))
+  const instance = new Bilibili({ reply } as never, { type: 'one_video' })
+  Object.assign(instance, {
+    amagi: { bilibili: { fetchVideoInfo, fetchVideoStreamUrl } }
+  })
+  return instance
+}
+
+const dynamicSubject = (dynamicInfo: unknown, fetchers: Record<string, unknown> = {}) => {
+  const reply = vi.fn()
+  const fetchDynamicDetail = vi.fn(async () => dynamicInfo)
+  const instance = new Bilibili({ reply } as never, { type: 'dynamic_info' })
+  Object.assign(instance, {
+    amagi: { bilibili: { fetchDynamicDetail, ...fetchers } }
+  })
+  return { instance, reply, fetchDynamicDetail }
+}
+
 beforeEach(() => {
   configMock.bilibili = {}
   configMock.cookies = {}
+  configMock.upload = {}
+  configMock.getConfig = () => ({})
   headersByUrl.clear()
   failingUrls.clear()
+  networksData.value = {}
+})
+
+describe('Bilibili dynamic parse outcome', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    configMock.app = { parseTip: false }
+    configMock.bilibili = { bilibiliTip: [] }
+  })
+
+  it('returns unresolved without fetching when dynamic content is disabled', async () => {
+    const { instance, reply, fetchDynamicDetail } = dynamicSubject(dynamicFixture('DYNAMIC_TYPE_WORD'))
+
+    await expect(instance.parse({ type: 'dynamic_info', dynamic_id: '123456' }))
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(fetchDynamicDetail).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+    expect(instance.e.reply).toBe(reply)
+  })
+
+  it('returns unresolved when the selected dynamic branch sends nothing', async () => {
+    configMock.app = { parseTip: true }
+    configMock.bilibili = { bilibiliTip: ['动态'] }
+    const { instance, reply } = dynamicSubject(dynamicFixture('DYNAMIC_TYPE_AV'))
+
+    await expect(instance.parse({ type: 'dynamic_info', dynamic_id: '123456' }))
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith('检测到B站链接，开始解析')
+  })
+
+  it('keeps an unsupported dynamic unresolved after replying with guidance', async () => {
+    configMock.bilibili = { bilibiliTip: ['动态'] }
+    const { instance, reply } = dynamicSubject(dynamicFixture('DYNAMIC_TYPE_UNKNOWN'))
+
+    await expect(instance.parse({ type: 'dynamic_info', dynamic_id: '123456' }))
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(reply).toHaveBeenCalledWith(expect.stringContaining('DYNAMIC_TYPE_UNKNOWN'))
+  })
+
+  it('returns unresolved when an article dynamic has no article id', async () => {
+    configMock.bilibili = { bilibiliTip: ['动态'] }
+    const { instance, reply } = dynamicSubject(dynamicFixture('DYNAMIC_TYPE_ARTICLE'))
+
+    await expect(instance.parse({ type: 'dynamic_info', dynamic_id: '123456' }))
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(reply).toHaveBeenCalledWith('该专栏动态缺少专栏 ID，暂时无法解析')
+  })
+
+  // 宿主 loader 的 reply 在发送抛错时返回 `{ error: [err] }`，只有空消息才返回 false；
+  // 纯文动态是能一路走到末尾判定的分支，这两条钉住末尾判定读的是 wasMessageSent
+  it('does not count a reply that reports a send error as success', async () => {
+    configMock.bilibili = { bilibiliTip: ['动态'] }
+    vi.mocked(Render).mockResolvedValue(['word-card'] as never)
+    const fetchUserCard = vi.fn(async () => userCardFixture)
+    const { instance, reply } = dynamicSubject(dynamicFixture('DYNAMIC_TYPE_WORD', 'MAJOR_TYPE_OPUS'), { fetchUserCard })
+    reply.mockResolvedValue({ error: [new Error('send failed')] })
+
+    await expect(instance.parse({ type: 'dynamic_info', dynamic_id: '123456' }))
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(reply).toHaveBeenCalledWith(['word-card'])
+  })
+
+  it('counts a reply that reports a message id as success', async () => {
+    configMock.bilibili = { bilibiliTip: ['动态'] }
+    vi.mocked(Render).mockResolvedValue(['word-card'] as never)
+    const fetchUserCard = vi.fn(async () => userCardFixture)
+    const { instance, reply } = dynamicSubject(dynamicFixture('DYNAMIC_TYPE_WORD', 'MAJOR_TYPE_OPUS'), { fetchUserCard })
+    reply.mockResolvedValue({ message_id: 1 })
+
+    await expect(instance.parse({ type: 'dynamic_info', dynamic_id: '123456' }))
+      .resolves.toMatchObject({ outcome: 'succeeded' })
+    expect(reply).toHaveBeenCalledWith(['word-card'])
+  })
+
+  it('returns succeeded when the video upload reports an actual send without reply', async () => {
+    configMock.bilibili = { bilibiliTip: ['视频'], videopriority: true }
+    configMock.getConfig = () => ({ sendContent: ['video'] })
+    const reply = vi.fn(async () => false)
+    vi.mocked(checkCk).mockResolvedValue({ Status: 'notLogin', isVIP: false } as never)
+    vi.mocked(downloadVideo).mockResolvedValue(true as never)
+    const instance = oneVideoSubject(reply)
+
+    await expect(instance.parse({ type: 'one_video', bvid: 'BV1test' }))
+      .resolves.toMatchObject({ outcome: 'succeeded' })
+    expect(downloadVideo).toHaveBeenCalledOnce()
+  })
+
+  it('does not count the parse tip when the only video branch sends nothing', async () => {
+    configMock.app = { parseTip: true }
+    configMock.bilibili = { bilibiliTip: ['视频'], videopriority: true }
+    configMock.getConfig = () => ({ sendContent: ['video'] })
+    const reply = vi.fn(async () => ({ message_id: 1 }))
+    vi.mocked(checkCk).mockResolvedValue({ Status: 'notLogin', isVIP: false } as never)
+    vi.mocked(downloadVideo).mockResolvedValue(false as never)
+    const instance = oneVideoSubject(reply)
+
+    await expect(instance.parse({ type: 'one_video', bvid: 'BV1test' }))
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith('检测到B站链接，开始解析')
+    expect(downloadVideo).toHaveBeenCalledOnce()
+  })
+
+  it('returns succeeded after sending only the bangumi selection card', async () => {
+    const reply = vi.fn(async () => ({ message_id: 1 }))
+    vi.mocked(checkCk).mockResolvedValue({ Status: 'notLogin', isVIP: false } as never)
+    vi.mocked(Render).mockResolvedValue(['selection-card'] as never)
+    const instance = bangumiSubject(reply)
+
+    await expect(instance.parse({ type: 'bangumi_video_info', realid: '1' }))
+      .resolves.toMatchObject({ outcome: 'succeeded' })
+    expect(reply).toHaveBeenCalledWith(['selection-card'])
+  })
+
+  // 选集卡没发出去、「正在下载中」进度提示发出去了、视频没发出去：进度提示不算内容
+  it('does not count the bangumi download progress tip as sent content', async () => {
+    const reply = vi.fn(async (message: unknown) => (
+      typeof message === 'string' && message.includes('正在下载中')
+        ? { message_id: 1 }
+        : { error: [new Error('send failed')] }
+    ))
+    vi.mocked(checkCk).mockResolvedValue({ Status: 'isLogin', isVIP: false } as never)
+    vi.mocked(Render).mockResolvedValue(['selection-card'] as never)
+    vi.mocked(downloadVideo).mockResolvedValue(false as never)
+    networksData.value = { result: { durl: [{ url: 'https://example.com/ep.mp4' }] } }
+    const instance = bangumiSubject(reply, [{ cid: 2, ep_id: 3, badge: '', share_copy: 'ep1' }])
+
+    await expect(instance.parse({ type: 'bangumi_video_info', realid: '1', Episode: '1' }))
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(reply).toHaveBeenCalledWith(['selection-card'])
+    expect(reply).toHaveBeenCalledWith(expect.stringContaining('正在下载中'))
+    expect(downloadVideo).toHaveBeenCalledOnce()
+  })
 })
 
 describe('dedupeBilibiliVideoStreams', () => {
@@ -174,7 +429,7 @@ describe('getvideo 未登录分支的流兜底', () => {
   }
 
   it('响应只有 dash 时走合流，不再误报「请配置CooKie后重试」', async () => {
-    const { downloadFile, mergeFile } = await import('../../src/module/utils/index.js')
+    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(mergeFile).mockResolvedValue(undefined as never)
 
@@ -203,7 +458,7 @@ describe('getvideo 未登录分支的流兜底', () => {
   })
 
   it('响应有 durl 时仍走单文件直链，不多下一次音频', async () => {
-    const { downloadVideo, mergeFile } = await import('../../src/module/utils/index.js')
+    const { downloadVideo, mergeFile } = await import('../../src/module/utils/index')
     vi.mocked(downloadVideo).mockResolvedValue(undefined as never)
 
     const instance = noLoginInstance()
@@ -243,7 +498,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   /** 跑未登录的 dash 合流分支：那条路要下两次（视频 + 音频），正好看得出两者的差别 */
   const runDashMerge = async (): Promise<void> => {
-    const { downloadFile, mergeFile } = await import('../../src/module/utils/index.js')
+    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(mergeFile).mockResolvedValue(undefined as never)
 
@@ -268,7 +523,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('开着测速时只有视频流带 probeCdn，音频流不带', async () => {
     configMock.bilibili = { bilibiliCdnProbe: true }
-    const { downloadFile } = await import('../../src/module/utils/index.js')
+    const { downloadFile } = await import('../../src/module/utils/index')
 
     await runDashMerge()
 
@@ -281,7 +536,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('默认（配置里没有这一项）不测速，不给新主机的首次下载加等待', async () => {
     configMock.bilibili = {}
-    const { downloadFile } = await import('../../src/module/utils/index.js')
+    const { downloadFile } = await import('../../src/module/utils/index')
 
     await runDashMerge()
 
@@ -291,7 +546,7 @@ describe('CDN 选路配置到下载层的交接', () => {
   // 读的是 `=== true`，所以 YAML 里被写成字符串 'false' 之类的脏值不会被当成开启。
   it('只认布尔真值，字符串不算开', async () => {
     configMock.bilibili = { bilibiliCdnProbe: 'true' }
-    const { downloadFile } = await import('../../src/module/utils/index.js')
+    const { downloadFile } = await import('../../src/module/utils/index')
 
     await runDashMerge()
 
@@ -300,7 +555,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('视频与音频用不同的地址簿键，候选清单不会互相污染', async () => {
     configMock.bilibili = {}
-    const { downloadFile } = await import('../../src/module/utils/index.js')
+    const { downloadFile } = await import('../../src/module/utils/index')
 
     await runDashMerge()
 
@@ -381,6 +636,21 @@ describe('bilibiliProcessVideos fixed quality strategy', () => {
     expect(result.selectedQuality).toBe('高清 1080P')
   })
 
+  // 默认配置从 0（自动按体积挑，实测常降到 720P）改成了 127（8K）。127 这一档在绝大多数
+  // 稿件上都不存在，所以这里钉住它降到「可用的最高清晰度」而不是掉回最低画质。
+  it('drops from the default 127 to the highest available quality', async () => {
+    configMock.bilibili = { videoQuality: 127 }
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['高清 1080P', '高清720P'], bvid: 'BV1' },
+      [stream(64, 'u64'), stream(80, 'u80')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(80, 'u80')])
+    expect(result.selectedQuality).toBe('高清 1080P')
+  })
+
   it('falls back to the first accept_description for an unmapped quality id', async () => {
     configMock.bilibili = { videoQuality: 999 }
 
@@ -409,6 +679,25 @@ describe('bilibiliProcessVideos fixed quality strategy', () => {
     expect(result.accept_description).toEqual(['未知'])
   })
 
+  // 自动挡的双上限（maxAutoVideoSize 与 upload.filelimit 取更严者）只管自动挡这一条分支。
+  // 这里两个上限都卡到 5MB，而 4K 那条 900MB，固定档位照给 4K —— 体积由上传环节自己拦。
+  it('ignores both size limits when a fixed quality is pinned', async () => {
+    configMock.bilibili = { videoQuality: 120, maxAutoVideoSize: 5 }
+    configMock.upload = { usefilelimit: true, filelimit: 5 }
+    headersByUrl.set('audio', contentRange(5))
+    headersByUrl.set('u120', contentRange(900))
+    headersByUrl.set('u80', contentRange(10))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1' },
+      [stream(80, 'u80'), stream(120, 'u120')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(120, 'u120')])
+    expect(result.selectedQuality).toBe('超清 4K')
+  })
+
   it('never requests any stream size in fixed quality mode', async () => {
     configMock.bilibili = { videoQuality: 80 }
     headersByUrl.set('u80', contentRange(999))
@@ -428,10 +717,11 @@ describe('bilibiliProcessVideos fixed quality strategy', () => {
 describe('bilibiliProcessVideos automatic size strategy', () => {
   beforeEach(() => {
     headersByUrl.set('audio', contentRange(5))
+    configMock.upload = { filelimit: 100 }
   })
 
   it('selects the largest stream that stays under the size limit', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 100 }
+    configMock.bilibili = { videoQuality: 0 }
     headersByUrl.set('u64', contentRange(20))
     headersByUrl.set('u80', contentRange(50))
     headersByUrl.set('u120', contentRange(200))
@@ -447,8 +737,9 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
     expect(result.accept_description).toEqual(['高清 1080P'])
   })
 
-  it('prefers the caller supplied size limit over the config', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 500 }
+  it('prefers the caller supplied size limit over upload.filelimit', async () => {
+    configMock.bilibili = { videoQuality: 0 }
+    configMock.upload = { filelimit: 500 }
     headersByUrl.set('u64', contentRange(20))
     headersByUrl.set('u80', contentRange(50))
 
@@ -462,8 +753,119 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
     expect(result.selectedQuality).toBe('高清720P')
   })
 
+  /**
+   * `bilibili.maxAutoVideoSize`（画质偏好）和 `upload.filelimit`（上传环节真会拒的硬闸）
+   * 同时生效、谁更严谁说话。这批用例都让两者矛盾，否则取 min 还是取 max 得出的答案相同，
+   * 断言就钉不住任何东西：按 50 只有 1080P（35MB）过线，按 1536 才拿得到 4K（405MB）。
+   *
+   * 每条都要显式写 `usefilelimit`：本 describe 的 beforeEach 只给了 filelimit，
+   * 而开关关着时 filelimit 压根不参与。
+   */
+  it('takes bilibili.maxAutoVideoSize when it is stricter than upload.filelimit', async () => {
+    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 50 }
+    configMock.upload = { usefilelimit: true, filelimit: 1536 }
+    headersByUrl.set('u120', contentRange(400))
+    headersByUrl.set('u80', contentRange(30))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1', qn: 0 },
+      [stream(120, 'u120'), stream(80, 'u80')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(80, 'u80')])
+    expect(result.selectedQuality).toBe('高清 1080P')
+  })
+
+  it('takes upload.filelimit when it is stricter than bilibili.maxAutoVideoSize', async () => {
+    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 1536 }
+    configMock.upload = { usefilelimit: true, filelimit: 50 }
+    headersByUrl.set('u120', contentRange(400))
+    headersByUrl.set('u80', contentRange(30))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1', qn: 0 },
+      [stream(120, 'u120'), stream(80, 'u80')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(80, 'u80')])
+    expect(result.selectedQuality).toBe('高清 1080P')
+  })
+
+  // 关掉「视频上传拦截」后 filelimit 即使更严也不参与：这里它严到没有清晰度过线，
+  // 真参与了就会掉进最低画质兜底（取 pop() 的 4K），而正确结果是按 500 选中 4K。
+  it('leaves upload.filelimit out when usefilelimit is off', async () => {
+    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 500 }
+    configMock.upload = { usefilelimit: false, filelimit: 10 }
+    headersByUrl.set('u80', contentRange(30))
+    headersByUrl.set('u120', contentRange(400))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1', qn: 0 },
+      [stream(80, 'u80'), stream(120, 'u120')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(120, 'u120')])
+    expect(result.selectedQuality).toBe('超清 4K')
+  })
+
+  // 填 0 表示这一路不设限。流的顺序刻意让 4K 排最后：0 要是被当成上限参与取 min，
+  // 就没有清晰度过线，兜底会 pop() 出 4K —— 与「按 50 选中 1080P」区分得开。
+  it('lets upload.filelimit decide when maxAutoVideoSize is 0', async () => {
+    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 0 }
+    configMock.upload = { usefilelimit: true, filelimit: 50 }
+    headersByUrl.set('u80', contentRange(30))
+    headersByUrl.set('u120', contentRange(400))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1', qn: 0 },
+      [stream(80, 'u80'), stream(120, 'u120')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(80, 'u80')])
+    expect(result.selectedQuality).toBe('高清 1080P')
+  })
+
+  // 两路都没有效值时兜底 100MB。同样把 4K 排最后：兜底值丢了就是每条流都超限、pop() 出 4K。
+  it('falls back to 100MB when maxAutoVideoSize is 0 and usefilelimit is off', async () => {
+    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 0 }
+    configMock.upload = { usefilelimit: false, filelimit: 1536 }
+    headersByUrl.set('u80', contentRange(85))
+    headersByUrl.set('u120', contentRange(145))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1', qn: 0 },
+      [stream(80, 'u80'), stream(120, 'u120')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(80, 'u80')])
+    expect(result.selectedQuality).toBe('高清 1080P')
+  })
+
+  // 推送路径显式传 `push.pushMaxAutoVideoSize`（默认 50），不能被放开到 filelimit：
+  // 定时推送是主动打扰，体积上限比解析更保守是刻意的。
+  it('keeps the push path limit even when upload.filelimit is far larger', async () => {
+    configMock.bilibili = { videoQuality: 0 }
+    configMock.upload = { filelimit: 1536 }
+    headersByUrl.set('u120', contentRange(400))
+    headersByUrl.set('u80', contentRange(30))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1', qn: 0, maxAutoVideoSize: 50 },
+      [stream(120, 'u120'), stream(80, 'u80')],
+      'audio'
+    )
+
+    expect(result.videoList).toEqual([stream(80, 'u80')])
+    expect(result.selectedQuality).toBe('高清 1080P')
+  })
+
   it('adds the resolved quality when accept_description does not contain it', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 100 }
+    configMock.bilibili = { videoQuality: 0 }
     headersByUrl.set('u80', contentRange(50))
 
     const result = await bilibiliProcessVideos(
@@ -477,7 +879,8 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
   })
 
   it('falls back to the last stream when every quality exceeds the limit', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 10 }
+    configMock.bilibili = { videoQuality: 0 }
+    configMock.upload = { filelimit: 10 }
     headersByUrl.set('u120', contentRange(400))
     headersByUrl.set('u80', contentRange(200))
 
@@ -493,7 +896,7 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
   })
 
   it('treats a stream whose size cannot be resolved as oversized', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 100 }
+    configMock.bilibili = { videoQuality: 0 }
     failingUrls.add('u120')
     headersByUrl.set('u80', contentRange(50))
 
@@ -509,6 +912,7 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
 
   it('uses the default 100MB limit when nothing is configured', async () => {
     configMock.bilibili = { videoQuality: 0 }
+    configMock.upload = {}
     headersByUrl.set('u80', contentRange(50))
     headersByUrl.set('u120', contentRange(300))
 
@@ -526,7 +930,7 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
   // 这里让「按 id 精确匹配」和「按体积挑」得出不同答案：4K 那条超限，
   // 只有自动挡才会退到 1080P；上游的 `||` 判断会走手动挡、精确命中 qn: 120 拿到 4K。
   it('automatic branch wins over an explicit qn', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 100 }
+    configMock.bilibili = { videoQuality: 0 }
     headersByUrl.set('u120', contentRange(300))
     headersByUrl.set('u80', contentRange(50))
 
@@ -544,7 +948,7 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
   // 上游的 `||` 会进手动挡并把 targetQuality 算成 0，
   // 于是 lowerVideos 为空、higherVideos[0] 取到升序后的最低清晰度（720P）。
   it('treats an explicit qn: 0 as automatic even when the config pins a quality', async () => {
-    configMock.bilibili = { videoQuality: 80, maxAutoVideoSize: 100 }
+    configMock.bilibili = { videoQuality: 80 }
     headersByUrl.set('u120', contentRange(50))
     headersByUrl.set('u64', contentRange(20))
 
@@ -561,7 +965,7 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
   // 选择依据是**体积**而不是清晰度 id。这里故意让两者矛盾：720P 比 1080P 还大，
   // 结果就该是 720P。删掉那段永远走不到的 largestUnderLimit 兜底后，这条用例负责钉住规则。
   it('selects by size rather than by quality id when the two disagree', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 100 }
+    configMock.bilibili = { videoQuality: 0 }
     headersByUrl.set('u120', contentRange(500))
     headersByUrl.set('u80', contentRange(30))
     headersByUrl.set('u64', contentRange(60))
@@ -578,7 +982,7 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
 
   // 上游的兜底是 `[[...videoList].pop()!]`，空数组时会把 [undefined] 交给下载阶段。
   it('keeps the stream list empty instead of yielding [undefined]', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 100 }
+    configMock.bilibili = { videoQuality: 0 }
 
     const result = await bilibiliProcessVideos(
       { accept_description: ['高清 1080P'], bvid: 'BV1', qn: 0 },
@@ -593,7 +997,8 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
 
   // 同理，accept_description 为空时上游会得到 [undefined]，这里应当保持空数组。
   it('keeps accept_description empty instead of yielding [undefined]', async () => {
-    configMock.bilibili = { videoQuality: 0, maxAutoVideoSize: 10 }
+    configMock.bilibili = { videoQuality: 0 }
+    configMock.upload = { filelimit: 10 }
     headersByUrl.set('u80', contentRange(500))
 
     const result = await bilibiliProcessVideos(

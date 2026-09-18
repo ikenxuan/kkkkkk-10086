@@ -1,4 +1,5 @@
 import { Networks } from '@/module/utils/Network/index'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 快手作品 ID 解析结果 */
 export interface KuaishouWorkId {
@@ -16,14 +17,21 @@ export interface KuaishouWorkId {
 export default async function GetKuaishouID (url: string): Promise<KuaishouWorkId | undefined> {
   const longLink = await new Networks({ url }).getLongLink()
   let result: KuaishouWorkId | undefined
+  const warnUnrecognized = (): void => {
+    kkkLogger.warn(`[快手链接] 无法获取作品ID，无法识别的链接: ${longLink}`)
+  }
 
   switch (true) {
-    case /photoId=(.*)/.test(longLink): {
-      const workid = longLink.match(/photoId=([^&]+)/)
+    case /(?:[?&])photoId=/.test(longLink): {
+      const workid = longLink.match(/[?&]photoId=([^&]+)/)?.[1]
+      if (!workid) {
+        warnUnrecognized()
+        break
+      }
       result = {
         type: 'one_work',
-        id: workid?.[1],
-        photoId: workid?.[1],
+        id: workid,
+        photoId: workid,
         P: '快手'
       }
       break
@@ -41,10 +49,10 @@ export default async function GetKuaishouID (url: string): Promise<KuaishouWorkI
     }
 
     default:
-      logger.warn('无法获取作品ID')
+      warnUnrecognized()
       break
   }
 
-  logger.debug?.(result)
+  kkkLogger.debug?.(result)
   return result
 }

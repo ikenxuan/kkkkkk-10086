@@ -12,7 +12,8 @@ import { Render } from '@/module/utils/Render'
 import { ffmpeg, loopVideoWithTransition } from '@/module/utils/FFmpeg'
 import { getErrorMessage } from '@/module/utils/error-message'
 import { isRecord } from '@/module/utils/record'
-import type { BuildLivePhotoBatchResult, BuildLivePhotoResult, LivePhotoBatchItem, LivePhotoBatchItemResult } from './types.js'
+import type { BuildLivePhotoBatchResult, BuildLivePhotoResult, LivePhotoBatchItem, LivePhotoBatchItemResult } from './types'
+import { kkkLogger } from '@/module/utils/logger'
 
 export type LivePhotoMode = 'video_and_livephoto' | 'video_only' | 'livephoto_only'
 
@@ -31,11 +32,7 @@ export interface BuildLivePhotoBatchOptions {
   mergeMode?: LivePhotoMergeMode
   /** 连续模式上下文。批量入口把它当成整批的起点，之后按序在批内自己串下去 */
   context?: LoopVideoContext
-  /**
-   * 滑动窗口大小：同时处于「已开始下载但还没被 ffmpeg 消费」状态的图片数上限。
-   * 缺省取所属平台桶的下载额度。它决定磁盘峰值 —— 临时文件要到整批发完才删，
-   * 全量预下载会让一个 30 图图集峰值涨到上百 MB。
-   */
+  /** 滑动窗口：同时「已开始下载但未被 ffmpeg 消费」的图片数上限，缺省取平台桶的下载额度。它决定磁盘峰值：临时文件要整批发完才删 */
   windowSize?: number
 }
 
@@ -77,11 +74,7 @@ const getMotionPhotoSystem = (): MotionPhotoSystem => {
 }
 
 const getTimestampName = (): string => `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-/**
- * 渲染失败时的纯文本回退。措辞照抄提示图上写死的那两句（标题 + 说明），
- * 让收到图和收到文本的人被告知的是同一件事 —— 图上说「点击查看原图」，
- * 回退文本却说「保存原图到相册」，用户会按错的那条做。
- */
+/** 渲染失败时的纯文本回退，措辞照抄提示图上那两句：图和文本说的必须是同一件事，否则用户会按错的那条做 */
 const livePhotoTipText = '保存原图：点击「查看原图」后保存到相册即可识别为实况照片'
 
 export const buildLivePhotoTipMessage = async (): Promise<ImageMessage[] | false | string> => {
@@ -89,7 +82,7 @@ export const buildLivePhotoTipMessage = async (): Promise<ImageMessage[] | false
     // 不传 payload：这张图是纯静态的，文案写死在组件 JSX 里（见 components/types.ts）。
     return await Render('other/live-photo-tip')
   } catch (error: unknown) {
-    logger.warn(`[实况图] 提示图渲染失败，使用文本回退: ${getErrorMessage(error)}`)
+    kkkLogger.warn(`[实况图] 提示图渲染失败，使用文本回退: ${getErrorMessage(error)}`)
     return livePhotoTipText
   }
 }
@@ -125,7 +118,7 @@ const loopVideo = async (
     context: options.context
   })
   if (result?.success) return result
-  logger.warn('[实况图] 循环视频生成失败', result)
+  kkkLogger.warn('[实况图] 循环视频生成失败', result)
   return { success: false }
 }
 
@@ -285,7 +278,7 @@ const detectHdrGainMap = (imageBuffer: Buffer): number => {
 
     return 463255
   } catch (error: unknown) {
-    logger.debug?.('HDR GainMap 检测失败', error)
+    kkkLogger.debug?.('HDR GainMap 检测失败', error)
     return 0
   }
 }
@@ -311,12 +304,7 @@ const buildGoogleMotionPhoto = async ({
   return true
 }
 
-/**
- * 一张图的下载产物。
- *
- * 下载（网络 I/O，可以并发）和转码（ffmpeg，必须串行）在这里被切成两半，
- * 批量入口才能让二者重叠：下载在信号量额度内滑动窗口推进，ffmpeg 按序单线程消费。
- */
+/** 一张图的下载产物。下载（网络 I/O，可并发）和转码（ffmpeg，必须串行）在这里切开，批量入口才能让二者重叠 */
 type LivePhotoDownload =
   | {
     /** 这张图不做实况图（缺地址，或生成模式两项都关了） */
@@ -344,12 +332,7 @@ const getGenerationPlan = (): { video: boolean, livePhoto: boolean } => {
   }
 }
 
-/**
- * 下载一张图的静态图和实况视频。**不抛异常**：失败也返回结果对象。
- *
- * 批量入口会先把若干张的下载并发跑起来、之后才逐个 await，任何一个 reject 都会变成
- * unhandled rejection，所以失败必须走返回值而不是异常。
- */
+/** 下载一张图的静态图和实况视频。不抛异常：批量入口先并发跑起若干张再逐个 await，reject 会变成 unhandled rejection */
 const downloadLivePhotoSources = async (
   item: LivePhotoBatchItem,
   shared: BuildLivePhotoBatchOptions
@@ -367,11 +350,7 @@ const downloadLivePhotoSources = async (
   const liveVideoPath = path.join(Common.tempDri.video, `${platform}_live_src_${name}_${index}.mp4`)
   const tempFiles: FileInfo[] = []
 
-  // 静态图和实况视频之间没有任何依赖，原先两个连续 await 是纯白等。
-  //
-  // 用 allSettled 而不是 all：半边失败时另一边可能已经落盘，那个文件必须被收进
-  // tempFiles，否则临时文件泄漏 —— 改造前就是这样，旧代码在两个下载都成功后才
-  // `push(staticFile, liveVideo)`，视频下载失败时静态图就永远留在磁盘上了。
+  // 两个下载互不依赖，并发跑；用 allSettled 而不是 all：半边失败时另一边可能已落盘，必须收进 tempFiles，否则临时文件泄漏
   const [staticResult, videoResult] = await Promise.allSettled([
     downloadToFile(item.staticUrl, staticPath, headers),
     downloadToFile(item.liveVideoUrl, liveVideoPath, headers)
@@ -399,14 +378,8 @@ const downloadLivePhotoSources = async (
 }
 
 /**
- * 把一张图的下载产物转码成消息段。**必须串行调用**，两条独立理由：
- *
- * 1. `mergeMode === 'continuous'` 时 `context` 是每轮输出喂下一轮输入的串行数据依赖 ——
- *    第 N 张图的视频要知道 BGM 在第 N-1 张结束时播到哪。并发跑就断了这条链。
- * 2. ffmpeg 是 CPU 密集型，并发只会互相抢资源。
- *
- * 同样**不抛异常**：失败时返回空 messages。`tempFiles` 是函数级累加器而不是 return
- * 时才拼的，所以 catch 里也能把已经产出的临时文件带回去。
+ * 把一张图的下载产物转码成消息段。必须串行调用：`continuous` 模式下 `context` 是上一轮喂下一轮的数据链，且 ffmpeg 并发只会抢 CPU。
+ * 不抛异常：失败时返回空 messages；`tempFiles` 是函数级累加器，catch 里也能把已产出的临时文件带回去。
  */
 const composeLivePhoto = async (
   download: Extract<LivePhotoDownload, { kind: 'ready' }>,
@@ -461,15 +434,12 @@ const composeLivePhoto = async (
       context: nextContext
     }
   } catch (error: unknown) {
-    logger.warn(`[${platform}] 实况图处理失败，将回退普通图片`, error)
+    kkkLogger.warn(`[${platform}] 实况图处理失败，将回退普通图片`, error)
     return { messages: [], tempFiles, generatedLivePhoto: false }
   }
 }
 
-/**
- * 契约不变：失败时返回 `messages: []`，调用方看到空数组就回退成普通图片；
- * `tempFiles` 在失败路径下也照样带回来。
- */
+/** 契约：失败时返回 `messages: []`，调用方据此回退成普通图片；`tempFiles` 在失败路径下也照样带回 */
 export const buildLivePhotoMessages = async (
   options: BuildLivePhotoOptions
 ): Promise<BuildLivePhotoResult> => {
@@ -478,7 +448,7 @@ export const buildLivePhotoMessages = async (
     return { messages: [], tempFiles: [], generatedLivePhoto: false }
   }
   if (download.kind === 'failed') {
-    logger.warn(`[${options.platform || 'livephoto'}] 实况图处理失败，将回退普通图片`, download.error)
+    kkkLogger.warn(`[${options.platform || 'livephoto'}] 实况图处理失败，将回退普通图片`, download.error)
     return { messages: [], tempFiles: download.tempFiles, generatedLivePhoto: false }
   }
 
@@ -492,17 +462,8 @@ export const buildLivePhotoMessages = async (
 }
 
 /**
- * 批量生成实况图消息：下载滑动窗口并发推进，ffmpeg 严格按序单线程消费。
- *
- * 为什么不是「全量下完再转码」：临时文件要到整批发完才删，一个 30 图图集每对
- * static + video 约 1-3MB，全量落盘峰值约 100MB。窗口让「已下载但还没被消费」的
- * 数量恒定，磁盘峰值因此和图集大小无关。
- *
- * 为什么不是「一张一张下完就转」（改造前的样子）：那样下载和转码互相白等，
- * 而这两件事一个是网络 I/O、一个是 CPU，本该重叠。
- *
- * `items` 里不做实况图的位置传 `{}` 即可 —— 结果数组和输入**逐位对齐**，
- * 调用方按同一个下标取回退分支，输出顺序天然等于原图顺序。
+ * 批量生成实况图：下载按滑动窗口并发推进，ffmpeg 严格按序单线程消费。窗口让磁盘峰值与图集大小无关（30 图全量落盘约 100MB），又不像逐张下完再转那样让 I/O 和 CPU 互相白等。
+ * 结果数组与 `items` 逐位对齐，不做实况图的位置传 `{}`。
  */
 export const buildLivePhotoMessagesBatch = async (
   items: readonly LivePhotoBatchItem[],
@@ -561,7 +522,7 @@ export const buildLivePhotoMessagesBatch = async (
 
     if (download.kind === 'failed') {
       // 单张失败只影响这一张：调用方看到空 messages 就把它回退成普通图片。
-      logger.warn(`[${platform}] 实况图处理失败，将回退普通图片`, download.error)
+      kkkLogger.warn(`[${platform}] 实况图处理失败，将回退普通图片`, download.error)
       results[index] = { messages: [], generatedLivePhoto: false }
       continue
     }

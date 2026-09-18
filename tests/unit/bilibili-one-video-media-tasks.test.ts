@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -48,8 +48,8 @@ const mocks = vi.hoisted(() => ({
 
 // 工厂是 async 的、并且引真实的 filename.js：它零依赖纯函数，塞个假的反而会和
 // 真实清洗行为漂移（那套清洗是安全边界，见 utils/filename.ts 的说明）。
-vi.mock('../../src/module/utils/index.js', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename.js')
+vi.mock('../../src/module/utils/index', async () => {
+  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
 
   class Base {}
 
@@ -71,52 +71,63 @@ vi.mock('../../src/module/utils/index.js', async () => {
     downloadFile: vi.fn(),
     uploadFile: vi.fn(),
     downloadVideo: vi.fn(),
-    processImageUrl: mocks.processImageUrl
+    processImageUrl: mocks.processImageUrl,
+    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
+    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+    wasMessageSent: (status: unknown): boolean => {
+      if (typeof status !== 'object' || status === null) return false
+      const { message_id, data, error } = status as Record<string, unknown>
+      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+      if (Array.isArray(message_id) && message_id.length > 0) return true
+      if (Array.isArray(data) && data.length > 0) return true
+      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+      return true
+    }
   }
 })
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   bilibiliComments: mocks.bilibiliComments,
   checkCk: mocks.checkCk,
   genParams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/dynamicText.js', () => ({
+vi.mock('../../src/module/platform/bilibili/dynamicText', () => ({
   formatBilibiliDynamicText: vi.fn(),
   formatBilibiliVideoDescText: vi.fn(),
   getHotBilibiliDanmaku: vi.fn(() => [])
 }))
 
-vi.mock('../../src/module/platform/bilibili/article.js', () => ({
+vi.mock('../../src/module/platform/bilibili/article', () => ({
   extractBilibiliArticleImages: vi.fn(),
   formatBilibiliArticleBody: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: {
     makeForwardMsg: vi.fn()
   }
 }))
 
-import { Bilibili } from '../../src/module/platform/bilibili/bilibili.js'
+import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
 
 const createDeferred = <T>(): Deferred<T> => {
   let resolveDeferred!: Deferred<T>['resolve']
@@ -281,7 +292,7 @@ describe('Bilibili one_video media tasks', () => {
     const posterGate = createDeferred<void>()
     const videoGate = createDeferred<void>()
     const { subject, fetchComments } = createSubject({ posterGate, videoGate })
-    const execution = subject.RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 })
+    const execution = subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })
 
     try {
       await vi.waitFor(() => expect(mocks.events).toContain('poster:start'))
@@ -323,7 +334,7 @@ describe('Bilibili one_video media tasks', () => {
     const posterError = new Error('poster failed')
     const { subject, getvideo } = createSubject({ posterError })
 
-    await expect(subject.RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 })).resolves.not.toBe(false)
+    await expect(subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })).resolves.not.toBe(false)
     expect(getvideo).toHaveBeenCalledOnce()
     expect(mocks.logger.error).toHaveBeenCalledWith(
       expect.stringContaining('视频信息海报/回复任务失败'),
@@ -336,7 +347,7 @@ describe('Bilibili one_video media tasks', () => {
     const videoError = new Error('video failed')
     const { subject, reply } = createSubject({ videoError })
 
-    await expect(subject.RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 })).resolves.not.toBe(false)
+    await expect(subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })).resolves.not.toBe(false)
     expect(reply).toHaveBeenCalledWith({ kind: 'poster' })
     expect(mocks.logger.error).toHaveBeenCalledWith(
       expect.stringContaining('视频下载、弹幕烧录与发送任务失败'),
@@ -350,13 +361,13 @@ describe('Bilibili one_video media tasks', () => {
     const videoError = new Error('video failed')
     const { subject, getvideo } = createSubject({ posterError, videoError })
 
-    // 两个分支都失败时 runMediaTasks 抛 AggregateError。以前 RESOURCES 会咽掉它、
+    // 两个分支都失败时 runMediaTasks 抛 AggregateError。以前 parse 会咽掉它、
     // warn 一句 'Bilibili解析错误' 然后返回 false——调用方全都不看返回值，等于彻底静默。
     // 现在原样上抛，wrapWithErrorHandler 才能出错误卡片并通知主人。
-    await expect(subject.RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 }))
+    await expect(subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 }))
       .rejects.toThrow('All enabled media tasks failed')
     expect(getvideo).toHaveBeenCalledOnce()
-    // 两条分支失败各一条，加上 RESOURCES 自己那条带堆栈的汇总日志。
+    // 两条分支失败各一条，加上 parse 自己那条带堆栈的汇总日志。
     expect(mocks.logger.error).toHaveBeenCalledTimes(3)
     expect(mocks.logger.error).toHaveBeenLastCalledWith(
       expect.stringContaining('解析失败'),
@@ -380,7 +391,7 @@ describe('Bilibili one_video media tasks', () => {
     ])('%s：明确告知一句，且不渲染评论图', async (_label, code) => {
       const { subject, reply } = createSubject({ commentsSoftFailureCode: code })
 
-      await expect(subject.RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 }))
+      await expect(subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 }))
         .resolves.not.toThrow()
 
       // 取数发生了，但渲染没有——软失败不该走到 Render
@@ -401,7 +412,7 @@ describe('Bilibili one_video media tasks', () => {
       // 软化它会把自家 bug 伪装成「这条视频没有评论」，是最难查的一类问题。
       const { subject, reply } = createSubject({ commentsSoftFailureCode: 12009 })
 
-      await subject.RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 })
+      await subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })
 
       const texts = reply.mock.calls.map(call => call[0]).filter(arg => typeof arg === 'string')
       expect(texts).not.toContain('UP主已关闭评论区，无法获取评论')
@@ -410,7 +421,7 @@ describe('Bilibili one_video media tasks', () => {
     it('评论数据正常时不受影响，照旧渲染评论图', async () => {
       const { subject, reply } = createSubject()
 
-      await subject.RESOURCES({ type: 'one_video', bvid: 'BV1test', p: 1 })
+      await subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })
 
       expect(mocks.events).toContain('comment:render')
       const texts = reply.mock.calls.map(call => call[0]).filter(arg => typeof arg === 'string')

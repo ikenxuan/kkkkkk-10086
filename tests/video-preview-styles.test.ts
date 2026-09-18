@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { renderVideoPreviewPage } from '../src/module/server/video-preview.js'
+import { renderVideoPreviewPage } from '../src/module/server/video-preview'
 
 describe('video preview page styles', () => {
   it('embeds the layout CSS when no external stylesheet is supplied', () => {

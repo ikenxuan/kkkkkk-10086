@@ -7,7 +7,7 @@ import {
   buildLivePhotoTipMessage
 } from '@/module/platform/common/livePhoto'
 import type { BuildLivePhotoBatchResult, BuildLivePhotoResult, LivePhotoBatchItem } from '@/module/platform/common/types'
-import type { XiaohongshuImageItem, XiaohongshuLiveVideo, XiaohongshuStreamData } from './types.js'
+import type { XiaohongshuImageItem, XiaohongshuLiveVideo, XiaohongshuStreamData } from './types'
 
 export { buildLivePhotoTipMessage }
 

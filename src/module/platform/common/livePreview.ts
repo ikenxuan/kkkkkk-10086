@@ -2,10 +2,13 @@ import { Common, sanitizeFilenameSegment, uploadFile } from '@/module/utils/inde
 import { recordLiveStream } from '@/module/utils/FFmpeg'
 import { fromMilliseconds, reportMedia } from '@/module/utils/media-metrics'
 import { getLivePreviewDB } from '@/module/db/index'
-import { resolveLiveSource } from './liveRecord.js'
+import { resolveLiveSource } from './liveRecord'
 import type { BaseEvent } from '@/module/utils/types'
 import type { LivePreviewRow } from '@/types/database'
-import type { LiveRecordPlatform } from './types.js'
+import type { MessageEvent } from '@/types/message'
+import type { LiveRecordPlatform } from './types'
+import { registerDisposer } from '@/module/hot-reload/index'
+import { kkkLogger } from '@/module/utils/logger'
 
 /**
  * 预览时长，秒。
@@ -39,16 +42,10 @@ const MAX_QUEUE_DEPTH = 20
 /**
  * 预览路径要读的事件字段。
  *
- * `BaseEvent` 里没有会话号（它只声明 reply / bot / group 那几个），而 `uploadFile`
- * 的入参恰恰是 `BaseEvent`。所以这里在它上面补三个可选字段，而不是换成
- * `MessageEvent` —— 那个接口把 `bot` / `group` 声明成了另一套形状，
- * 两边交起来会让各平台的 `this.e` 在调用点被判成不可赋值。
+ * `BaseEvent` 里没有会话号（它只挑了 reply / bot / group 那几个），而 `uploadFile`
+ * 的入参恰恰是 `BaseEvent`，所以在它上面按需补三个键。
  */
-type LivePreviewEvent = BaseEvent & {
-  self_id?: string | number
-  group_id?: string | number
-  user_id?: string | number
-}
+type LivePreviewEvent = BaseEvent & Pick<MessageEvent, 'self_id' | 'group_id' | 'user_id'>
 
 /** 队列里的一项：一个房间一项，订阅者可以有多个 */
 interface PreviewJob {
@@ -87,6 +84,15 @@ let active: PreviewJob | null = null
 
 /** 消费循环的句柄。非空表示循环正在跑，用它保证全局并发 1 */
 let draining: Promise<void> | null = null
+
+/**
+ * 停机闸。置位后 {@link startDraining} 不再起新的消费循环。
+ *
+ * 热重载要用：旧代的 `queue` / `active` 只有旧代自己看得见，新代的
+ * {@link restoreLivePreviewQueue} 查不到它们，会把账本里同一批行再排一次队 ——
+ * 同一个房间两代同时录。所以换代前先由 {@link stopLivePreviewQueue} 把这一代关掉。
+ */
+let stopped = false
 
 /**
  * 组装去重键。
@@ -147,7 +153,7 @@ export const enqueueLivePreview = async (
 ): Promise<void> => {
   const session = readSession(e)
   if (!session) {
-    logger.debug('[直播预览] 事件里没有 self_id 或会话号，跳过')
+    kkkLogger.debug('[直播预览] 事件里没有 self_id 或会话号，跳过')
     return
   }
 
@@ -157,7 +163,7 @@ export const enqueueLivePreview = async (
   // 深度上限只拦「新房间」：已经在队里的房间再来一个订阅者，只是名单加一行，
   // 不多一次录制，没有理由拒绝。
   if (!existing && queue.size >= MAX_QUEUE_DEPTH) {
-    logger.debug(`[直播预览] 队列已满（${MAX_QUEUE_DEPTH}），丢弃 ${roomKey}`)
+    kkkLogger.debug(`[直播预览] 队列已满（${MAX_QUEUE_DEPTH}），丢弃 ${roomKey}`)
     return
   }
 
@@ -173,7 +179,7 @@ export const enqueueLivePreview = async (
   // catch 收在这里，否则一次落盘失败会让 drain 那边的 await 变成未处理的 rejection。
   job.ledger = job.ledger
     .then(write)
-    .catch(error => logger.debug(`[直播预览] ${roomKey} 落盘失败`, error))
+    .catch(error => kkkLogger.debug(`[直播预览] ${roomKey} 落盘失败`, error))
   if (!existing) queue.set(roomKey, job)
 
   startDraining()
@@ -186,10 +192,11 @@ export const enqueueLivePreview = async (
  * 启动消费循环。已经在跑就什么都不做 —— 这是「全局并发 1」的全部实现。
  */
 const startDraining = (): void => {
+  if (stopped) return
   draining ??= drain().finally(() => {
     draining = null
     // 收尾时队列又非空：最后一项录制期间有新的进来，接着跑而不是等下一次入队来唤醒
-    if (queue.size > 0) startDraining()
+    if (!stopped && queue.size > 0) startDraining()
   })
 }
 
@@ -204,7 +211,7 @@ const drain = async (): Promise<void> => {
     try {
       await runJob(job)
     } catch (error) {
-      logger.debug(`[直播预览] ${job.roomKey} 录制失败`, error)
+      kkkLogger.debug(`[直播预览] ${job.roomKey} 录制失败`, error)
     }
     // 发完就退出去重域。这之后同一个房间再被转，应该重新录一段新的 ——
     // 挂到这个已经发完的项上只会让那个人什么都收不到。
@@ -229,7 +236,7 @@ const runJob = async (job: PreviewJob): Promise<void> => {
   })
   // 关播、拿不到地址都在这里收口。静默是设计：用户没要过这段预览
   if (!resolved.ok) {
-    logger.debug(`[直播预览] ${job.roomKey} 取流失败：${resolved.message}`)
+    kkkLogger.debug(`[直播预览] ${job.roomKey} 取流失败：${resolved.message}`)
     return
   }
 
@@ -245,7 +252,7 @@ const runJob = async (job: PreviewJob): Promise<void> => {
   })
   // `success` 的判据是盘上有没有字节，所以走到这里就是真的一个字节都没录到
   if (!result.success) {
-    logger.debug(`[直播预览] ${job.roomKey} 一个字节都没录到`)
+    kkkLogger.debug(`[直播预览] ${job.roomKey} 一个字节都没录到`)
     return
   }
 
@@ -310,12 +317,9 @@ const deliver = async (
  * @param filePath 录好的文件
  */
 const deliverToRow = async (row: LivePreviewRow, filePath: string): Promise<void> => {
-  const bot = (globalThis as { Bot?: Record<string, unknown> }).Bot?.[row.selfId] as {
-    pickGroup?: (id: string) => { sendMsg?: (msg: unknown) => Promise<unknown> }
-    pickFriend?: (id: string) => { sendMsg?: (msg: unknown) => Promise<unknown> }
-  } | undefined
+  const bot = typeof Bot === 'undefined' ? undefined : Bot[row.selfId]
   if (!bot) {
-    logger.debug(`[直播预览] 找不到 bot 实例 ${row.selfId}，跳过补发`)
+    kkkLogger.debug(`[直播预览] 找不到 bot 实例 ${row.selfId}，跳过补发`)
     return
   }
 
@@ -323,7 +327,7 @@ const deliverToRow = async (row: LivePreviewRow, filePath: string): Promise<void
     ? bot.pickGroup?.(row.sessionId)
     : bot.pickFriend?.(row.sessionId)
   if (!target?.sendMsg) {
-    logger.debug(`[直播预览] ${row.selfId} 取不到会话 ${row.sessionId}，跳过补发`)
+    kkkLogger.debug(`[直播预览] ${row.selfId} 取不到会话 ${row.sessionId}，跳过补发`)
     return
   }
 
@@ -349,7 +353,7 @@ export const restoreLivePreviewQueue = async (): Promise<number> => {
     // 同一个房间在账本里是多行（一行一个订阅者），只排一项
     if (queue.has(row.roomKey) || active?.roomKey === row.roomKey) continue
     if (queue.size >= MAX_QUEUE_DEPTH) {
-      logger.debug('[直播预览] 恢复时队列已满，剩下的行留在账本里等下次启动')
+      kkkLogger.debug('[直播预览] 恢复时队列已满，剩下的行留在账本里等下次启动')
       break
     }
     if (row.platform !== 'douyin' && row.platform !== 'bilibili') continue
@@ -365,17 +369,53 @@ export const restoreLivePreviewQueue = async (): Promise<number> => {
   }
 
   if (restored > 0) {
-    logger.info(`[直播预览] 从账本恢复 ${restored} 个直播间的预览录制`)
+    kkkLogger.info(`[直播预览] 从账本恢复 ${restored} 个直播间的预览录制`)
     startDraining()
   }
   return restored
 }
+
+/**
+ * 停掉这一代的预览队列，并等正在录的那一项收尾。
+ *
+ * 热重载专用。刻意另开一个导出而不是把 `__resetLivePreviewQueue` 改成生产可用：
+ * 那个函数把 `draining` 直接置 null 就返回，而正在跑的 `drain()` 并不会因此停下 ——
+ * 它录完照样 `release(roomKey)` 放掉账本行。新代此时已经按「还是 pending」把同一个
+ * 房间排了队，于是两代同时在录，旧代的 release 还会把新代要用的账本行删掉。
+ * 这里的语义是「先关闸、再等收尾」，两件事都做到才轮得到新代去读账本。
+ *
+ * 待处理的项直接丢掉不清账本：它们在账本里仍是 pending，新代
+ * {@link restoreLivePreviewQueue} 会原样捡回去，没有谁会丢。
+ * @param timeoutMs 等待正在录的那一项的最长时间；超时就放手，不阻塞重载
+ * @returns 被丢回账本的待处理项数
+ */
+export const stopLivePreviewQueue = async (timeoutMs = 30_000): Promise<number> => {
+  stopped = true
+  const pendingCount = queue.size
+  queue.clear()
+
+  const current = draining
+  if (current) {
+    // 超时只是放手不等，不取消录制：FFmpeg 那一段有自己的时长上限，
+    // 强行中断反而会留下半个文件
+    await Promise.race([
+      current,
+      new Promise<void>(resolve => { setTimeout(resolve, timeoutMs).unref?.() })
+    ])
+  }
+  return pendingCount
+}
+
+// 换代前必须先关这一代的队列，否则新代的 restoreLivePreviewQueue 会把账本里
+// 同一批行再排一次，同一个房间两代同时录。
+registerDisposer('livePreview:queue', () => stopLivePreviewQueue())
 
 /** 测试用：清掉内存队列。生产路径不该调它 */
 export const __resetLivePreviewQueue = (): void => {
   queue.clear()
   active = null
   draining = null
+  stopped = false
 }
 
 /**

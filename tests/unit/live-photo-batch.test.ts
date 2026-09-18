@@ -40,7 +40,7 @@ const loop = vi.hoisted(() => ({
   chainContext: false
 }))
 
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class {
     private readonly filepath: string
@@ -63,7 +63,7 @@ vi.mock('../../src/module/utils/Network/index.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: {
     mkdir: async (directory: string) => {
       mkdirSync(directory, { recursive: true })
@@ -76,10 +76,10 @@ vi.mock('../../src/module/utils/Common.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/Render.js', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
 
-vi.mock('../../src/module/utils/FFmpeg.js', () => ({
+vi.mock('../../src/module/utils/FFmpeg', () => ({
   ffmpeg: vi.fn(),
   loopVideoWithTransition: async (options: { inputPath: string, context?: unknown }) => {
     loop.inputs.push(options.inputPath)
@@ -112,7 +112,7 @@ globalThis.segment = {
   video: (file: string) => ({ type: 'video', file })
 } as unknown as typeof segment
 
-const { buildLivePhotoMessagesBatch } = await import('../../src/module/platform/common/livePhoto.js')
+const { buildLivePhotoMessagesBatch } = await import('../../src/module/platform/common/livePhoto')
 
 interface StubMessage {
   type: string

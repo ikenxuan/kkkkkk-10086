@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
+
 import type { KuaishouFetcher } from '@ikenxuan/amagi'
 
-import type { KuaishouDataType } from '../../src/module/platform/kuaishou/getdata.js'
+import type { KuaishouDataType } from '../../src/module/platform/kuaishou/getdata'
 
 /**
- * `kuaishou/getdata.ts` 的取数与剥壳，外加它产出的 payload 被 `KuaiShou.Action`
+ * `kuaishou/getdata.ts` 的取数与剥壳，外加它产出的 payload 被 `KuaiShou.parse`
  * 原样消费这段接缝。五件事：
  *
  * 1. **字段路径不能变深**。amagi v6 在响应外面多包了一层 `Result`，而 `comments.ts`
@@ -45,9 +47,21 @@ const config = vi.hoisted(() => ({
   cookies: {} as { kuaishou?: string }
 }))
 
+// 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
+// message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
+  if (typeof status !== 'object' || status === null) return false
+  const { message_id, data, error } = status as Record<string, unknown>
+  if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+  if (Array.isArray(message_id) && message_id.length > 0) return true
+  if (Array.isArray(data) && data.length > 0) return true
+  if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+  return true
+})
+
 // 裸 fetcher 上只列被测那条路用到的三个方法：写成 Proxy 的话每次属性访问都是一个新
 // `vi.fn()`，断言永远拿不到收到调用的那一份。
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   kuaishouFetcher: {
     fetchVideoWork: doubles.fetchVideoWork,
     fetchWorkComments: doubles.fetchWorkComments,
@@ -56,7 +70,7 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   // 真 Base 的构造函数会 require amagi 建 Client，一引就是 MODULE_NOT_FOUND
   Base: class {
     e: unknown
@@ -71,11 +85,12 @@ vi.mock('../../src/module/utils/index.js', () => ({
 
     getHeaders = doubles.getHeaders
   },
-  downloadVideo: doubles.downloadVideo
+  downloadVideo: doubles.downloadVideo,
+  wasMessageSent: wasMessageSentStub
 }))
 
 // getdata.ts 与 comments.ts 引的是这个模块本身，不是上面那个 barrel
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: config
 }))
 
@@ -83,8 +98,8 @@ globalThis.logger = {
   debug: vi.fn(), error: vi.fn(), info: vi.fn(), mark: vi.fn(), warn: vi.fn()
 } as unknown as typeof logger
 
-const { default: KuaishouData } = await import('../../src/module/platform/kuaishou/getdata.js')
-const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou.js')
+const { default: KuaishouData } = await import('../../src/module/platform/kuaishou/getdata')
+const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou')
 
 /**
  * 方法名从 amagi 的 fetcher 类型上取，下面的期望序列都用 `satisfies` 钉在它上面。
@@ -98,7 +113,7 @@ const USED_METHODS = ['fetchVideoWork', 'fetchWorkComments', 'fetchEmojiList'] a
 
 type UsedMethod = (typeof USED_METHODS)[number]
 
-type KuaishouActionArg = Parameters<InstanceType<typeof KuaiShou>['Action']>[0]
+type KuaishouActionArg = Parameters<InstanceType<typeof KuaiShou>['parse']>[0]
 
 const PHOTO_ID = '3x1'
 const KUAISHOU_CK = 'did=web_test; kpn=KUAISHOU_VISION'
@@ -217,7 +232,7 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
       await new KuaishouData(type).GetData({ photoId: PHOTO_ID })
 
       // 评论与表情不在这里：它们只有评论卡要用，留在这里等于让两跳非必需的取数
-      // 拥有掐死整条解析的权力（`Promise.all` 一条挂全挂，`Action` 根本不会被调用）
+      // 拥有掐死整条解析的权力（`Promise.all` 一条挂全挂，`parse` 根本不会被调用）
       expect(calls.map(call => call.method))
         .toEqual(['fetchVideoWork'] satisfies KuaishouApiMethod[])
       expect(doubles.fetchVideoWork).toHaveBeenCalledWith({ photoId: PHOTO_ID }, KUAISHOU_CK, requestConfig)
@@ -226,11 +241,11 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
     }
   )
 
-  it('评论与表情两跳由 Action 的评论支线发出，ck 与请求配置一样到位', async () => {
+  it('评论与表情两跳由 parse 的评论支线发出，ck 与请求配置一样到位', async () => {
     respondByMethod()
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
 
-    await new KuaiShou(createEvent()).Action(payload as KuaishouActionArg)
+    await new KuaiShou(createEvent()).parse(payload as KuaishouActionArg)
 
     expect(calls.map(call => call.method))
       .toEqual(['fetchVideoWork', 'fetchWorkComments', 'fetchEmojiList'] satisfies KuaishouApiMethod[])
@@ -272,7 +287,7 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
 
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
     await Promise.race([
-      new KuaiShou(createEvent()).Action(payload as KuaishouActionArg),
+      new KuaiShou(createEvent()).parse(payload as KuaishouActionArg),
       new Promise((_resolve, reject) => {
         setTimeout(() => reject(new Error('评论支线仍在串行发请求：评论与表情两跳没有同时在飞')), 1000)
       })
@@ -294,8 +309,8 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
     respondByMethod(() => amagiResult(undefined))
 
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
-    // 三跳都要覆盖，所以带着 payload 走一趟 Action 把评论支线那两跳也发出去
-    await new KuaiShou(createEvent()).Action({ ...(payload as object), VideoData: VIDEO_BODY } as KuaishouActionArg)
+    // 三跳都要覆盖，所以带着 payload 走一趟 parse 把评论支线那两跳也发出去
+    await new KuaiShou(createEvent()).parse({ ...(payload as object), VideoData: VIDEO_BODY } as KuaishouActionArg)
 
     expect(logger.error).toHaveBeenCalledTimes(3)
     // 日志要指名道姓：三条一模一样的报错看不出是哪一跳空了
@@ -323,7 +338,7 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
 
   /*
     评论那一跳原来和作品挤在同一个 `Promise.all` 里，它一抖整个 GetData 就 reject ——
-    `Action` 压根不会被调用，视频完全不发。现在它根本不在这里，连坐不起来。
+    `parse` 压根不会被调用，视频完全不发。现在它根本不在这里，连坐不起来。
   */
   it('评论接口挂掉也不再连坐 GetData', async () => {
     respondByMethod()
@@ -347,7 +362,7 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
 
     // 三跳分布在 GetData 与评论支线两边，游客 ck 两边都得落上
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
-    await new KuaiShou(createEvent()).Action(payload as KuaishouActionArg)
+    await new KuaiShou(createEvent()).parse(payload as KuaishouActionArg)
 
     expect(calls).toHaveLength(3)
     for (const call of calls) {
@@ -356,13 +371,13 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
   })
 })
 
-describe('KuaishouWorkPayload 原样喂给 KuaiShou.Action', () => {
-  it('走到 Action 与 comments() 真正读的视频、评论、表情字段', async () => {
+describe('KuaishouWorkPayload 原样喂给 KuaiShou.parse', () => {
+  it('走到 parse 与 comments() 真正读的视频、评论、表情字段', async () => {
     respondByMethod()
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
     const event = createEvent()
 
-    expect(await new KuaiShou(event).Action(payload as KuaishouActionArg)).toBe(true)
+    expect(await new KuaiShou(event).parse(payload as KuaishouActionArg)).toEqual(parseSucceeded())
 
     expect(doubles.Render).toHaveBeenCalledTimes(1)
     const [template, props] = doubles.Render.mock.calls[0] as [string, {
@@ -401,7 +416,7 @@ describe('KuaishouWorkPayload 原样喂给 KuaiShou.Action', () => {
     respondByMethod()
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
 
-    await new KuaiShou(createEvent()).Action(payload as KuaishouActionArg)
+    await new KuaiShou(createEvent()).parse(payload as KuaishouActionArg)
 
     expect(networksOptions).toHaveLength(1)
     const options = networksOptions[0]!
@@ -416,12 +431,13 @@ describe('KuaishouWorkPayload 原样喂给 KuaiShou.Action', () => {
 
   it('取数回来是空数据时退化成「不支持解析的视频」，不渲染也不下载', async () => {
     // 迁移前这条的前提是 amagi 回一个 `success: false` 的信封；新架构里那种信封在
-    // amagiClient 就抛成 AmagiError 了，能走到 Action 的失败形态只剩「信封成功、data 为空」
+    // amagiClient 就抛成 AmagiError 了，能走到 parse 的失败形态只剩「信封成功、data 为空」
     respondByMethod(() => amagiResult(undefined))
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
     const event = createEvent()
 
-    expect(await new KuaiShou(event).Action(payload as KuaishouActionArg)).toBe(true)
+    expect(await new KuaiShou(event).parse(payload as KuaishouActionArg))
+      .toEqual(parseUnresolved('快手作品状态不支持解析: undefined'))
 
     // 和迁移前一致：取数失败退化成「不支持解析的视频」，不弹错误卡
     expect(event.reply).toHaveBeenCalledWith('不支持解析的视频')
@@ -435,15 +451,15 @@ describe('KuaishouWorkPayload 原样喂给 KuaiShou.Action', () => {
   /**
    * 本次修复的接缝断言：评论那一跳挂了，视频照发。
    *
-   * 原来它在 `GetData` 的 `Promise.all` 里，一挂 `GetData` 就 reject、`Action` 压根不会
-   * 被调用 —— `runMediaTasks` 的 allSettled 容错在 `Action` 内部，救不了它之前的取数。
+   * 原来它在 `GetData` 的 `Promise.all` 里，一挂 `GetData` 就 reject、`parse` 压根不会
+   * 被调用 —— `runMediaTasks` 的 allSettled 容错在 `parse` 内部，救不了它之前的取数。
    */
-  it('评论那一跳挂掉时视频照发，Action 也不再抛', async () => {
+  it('评论那一跳挂掉时视频照发，parse 也不再抛', async () => {
     respondByMethod()
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
     doubles.fetchWorkComments.mockRejectedValue(new Error('评论接口挂了'))
 
-    expect(await new KuaiShou(createEvent()).Action(payload as KuaishouActionArg)).toBe(true)
+    expect(await new KuaiShou(createEvent()).parse(payload as KuaishouActionArg)).toEqual(parseSucceeded())
 
     expect(doubles.downloadVideo).toHaveBeenCalledTimes(1)
     expect(doubles.Render).not.toHaveBeenCalled()

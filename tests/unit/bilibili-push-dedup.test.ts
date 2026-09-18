@@ -6,7 +6,7 @@
  * 另外锁住 parseDynamicTypes —— 它在 config 和锅巴面板里都暴露着，但一度没人读。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const getBilibiliDataMock = vi.hoisted(() => vi.fn())
 /** 裸 fetcher 的每个方法都汇进同一个 spy —— 这组用例不区分方法，只要取数有返回 */
@@ -31,7 +31,7 @@ const configMock = vi.hoisted(() => ({
   upload: {}
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
@@ -56,7 +56,7 @@ vi.mock('../../src/module/utils/index.js', () => ({
   Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
   bilibiliDB: {
     shouldFilter: shouldFilterMock,
@@ -64,35 +64,42 @@ vi.mock('../../src/module/db/index.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/platform/bilibili/bilibili.js', () => ({
-  bilibiliProcessVideos: vi.fn(),
+vi.mock('../../src/module/platform/bilibili/dynamic-card', () => ({
+  buildBilibiliAdditionalCard: vi.fn(),
   cover: vi.fn(() => ''),
   generateDecorationCard: vi.fn(() => null),
+  replacetext: vi.fn(() => 'text')
+}))
+
+vi.mock('../../src/module/platform/bilibili/stream', () => ({
   getBilibiliDash: vi.fn(() => ({})),
   getBilibiliPayload: vi.fn(() => ({})),
-  getvideosize: vi.fn(),
-  replacetext: vi.fn(() => 'text'),
   dedupeBilibiliVideoStreams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/article.js', () => ({
+vi.mock('../../src/module/platform/bilibili/videoQuality', () => ({
+  bilibiliProcessVideos: vi.fn(),
+  getvideosize: vi.fn()
+}))
+
+vi.mock('../../src/module/platform/bilibili/article', () => ({
   formatBilibiliArticleBody: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: bilibiliFetcherStub,
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn(() => 'forward') }
 }))
 
@@ -116,7 +123,7 @@ globalThis.segment = {
   reply: (value: unknown) => ({ type: 'reply', value })
 } as unknown as typeof segment
 
-const { Bilibilipush } = await import('../../src/module/platform/bilibili/push.js')
+const { Bilibilipush } = await import('../../src/module/platform/bilibili/push')
 
 /** UP 主页数据：只保留纯文动态卡片会读到的字段 */
 const userProfile = {

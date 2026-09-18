@@ -138,7 +138,7 @@ const buildNodeHtml = (node: BilibiliRichTextNode | undefined, useDarkTheme: boo
 }
 
 /**
- * 将 B 站动态正文和 rich_text_nodes 转为 Yunzai 模板可直接渲染的 HTML 字符串。
+ * 动态正文 + rich_text_nodes -> 模板可直接渲染的 HTML 字符串；`text` 允许已替换过的 <br>
  * @param text 动态正文，允许传入已替换过的 <br>
  * @param richTextNodes B 站 rich_text_nodes
  * @param options 渲染选项
@@ -184,7 +184,7 @@ export const formatBilibiliDynamicText = (
 }
 
 /**
- * 将视频简介的 desc_v2 结构转为可渲染的 HTML 字符串
+ * 视频简介 desc_v2 -> HTML 字符串，desc_v2 缺失时用 `fallback` 纯文本
  * @param descV2 视频简介节点列表
  * @param fallback desc_v2 缺失时使用的纯文本简介
  * @param options 渲染选项
@@ -217,11 +217,7 @@ export const formatBilibiliVideoDescText = (
   return formatBilibiliDynamicText('', nodes, options)
 }
 
-/**
- * 对应 HTML 版的 {@link parsePlainText}，但不再自己往里塞颜色 ——
- * 配色是模板的事（`renderRichTextToReact` 按节点类型上样式），
- * 生产方只负责说清「这段是链接」而不是「这段是 #006A9E」。
- */
+/** 对应 HTML 版的 {@link parsePlainText}，但不塞颜色：配色是模板的事（`renderRichTextToReact` 按节点类型上样式），生产方只说清「这段是链接」 */
 const buildPlainTextNodes = (text: string | undefined): RichTextNode[] => {
   const nodes: RichTextNode[] = []
   const parts = String(text || '').split(/(\r?\n)/)
@@ -281,13 +277,8 @@ const buildRichTextNodes = (node: BilibiliRichTextNode | undefined): RichTextNod
 }
 
 /**
- * 把 B 站动态正文 + rich_text_nodes 转成 React 模板要的 {@link RichTextDocument}。
- *
- * 这是 {@link formatBilibiliDynamicText} 的富文本版。那个返回 HTML 字符串，是
- * art-template 时代的产物；React 模板拿到字符串会在 `document.nodes.map()` 上当场抛
- * `Cannot read properties of undefined (reading 'map')`（实测复现过）。
- * 交织逻辑跟 HTML 版逐行对齐，只把「拼字符串」换成「push 节点」。
- *
+ * 动态正文 + rich_text_nodes -> React 模板要的 {@link RichTextDocument}，是 {@link formatBilibiliDynamicText} 的富文本版：那个返回 HTML 字符串，React 模板拿到字符串会在 `document.nodes.map()` 上抛。
+ * 交织逻辑跟 HTML 版逐行对齐，只把「拼字符串」换成「push 节点」；`text` 允许已替换过的 `<br>`。
  * @param text 动态正文，允许传入已替换过的 `<br>`
  * @param richTextNodes B 站 rich_text_nodes
  */
@@ -329,11 +320,7 @@ export const formatBilibiliDynamicRichText = (
 }
 
 /**
- * 视频简介 desc_v2 → {@link RichTextDocument}，{@link formatBilibiliVideoDescText} 的富文本版。
- *
- * `bilibili/videoInfo` 的契约要的就是这个类型。之前传的是 HTML 字符串版，
- * 结果只要视频有简介就必炸（实测 success=false）。
- *
+ * 视频简介 desc_v2 -> {@link RichTextDocument}，{@link formatBilibiliVideoDescText} 的富文本版；`bilibili/videoInfo` 契约要的就是这个类型，传 HTML 字符串版会炸
  * @param descV2 视频简介节点列表
  * @param fallback desc_v2 缺失时使用的纯文本简介
  */
@@ -363,17 +350,8 @@ export interface BilibiliEmojiTableItem {
 }
 
 /**
- * 用表情表把富文本里残留的 `[表情名]` 字面量换成 emoji 节点。
- *
- * B 站的 `rich_text_nodes` 通常已经给出 `RICH_TEXT_NODE_TYPE_EMOJI`，那条路
- * {@link formatBilibiliDynamicRichText} 里已经走通了；这里兜的是只给纯文本的那种响应。
- * 命中不了表情表就原样返回，所以对已有 emoji 节点的文档是个空操作。
- *
- * 顺带修掉 HTML 版的一个 bug：那边是
- * `text.replace(/\[[^\]]*\]/g, '<img src="${item.url}"/>')`，
- * 一次匹配把**所有**方括号片段都换成同一个表情的图，动态里出现两种表情就全渲染成第一种。
- * 这里按 `[名字]` 逐个查表，查不到的保持原文。
- *
+ * 用表情表把富文本里残留的 `[表情名]` 字面量换成 emoji 节点，兜的是只给纯文本、没有 `RICH_TEXT_NODE_TYPE_EMOJI` 的响应；命中不了表情表就原样返回。
+ * 按 `[名字]` 逐个查表而不是一把 `replace(/\[[^\]]*\]/g)`：后者会把所有方括号片段换成同一个表情。
  * @param document 已构建好的富文本文档
  * @param emojis 表情表
  */
@@ -429,12 +407,7 @@ export interface BilibiliArticleCategory {
 }
 
 /**
- * 把专栏分类整理成模板要的形状。
- *
- * 之前两个调用点都是 `.map(item => item.name).filter(Boolean)`，
- * 结果给出去的是 `(string | undefined)[]`，而契约要的是 `{id, name, parent_id}[]`。
- * B站接口本来就返回带 id 的对象，直接留着，别在调用点各写一份。
- *
+ * 把专栏分类整理成契约要的 `{id, name, parent_id}[]`；B站接口本来就返回带 id 的对象，直接留着，别在调用点各 map 一份
  * @param categories 接口返回的分类列表
  */
 export const buildBilibiliArticleCategories = (
@@ -459,6 +432,7 @@ export const buildBilibiliArticleCategories = (
 }
 
 /**
+ * 按出现次数取热门弹幕，最多 `limit` 条
  * @param danmakuList 弹幕列表
  * @param limit 返回条数
  */
@@ -479,18 +453,7 @@ export const getHotBilibiliDanmaku = (
     .map(([content, count]) => ({ content, count }))
 }
 
-/**
- * 专栏解析用的富文本类型直接取自 `@kkk/richtext` 核心。
- *
- * 这里原来另有一族 `BilibiliArticleRichText*`（26 个声明、113 行），字段和核心
- * 那族逐个相同，是 0471487 那次整体移植留下的重复，不是刻意的平台特化 ——
- * 本文件当时已经在从核心导入 `RichTextDocument` / `RichTextNode` 给动态正文用，
- * 专栏那半边却自带一套。两族互相可赋值（删之前用编译期断言逐条验过，
- * 26 条全通，并投毒确认断言本身不空过），所以换成核心类型不改变任何调用点。
- *
- * 留着的代价不是行数，是它会漂：核心加一种节点，专栏这半边不会跟着加，
- * 而两族之间没有任何编译期约束能让人发现。
- */
+/** 专栏解析用的富文本类型直接取自 `@kkk/richtext` 核心，不另留一族平行声明：两族之间没有编译期约束，核心加节点时平台侧不会跟着改 */
 
 /** B 站 opus 文字样式；只声明解析层会读取的字段。 */
 export interface BilibiliArticleOpusWordStyle extends RichTextInlineStyle {
@@ -1121,10 +1084,7 @@ const convertArticleHtmlElement = (
   return convertArticleHtmlFlow(element.children)
 }
 
-/**
- * 将旧版 B 站专栏 HTML 尽力解析为宿主无关的富文本 JSON。
- * 不执行 HTML，也不依赖 DOM、Karin 或云崽消息段。
- */
+/** 将旧版专栏 HTML 尽力解析为宿主无关的富文本 JSON；不执行 HTML，不依赖 DOM 或任何宿主消息段 */
 export const parseHtmlContentToRichText = (
   content: string | undefined = ''
 ): RichTextDocument => {
@@ -1446,10 +1406,7 @@ const bilibiliInlineNodeToForwardText = (
   }
 }
 
-/**
- * 将富文本文档转换为不绑定宿主的 text/image 节点。
- * 图片解析失败时会把 alt/caption 放回文本，并继续处理后续节点。
- */
+/** 富文本文档 -> 不绑定宿主的 text/image 节点；图片解析失败时把 alt/caption 放回文本，继续处理后续节点 */
 export const buildBilibiliRichTextForwardNodes = async (
   document: RichTextDocument,
   options: BilibiliRichTextForwardOptions = {}

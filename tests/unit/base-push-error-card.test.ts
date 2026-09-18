@@ -21,32 +21,32 @@ const configMock = vi.hoisted(() => ({
   app: {} as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/Render.js', () => ({
+vi.mock('../../src/module/utils/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: configMock
 }))
 
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class {},
   baseHeaders: {}
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/runtime/host/config.js', () => ({
+vi.mock('../../src/runtime/host/config', () => ({
   default: { masterQQ: [], master: [] }
 }))
 
 // BotName 必须是 TRSS-Yunzai：定时推送分支走 sendMasterMessage，
 // 另一条分支会去 statBotId(Config.pushlist) 里翻推送统计，那跟本文件要验的事无关。
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: {
     BotName: 'TRSS-Yunzai',
     BotVersion: 'test-bot',
@@ -56,7 +56,7 @@ vi.mock('../../src/module/utils/Version.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: {
     tempDri: { video: '' },
     removeFile: vi.fn(),
@@ -67,8 +67,8 @@ vi.mock('../../src/module/utils/Common.js', () => ({
 }))
 
 import type { BilibiliFetcher, DouyinFetcher } from '@ikenxuan/amagi'
-import { Base } from '../../src/module/utils/Base.js'
-import { AmagiError } from '../../src/module/platform/common/softError.js'
+import { Base } from '../../src/module/utils/Base'
+import { AmagiError } from '../../src/module/platform/common/softError'
 
 /** `Bot` / `logger` / `segment` 在全局声明里都是必填，塞部分实现得先过一层 unknown */
 const globalWithHost = globalThis as unknown as {

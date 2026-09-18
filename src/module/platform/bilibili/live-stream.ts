@@ -1,33 +1,17 @@
 import Config from '@/module/utils/Config'
 import { at, isRecord } from '@/module/utils/record'
 import { baseHeaders, Networks } from '@/module/utils/Network/index'
+import { kkkLogger } from '@/module/utils/logger'
 
 /**
- * B站直播拉流地址。
- *
- * ## 为什么这一跳要自己发请求
- *
- * amagi 6.x 没有这个能力：`BilibiliMethodRoutes` 里只有 `videoStream` 和
- * `bangumiStream`，两个都是稿件/番剧的 playurl；而 `BiliLiveRoomDetail.data`
- * 与 `BiliLiveRoomDef.data` 里一个 flv/hls/pull_url 字段都没有。
- * d.ts 全文搜 `getRoomPlayInfo` / `RoomPlayInfo` / `room_play_info` /
- * `fetch_live_playurl` / `playurl_info` 均零命中。所以只能自己打官方接口。
- *
- * ## 为什么没有重试逻辑
- *
- * `Networks.getData()` 走的 `request()` 自带 429/403/SSL 重试与 3 次上限
- * （`utils/Network/client.ts`），在外面再套一层会把退避时间乘起来。
+ * B站直播拉流地址。自己打官方接口：amagi 6.x 没有直播 playurl 能力（`BilibiliMethodRoutes` 只有稿件/番剧的 stream，d.ts 里搜不到 `getRoomPlayInfo`）。
+ * 不写重试：`Networks.getData()` 自带 429/403/SSL 重试与 3 次上限，再套一层会把退避时间乘起来。
  */
 
 /** 直播流播放地址接口。`api.live.bilibili.com` 这一支不吃 wbi 签名，理由见 {@link fetchBilibiliLiveStream} */
 const LIVE_PLAYURL_API = 'https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo'
 
-/**
- * 画质编号 -> 中文名的兜底表。
- *
- * 正常情况下用响应自带的 `g_qn_desc`（官方会随接口演进更新），这张表只在
- * `g_qn_desc` 整个缺失时顶上，免得画质那格显示成裸数字。
- */
+/** 画质编号 -> 中文名兜底表。正常用响应自带的 `g_qn_desc`，这张表只在它整个缺失时顶上，免得画质显示成裸数字 */
 const QN_FALLBACK_NAMES: Record<number, string> = {
   30000: '杜比',
   20000: '4K',
@@ -65,12 +49,7 @@ export interface BilibiliLiveStreamEntry {
   url: string
 }
 
-/**
- * `stream[].protocol_name` -> 对外的协议名。
- *
- * 官方给的是 `http_stream` / `http_hls`，而用户要的是「FLV / M3U8」这组说法 ——
- * 后者是播放器认的词。表外的 protocol 一律不收：收了也不知道该叫它什么。
- */
+/** `stream[].protocol_name` -> 对外协议名（用户要的是播放器认的 FLV / M3U8）。表外的 protocol 一律不收 */
 const PROTOCOL_NAMES: Record<string, 'flv' | 'hls'> = {
   http_stream: 'flv',
   http_hls: 'hls'
@@ -93,13 +72,7 @@ const liveStreamHeaders = (roomId: number | string): Record<string, string> => (
   Cookie: Config.cookies.bilibili
 })
 
-/**
- * 从一条 `url_info` 项里拼出完整地址。
- *
- * B站把地址拆成三段（`host` + `base_url` + `extra`），单独拿任何一段都不可播。
- * 三段里 `host` 和 `base_url` 缺一个就直接判失败 —— 拼出个半截 URL 交给
- * ffmpeg，报错会长得像「ffmpeg 坏了」而不是「接口变了」。
- */
+/** 从 `url_info` 项拼完整地址（`host` + `base_url` + `extra`）。`host` 或 `base_url` 缺一个就判失败：半截 URL 交给 ffmpeg 的报错长得像「ffmpeg 坏了」 */
 const joinUrlInfo = (urlInfo: unknown, baseUrl: string): string => {
   if (!isRecord(urlInfo)) return ''
   const host = typeof urlInfo.host === 'string' ? urlInfo.host : ''
@@ -120,27 +93,8 @@ const readQualityName = (qnDesc: unknown, qn: number): string => {
 }
 
 /**
- * 拿一个可播的 B站直播流地址。
- *
- * ## 容错解析，不写裸下标链
- *
- * 官方响应的层级是
- * `data.playurl_info.playurl.stream[].format[].codec[].url_info[]`，
- * 一路点下去（`stream[0].format[0].codec[0].url_info[0].host`）在上游改结构时
- * 会炸成 `TypeError: Cannot read properties of undefined (reading '0')`，
- * 用户看到的是「解析没反应」。所以每一层都过 `isRecord` / `at`：
- * 任何一层缺失都只是让这个函数返回空 `url`，由调用点决定怎么提示。
- *
- * 这里的数组是 `Array.isArray` 收窄出来的 `unknown[]`，`noUncheckedIndexedAccess`
- * 本来就会给下标访问带上 `undefined`，所以用 `at()` 不是为了补类型漏洞
- * （那是 `record.ts` 里非空元组那条），只是为了让「数组本身可能不是数组」
- * 和「下标可能越界」共用一个收口，省掉每层各写一遍判空。
- *
- * ## wbi 签名
- *
- * 不需要。2026-08-31 用真实房间实测：不带 wbi 签名即 `code: 0`，`playurl_info` 非空。
- * Cookie 仍然带上 —— 高码率档位（原画/4K）对未登录用户会被降级，带 Cookie 才拿得到。
- *
+ * 拿一个可播的 B站直播流地址。响应层级 `data.playurl_info.playurl.stream[].format[].codec[].url_info[]` 每层都过 `isRecord`/`at`：任何一层缺失只返回空 `url`，不抛。
+ * 不需要 wbi 签名（2026-08-31 真实房间实测 `code: 0`）；Cookie 仍带上，高码率档位对未登录用户会被降级。官方在 `qn` 不可用时自动降级并在响应里回报实际档位。
  * @param roomId 真实房间号（长号）。短号也能调通，但官方建议用长号
  * @param qn 期望画质，默认 10000（原画）。官方会在不可用时自动降级并在响应里回报实际档位
  * @returns 选中的地址、画质与请求头；任何一层缺失都返回空 `url` 而不抛
@@ -155,10 +109,7 @@ export const fetchBilibiliLiveStream = async (
 }
 
 /**
- * 打一次 `getRoomPlayInfo`。
- *
- * 拆出来是给 {@link listBilibiliLiveStreams} 复用的 —— 列清单要按画质逐个问，
- * 而参数里除了 `qn` 每次都一样，抄第二份迟早和这份的 protocol/format/codec 组合走散。
+ * 打一次 `getRoomPlayInfo`。拆出来给 {@link listBilibiliLiveStreams} 复用，protocol/format/codec 组合只维护一份
  * @param roomId 房间号
  * @param qn 期望画质
  * @param headers `liveStreamHeaders` 造好的请求头
@@ -190,13 +141,9 @@ const requestPlayurl = async (
 }
 
 /**
- * 从一份 `getRoomPlayInfo` 响应里挑出可播地址，并把 `accept_qn` 一并带出来。
- *
- * `accept_qn` 是列清单唯一的画质来源：官方一次请求只返回**被请求那一档**的地址，
- * 想拿别的档只能按它逐个再问（见 {@link listBilibiliLiveStreams}）。
- * 顺带出来不额外花请求，所以挑选和发现放在同一次解析里。
- * @param response 未解析的响应体
+ * 从一份 `getRoomPlayInfo` 响应里挑出可播地址，并顺带收集 `accept_qn`：官方一次只回被请求那一档，列清单只能按它逐个再问，放在同一次解析里不额外花请求。
  * @param requestedQn 入参画质，`current_qn` 缺失时的兜底
+ * @param response 未解析的响应体
  * @param headers 这次请求用的请求头，原样塞进结果
  * @returns 挑选结果与该房间可用的画质列表
  */
@@ -279,37 +226,12 @@ const pickFromPlayurl = (
   return { pick: pick ?? empty, acceptQn, combos }
 }
 
-/**
- * 单次列清单最多打几次 `getRoomPlayInfo`。
- *
- * 官方一次请求只回**被请求那一档**的地址，所以「列出所有画质」在协议上就是
- * 一档一次请求。实测 `accept_qn` 是 4~6 个值（原画/蓝光/超清/高清/流畅，杜比和 4K 偶现），
- * 这个上限只在上游把列表撑长时才生效，是防串台的护栏而不是常态裁剪。
- */
+/** 单次列清单最多打几次 `getRoomPlayInfo`。实测 `accept_qn` 是 4~6 个值，这个上限只是防上游把列表撑长的护栏 */
 const MAX_QUALITY_REQUESTS = 6
 
 /**
- * 列出一个直播间的拉流地址，**一个画质 × 一个协议一条**。
- *
- * ## 为什么是新函数而不是改 {@link fetchBilibiliLiveStream}
- *
- * 那个函数正被录制路径（`common/liveRecord.ts`）使用，它要的是「一条能播的」。
- * 把它的返回改成清单，等于让录制路径跟着改一遍取值 —— 两条路径一起担风险。
- * 两者共用 {@link requestPlayurl} 与 {@link pickFromPlayurl}，所以 protocol/format/codec
- * 的解析只有一份，不会分头漂移。
- *
- * ## 展开到 protocol，不展开到 codec
- *
- * 响应是 protocol × format × codec 三层。protocol 那一维要展开 —— 用户要的就是
- * 「FLV 和 M3U8 各给一份」；codec 那一维不展开：`hevc` 在不少播放器上放不了，
- * 同一档给两条地址只会让人挑错。所以每个 (画质, 协议) 取一条，优先 `avc`。
- *
- * ## 代价
- *
- * 最多 {@link MAX_QUALITY_REQUESTS} 次请求 —— 官方一次只回**被请求那一档**的画质，
- * 但那一档的 FLV 和 M3U8 在同一份响应里，所以协议维度不额外花请求。
- * 第一次拿原画顺便发现 `accept_qn`，剩下的按它逐个问。请求顺序发：
- * `Networks.getData()` 自带 429/403 重试，并发打同一个接口只会让退避互相叠加。
+ * 列出直播间的拉流地址，一个画质 × 一个协议一条：protocol 维度展开（用户要 FLV 和 M3U8 各一份），codec 不展开（hevc 不少播放器放不了，优先 avc）。
+ * 不改 {@link fetchBilibiliLiveStream}：录制路径在用它。最多 {@link MAX_QUALITY_REQUESTS} 次请求，顺序发（并发打同一接口会让退避叠加）；一条都拿不到返回空数组。
  * @param roomId 真实房间号（长号）
  * @returns 地址清单，按画质从高到低、同画质内 flv 在前；一条都拿不到时返回空数组
  */
@@ -354,7 +276,7 @@ export const listBilibiliLiveStreams = async (
       const round = pickFromPlayurl(await requestPlayurl(roomId, qn, headers), qn, headers)
       collect(round.combos, () => round.pick.qualityName || String(round.pick.qn))
     } catch (error) {
-      logger.debug(`[B站] 取 qn=${qn} 的拉流地址失败，跳过`, error)
+      kkkLogger.debug(`[B站] 取 qn=${qn} 的拉流地址失败，跳过`, error)
     }
   }
 

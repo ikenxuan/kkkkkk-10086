@@ -1,16 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { MessageEvent, MessageId } from '../../src/types/message.js'
+import type { MessageEvent, MessageId } from '../../src/types/message'
 
 const configMock = vi.hoisted(() => ({
   app: { EmojiReply: true }
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: configMock
 }))
 
-const { getEmojiId, setEmojiReaction } = await import('../../src/module/utils/EmojiReaction.js')
+const { getEmojiId, setEmojiReaction } = await import('../../src/module/utils/EmojiReaction')
 
 interface EventOptions {
   adapter: unknown
@@ -309,6 +309,24 @@ describe('setEmojiReaction protocol routing', () => {
     })
 
     expect(getEmojiId(event, 'SUCCESS')).toBe('✅')
+  })
+
+  it('resolves the QQ three-stage emoji ids and keeps the non-QQ EYES values', () => {
+    const qq = createEvent({
+      adapter: { id: 'QQ', name: 'OneBotv11' },
+      version: { app_name: 'NapCat.Onebot' }
+    })
+    const discord = createEvent({ adapter: {}, version: { app_name: 'Discord' } })
+    const unknown = createEvent({ adapter: {}, version: { app_name: 'some-unknown-chat' } })
+
+    expect([
+      getEmojiId(qq, 'EYES'),
+      getEmojiId(qq, 'PROCESSING'),
+      getEmojiId(qq, 'SUCCESS'),
+      getEmojiId(qq, 'ERROR')
+    ]).toEqual([424, 366, 389, 379])
+    expect(getEmojiId(discord, 'EYES')).toBe('👀')
+    expect(getEmojiId(unknown, 'EYES')).toBe(128064)
   })
 
   it('does not probe raw API actions for an unknown OneBot implementation', async () => {

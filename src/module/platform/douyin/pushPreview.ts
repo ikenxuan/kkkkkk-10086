@@ -1,7 +1,7 @@
 import { Base, Common, Config, Render } from '@/module/utils/index'
-import { getDouyinID } from './getid.js'
-import { buildDouyinLivePayload, type DouyinLiveItem, type DouyinRoomData } from './live.js'
-import { getDouyinWorkCoverUrl, type DouyinAweme } from './workType.js'
+import { getDouyinID } from './getid'
+import { buildDouyinLivePayload, type DouyinLiveItem, type DouyinRoomData } from './live'
+import { getDouyinWorkCoverUrl, type DouyinAweme } from './workType'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 
 /** 预览渲染结果 */

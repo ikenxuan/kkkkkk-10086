@@ -59,12 +59,9 @@ export interface BilibiliCkStatus {
 }
 
 /**
- * 检查B站Cookie的有效性和VIP状态
- *
+ * 检查 B站 Cookie 的有效性和 VIP 状态
+ * @throws API 调用失败时可能抛出
  * @returns 返回包含登录状态和VIP状态的对象
- *
- * @throws 当API调用失败时可能抛出错误
- *
  */
 export async function checkCk (): Promise<BilibiliCkStatus> {
   // （「没配置」只有空串这一种表示，归一化在 Config.cookies getter 里做）

@@ -1,5 +1,16 @@
-/** 小红书官方站点与分享短链域名。 */
-export const XIAOHONGSHU_LINK_PATTERN = /(xiaohongshu\.com|xhslink\.(?:com|cn))/i
+import {
+  buildPlatformRoutePattern,
+  SUPPORTED_PLATFORM_REGISTRY
+} from '@/module/platform/supported-links'
+
+/**
+ * 域名只认注册表这一份真相。手写第二份的下场是口径分叉：注册表增删域名（如 xhslink.cn）
+ * 时这里会静默漏判，而下面两个消费者都拿它当「这条消息要不要走小红书解析」的门。
+ */
+export const XIAOHONGSHU_LINK_PATTERN = buildPlatformRoutePattern(
+  // 缺项属于源码错误，非空断言好过留个空 hosts —— 空 hosts 生成的 `(?:)` 命中一切文本，会把每条消息判成小红书链接
+  SUPPORTED_PLATFORM_REGISTRY.find(item => item.platform === 'xiaohongshu')!
+)
 
 /** 判断文本是否包含小红书链接。 */
 export const isXiaohongshuLink = (value: string): boolean => XIAOHONGSHU_LINK_PATTERN.test(value)

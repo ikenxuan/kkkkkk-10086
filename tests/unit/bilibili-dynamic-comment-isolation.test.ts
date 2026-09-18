@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 /**
  * `dynamic_info` 里评论图不能再带走正文。
@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index.js', () => {
+vi.mock('../../src/module/utils/index', () => {
   class Base {}
 
   return {
@@ -57,11 +57,22 @@ vi.mock('../../src/module/utils/index.js', () => {
     downloadFile: vi.fn(),
     uploadFile: vi.fn(),
     downloadVideo: vi.fn(),
-    processImageUrl: mocks.processImageUrl
+    processImageUrl: mocks.processImageUrl,
+    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
+    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+    wasMessageSent: (status: unknown): boolean => {
+      if (typeof status !== 'object' || status === null) return false
+      const { message_id, data, error } = status as Record<string, unknown>
+      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+      if (Array.isArray(message_id) && message_id.length > 0) return true
+      if (Array.isArray(data) && data.length > 0) return true
+      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+      return true
+    }
   }
 })
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, {
     get: (_target, prop) => {
@@ -71,27 +82,27 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   bilibiliComments: mocks.bilibiliComments,
   checkCk: vi.fn(),
   genParams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { Bilibili } from '../../src/module/platform/bilibili/bilibili.js'
+import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
 
 const userProfile = {
   data: {
@@ -225,7 +236,7 @@ const parseDynamic = async (dynamic: unknown): Promise<{ rendered: string[], rep
     headers: {}
   })
 
-  await subject.RESOURCES({ type: 'dynamic_info', dynamic_id: '888' } as never)
+  await subject.parse({ type: 'dynamic_info', dynamic_id: '888' } as never)
 
   return {
     rendered: mocks.render.mock.calls.map(([template]) => String(template)),

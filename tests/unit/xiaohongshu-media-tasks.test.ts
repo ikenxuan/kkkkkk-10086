@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { xiaohongshuFetcher } from '../../src/module/utils/amagiClient.js'
+import type { xiaohongshuFetcher } from '../../src/module/utils/amagiClient'
 
 /**
  * 取数方法名的全集。下面的期望数组用 `satisfies` 钉在它上面：`toEqual` 的形参是
@@ -39,14 +39,14 @@ const buildLivePhotoMessagesBatchMock = vi.hoisted(() => vi.fn())
 const buildLivePhotoTipMessageMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Config.js', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/Network/index.js', () => ({ baseHeaders: {} }))
-vi.mock('../../src/module/utils/Render.js', () => ({ Render: renderMock }))
-vi.mock('../../src/module/utils/Common.js', () => ({ default: { removeFile: removeFileMock } }))
-vi.mock('../../src/module/utils/ImageHelper.js', () => ({ processImageUrl: processImageUrlMock }))
-vi.mock('../../src/runtime/host/common.js', () => ({ default: { makeForwardMsg: makeForwardMsgMock } }))
+vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
+vi.mock('../../src/module/utils/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: removeFileMock } }))
+vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: processImageUrlMock }))
+vi.mock('../../src/runtime/host/common', () => ({ default: { makeForwardMsg: makeForwardMsgMock } }))
 
-vi.mock('../../src/module/platform/xiaohongshu/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: buildLivePhotoMessagesBatchMock,
   buildLivePhotoTipMessage: buildLivePhotoTipMessageMock,
@@ -55,7 +55,19 @@ vi.mock('../../src/module/platform/xiaohongshu/livePhoto.js', () => ({
   pickXiaohongshuImageUrl: vi.fn((item: unknown) => (item as { url?: string })?.url)
 }))
 
-vi.mock('../../src/module/utils/Base.js', () => ({
+// 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
+// message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
+  if (typeof status !== 'object' || status === null) return false
+  const { message_id, data, error } = status as Record<string, unknown>
+  if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+  if (Array.isArray(message_id) && message_id.length > 0) return true
+  if (Array.isArray(data) && data.length > 0) return true
+  if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+  return true
+})
+
+vi.mock('../../src/module/utils/Base', () => ({
   Base: class {
     e: unknown
 
@@ -63,10 +75,11 @@ vi.mock('../../src/module/utils/Base.js', () => ({
       this.e = e
     }
   },
-  downloadVideo: downloadVideoMock
+  downloadVideo: downloadVideoMock,
+  wasMessageSent: wasMessageSentStub
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   xiaohongshuFetcher: api.fetcher,
   buildAmagiRequestConfig: api.buildAmagiRequestConfig
 }))
@@ -77,8 +90,8 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
 */
 const runMediaTasksSpy = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/MediaTasks.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/MediaTasks.js')>()
+vi.mock('../../src/module/utils/MediaTasks', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/MediaTasks')>()
   return {
     ...actual,
     runMediaTasks: (tasks: Parameters<typeof actual.runMediaTasks>[0], options?: Parameters<typeof actual.runMediaTasks>[1]) => {
@@ -93,8 +106,8 @@ const {
   MAX_MEDIA_TASK_TIMEOUT_MS,
   MIN_MEDIA_TASK_TIMEOUT_MS,
   VIDEO_DOWNLOAD_TIMEOUT_MS
-} = await import('../../src/module/utils/MediaTasks.js')
-const { Xiaohongshu } = await import('../../src/module/platform/xiaohongshu/xiaohongshu.js')
+} = await import('../../src/module/utils/MediaTasks')
+const { Xiaohongshu } = await import('../../src/module/platform/xiaohongshu/xiaohongshu')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */
 const touchedApiMethods = (): XiaohongshuApiMethod[] => {
@@ -111,6 +124,16 @@ const loggerMock = {
 }
 
 const NOTE_ID = { type: 'note' as const, note_id: 'note-1', xsec_token: 'token-1' }
+
+/**
+ * 适配器汇报「已发送」的返回形状（见 tests/unit/upload-send-result.test.ts）。
+ *
+ * 不能用 `async () => undefined`：宿主 loader 把发送异常吞成 `{ error: [err] }`
+ * 而不是抛出去，所以 handler 的产出判据是 `wasMessageSent(reply 的返回值)`，
+ * 而 `wasMessageSent(undefined)` 为 false。下面这些用例断言的都是「卡片发出去了、
+ * 整次解析 succeeded」，替身就得照真实成功形状返回。
+ */
+const sentOk = (): Record<string, unknown> => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
 
 interface NoteOptions {
   video?: boolean
@@ -231,14 +254,14 @@ describe('Xiaohongshu media tasks', () => {
       return { results: [], tempFiles: [], generatedLivePhoto: false }
     })
 
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
     try {
       await expect(Promise.race([
-        new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID),
+        new Xiaohongshu({ reply } as never).parse(NOTE_ID),
         new Promise((_resolve, reject) => {
-          setTimeout(() => reject(new Error('XiaohongshuHandler 仍在串行：三条支线没有同时在跑')), 1000)
+          setTimeout(() => reject(new Error('parse 仍在串行：三条支线没有同时在跑')), 1000)
         })
-      ])).resolves.toBe(true)
+      ])).resolves.toEqual({ outcome: 'succeeded', value: undefined })
     } finally {
       release()
     }
@@ -251,9 +274,9 @@ describe('Xiaohongshu media tasks', () => {
    * 塞进任一条支线里就会变成两条各取一次（甚至并发打两次表情列表接口）。
    */
   it('fetches the emoji list exactly once for both card branches', async () => {
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
 
     expect(api.fetcher.fetchEmojiList).toHaveBeenCalledTimes(1)
     expect(touchedApiMethods()).toEqual([
@@ -271,9 +294,9 @@ describe('Xiaohongshu media tasks', () => {
   it('never starts the image branch for a video note', async () => {
     configMock.xiaohongshu.sendContent = ['info', 'comment', 'image', 'video']
     respond({ video: true })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(buildLivePhotoMessagesBatchMock).not.toHaveBeenCalled()
     expect(makeForwardMsgMock).not.toHaveBeenCalled()
@@ -290,9 +313,9 @@ describe('Xiaohongshu media tasks', () => {
   it('hands both note addresses to the download layer as candidates', async () => {
     configMock.xiaohongshu.sendContent = ['info', 'comment', 'video']
     respond({ video: true })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(downloadVideoMock).toHaveBeenCalledTimes(1)
     expect(downloadVideoMock.mock.calls[0][1]).toMatchObject({
@@ -310,9 +333,9 @@ describe('Xiaohongshu media tasks', () => {
       if (route === 'xiaohongshu/noteInfo') throw posterError
       return `rendered:${route}`
     })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(reply).toHaveBeenCalledWith('rendered:xiaohongshu/comment')
     expect(buildLivePhotoMessagesBatchMock).toHaveBeenCalledTimes(1)
@@ -325,9 +348,9 @@ describe('Xiaohongshu media tasks', () => {
   it('keeps the other branches running when the comment branch fails', async () => {
     const commentError = new Error('comment fetch failed')
     respond({ onComments: () => { throw commentError } })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(reply).toHaveBeenCalledWith('rendered:xiaohongshu/noteInfo')
     expect(makeForwardMsgMock).toHaveBeenCalledTimes(1)
@@ -340,9 +363,9 @@ describe('Xiaohongshu media tasks', () => {
   it('keeps the card branches running when the image branch fails', async () => {
     const imageError = new Error('live photo batch failed')
     buildLivePhotoMessagesBatchMock.mockRejectedValueOnce(imageError)
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(reply).toHaveBeenCalledWith('rendered:xiaohongshu/noteInfo')
     expect(reply).toHaveBeenCalledWith('rendered:xiaohongshu/comment')
@@ -362,9 +385,9 @@ describe('Xiaohongshu media tasks', () => {
       tempFiles: [{ filepath: 'tmp/live-1.mp4' }],
       generatedLivePhoto: true
     })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
 
     expect(removeFileMock).toHaveBeenCalledWith('tmp/live-1.mp4', true)
     // 生成过实况图就追加那张提示图，而且它排在图片队尾
@@ -382,9 +405,9 @@ describe('Xiaohongshu media tasks', () => {
       success: true,
       data: { data: { comments: [], has_more: false } }
     })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
 
     expect(reply).toHaveBeenCalledWith('这个笔记没有评论 ~')
     expect(renderMock).not.toHaveBeenCalledWith('xiaohongshu/comment', expect.anything())
@@ -395,7 +418,7 @@ describe('Xiaohongshu media tasks', () => {
     respond({ onComments: () => { throw new Error('comment fetch failed') } })
     renderMock.mockImplementation(async () => { throw new Error('render failed') })
 
-    await expect(new Xiaohongshu({ reply: vi.fn() } as never).XiaohongshuHandler(NOTE_ID))
+    await expect(new Xiaohongshu({ reply: vi.fn() } as never).parse(NOTE_ID))
       .rejects.toThrow('All enabled media tasks failed')
   })
 
@@ -403,9 +426,9 @@ describe('Xiaohongshu media tasks', () => {
   it('runs the image branch and never the video branch for an image note', async () => {
     configMock.xiaohongshu.sendContent = ['info', 'comment', 'image', 'video']
     respond()
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(buildLivePhotoMessagesBatchMock).toHaveBeenCalledTimes(1)
     expect(downloadVideoMock).not.toHaveBeenCalled()
@@ -419,9 +442,9 @@ describe('Xiaohongshu media tasks', () => {
   it('hands only the video branch to the fan-out for a video note', async () => {
     configMock.xiaohongshu.sendContent = ['info', 'comment', 'image', 'video']
     respond({ video: true })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
 
     const [tasks] = runMediaTasksSpy.mock.calls[0] as [Record<string, unknown>]
     expect(tasks.video).toBeTypeOf('function')
@@ -461,14 +484,14 @@ describe('Xiaohongshu media tasks', () => {
       await gate
     })
 
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
     try {
       await expect(Promise.race([
-        new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID),
+        new Xiaohongshu({ reply } as never).parse(NOTE_ID),
         new Promise((_resolve, reject) => {
           setTimeout(() => reject(new Error('视频笔记仍在串行：三条支线没有同时在跑')), 1000)
         })
-      ])).resolves.toBe(true)
+      ])).resolves.toEqual({ outcome: 'succeeded', value: undefined })
     } finally {
       release()
     }
@@ -481,9 +504,9 @@ describe('Xiaohongshu media tasks', () => {
     const videoError = new Error('download failed')
     respond({ video: true })
     downloadVideoMock.mockRejectedValueOnce(videoError)
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(reply).toHaveBeenCalledWith('rendered:xiaohongshu/noteInfo')
     expect(loggerMock.error).toHaveBeenCalledWith(
@@ -502,9 +525,9 @@ describe('Xiaohongshu media tasks', () => {
       ...buildNoteCard({ video: true }),
       video: { media: { stream: {} } }
     }))
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await expect(new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)).resolves.toBe(true)
+    await expect(new Xiaohongshu({ reply } as never).parse(NOTE_ID)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(reply).toHaveBeenCalledWith('未找到可用的视频地址')
     expect(downloadVideoMock).not.toHaveBeenCalled()
@@ -521,9 +544,9 @@ describe('Xiaohongshu media tasks', () => {
    */
   it('widens the image and video budgets by workload and leaves the cards on the guard default', async () => {
     respond({ imageCount: 12 })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
 
     const [, options] = runMediaTasksSpy.mock.calls[0] as [unknown, { timeoutMs?: number, taskTimeoutMs?: Record<string, number> }]
     expect(options.taskTimeoutMs).toEqual({
@@ -538,9 +561,9 @@ describe('Xiaohongshu media tasks', () => {
 
   it('falls back to the floor budget for a note with a single image', async () => {
     respond({ imageCount: 1 })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
 
     const [, options] = runMediaTasksSpy.mock.calls[0] as [unknown, { taskTimeoutMs?: Record<string, number> }]
     expect(options.taskTimeoutMs?.image).toBe(MIN_MEDIA_TASK_TIMEOUT_MS)
@@ -548,9 +571,9 @@ describe('Xiaohongshu media tasks', () => {
 
   it('clamps a huge image list to the ceiling budget', async () => {
     respond({ imageCount: 40 })
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn(async () => sentOk())
 
-    await new Xiaohongshu({ reply } as never).XiaohongshuHandler(NOTE_ID)
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
 
     const [, options] = runMediaTasksSpy.mock.calls[0] as [unknown, { taskTimeoutMs?: Record<string, number> }]
     expect(options.taskTimeoutMs?.image).toBe(MAX_MEDIA_TASK_TIMEOUT_MS)

@@ -10,6 +10,7 @@ import type { GroupUserRankingRow } from '@/types/database'
 import type { MessageEvent } from '@/types/message'
 import { isRecord } from '@/module/utils/record'
 import { qqUserAvatarUrl } from '@/module/utils/avatar'
+import type { Client } from 'trss-yunzai'
 
 /** 契约 `GroupStatisticsData['userRanking']` 的元素类型 */
 export interface GroupUserRankingEntry {
@@ -27,12 +28,6 @@ export interface GroupUserRankingEntry {
 
 /** 宿主的群成员表：群号 -> （用户号 -> 成员信息）。两层键的类型各适配器不一 */
 type HostMemberMap = Map<string | number, Map<string | number, unknown> | undefined>
-
-/** 各宿主的 Bot 对象结构不一致，这里只声明真正读到的成员 */
-interface MemberListProvider {
-  /** 群成员表。icqq 的键是 number，QQBot 等适配器是 string */
-  gml?: HostMemberMap
-}
 
 /**
  * 群名片（`card`）优先于昵称（`nickname`）：这是宿主一贯的显示顺序，
@@ -87,15 +82,15 @@ const userAvatarUrl = (userId: string): string | undefined => qqUserAvatarUrl(us
 const createMemberNameResolver = (e: MessageEvent, groupId: string): ((userId: string) => string) => {
   // 先查收到命令的那个 Bot，再退回宿主聚合的全量表：多 Bot 场景下统计表里
   // 可能有只在别的 Bot 才见过的成员。
-  //
-  // 全局 Bot 走 `as unknown as` 两步断言的原因同 `apps/statistics.ts`：
-  // 宿主的全局声明跟 `{ gml?: ... }` 交叉会让 TS 报 TS2589「类型实例化过深」。
-  const hostBot = (globalThis as unknown as { Bot?: MemberListProvider }).Bot
+  const candidates: Array<HostMemberMap | undefined> = [
+    (e.bot as Client | undefined)?.gml,
+    typeof Bot === 'undefined' ? undefined : Bot.gml
+  ]
 
   // 群号也要按宿主 `pickGroup()` 的方式归一化（`Number(id) || id`）：
   // icqq 的 gml 键是 number，QQBot 的是 string，两种都得试。
   const groupKeys: Array<string | number> = [groupId, Number(groupId) || groupId]
-  const memberMaps = [(e.bot as MemberListProvider | undefined)?.gml, hostBot?.gml]
+  const memberMaps = candidates
     .filter((map): map is HostMemberMap => map instanceof Map)
     .flatMap(map => groupKeys.map(key => map.get(key)))
     .filter((map): map is Map<string | number, unknown> => map instanceof Map)

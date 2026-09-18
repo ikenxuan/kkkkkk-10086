@@ -4,28 +4,18 @@ import * as QRCode from 'qrcode'
 import fs from 'node:fs'
 import { isRecord } from '@/module/utils/record'
 import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/avatar'
+import type { MessageEvent } from '@/types/message'
+import { kkkLogger } from '@/module/utils/logger'
 
 /**
- * 登录流程使用的事件对象，与 douyin/login.ts 的 DouyinLoginEvent 保持一致。
+ * 登录流程用的事件对象，与 douyin/login.ts 的 `DouyinLoginEvent` 一致。
  *
- * 继承 `AvatarTriggerEvent` 是为了让二维码那张头像有据可依：那两个字段的形状取自
- * `@/types/message` 的 `MessageEvent`（本仓对宿主事件的镜像），而调用点传进来的
- * 本来就是完整的宿主事件。
+ * 继承 `AvatarTriggerEvent` 是为二维码中心那张头像；`reply` 必填是因为这条路径由命令触发。
+ * `bot.recallMsg`（用来收掉过期的二维码）的声明见 `@/types/trss-yunzai`。
  */
-export interface BilibiliLoginEvent extends AvatarTriggerEvent {
-  reply: (message: unknown, quote?: boolean) => Promise<unknown>
-  bot?: {
-    recallMsg?: (event: unknown, id: unknown) => Promise<unknown>
-  }
-}
+export type BilibiliLoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> & Required<Pick<MessageEvent, 'reply'>>
 
-/**
- * 按路径读取 amagi 响应里的字段。
- *
- * 二维码两个接口的返回值不带具体结构，而旧实现直接写 `resp.data.data.url` 连续取值，
- * 中间层缺失时会抛 TypeError。这里保持「取不到就抛」：申请二维码阶段没有 try/catch，
- * 异常继续向调用方冒泡；轮询阶段的异常仍被循环内的 catch 接住并提示重试。
- */
+/** 按路径读取 amagi 响应里的字段，中间层缺失就抛：申请二维码阶段没有 try/catch，异常向调用方冒泡；轮询阶段由循环内的 catch 接住并提示重试 */
 const readPath = (value: unknown, path: string[]): unknown => {
   let current = value
   for (const key of path) {
@@ -46,12 +36,7 @@ const readString = (value: unknown, path: string[]): string => {
   return found
 }
 
-/**
- * 取回复消息的 id。
- *
- * 只读 `message_id`：douyin/login.ts 还会回退到 `messageId`，但本文件的旧实现没有，
- * 迁移阶段不改变可撤回消息的范围。
- */
+/** 取回复消息的 id。只读 `message_id`，不像 douyin/login.ts 那样回退到 `messageId`，不扩大可撤回消息的范围 */
 const getMessageId = (msg: unknown): unknown => {
   return isRecord(msg) ? msg.message_id : undefined
 }
@@ -85,9 +70,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
   const qrcodeMsgId = getMessageId(qrcodeMsg)
   messageIds.push(getMessageId(disclaimerMsg), qrcodeMsgId) // 将消息ID存入数组
 
-  /**
-   * 批量撤回消息
-   */
+  /** 批量撤回消息 */
   const recallMessages = async (): Promise<void> => {
     await Promise.all(messageIds.filter(id => id).map(async (id) => {
       try {
@@ -101,9 +84,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
    * @param responseData 登录响应数据
    */
   const handleLoginSuccess = async (responseData: unknown): Promise<void> => {
-    // readPath 只校验中间层是不是对象，末端取不到就是 undefined。旧实现把这个 undefined
-    // 原样交给 Config.modify，yaml 落成 `bilibili: null`，然后照样回「凭证已保存」——
-    // 用户以为登录好了，解析时却报「请配置CooKie后重试」。这里改成写之前先确认拿到了东西。
+    // readPath 只校验中间层，末端取不到是 undefined；写之前先确认拿到了东西，否则 yaml 会落成 `bilibili: null` 还回「凭证已保存」
     const setCookie = readPath(responseData, ['data', 'data', 'headers', 'set-cookie'])
     const cookie = (Array.isArray(setCookie)
       ? setCookie.filter(item => typeof item === 'string').join('; ')
@@ -113,7 +94,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     if (!cookie) {
       // 不打印 responseData：这个响应里正常情况下就带着 cookie，
       // 打进日志等于把凭证写进磁盘。只报「哪个路径没取到」足够定位。
-      logger.error('[B站登录] 扫码已确认，但 data.data.headers.set-cookie 没取到内容，cookies.yaml 未改动')
+      kkkLogger.error('[B站登录] 扫码已确认，但 data.data.headers.set-cookie 没取到内容，cookies.yaml 未改动')
       await e.reply('扫码已确认，但没能从响应里取到登录凭证，cookies.yaml 未改动。请重试，或用「#设置B站ck」手动填入。', true)
       await recallMessages()
       return
@@ -124,9 +105,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     await recallMessages()
   }
 
-  /**
-   * 处理二维码已扫描但未确认
-   */
+  /** 处理二维码已扫描但未确认 */
   const handleQrScanned = async (): Promise<void> => {
     const scannedMsg = await e.reply('二维码已扫码，未确认', true)
     messageIds.push(getMessageId(scannedMsg))
@@ -145,9 +124,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     }
   }
 
-  /**
-   * 处理二维码失效
-   */
+  /** 处理二维码失效 */
   const handleQrExpired = async (): Promise<void> => {
     await e.reply('二维码已失效', true)
     await recallMessages()

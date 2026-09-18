@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   fetchUserProfile: vi.fn(),
   loggerError: vi.fn(),
   makeForwardMsg: vi.fn(),
+  mkdir: vi.fn(),
   processImageUrl: vi.fn(),
   render: vi.fn(),
   uploadRecord: vi.fn(),
@@ -48,8 +49,8 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index.js', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename.js')
+vi.mock('../../src/module/utils/index', async () => {
+  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
 
   class Base {
     e: Record<string, unknown>
@@ -75,7 +76,7 @@ vi.mock('../../src/module/utils/index.js', async () => {
     Common: {
       count: (value: unknown) => String(value ?? 0),
       convertTimestampToDateTime: () => '2026-08-18 12:00:00',
-      mkdir: vi.fn(),
+      mkdir: mocks.mkdir,
       removeFile: vi.fn(async () => undefined),
       tempDri: { images: '', video: 'tmp/' }
     },
@@ -87,41 +88,54 @@ vi.mock('../../src/module/utils/index.js', async () => {
     downloadFile: mocks.downloadFile,
     downloadVideo: mocks.downloadVideo,
     processImageUrl: mocks.processImageUrl,
-    uploadFile: vi.fn()
+    uploadFile: vi.fn(),
+    // 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
+    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+    wasMessageSent: (status: unknown): boolean => {
+      if (typeof status !== 'object' || status === null) return false
+      const { message_id, data, error } = status as Record<string, unknown>
+      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+      if (Array.isArray(message_id) && message_id.length > 0) return true
+      if (Array.isArray(data) && data.length > 0) return true
+      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+      return true
+    }
   }
 })
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/douyin/danmaku.js', () => ({
+vi.mock('../../src/module/platform/douyin/danmaku', () => ({
   burnDouyinDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: mocks.buildLivePhotoMessagesBatch,
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
+vi.mock('../../src/module/platform/douyin/index', () => ({
   douyinComments: mocks.douyinComments
 }))
 
-// 限时表情补充包会真下 1.9MB zip，单测里连接口都不该碰：表情表原样透传
-vi.mock('../../src/module/platform/douyin/emojiRes.js', () => ({
+// 限时表情补充包会真下 1.9MB zip，单测里连接口都不该碰：表情表原样透传。
+// 同模块的 Emoji() 是纯映射，走 importOriginal 保留真实实现
+vi.mock('../../src/module/platform/douyin/emojiRes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/douyin/emojiRes')>()),
   mergeDouyinEmojiList: <T> (base: readonly T[]): T[] => [...base],
   syncDouyinEmojiResourceOnce: vi.fn(async () => null)
 }))
 
-vi.mock('../../src/module/platform/douyin/workType.js', () => ({
+vi.mock('../../src/module/platform/douyin/workType', () => ({
   getDouyinLiveVideoUrl: vi.fn(() => 'https://example.com/live.mp4'),
   getDouyinWorkCoverUrl: vi.fn(() => 'https://example.com/cover.jpg'),
   isDouyinArticle: mocks.isDouyinArticle,
@@ -130,7 +144,7 @@ vi.mock('../../src/module/platform/douyin/workType.js', () => ({
   parseJsonSafely: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
@@ -138,7 +152,16 @@ vi.mock('@karinjs/md-html', () => ({
   markdown: vi.fn((value: string) => value)
 }))
 
-import { DouYin } from '../../src/module/platform/douyin/douyin.js'
+import { DouYin } from '../../src/module/platform/douyin/douyin'
+
+/**
+ * 适配器汇报发送成功的形状（见 tests/unit/upload-send-result.test.ts）。
+ *
+ * 不能让 reply 返回 undefined：宿主 loader 把发送异常吞成 `{ error: [err] }`
+ * （lib/plugins/loader.js:471-475），所以解析侧的产出判据是 `wasMessageSent(result)`
+ * 而不是「reply 调过了」。下面每条用例都要求那几张卡真到用户手上，替身得照实汇报。
+ */
+const sentOk = (): Record<string, unknown> => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
 
 /** 三张静态图的图集（`clip_type: 2` = 非实况图） */
 const imageWorkResponse = {
@@ -174,13 +197,63 @@ const emojiResponse = {
   }
 }
 
-/** 跑一遍 one_work，回传每条 reply 的内容序列 */
-const parseImageWork = async (): Promise<unknown[]> => {
+/** 跑一遍 one_work，回传每条 reply 的内容序列；`idOverrides` 只为改 getid 传下来的 is_mp4 */
+const parseImageWork = async (idOverrides: { is_mp4?: boolean } = { is_mp4: false }): Promise<unknown[]> => {
   const replies: unknown[] = []
-  const reply = vi.fn(async (message: unknown) => { replies.push(message) })
-  const parser = new DouYin({ reply, bot: {} }, { type: 'one_work', aweme_id: 'work-img', is_mp4: false })
+  const reply = vi.fn().mockImplementation(async (message: unknown) => {
+    replies.push(message)
+    return sentOk()
+  })
+  const iddata = { type: 'one_work' as const, aweme_id: 'work-img', ...idOverrides }
+  const parser = new DouYin({ reply, bot: {} }, iddata)
 
-  await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-img', is_mp4: false })).resolves.toBe(true)
+  await expect(parser.parse(iddata)).resolves.toEqual({ outcome: 'succeeded', value: undefined })
+  return replies
+}
+
+/**
+ * 文章作品（`aweme_type: 163`）：没有 images，封面藏在 `video.origin_cover`，
+ * `preview_title` 照样不给 —— `g_title` 因此是 undefined，BGM 的缓存目录只能退回 desc。
+ */
+const articleWorkResponse = {
+  data: {
+    aweme_detail: {
+      article_info: { fe_data: '{}' },
+      author: {
+        avatar_thumb: { url_list: ['https://example.com/avatar.jpg'] },
+        nickname: 'tester',
+        sec_uid: 'sec-1'
+      },
+      aweme_id: 'work-article',
+      aweme_type: 163,
+      create_time: 1_700_000_000,
+      desc: '文章作品正文',
+      is_slides: false,
+      region: 'CN',
+      share_url: 'https://www.iesdouyin.com/share/video/work-article',
+      statistics: { collect_count: 1, comment_count: 2, digg_count: 3, share_count: 4 },
+      music: { play_url: { uri: 'https://example.com/article-bgm.mp3' } },
+      video: { origin_cover: { url_list: ['https://example.com/article-cover.jpg'] } }
+    }
+  }
+}
+
+/**
+ * 文章作品刻意不传 `is_mp4`：用户给的 `share/video/<id>` 落进 getid 的 `work` 规则，
+ * 那条规则不设它，`is_mp4` 只能由 `douyin.ts` 按 `isVideo` 现推（文章 → false）。
+ */
+const parseArticleWork = async (): Promise<unknown[]> => {
+  mocks.isDouyinArticle.mockReturnValue(true)
+  mocks.parseWork.mockResolvedValue(articleWorkResponse)
+
+  const replies: unknown[] = []
+  const reply = vi.fn().mockImplementation(async (message: unknown) => {
+    replies.push(message)
+    return sentOk()
+  })
+  const parser = new DouYin({ reply, bot: {} }, { type: 'one_work', aweme_id: 'work-article' })
+
+  await expect(parser.parse({ type: 'one_work', aweme_id: 'work-article' })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
   return replies
 }
 
@@ -201,6 +274,8 @@ beforeEach(() => {
 
   mocks.config.douyin.douyinTip = ['图集', '背景音乐']
   mocks.config.douyin.sendContent = ['info', 'comment']
+  // BGM 缓存那条用例要把它改成 false，写死在这里免得漏回
+  mocks.config.app.removeCache = true
   mocks.config.getConfig.mockReturnValue({ sendContent: mocks.config.douyin.sendContent })
   mocks.isDouyinArticle.mockReturnValue(false)
   mocks.isDouyinVideo.mockReturnValue(false)
@@ -236,9 +311,12 @@ describe('抖音图文作品的三条支线各自进行', () => {
     })
 
     const replies: unknown[] = []
-    const reply = vi.fn(async (message: unknown) => { replies.push(message) })
+    const reply = vi.fn().mockImplementation(async (message: unknown) => {
+      replies.push(message)
+      return sentOk()
+    })
     const parser = new DouYin({ reply, bot: {} }, { type: 'one_work', aweme_id: 'work-img', is_mp4: false })
-    const execution = parser.RESOURCES({ type: 'one_work', aweme_id: 'work-img', is_mp4: false })
+    const execution = parser.parse({ type: 'one_work', aweme_id: 'work-img', is_mp4: false })
 
     try {
       await vi.waitFor(() => {
@@ -256,7 +334,7 @@ describe('抖音图文作品的三条支线各自进行', () => {
       release()
     }
 
-    await expect(execution).resolves.toBe(true)
+    await expect(execution).resolves.toEqual({ outcome: 'succeeded', value: undefined })
   })
 
   it('图集发送失败时封面卡和评论卡照发，日志记在 image 支线上', async () => {
@@ -344,8 +422,8 @@ describe('评论图上的图片数量与图集支线解耦', () => {
 })
 
 /*
-  这条支线的闸门是「图集 或 背景音乐」，两个开关各自在闭包内部再判一次 ——
-  搬家前它们是两段独立的 if，只有这个组合能看出闸门有没有拼错。
+  图集与 BGM 是两个各自带闸门的闭包，合起来占 runMediaTasks 的 `image` 一格。
+  只有这个组合能看出两个闸门有没有互相串味（任意一个开关单开都得各自生效）。
 */
 describe('图集与背景音乐两个开关各自生效', () => {
   it('只开背景音乐时支线照跑，发音乐但不发图集', async () => {
@@ -374,5 +452,170 @@ describe('图集与背景音乐两个开关各自生效', () => {
     expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
     expect(mocks.uploadRecord).not.toHaveBeenCalled()
     expect(replies).toContain('rendered-comment')
+  })
+})
+
+/*
+  实况图的参数映射抽成了 douyin.ts 里未导出的模块级 `buildDouyinLivePhotoBatch`，只能从
+  `parse` 这一侧观察。抽之前这段映射一条用例都没有：循环次数改成恒 1、静态图 URL 的
+  候选顺序打乱、`clip_type` 缺省那一支从空条目变成实况图条目，三种改法单测全绿。
+*/
+describe('实况图批量入口的图片参数', () => {
+  /** 实况图与静态图混排：`clip_type` 4 循环 1 次、3 循环 3 次，2 与缺省都按静态图占位 */
+  const mixedImages = (): unknown[] => [
+    { clip_type: 2, url_list: ['https://example.com/static-a.jpg', 'https://example.com/static-b.jpg', 'https://example.com/static-c.jpg'] },
+    { clip_type: 4, url_list: ['https://example.com/live-1a.jpg', 'https://example.com/live-1b.jpg', 'https://example.com/live-1c.jpg'] },
+    { clip_type: 3, url_list: ['https://example.com/live-2a.jpg', 'https://example.com/live-2b.jpg', 'https://example.com/live-2c.jpg'] },
+    { url_list: ['https://example.com/static-d.jpg'] }
+  ]
+
+  const workWithImages = (images: unknown[], isSlides: boolean) => ({
+    data: { aweme_detail: { ...imageWorkResponse.data.aweme_detail, images, is_slides: isSlides } }
+  })
+
+  beforeEach(() => {
+    mocks.config.douyin.liveImageMergeMode = 'independent'
+  })
+
+  it('实况图按 clip_type 给循环次数，静态图占空条目与 images 逐位对齐', async () => {
+    mocks.parseWork.mockResolvedValue(workWithImages(mixedImages(), false))
+
+    await parseImageWork()
+
+    expect(mocks.buildLivePhotoMessagesBatch).toHaveBeenCalledWith([
+      {},
+      { staticUrl: 'https://example.com/live-1a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 1 },
+      { staticUrl: 'https://example.com/live-2a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 3 },
+      {}
+    ], expect.anything())
+  })
+
+  it('共用参数带上抖音 CDN 头、BGM 路径与合并模式', async () => {
+    mocks.parseWork.mockResolvedValue(workWithImages(mixedImages(), false))
+    mocks.config.douyin.liveImageMergeMode = 'continuous'
+
+    await parseImageWork()
+
+    expect(mocks.buildLivePhotoMessagesBatch).toHaveBeenCalledWith(expect.anything(), {
+      platform: 'douyin',
+      headers: { Referer: 'https://www.douyin.com/', Cookie: '' },
+      bgmPath: 'tmp/bgm.mp3',
+      mergeMode: 'continuous'
+    })
+  })
+
+  // 图集与合辑原来各写一份逐字相同的映射，抽完就是同一条路径；参数漂移会让这条红
+  it('合辑与图集共用同一入口，同一批图片得到逐字相同的参数', async () => {
+    mocks.parseWork.mockResolvedValue(workWithImages(mixedImages(), false))
+    await parseImageWork()
+    const fromGallery = mocks.buildLivePhotoMessagesBatch.mock.calls[0]
+
+    mocks.buildLivePhotoMessagesBatch.mockClear()
+
+    mocks.parseWork.mockResolvedValue(workWithImages(mixedImages(), true))
+    await parseImageWork()
+
+    expect(mocks.buildLivePhotoMessagesBatch.mock.calls[0]).toEqual(fromGallery)
+  })
+})
+
+/*
+  BGM 支线从图集闭包里搬了出来：闸门只剩 `!isVideo`，图集/合辑/文章都归它。
+  搬家前它嵌在 `sendWorkImages` 内部且多一道 `!isArticle`，而那个闭包本身也带 `!isArticle`,
+  两道闸门叠起来让文章作品永远收不到背景音乐（用户报的就是这个）。
+*/
+describe('背景音乐支线覆盖图集、合辑与文章', () => {
+  it('文章作品照发背景音乐', async () => {
+    const replies = await parseArticleWork()
+
+    expect(mocks.uploadRecord).toHaveBeenCalledTimes(1)
+    expect(mocks.uploadRecord).toHaveBeenCalledWith(
+      expect.anything(),
+      'https://example.com/article-bgm.mp3',
+      0,
+      // sendHDrecord: true → UploadRecord 的第四个参数（降级标记）取反后是 false
+      false
+    )
+    // 文章没有 images，图集那条支线压根不该启动
+    expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
+    expect(replies).toContain('rendered-comment')
+  })
+
+  it('文章作品的 BGM 缓存目录先建后写，标题退回 desc', async () => {
+    mocks.config.app.removeCache = false
+
+    await parseArticleWork()
+
+    // 只有图集分支会顺手 mkdir，文章走不到它；缺这一步写 BGM.mp3 就是 ENOENT
+    expect(mocks.mkdir).toHaveBeenCalledWith('文章作品正文')
+    // 缓存失败（Networks 替身没有 getData）不该连累发送
+    expect(mocks.uploadRecord).toHaveBeenCalledTimes(1)
+  })
+
+  it('关掉「背景音乐」开关后文章作品不发语音', async () => {
+    mocks.config.douyin.douyinTip = ['图集']
+
+    const replies = await parseArticleWork()
+
+    expect(mocks.uploadRecord).not.toHaveBeenCalled()
+    expect(replies).toContain('rendered-comment')
+  })
+
+  it('纯静态图集照旧发背景音乐', async () => {
+    await parseImageWork()
+
+    expect(mocks.makeForwardMsg).toHaveBeenCalledTimes(1)
+    expect(mocks.uploadRecord).toHaveBeenCalledTimes(1)
+  })
+
+  /*
+    顺序锁：`hasProcessedLiveImage` 由图集分支写、BGM 分支读，两者串行 await 在同一格里。
+    改成并发（各占一格 MediaTask）的话 BGM 会读到 false 的中间值，这里就会多出一条语音 ——
+    实况图已经把 BGM 烧进视频了，再发一遍是重复。
+  */
+  it('含实况图的图集不发背景音乐', async () => {
+    mocks.parseWork.mockResolvedValue({
+      data: {
+        aweme_detail: {
+          ...imageWorkResponse.data.aweme_detail,
+          images: [
+            { clip_type: 2, url_list: ['https://example.com/static-a.jpg', 'https://example.com/static-b.jpg', 'https://example.com/static-c.jpg'] },
+            { clip_type: 4, url_list: ['https://example.com/live-1a.jpg', 'https://example.com/live-1b.jpg', 'https://example.com/live-1c.jpg'] }
+          ]
+        }
+      }
+    })
+
+    await parseImageWork()
+
+    expect(mocks.makeForwardMsg).toHaveBeenCalledTimes(1)
+    expect(mocks.uploadRecord).not.toHaveBeenCalled()
+  })
+
+  /*
+    `modal_id=<id>` 形状的分享弹窗链接在 getid 里被硬编码成 `is_mp4: true`（getid.ts:105），
+    图集走这条链时 `is_mp4` 与实际类型对不上。BGM 两处判据一旦回读 `is_mp4` 就会静默不发，
+    所以下面两条钉的是「判据只认 isVideo」。
+  */
+  it('modal_id 链接把图集标成 is_mp4: true，BGM 照发', async () => {
+    await parseImageWork({ is_mp4: true })
+
+    expect(mocks.uploadRecord).toHaveBeenCalledTimes(1)
+    expect(mocks.uploadRecord).toHaveBeenCalledWith(
+      expect.anything(),
+      'https://example.com/bgm.mp3',
+      0,
+      false
+    )
+  })
+
+  it('modal_id 链接标成 is_mp4: true 时 BGM 缓存目录照建', async () => {
+    // 只测缓存那一跳：图集支线同样会 mkdir，关掉它才能确认是 BGM 建的
+    mocks.config.douyin.douyinTip = ['背景音乐']
+    mocks.config.app.removeCache = false
+
+    await parseImageWork({ is_mp4: true })
+
+    expect(mocks.mkdir).toHaveBeenCalledWith('image title')
   })
 })

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { readFileSync } from 'node:fs'
 
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../src/module/utils/RequestGuard.js'
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../src/module/utils/RequestGuard'
 import {
   livePhotoBatchTimeoutMs,
   MAX_MEDIA_TASK_TIMEOUT_MS,
@@ -11,7 +11,7 @@ import {
   runMediaTasks,
   VIDEO_DOWNLOAD_TIMEOUT_MS,
   type MediaTaskFailure
-} from '../../src/module/utils/MediaTasks.js'
+} from '../../src/module/utils/MediaTasks'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -350,11 +350,13 @@ describe('resolveMediaTaskTimeoutMs', () => {
    * - 全局 `timeoutMs` 一律禁止 —— 它会把 video 一起放宽。用负向后视排除
    *   `taskTimeoutMs`，这样写在同一行里也躲不过。
    * - `taskTimeoutMs` 里出现的支线名必须和白名单**逐字相等**，多一个少一个都报。
-   *   两个文件都只放行 `image`，所以给它放宽不会顺带给 video 开门。
+   *   放行的只有 `image`，所以给它放宽不会顺带给 video 开门；`bilibili.ts` 的
+   *   one_video 调用点一个覆盖都不许有（B站动态那条已搬到 dynamic-parse.ts）。
    */
   it.each([
-    ['douyin/douyin.ts', ['image']],
-    ['bilibili/bilibili.ts', ['image']]
+    ['douyin/one-work.ts', ['image']],
+    ['bilibili/bilibili.ts', []],
+    ['bilibili/dynamic-parse.ts', ['image']]
   ] as const)('keeps the %s video branch on the guard default', (file, allowedOverrides) => {
     const source = readFileSync(new URL(`../../src/module/platform/${file}`, import.meta.url), 'utf8')
 

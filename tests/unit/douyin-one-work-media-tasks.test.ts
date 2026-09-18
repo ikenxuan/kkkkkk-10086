@@ -45,8 +45,8 @@ const mocks = vi.hoisted(() => ({
 
 // 工厂是 async 的、并且引真实的 filename.js：它零依赖纯函数，塞个假的反而会和
 // 真实清洗行为漂移（那套清洗是安全边界，见 utils/filename.ts 的说明）。
-vi.mock('../../src/module/utils/index.js', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename.js')
+vi.mock('../../src/module/utils/index', async () => {
+  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
 
   class Base {
     e: Record<string, unknown>
@@ -90,43 +90,56 @@ vi.mock('../../src/module/utils/index.js', async () => {
     downloadFile: mocks.downloadFile,
     downloadVideo: mocks.downloadVideo,
     processImageUrl: mocks.processImageUrl,
-    uploadFile: mocks.uploadFile
+    uploadFile: mocks.uploadFile,
+    // 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
+    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+    wasMessageSent: (status: unknown): boolean => {
+      if (typeof status !== 'object' || status === null) return false
+      const { message_id, data, error } = status as Record<string, unknown>
+      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+      if (Array.isArray(message_id) && message_id.length > 0) return true
+      if (Array.isArray(data) && data.length > 0) return true
+      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+      return true
+    }
   }
 })
 
 // douyin.ts 只从这里取 buildAmagiRequestConfig，fetcher 走的是 Base 上的 amagi
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/douyin/danmaku.js', () => ({
+vi.mock('../../src/module/platform/douyin/danmaku', () => ({
   burnDouyinDanmaku: mocks.burnDouyinDanmaku
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: mocks.legacyBurnDanmaku
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
+vi.mock('../../src/module/platform/douyin/index', () => ({
   douyinComments: mocks.douyinComments
 }))
 
-// 限时表情补充包会真下 1.9MB zip，单测里连接口都不该碰：表情表原样透传
-vi.mock('../../src/module/platform/douyin/emojiRes.js', () => ({
+// 限时表情补充包会真下 1.9MB zip，单测里连接口都不该碰：表情表原样透传。
+// 同模块的 Emoji() 是纯映射，走 importOriginal 保留真实实现
+vi.mock('../../src/module/platform/douyin/emojiRes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/douyin/emojiRes')>()),
   mergeDouyinEmojiList: <T> (base: readonly T[]): T[] => [...base],
   syncDouyinEmojiResourceOnce: vi.fn(async () => null)
 }))
 
-vi.mock('../../src/module/platform/douyin/workType.js', () => ({
+vi.mock('../../src/module/platform/douyin/workType', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => 'https://example.com/cover.jpg'),
   isDouyinArticle: vi.fn(() => false),
   isDouyinVideo: vi.fn(() => true),
@@ -134,7 +147,7 @@ vi.mock('../../src/module/platform/douyin/workType.js', () => ({
   parseJsonSafely: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -142,8 +155,17 @@ vi.mock('@karinjs/md-html', () => ({
   markdown: vi.fn((value: string) => value)
 }))
 
-import { DouYin } from '../../src/module/platform/douyin/douyin.js'
-import hostCommon from '../../src/runtime/host/common.js'
+import { DouYin } from '../../src/module/platform/douyin/douyin'
+import hostCommon from '../../src/runtime/host/common'
+
+/**
+ * 适配器汇报发送成功的形状（见 tests/unit/upload-send-result.test.ts）。
+ *
+ * 不能让 reply 返回 undefined：宿主 loader 把发送异常吞成 `{ error: [err] }`
+ * （lib/plugins/loader.js:471-475），所以解析侧的产出判据是 `wasMessageSent(result)`
+ * 而不是「reply 调过了」。下面每条用例都要求评论卡真到用户手上，替身得照实汇报。
+ */
+const sentOk = (): Record<string, unknown> => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
 
 const workResponse = {
   data: {
@@ -261,10 +283,10 @@ describe('Douyin one_work media tasks', () => {
   })
 
   it('shares one emoji lookup between danmaku burning and comment rendering, then falls back to the original video', async () => {
-    const reply = vi.fn(async () => undefined)
+    const reply = vi.fn().mockResolvedValue(sentOk())
     const parser = new DouYin({ reply }, { type: 'one_work', aweme_id: 'work-1', is_mp4: true }, { forceBurnDanmaku: true })
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(mocks.burnDouyinDanmaku).toHaveBeenCalledOnce()
     expect(mocks.legacyBurnDanmaku).not.toHaveBeenCalled()
@@ -282,12 +304,12 @@ describe('Douyin one_work media tasks', () => {
   it('falls back to the original video when the danmaku burner throws', async () => {
     mocks.burnDouyinDanmaku.mockRejectedValueOnce(new Error('ffmpeg failed'))
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       { forceBurnDanmaku: true }
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(mocks.downloadVideo).toHaveBeenCalledOnce()
   })
@@ -296,12 +318,12 @@ describe('Douyin one_work media tasks', () => {
     mocks.burnDouyinDanmaku.mockResolvedValueOnce(true)
     mocks.uploadFile.mockRejectedValueOnce(new Error('upload failed'))
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       { forceBurnDanmaku: true }
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(mocks.downloadVideo).toHaveBeenCalledOnce()
   })
@@ -309,12 +331,12 @@ describe('Douyin one_work media tasks', () => {
   it('falls back to the original video when the temporary burn download throws', async () => {
     mocks.downloadFile.mockRejectedValueOnce(new Error('temporary download failed'))
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       { forceBurnDanmaku: true }
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(mocks.downloadVideo).toHaveBeenCalledOnce()
   })
@@ -333,12 +355,12 @@ describe('Douyin one_work media tasks', () => {
    */
   it('sends the douyin/comment template every field its contract requires', async () => {
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       {}
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     const commentCall = mocks.render.mock.calls.find(([route]) => route === 'douyin/comment')
     expect(commentCall).toBeDefined()
@@ -374,12 +396,12 @@ describe('Douyin one_work media tasks', () => {
       image_url: ['https://example.com/comment-image.jpg', 'base64://AAAA']
     })
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       {}
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     const forwarded = vi.mocked(hostCommon.makeForwardMsg).mock.calls
       .find(([, , title]) => title === '评论图片收集')
@@ -399,12 +421,12 @@ describe('Douyin one_work media tasks', () => {
   it('still sends the video when the comments API rejects', async () => {
     mocks.fetchWorkComments.mockRejectedValue(new Error('comments endpoint down'))
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       {}
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     // 视频支线照跑完
     expect(mocks.downloadVideo).toHaveBeenCalledOnce()
@@ -419,12 +441,12 @@ describe('Douyin one_work media tasks', () => {
     // narrowApiResponse 的 isRecord 判据落空 => 抛「评论数据返回格式异常」
     mocks.fetchWorkComments.mockResolvedValue(null)
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       {}
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(mocks.downloadVideo).toHaveBeenCalledOnce()
     expect(mocks.douyinComments).not.toHaveBeenCalled()
@@ -434,12 +456,12 @@ describe('Douyin one_work media tasks', () => {
     mocks.config.douyin.sendContent = ['info', 'video']
     mocks.config.getConfig.mockReturnValue({ sendContent: mocks.config.douyin.sendContent })
     const parser = new DouYin(
-      { reply: vi.fn(async () => undefined) },
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
       { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
       {}
     )
 
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toBe(true)
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
     // 用户把评论图关掉了，取数就该一次都不发（原来照发，还能炸掉整条解析）
     expect(mocks.fetchWorkComments).not.toHaveBeenCalled()

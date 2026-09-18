@@ -24,7 +24,7 @@ const renderMock = vi.hoisted(() => vi.fn())
 const loopVideoWithTransitionMock = vi.hoisted(() => vi.fn())
 const ffmpegMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class {
     private readonly filepath: string
@@ -46,7 +46,7 @@ vi.mock('../../src/module/utils/Network/index.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: {
     mkdir: async (directory: string) => {
       mkdirSync(directory, { recursive: true })
@@ -59,15 +59,15 @@ vi.mock('../../src/module/utils/Common.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: configMock
 }))
 
-vi.mock('../../src/module/utils/Render.js', () => ({
+vi.mock('../../src/module/utils/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/module/utils/FFmpeg.js', () => ({
+vi.mock('../../src/module/utils/FFmpeg', () => ({
   ffmpeg: ffmpegMock,
   loopVideoWithTransition: loopVideoWithTransitionMock
 }))
@@ -84,7 +84,7 @@ globalThis.segment = {
   video: (file: string) => ({ type: 'video', file })
 } as unknown as typeof segment
 
-const { buildLivePhotoMessages, buildLivePhotoTipMessage } = await import('../../src/module/platform/common/livePhoto.js')
+const { buildLivePhotoMessages, buildLivePhotoTipMessage } = await import('../../src/module/platform/common/livePhoto')
 
 const staticUrl = 'https://example.com/static.jpg'
 const liveVideoUrl = 'https://example.com/live-video.mp4'

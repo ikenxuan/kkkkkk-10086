@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildBilibiliLiveSessionId,
   parseBilibiliLiveStartedAt
-} from '../../src/module/platform/bilibili/live-status.js'
+} from '../../src/module/platform/bilibili/live-status'
 
 describe('Bilibili live session identity', () => {
   it('parses the API local live time as China Standard Time', () => {

@@ -1,12 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
-import { MAX_MEDIA_TASK_TIMEOUT_MS } from '../../src/module/utils/MediaTasks.js'
+import { MAX_MEDIA_TASK_TIMEOUT_MS } from '../../src/module/utils/MediaTasks'
 import {
   acquireDownloadSlot,
   getCurrentDownloadBucket,
   resetDownloadBudget,
   setDownloadBudgetLimitResolver
-} from '../../src/module/utils/Network/DownloadBudget.js'
+} from '../../src/module/utils/Network/DownloadBudget'
 import {
   DEFAULT_PARSE_TIMEOUT_MS,
   ParseCoordinator,
@@ -14,7 +14,15 @@ import {
   type ParseJobIdentity,
   type ParseReactionPort,
   type ParseReactionState
-} from '../../src/module/utils/ParseCoordinator.js'
+} from '../../src/module/utils/ParseCoordinator'
+import {
+  isParseSucceeded,
+  isParseUnresolved,
+  parseSucceeded,
+  parseUnresolved,
+  type ParseAttempt,
+  type ParseSucceeded
+} from '../../src/module/utils/parse-outcome'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -65,6 +73,40 @@ const createReactionRecorder = (): {
     states
   }
 }
+
+describe('parse outcome', () => {
+  it('accepts only explicit succeeded and unresolved markers', () => {
+    expect(parseSucceeded()).toEqual({ outcome: 'succeeded', value: undefined })
+    expect(parseSucceeded('parsed')).toEqual({ outcome: 'succeeded', value: 'parsed' })
+    expect(parseUnresolved('not found')).toEqual({ outcome: 'unresolved', reason: 'not found' })
+
+    expect(isParseSucceeded(parseSucceeded('parsed'))).toBe(true)
+    expect(isParseUnresolved(parseUnresolved('not found'))).toBe(true)
+    for (const value of [true, undefined, {}, { outcome: 'succeeded' }, { outcome: 'unresolved' }]) {
+      expect(isParseSucceeded(value)).toBe(false)
+      expect(isParseUnresolved(value)).toBe(false)
+    }
+  })
+
+  it('keeps the value key on the bare form so isParseSucceeded still matches it', () => {
+    const bare = parseSucceeded()
+    expect(Object.hasOwn(bare, 'value')).toBe(true)
+    expect(isParseSucceeded(bare)).toBe(true)
+
+    const payload = { id: 'note-1' }
+    expect(parseSucceeded(payload).value).toBe(payload)
+  })
+
+  it('infers a precise value type per overload instead of T | undefined', () => {
+    const payload = { id: 'note-1' }
+    expectTypeOf(parseSucceeded(payload)).toEqualTypeOf<ParseSucceeded<typeof payload>>()
+    expectTypeOf(parseSucceeded(payload).value).not.toEqualTypeOf<typeof payload | undefined>()
+    expectTypeOf(parseSucceeded()).toEqualTypeOf<ParseSucceeded<void>>()
+
+    const attempt: ParseAttempt<typeof payload> = parseSucceeded(payload)
+    expect(attempt.outcome).toBe('succeeded')
+  })
+})
 
 describe('createParseFingerprint', () => {
   it('normalizes platform, URL syntax, query order, fragments, and scope IDs', () => {
@@ -118,6 +160,14 @@ describe('createParseFingerprint', () => {
     }))
   })
 
+  it('ignores admission owner when creating a fingerprint', () => {
+    const base = workIdentity('same-work')
+
+    expect(createParseFingerprint({ ...base, owner: 'user-a' })).toBe(
+      createParseFingerprint({ ...base, owner: 'user-b' })
+    )
+  })
+
   it('rejects empty identity components and non-HTTP URL targets', () => {
     expect(() => createParseFingerprint({
       platform: ' ',
@@ -143,57 +193,143 @@ describe('createParseFingerprint', () => {
 })
 
 describe('ParseCoordinator', () => {
+  it('deduplicates the same fingerprint across different admission owners', async () => {
+    const coordinator = new ParseCoordinator({ concurrency: 1 })
+    const gate = createDeferred<string>()
+    const winnerReaction = createReactionRecorder()
+    const duplicateReaction = createReactionRecorder()
+    const identity = workIdentity('owner-neutral')
+    const winnerTask = vi.fn(async () => parseSucceeded(await gate.promise))
+    const duplicateTask = vi.fn(() => parseSucceeded('must-not-run'))
+
+    const winner = coordinator.submit({ ...identity, owner: 'user-a' }, winnerTask, winnerReaction.port)
+    await flushMicrotasks()
+    const duplicate = coordinator.submit({ ...identity, owner: 'user-b' }, duplicateTask, duplicateReaction.port)
+
+    try {
+      expect(duplicate).toBe(winner)
+      expect(winnerTask).toHaveBeenCalledTimes(1)
+      expect(duplicateTask).not.toHaveBeenCalled()
+      expect(winnerReaction.states).toEqual(['queued', 'processing'])
+      expect(duplicateReaction.states).toEqual([])
+    } finally {
+      gate.resolve('parsed')
+      await Promise.allSettled([winner, duplicate])
+    }
+
+    expect(winnerReaction.states).toEqual(['queued', 'processing', 'succeeded'])
+    expect(duplicateReaction.states).toEqual([])
+  })
+
+  it.each<[string, unknown]>([
+    ['true', true],
+    ['undefined', undefined],
+    ['an unmarked object', { parsed: true }]
+  ])('marks an ordinary %s resolution as failed', async (_label, value) => {
+    const coordinator = new ParseCoordinator()
+    const reaction = createReactionRecorder()
+
+    await expect(coordinator.submit(
+      workIdentity(`ordinary-${String(_label)}`),
+      // 故意越过静态契约：这条守的是运行期对非显式 outcome 的拒绝
+      () => value as ParseAttempt<unknown>,
+      reaction.port
+    )).rejects.toBeInstanceOf(TypeError)
+    expect(reaction.states).toEqual(['queued', 'processing', 'failed'])
+  })
+
+  it('unwraps an explicit success marker and reports succeeded', async () => {
+    const coordinator = new ParseCoordinator()
+    const reaction = createReactionRecorder()
+
+    await expect(coordinator.submit(
+      workIdentity('explicit-success'),
+      () => parseSucceeded('parsed'),
+      reaction.port
+    )).resolves.toBe('parsed')
+    expect(reaction.states).toEqual(['queued', 'processing', 'succeeded'])
+  })
+
+  it('turns an explicit unresolved marker into the existing unresolved signal', async () => {
+    const coordinator = new ParseCoordinator()
+    const reaction = createReactionRecorder()
+
+    await expect(coordinator.submit(
+      workIdentity('explicit-unresolved'),
+      () => parseUnresolved('no supported content'),
+      reaction.port
+    )).rejects.toMatchObject({
+      name: 'ParseUnresolvedSignal',
+      unresolved: parseUnresolved('no supported content')
+    })
+    expect(reaction.states).toEqual(['queued', 'processing', 'failed'])
+  })
+
   it('shares the exact result promise and lets only the winning submission react', async () => {
     const coordinator = new ParseCoordinator({ concurrency: 1 })
     const gate = createDeferred<string>()
     const winnerReaction = createReactionRecorder()
     const duplicateReaction = createReactionRecorder()
-    const winnerTask = vi.fn(async () => await gate.promise)
-    const duplicateTask = vi.fn(() => 'must-not-run')
+    const winnerTask = vi.fn(async () => parseSucceeded(await gate.promise))
+    const duplicateTask = vi.fn(() => parseSucceeded('must-not-run'))
     const identity = workIdentity('7345')
 
     const winner = coordinator.submit(identity, winnerTask, winnerReaction.port)
     await flushMicrotasks()
     const duplicate = coordinator.submit(identity, duplicateTask, duplicateReaction.port)
 
-    expect(duplicate).toBe(winner)
-    expect(winnerTask).toHaveBeenCalledTimes(1)
-    expect(duplicateTask).not.toHaveBeenCalled()
-    expect(winnerReaction.states).toEqual(['processing'])
-    expect(duplicateReaction.states).toEqual([])
+    try {
+      expect(duplicate).toBe(winner)
+      expect(winnerTask).toHaveBeenCalledTimes(1)
+      expect(duplicateTask).not.toHaveBeenCalled()
+      expect(winnerReaction.states).toEqual(['queued', 'processing'])
+      expect(duplicateReaction.states).toEqual([])
 
-    gate.resolve('parsed')
-    await expect(Promise.all([winner, duplicate])).resolves.toEqual([
-      'parsed',
-      'parsed'
-    ])
-    expect(winnerReaction.states).toEqual(['processing', 'succeeded'])
+      gate.resolve('parsed')
+      await expect(Promise.all([winner, duplicate])).resolves.toEqual([
+        'parsed',
+        'parsed'
+      ])
+    } finally {
+      gate.resolve('parsed')
+      await Promise.allSettled([winner, duplicate])
+    }
+
+    expect(winnerReaction.states).toEqual(['queued', 'processing', 'succeeded'])
     expect(duplicateReaction.states).toEqual([])
   })
 
-  it('deduplicates while queued without adding a second processing reaction', async () => {
+  it('deduplicates while queued without emitting a second queued or processing reaction', async () => {
     const coordinator = new ParseCoordinator({ concurrency: 1 })
     const blockerGate = createDeferred<void>()
     const parseGate = createDeferred<string>()
     const winnerReaction = createReactionRecorder()
     const duplicateReaction = createReactionRecorder()
-    const blocker = coordinator.submit(workIdentity('blocker'), () => blockerGate.promise)
+    const blocker = coordinator.submit(workIdentity('blocker'), async () => parseSucceeded(await blockerGate.promise))
     const identity = workIdentity('queued-work')
-    const winner = coordinator.submit(identity, () => parseGate.promise, winnerReaction.port)
-    const duplicate = coordinator.submit(identity, () => 'must-not-run', duplicateReaction.port)
+    const winner = coordinator.submit(identity, async () => parseSucceeded(await parseGate.promise), winnerReaction.port)
+    const duplicate = coordinator.submit(identity, () => parseSucceeded('must-not-run'), duplicateReaction.port)
 
-    expect(duplicate).toBe(winner)
-    expect(winnerReaction.states).toEqual([])
-    expect(duplicateReaction.states).toEqual([])
+    try {
+      expect(duplicate).toBe(winner)
+      // 并发位被 blocker 占着，任务闭包还没跑：这一格反馈只能来自入队钩子。
+      expect(winnerReaction.states).toEqual(['queued'])
+      expect(duplicateReaction.states).toEqual([])
 
-    blockerGate.resolve()
-    await blocker
-    await flushMicrotasks()
-    expect(winnerReaction.states).toEqual(['processing'])
+      blockerGate.resolve()
+      await blocker
+      await flushMicrotasks()
+      expect(winnerReaction.states).toEqual(['queued', 'processing'])
 
-    parseGate.resolve('ok')
-    await expect(winner).resolves.toBe('ok')
-    expect(winnerReaction.states).toEqual(['processing', 'succeeded'])
+      parseGate.resolve('ok')
+      await expect(winner).resolves.toBe('ok')
+    } finally {
+      blockerGate.resolve()
+      parseGate.resolve('ok')
+      await Promise.allSettled([blocker, winner, duplicate])
+    }
+
+    expect(winnerReaction.states).toEqual(['queued', 'processing', 'succeeded'])
     expect(duplicateReaction.states).toEqual([])
   })
 
@@ -209,7 +345,7 @@ describe('ParseCoordinator', () => {
     )
 
     await expect(result).rejects.toBe(failure)
-    expect(reaction.states).toEqual(['processing', 'failed'])
+    expect(reaction.states).toEqual(['queued', 'processing', 'failed'])
   })
 
   it('silently isolates synchronous and asynchronous reaction failures from tasks and locks', async () => {
@@ -217,7 +353,9 @@ describe('ParseCoordinator', () => {
     let executions = 0
     const brokenReaction: ParseReactionPort = {
       setState: state => {
-        if (state === 'processing') throw new Error('sync reaction failure')
+        // queued 是同步抛的那一格：它在调度器的入队钩子里，抛出去会让 submit 自己炸，
+        // 任务已经进队列却没人拿得到它的 promise。
+        if (state === 'queued' || state === 'processing') throw new Error('sync reaction failure')
         return Promise.reject(new Error('async reaction failure'))
       }
     }
@@ -225,13 +363,13 @@ describe('ParseCoordinator', () => {
 
     await expect(coordinator.submit(identity, () => {
       executions += 1
-      return 'first'
+      return parseSucceeded('first')
     }, brokenReaction)).resolves.toBe('first')
     await flushMicrotasks()
 
     await expect(coordinator.submit(identity, () => {
       executions += 1
-      return 'second'
+      return parseSucceeded('second')
     }, brokenReaction)).resolves.toBe('second')
     await flushMicrotasks()
 
@@ -243,6 +381,26 @@ describe('ParseCoordinator', () => {
     })
   })
 
+  it('exposes only the four public scheduler counters', async () => {
+    const coordinator = new ParseCoordinator({ concurrency: 1 })
+    const gate = createDeferred<void>()
+    const running = coordinator.submit(workIdentity('snapshot-running'), async () => parseSucceeded(await gate.promise))
+    const queued = coordinator.submit(workIdentity('snapshot-queued'), () => parseSucceeded())
+
+    try {
+      await flushMicrotasks()
+      expect(coordinator.getSnapshot()).toEqual({
+        concurrency: 1,
+        running: 1,
+        queued: 1,
+        pending: 2
+      })
+    } finally {
+      gate.resolve()
+      await Promise.allSettled([running, queued])
+    }
+  })
+
   it('works without a reaction port and delegates bounded FIFO scheduling', async () => {
     const coordinator = new ParseCoordinator({ concurrency: 1 })
     const firstGate = createDeferred<string>()
@@ -250,25 +408,31 @@ describe('ParseCoordinator', () => {
 
     const first = coordinator.submit(workIdentity('first'), async () => {
       starts.push('first')
-      return await firstGate.promise
+      return parseSucceeded(await firstGate.promise)
     })
     const second = coordinator.submit(workIdentity('second'), () => {
       starts.push('second')
-      return 'second-result'
+      return parseSucceeded('second-result')
     })
 
-    await flushMicrotasks()
-    expect(starts).toEqual(['first'])
-    expect(coordinator.getSnapshot()).toMatchObject({
-      concurrency: 1,
-      running: 1,
-      queued: 1,
-      pending: 2
-    })
+    try {
+      await flushMicrotasks()
+      expect(starts).toEqual(['first'])
+      expect(coordinator.getSnapshot()).toMatchObject({
+        concurrency: 1,
+        running: 1,
+        queued: 1,
+        pending: 2
+      })
 
-    firstGate.resolve('first-result')
-    await expect(first).resolves.toBe('first-result')
-    await expect(second).resolves.toBe('second-result')
+      firstGate.resolve('first-result')
+      await expect(first).resolves.toBe('first-result')
+      await expect(second).resolves.toBe('second-result')
+    } finally {
+      firstGate.resolve('first-result')
+      await Promise.allSettled([first, second])
+    }
+
     expect(starts).toEqual(['first', 'second'])
   })
 })
@@ -287,7 +451,7 @@ describe('ParseCoordinator 解析预算', () => {
     let settled = false
     // 不传 timeoutMs，走的就是线上 tools.ts 那个构造形状。
     const coordinator = new ParseCoordinator({ concurrency: 1 })
-    const parse = coordinator.submit(workIdentity('slow-video'), async () => await gate.promise)
+    const parse = coordinator.submit(workIdentity('slow-video'), async () => parseSucceeded(await gate.promise))
     parse.then(() => { settled = true }, () => { settled = true })
 
     try {
@@ -313,7 +477,7 @@ describe('ParseCoordinator 解析预算', () => {
     const coordinator = new ParseCoordinator({ concurrency: 1, timeoutMs: 50 })
     const parse = coordinator.submit(workIdentity('stuck-work'), async signal => {
       observed = signal
-      return await stuckGate.promise
+      return parseSucceeded(await stuckGate.promise)
     })
     const assertion = expect(parse).rejects.toMatchObject({
       code: 'ERR_REQUEST_TIMEOUT'
@@ -341,31 +505,31 @@ describe('ParseCoordinator 下载桶上下文', () => {
   it('把 identity.platform 铺成下载桶，跨调度延迟与 await 都不丢', async () => {
     resetDownloadBudget()
     setDownloadBudgetLimitResolver(() => 4)
-    try {
-      // 并发 1：第二个任务一定被排队、延后到另一个 tick 才启动。
-      // 上下文如果套在 submit 外面，它就会落到 default 桶。
-      const coordinator = new ParseCoordinator({ concurrency: 1 })
-      const firstGate = createDeferred<string>()
+    const coordinator = new ParseCoordinator({ concurrency: 1 })
+    const firstGate = createDeferred<string>()
 
-      const observe = async (): Promise<{ inherited: string | undefined, slot: string }> => {
-        await new Promise(resolve => setTimeout(resolve, 1))
-        const slot = await acquireDownloadSlot()
-        slot.release()
-        return { inherited: getCurrentDownloadBucket(), slot: slot.bucket }
+    const observe = async (): Promise<{ inherited: string | undefined, slot: string }> => {
+      await new Promise(resolve => setTimeout(resolve, 1))
+      const slot = await acquireDownloadSlot()
+      slot.release()
+      return { inherited: getCurrentDownloadBucket(), slot: slot.bucket }
+    }
+
+    // 并发 1：第二个任务一定被排队、延后到另一个 tick 才启动。
+    // 上下文如果套在 submit 外面，它就会落到 default 桶。
+    const first = coordinator.submit(
+      { platform: 'douyin', target: { type: 'work-id', value: 'first' }, scope: { type: 'group', id: '10001' } },
+      async () => {
+        await firstGate.promise
+        return parseSucceeded(await observe())
       }
+    )
+    const second = coordinator.submit(
+      { platform: 'bilibili', target: { type: 'work-id', value: 'second' }, scope: { type: 'group', id: '10001' } },
+      async () => parseSucceeded(await observe())
+    )
 
-      const first = coordinator.submit(
-        { platform: 'douyin', target: { type: 'work-id', value: 'first' }, scope: { type: 'group', id: '10001' } },
-        async () => {
-          await firstGate.promise
-          return await observe()
-        }
-      )
-      const second = coordinator.submit(
-        { platform: 'bilibili', target: { type: 'work-id', value: 'second' }, scope: { type: 'group', id: '10001' } },
-        observe
-      )
-
+    try {
       await flushMicrotasks()
       firstGate.resolve('go')
 
@@ -374,6 +538,8 @@ describe('ParseCoordinator 下载桶上下文', () => {
       // 上下文只在任务内部有效，不该泄漏到协调器外面
       expect(getCurrentDownloadBucket()).toBeUndefined()
     } finally {
+      firstGate.resolve('go')
+      await Promise.allSettled([first, second])
       resetDownloadBudget()
     }
   })

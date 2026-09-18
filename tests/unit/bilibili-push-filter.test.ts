@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const shouldFilterMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
@@ -20,41 +20,48 @@ vi.mock('../../src/module/utils/index.js', () => ({
   Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
   bilibiliDB: { shouldFilter: shouldFilterMock }
 }))
 
-vi.mock('../../src/module/platform/bilibili/bilibili.js', () => ({
-  bilibiliProcessVideos: vi.fn(),
+vi.mock('../../src/module/platform/bilibili/dynamic-card', () => ({
+  buildBilibiliAdditionalCard: vi.fn(),
   cover: vi.fn(),
   generateDecorationCard: vi.fn(),
+  replacetext: vi.fn()
+}))
+
+vi.mock('../../src/module/platform/bilibili/stream', () => ({
   getBilibiliDash: vi.fn(),
   getBilibiliPayload: vi.fn(),
-  getvideosize: vi.fn(),
-  replacetext: vi.fn(),
   dedupeBilibiliVideoStreams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/article.js', () => ({
+vi.mock('../../src/module/platform/bilibili/videoQuality', () => ({
+  bilibiliProcessVideos: vi.fn(),
+  getvideosize: vi.fn()
+}))
+
+vi.mock('../../src/module/platform/bilibili/article', () => ({
   formatBilibiliArticleBody: vi.fn()
 }))
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -71,7 +78,7 @@ const {
   extractEmojisData,
   skipDynamic,
   Bilibilipush
-} = await import('../../src/module/platform/bilibili/push.js')
+} = await import('../../src/module/platform/bilibili/push')
 
 beforeEach(() => {
   shouldFilterMock.mockReset()

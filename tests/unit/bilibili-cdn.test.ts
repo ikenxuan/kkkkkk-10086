@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadRealAmagiEnums } from '../helpers/amagi-enums.js'
+import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 import {
   BILIBILI_UPOS_MIRRORS,
@@ -9,7 +9,7 @@ import {
   isUposMirrorUrl,
   rewriteToUposMirror,
   rewriteToUpstreamSource
-} from '../../src/module/platform/bilibili/cdn.js'
+} from '../../src/module/platform/bilibili/cdn'
 
 // ---------------------------------------------------------------------------
 // bilibili.ts 的 import 链会拖进 puppeteer / sharp / amagi，单测里全部替掉。
@@ -26,7 +26,7 @@ const configMock = vi.hoisted(() => ({
   getConfig: () => ({})
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
@@ -53,30 +53,30 @@ vi.mock('../../src/module/utils/index.js', () => ({
   Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   bilibiliComments: vi.fn(),
   checkCk: vi.fn(),
   genParams: vi.fn()
 }))
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({
+vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -93,7 +93,7 @@ globalThis.logger = {
 const {
   collectBilibiliStreamUrls,
   pickBilibiliStreamUrl
-} = await import('../../src/module/platform/bilibili/bilibili.js')
+} = await import('../../src/module/platform/bilibili/stream')
 
 // ---------------------------------------------------------------------------
 // 地址工厂

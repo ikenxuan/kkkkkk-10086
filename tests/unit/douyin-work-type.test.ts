@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl } from '../../src/module/platform/douyin/workType.js'
+import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl } from '../../src/module/platform/douyin/workType'
 
 /**
  * 抖音图床会把封面套上 `~tplv-dy-360p` 这类降质模板，签名绑在路径上，改 URL 换不回原图。

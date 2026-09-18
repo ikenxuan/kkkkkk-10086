@@ -15,7 +15,7 @@ const {
   formatDouyinQualityLabel,
   getDouyinQualityLevel,
   isDouyinHdrStream
-} = await import('../../src/module/platform/douyin/videoQuality.js')
+} = await import('../../src/module/platform/douyin/videoQuality')
 
 /**
  * 造一条 bit_rate 源。字段形状照抄实测样本：`definition` 埋在 `video_extra` 的 JSON 字符串里，
@@ -40,8 +40,8 @@ const src = (options: {
 })
 
 /** 从选中结果里取出可断言的标识 */
-const pickedSize = (videos: Array<{ play_addr: { data_size: number } }>): number =>
-  videos[0].play_addr.data_size / (1024 * 1024)
+const pickedSize = (video: { play_addr: { data_size: number } }): number =>
+  video.play_addr.data_size / (1024 * 1024)
 
 describe('getDouyinQualityLevel', () => {
   it('主判据是 video_extra.definition', () => {
@@ -135,27 +135,27 @@ describe('douyinProcessVideos 纯 480p 作品（实测样本「到洪崖洞了�
   // 默认配置就是 videoQuality: 4k，目标档不存在时靠 buildFallbackOrder 一路降到 480p
   it('默认 4k 偏好下降档取到 480p 里码率最高的 2.16MB，而不是兜底的 1.88MB', () => {
     const picked = douyinProcessVideos(SAMPLE_L_STREAMS, { videoQuality: '4k', filelimit: 1536 })
-    expect(picked[0].play_addr.data_size).toBe(2263837)
-    expect(picked[0].gear_name).toBe('normal_480_0')
+    expect(picked.play_addr.data_size).toBe(2263837)
+    expect(picked.gear_name).toBe('normal_480_0')
   })
 
   it('adapt 模式下同样取 2.16MB 那条', () => {
     const picked = douyinProcessVideos(SAMPLE_L_STREAMS, {
       videoQuality: 'adapt', maxAutoVideoSize: 50, filelimit: 1536
     })
-    expect(picked[0].play_addr.data_size).toBe(2263837)
+    expect(picked.play_addr.data_size).toBe(2263837)
   })
 
   // 用户配 540p 时，480p 在优先级序里紧邻其下，回落一步就命中
   it('配 540p 时回落到 480p，仍取码率最高的那条', () => {
     const picked = douyinProcessVideos(SAMPLE_L_STREAMS, { videoQuality: '540p', filelimit: 1536 })
-    expect(picked[0].play_addr.data_size).toBe(2263837)
+    expect(picked.play_addr.data_size).toBe(2263837)
   })
 
   // 体积上限压到两条流之下时才该走兜底，这时选最小的 1.88MB 是对的
   it('上限卡在两条流之下时才退回最小的 1.88MB', () => {
     const picked = douyinProcessVideos(SAMPLE_L_STREAMS, { videoQuality: '4k', filelimit: 1 })
-    expect(picked[0].play_addr.data_size).toBe(1971279)
+    expect(picked.play_addr.data_size).toBe(1971279)
   })
 })
 
@@ -171,7 +171,7 @@ describe('douyinProcessVideos 档位优先于体积', () => {
       src({ definition: '1440p', sizeMB: 497.6 }),
       src({ definition: '4k', sizeMB: 491.9 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 500 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('4k')
+    expect(getDouyinQualityLevel(picked)).toBe('4k')
     expect(pickedSize(picked)).toBeCloseTo(491.9)
   })
 
@@ -181,7 +181,7 @@ describe('douyinProcessVideos 档位优先于体积', () => {
       src({ definition: '1440p', sizeMB: 294.5 }),
       src({ definition: '1080p', sizeMB: 120 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 300 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('2k')
+    expect(getDouyinQualityLevel(picked)).toBe('2k')
   })
 
   it('同档内取体积最大的那条（同分辨率下码率更高）', () => {
@@ -207,7 +207,6 @@ describe('douyinProcessVideos 档位优先于体积', () => {
       src({ gear_name: 'brand_new_gear_a', sizeMB: 30 }),
       src({ gear_name: 'brand_new_gear_b', sizeMB: 12 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 50 })
-    expect(picked).toHaveLength(1)
     expect(pickedSize(picked)).toBe(12)
   })
 })
@@ -223,7 +222,7 @@ describe('douyinProcessVideos 不排除 HDR 档', () => {
       src({ definition: '4k', gear_name: 'adapt_lowest_4_1', sizeMB: 16.4 }),
       src({ definition: '1080p', gear_name: 'normal_1080_0', sizeMB: 6 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 50 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('4k')
+    expect(getDouyinQualityLevel(picked)).toBe('4k')
     expect(pickedSize(picked)).toBeCloseTo(17.8)
   })
 
@@ -243,7 +242,7 @@ describe('douyinProcessVideos 不排除 HDR 档', () => {
       src({ definition: '4k', gear_name: 'adapt_lowest_4_1', sizeMB: 16.4 }),
       src({ definition: '1080p', gear_name: 'normal_1080_0', sizeMB: 6 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 17 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('4k')
+    expect(getDouyinQualityLevel(picked)).toBe('4k')
     expect(pickedSize(picked)).toBeCloseTo(16.4)
   })
 })
@@ -254,7 +253,7 @@ describe('douyinProcessVideos 固定档位模式', () => {
       src({ definition: '4k', sizeMB: 40 }),
       src({ definition: '1080p', sizeMB: 12 })
     ], { videoQuality: '1080p', filelimit: 100 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('1080p')
+    expect(getDouyinQualityLevel(picked)).toBe('1080p')
   })
 
   it('目标档不存在时先往低档找', () => {
@@ -262,7 +261,7 @@ describe('douyinProcessVideos 固定档位模式', () => {
       src({ definition: '4k', sizeMB: 40 }),
       src({ definition: '720p', sizeMB: 8 })
     ], { videoQuality: '1080p', filelimit: 100 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('720p')
+    expect(getDouyinQualityLevel(picked)).toBe('720p')
   })
 
   it('低档也没有时才往高档找', () => {
@@ -271,7 +270,7 @@ describe('douyinProcessVideos 固定档位模式', () => {
       src({ definition: '1440p', sizeMB: 25 })
     ], { videoQuality: '1080p', filelimit: 100 })
     // 往上找是从目标档反向逼近，2k 比 4k 更接近 1080p
-    expect(getDouyinQualityLevel(picked[0])).toBe('2k')
+    expect(getDouyinQualityLevel(picked)).toBe('2k')
   })
 
   // 固定档位不能无视体积，否则配了 4k 就会拉 700MB 的源
@@ -280,7 +279,7 @@ describe('douyinProcessVideos 固定档位模式', () => {
       src({ definition: '4k', sizeMB: 700 }),
       src({ definition: '1080p', sizeMB: 60 })
     ], { videoQuality: '4k', filelimit: 100 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('1080p')
+    expect(getDouyinQualityLevel(picked)).toBe('1080p')
   })
 
   it('adapt 下两个上限同时生效，取更严的那个', () => {
@@ -291,11 +290,11 @@ describe('douyinProcessVideos 固定档位模式', () => {
     // maxAutoVideoSize 缺省时回落到 filelimit
     expect(getDouyinQualityLevel(douyinProcessVideos(videos, {
       videoQuality: 'adapt', filelimit: 100
-    })[0])).toBe('4k')
+    }))).toBe('4k')
     // maxAutoVideoSize 更严时以它为准
     expect(getDouyinQualityLevel(douyinProcessVideos(videos, {
       videoQuality: 'adapt', maxAutoVideoSize: 50, filelimit: 100
-    })[0])).toBe('720p')
+    }))).toBe('720p')
   })
 
   /*
@@ -308,7 +307,7 @@ describe('douyinProcessVideos 固定档位模式', () => {
       src({ definition: '4k', sizeMB: 80 }),
       src({ definition: '720p', sizeMB: 20 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 500, filelimit: 50 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('720p')
+    expect(getDouyinQualityLevel(picked)).toBe('720p')
   })
 
   it('adapt 下 maxAutoVideoSize 为 0 表示不设限，仍受 filelimit 约束', () => {
@@ -316,7 +315,7 @@ describe('douyinProcessVideos 固定档位模式', () => {
       src({ definition: '4k', sizeMB: 80 }),
       src({ definition: '720p', sizeMB: 20 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 0, filelimit: 50 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('720p')
+    expect(getDouyinQualityLevel(picked)).toBe('720p')
   })
 })
 
@@ -326,14 +325,16 @@ describe('douyinProcessVideos 格式过滤', () => {
       src({ definition: '4k', sizeMB: 40, format: 'dash' }),
       src({ definition: '1080p', sizeMB: 12 })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 100 })
-    expect(getDouyinQualityLevel(picked[0])).toBe('1080p')
+    expect(getDouyinQualityLevel(picked)).toBe('1080p')
   })
 
   it('全是 dash 时退回第一条，不返回空', () => {
     const picked = douyinProcessVideos([
       src({ definition: '4k', sizeMB: 40, format: 'dash' })
     ], { videoQuality: 'adapt', maxAutoVideoSize: 100 })
-    expect(picked).toHaveLength(1)
+    // format 仍是 dash 就证明走的是「没得挑，退回第一条」那条兜底，而不是正常选档
+    expect(picked.format).toBe('dash')
+    expect(pickedSize(picked)).toBe(40)
   })
 
   it('不传参数时按 adapt + 无上限处理', () => {
@@ -341,7 +342,7 @@ describe('douyinProcessVideos 格式过滤', () => {
       src({ definition: '1080p', sizeMB: 12 }),
       src({ definition: '4k', sizeMB: 700 })
     ])
-    expect(getDouyinQualityLevel(picked[0])).toBe('4k')
+    expect(getDouyinQualityLevel(picked)).toBe('4k')
   })
 })
 
@@ -492,7 +493,7 @@ describe('formatDouyinQualityLabel', () => {
       src({ definition: '4k', sizeMB: 80 }),
       src({ definition: '720p', sizeMB: 20 })
     ], { videoQuality: 'adapt', filelimit: 50 })
-    expect(formatDouyinQualityLabel(picked[0])).toBe('高清720P')
+    expect(formatDouyinQualityLabel(picked)).toBe('高清720P')
   })
 })
 
@@ -539,10 +540,10 @@ describe('isDouyinHdrStream', () => {
       src({ definition: '1080p', sizeMB: 40, hdr: true }),
       src({ definition: '1080p', sizeMB: 36 })
     ]
-    expect(isDouyinHdrStream(douyinProcessVideos(streams, { videoQuality: 'adapt' })[0])).toBe(true)
+    expect(isDouyinHdrStream(douyinProcessVideos(streams, { videoQuality: 'adapt' }))).toBe(true)
     expect(isDouyinHdrStream(douyinProcessVideos(streams, {
       videoQuality: 'adapt',
       maxAutoVideoSize: 38
-    })[0])).toBe(false)
+    }))).toBe(false)
   })
 })

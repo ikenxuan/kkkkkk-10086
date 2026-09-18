@@ -1,10 +1,12 @@
 import type { AxiosRequestConfig } from 'axios'
-import { Base, Config, Render, Networks, downloadVideo } from '@/module/utils/index'
+import { Base, Config, Render, Networks, downloadVideo, wasMessageSent } from '@/module/utils/index'
 import { kuaishouCommentLimit } from '@/module/platform/common/commentLimit'
 import { runMediaTasks, VIDEO_DOWNLOAD_TIMEOUT_MS } from '@/module/utils/MediaTasks'
 import { reportMedia } from '@/module/utils/media-metrics'
-import comments, { type KuaishouEmoji } from './comments.js'
-import { fetchKuaishouEmojiList, fetchKuaishouWorkComments } from './getdata.js'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
+import comments, { type KuaishouEmoji } from './comments'
+import { fetchKuaishouEmojiList, fetchKuaishouWorkComments } from './getdata'
+import { kkkLogger } from '@/module/utils/logger'
 
 interface KuaishouPhoto {
   photoUrl?: string
@@ -67,12 +69,12 @@ export default class KuaiShou extends Base {
     this.e = e
   }
 
-  async Action (data: KuaishouActionPayload): Promise<boolean> {
+  async parse (data: KuaishouActionPayload): Promise<ParseAttempt> {
     const videoDetail = data.VideoData?.data?.data?.visionVideoDetail || data.VideoData?.data?.visionVideoDetail
 
     if (videoDetail?.status !== 1) {
       await this.e!.reply!('不支持解析的视频')
-      return true
+      return parseUnresolved(`快手作品状态不支持解析: ${String(videoDetail?.status)}`)
     }
     ;(Config.app.parseTip || Config.kuaishou.kuaishoutip) && await this.e!.reply!('检测到快手链接，开始解析')
 
@@ -96,13 +98,14 @@ export default class KuaiShou extends Base {
     */
     const commentLimit = kuaishouCommentLimit()
     const wantComment = Config.kuaishou.comment !== false && commentLimit > 0
+    let producedOutput = false
 
     /**
      * 评论卡片支线：自己取评论与表情、自己探体积、自己渲染、自己发送。
      *
      * 取数必须留在这个闭包里：原来它在 `KuaishouData.GetData` 的 `Promise.all` 里，
-     * 评论接口一挂那个 all 就 reject、`Action` 根本不会被调用 —— 下面 runMediaTasks
-     * 的 allSettled 容错救不了 `Action` 之前就抛掉的取数，视频跟着一起不发。
+     * 评论接口一挂那个 all 就 reject、`parse` 根本不会被调用 —— 下面 runMediaTasks
+     * 的 allSettled 容错救不了 `parse` 之前就抛掉的取数，视频跟着一起不发。
      *
      * 探体积和渲染**必须跟着按序跑**：`VideoSize` 就是 `getHeaders()` 探回来的
      * `content-length`，把 HEAD 探测拆成另一条并发支线会让 Render 拿到还没探到的体积。
@@ -114,7 +117,7 @@ export default class KuaiShou extends Base {
           fetchKuaishouWorkComments(data.photoId),
           // 表情表拿不到就退成纯文字（抖音、小红书已经是这个行为），不该带走整张评论卡
           fetchKuaishouEmojiList().catch((error: unknown) => {
-            logger.warn('[快手] 获取表情列表失败，降级为纯文字', error)
+            kkkLogger.warn('[快手] 获取表情列表失败，降级为纯文字', error)
             return undefined
           })
         ])
@@ -142,28 +145,26 @@ export default class KuaiShou extends Base {
             likeCount: videoDetail.photo.likeCount
           }
         )
-        await this.e!.reply!(img)
+        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），
+        // 空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
+        const replyResult = await this.e!.reply!(img)
+        if (wasMessageSent(replyResult)) producedOutput = true
       }
       : undefined
 
     /** 视频下载支线：只依赖 `video_url`，不等评论卡渲染完 */
     const sendVideo = async (): Promise<void> => {
-      /*
-        媒体度量上报（和 douyin/bilibili 的视频分支同一位置：分支开头，走到这里
-        就代表这次解析确实要发一条视频出去）。
-
-        不带 `durationMs`：快手当前的解析路径上没有时长字段（`visionVideoDetail.photo`
-        里本仓只取了 photoUrl/caption/viewCount/likeCount），media-metrics 对此的约定是
-        留 undefined，写库端据此只累加条数、不动时长分母。裸给 0 会污染平均时长。
-      */
-      reportMedia({ kind: 'video' })
-      await downloadVideo(this.e as Parameters<typeof downloadVideo>[0], {
+      const sent = await downloadVideo(this.e as Parameters<typeof downloadVideo>[0], {
         video_url: video_url as string,
         title: {
           timestampTitle: `tmp_${Date.now()}.mp4`,
           originTitle: `${videoDetail.photo.caption || '快手作品'}.mp4`
         }
       })
+      if (sent) {
+        producedOutput = true
+        reportMedia({ kind: 'video' })
+      }
     }
 
     await runMediaTasks({
@@ -177,10 +178,11 @@ export default class KuaiShou extends Base {
       taskTimeoutMs: { video: VIDEO_DOWNLOAD_TIMEOUT_MS },
       onTaskFailure: ({ task, error }) => {
         const taskLabel = task === 'video' ? '视频下载与发送' : '评论图渲染与发送'
-        logger.error(`[快手] ${taskLabel}任务失败`, error)
+        kkkLogger.error(`[快手] ${taskLabel}任务失败`, error)
       }
     })
 
-    return true
+    if (!producedOutput) return parseUnresolved('快手作品没有产生可发送内容')
+    return parseSucceeded()
   }
 }

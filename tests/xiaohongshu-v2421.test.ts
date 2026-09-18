@@ -1,8 +1,8 @@
 import axios from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { getXiaohongshuID, resolveEffectiveLink } from '../src/module/platform/xiaohongshu/getid.js'
-import { buildXiaohongshuShareUrl, isXiaohongshuLink } from '../src/module/platform/xiaohongshu/link.js'
+import { getXiaohongshuID, resolveEffectiveLink } from '../src/module/platform/xiaohongshu/getid'
+import { buildXiaohongshuShareUrl, isXiaohongshuLink } from '../src/module/platform/xiaohongshu/link'
 
 const mockRedirect = (responseUrl: string) => {
   vi.spyOn(axios, 'get').mockResolvedValue({
@@ -39,8 +39,11 @@ describe('小红书 v2.42.1 链接兼容', () => {
     mockRedirect('https://www.xiaohongshu.com/explore?target_note_id=target123')
 
     await expect(getXiaohongshuID('https://xhslink.cn/o/test', false)).resolves.toMatchObject({
-      type: 'note',
-      note_id: 'target123'
+      outcome: 'succeeded',
+      value: {
+        type: 'note',
+        note_id: 'target123'
+      }
     })
   })
 
@@ -48,10 +51,13 @@ describe('小红书 v2.42.1 链接兼容', () => {
     const target = 'https://www.xiaohongshu.com/explore/redirect123?source=share&xsec_token=inner-token'
     mockRedirect(`https://www.xiaohongshu.com/share?redirectPath=${encodeURIComponent(target)}`)
 
-    await expect(getXiaohongshuID('https://xhslink.com/test', false)).resolves.toMatchObject({
-      type: 'note',
-      note_id: 'redirect123',
-      xsec_token: 'inner-token'
+    await expect(getXiaohongshuID('https://xhslink.com/test', false)).resolves.toEqual({
+      outcome: 'succeeded',
+      value: {
+        type: 'note',
+        note_id: 'redirect123',
+        xsec_token: 'inner-token'
+      }
     })
   })
 
@@ -61,10 +67,13 @@ describe('小红书 v2.42.1 链接兼容', () => {
 
     expect(resolveEffectiveLink(`https://www.xiaohongshu.com/404?redirectPath=${encodeURIComponent(target)}`))
       .toBe(target)
-    await expect(getXiaohongshuID('https://xhslink.cn/o/test', false)).resolves.toMatchObject({
-      type: 'note',
-      note_id: 'query123',
-      xsec_token: 'inner+token'
+    await expect(getXiaohongshuID('https://xhslink.cn/o/test', false)).resolves.toEqual({
+      outcome: 'succeeded',
+      value: {
+        type: 'note',
+        note_id: 'query123',
+        xsec_token: 'inner+token'
+      }
     })
   })
 
@@ -73,18 +82,24 @@ describe('小红书 v2.42.1 链接兼容', () => {
     mockRedirect(`https://www.xiaohongshu.com/404?redirectPath=${encodeURIComponent(target)}`)
 
     await expect(getXiaohongshuID('https://xhslink.com/test', false)).resolves.toMatchObject({
-      type: 'note',
-      note_id: 'late123'
+      outcome: 'succeeded',
+      value: {
+        type: 'note',
+        note_id: 'late123'
+      }
     })
   })
 
   it('从最终链接的 hash 中提取小写 xsec_token', async () => {
     mockRedirect('https://www.xiaohongshu.com/explore/hash123#source=share&xsec_token=hash-token')
 
-    await expect(getXiaohongshuID('https://xhslink.cn/o/test', false)).resolves.toMatchObject({
-      type: 'note',
-      note_id: 'hash123',
-      xsec_token: 'hash-token'
+    await expect(getXiaohongshuID('https://xhslink.cn/o/test', false)).resolves.toEqual({
+      outcome: 'succeeded',
+      value: {
+        type: 'note',
+        note_id: 'hash123',
+        xsec_token: 'hash-token'
+      }
     })
   })
 
@@ -94,10 +109,13 @@ describe('小红书 v2.42.1 链接兼容', () => {
     await expect(getXiaohongshuID(
       'https://www.xiaohongshu.com/explore/original123#XSEC_TOKEN=original-token',
       false
-    )).resolves.toMatchObject({
-      type: 'note',
-      note_id: 'original123',
-      xsec_token: 'original-token'
+    )).resolves.toEqual({
+      outcome: 'succeeded',
+      value: {
+        type: 'note',
+        note_id: 'original123',
+        xsec_token: 'original-token'
+      }
     })
   })
 })

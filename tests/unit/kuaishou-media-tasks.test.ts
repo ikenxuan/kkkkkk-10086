@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
+
 const renderMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 const commentsMock = vi.hoisted(() => vi.fn())
@@ -14,7 +16,19 @@ const configMock = vi.hoisted(() => ({
   request: {} as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+// 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
+// message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
+  if (typeof status !== 'object' || status === null) return false
+  const { message_id, data, error } = status as Record<string, unknown>
+  if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+  if (Array.isArray(message_id) && message_id.length > 0) return true
+  if (Array.isArray(data) && data.length > 0) return true
+  if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+  return true
+})
+
+vi.mock('../../src/module/utils/index', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
@@ -24,15 +38,16 @@ vi.mock('../../src/module/utils/index.js', () => ({
   Networks: class {
     getHeaders = getHeadersMock
   },
-  downloadVideo: downloadVideoMock
+  downloadVideo: downloadVideoMock,
+  wasMessageSent: wasMessageSentStub
 }))
 
-vi.mock('../../src/module/platform/kuaishou/comments.js', () => ({
+vi.mock('../../src/module/platform/kuaishou/comments', () => ({
   default: commentsMock
 }))
 
 // 评论与表情两跳换成替身：这份用例验的是支线之间的隔离，不是 amagi 的取数管线
-vi.mock('../../src/module/platform/kuaishou/getdata.js', () => ({
+vi.mock('../../src/module/platform/kuaishou/getdata', () => ({
   fetchKuaishouWorkComments: fetchCommentsMock,
   fetchKuaishouEmojiList: fetchEmojiMock
 }))
@@ -43,8 +58,8 @@ vi.mock('../../src/module/platform/kuaishou/getdata.js', () => ({
 */
 const runMediaTasksSpy = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/MediaTasks.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/MediaTasks.js')>()
+vi.mock('../../src/module/utils/MediaTasks', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/MediaTasks')>()
   return {
     ...actual,
     runMediaTasks: (tasks: Parameters<typeof actual.runMediaTasks>[0], options?: Parameters<typeof actual.runMediaTasks>[1]) => {
@@ -54,8 +69,8 @@ vi.mock('../../src/module/utils/MediaTasks.js', async importOriginal => {
   }
 })
 
-const { VIDEO_DOWNLOAD_TIMEOUT_MS } = await import('../../src/module/utils/MediaTasks.js')
-const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou.js')
+const { VIDEO_DOWNLOAD_TIMEOUT_MS } = await import('../../src/module/utils/MediaTasks')
+const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou')
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -109,7 +124,7 @@ beforeEach(() => {
   fetchEmojiMock.mockResolvedValue({ data: { visionBaseEmoticons: { iconUrls: {} } } })
 })
 
-describe('KuaiShou.Action media tasks', () => {
+describe('KuaiShou.parse media tasks', () => {
   /**
    * 两条支线之间没有数据依赖（评论卡只要 commentsData/emoji 表，视频下载只要 video_url）。
    * 这个闸门只在**两条都已启动**之后才放行，所以串行实现会永久卡在先跑的那条上，
@@ -138,11 +153,11 @@ describe('KuaiShou.Action media tasks', () => {
     const event = createEvent()
     try {
       await expect(Promise.race([
-        new KuaiShou(event).Action(buildVideoData()),
+        new KuaiShou(event).parse(buildVideoData()),
         new Promise((_resolve, reject) => {
-          setTimeout(() => reject(new Error('Action 仍在串行：评论卡和视频下载没有同时在跑')), 1000)
+          setTimeout(() => reject(new Error('parse 仍在串行：评论卡和视频下载没有同时在跑')), 1000)
         })
-      ])).resolves.toBe(true)
+      ])).resolves.toEqual(parseSucceeded())
     } finally {
       release()
     }
@@ -164,14 +179,14 @@ describe('KuaiShou.Action media tasks', () => {
     getHeadersMock.mockImplementation(async () => await headersGate.promise)
 
     const event = createEvent()
-    const execution = new KuaiShou(event).Action(buildVideoData())
+    const execution = new KuaiShou(event).parse(buildVideoData())
 
     // 评论卡还卡在 HEAD 探测上，视频下载已经跑完了
     await vi.waitFor(() => expect(downloadVideoMock).toHaveBeenCalledTimes(1))
     expect(renderMock).not.toHaveBeenCalled()
 
     headersGate.resolve({ 'content-length': '5242880' })
-    await expect(execution).resolves.toBe(true)
+    await expect(execution).resolves.toEqual(parseSucceeded())
 
     expect(renderMock).toHaveBeenCalledWith('kuaishou/comment', expect.objectContaining({
       VideoSize: '5.00'
@@ -183,7 +198,7 @@ describe('KuaiShou.Action media tasks', () => {
     renderMock.mockRejectedValueOnce(renderError)
     const event = createEvent()
 
-    await expect(new KuaiShou(event).Action(buildVideoData())).resolves.toBe(true)
+    await expect(new KuaiShou(event).parse(buildVideoData())).resolves.toEqual(parseSucceeded())
 
     expect(downloadVideoMock).toHaveBeenCalledTimes(1)
     expect(loggerMock.error).toHaveBeenCalledWith(
@@ -196,14 +211,14 @@ describe('KuaiShou.Action media tasks', () => {
    * 这条钉的是本次修复：评论**取数**失败也只是一条支线失败。
    *
    * 原来这一跳在 `KuaishouData.GetData` 的 `Promise.all` 里，它一抖 `GetData` 就 reject、
-   * `Action` 压根不会被调用 —— 视频完全不发，用户只看到一张错误卡。
+   * `parse` 压根不会被调用 —— 视频完全不发，用户只看到一张错误卡。
    */
   it('keeps downloading the video when the comment fetch fails, and reports it as the comment task', async () => {
     const fetchError = new Error('comment fetch failed')
     fetchCommentsMock.mockRejectedValueOnce(fetchError)
     const event = createEvent()
 
-    await expect(new KuaiShou(event).Action(buildVideoData())).resolves.toBe(true)
+    await expect(new KuaiShou(event).parse(buildVideoData())).resolves.toEqual(parseSucceeded())
 
     expect(downloadVideoMock).toHaveBeenCalledTimes(1)
     // 取数就挂了，评论卡不该渲染、更不该发一张空卡出去
@@ -219,7 +234,7 @@ describe('KuaiShou.Action media tasks', () => {
     downloadVideoMock.mockRejectedValueOnce(downloadError)
     const event = createEvent()
 
-    await expect(new KuaiShou(event).Action(buildVideoData())).resolves.toBe(true)
+    await expect(new KuaiShou(event).parse(buildVideoData())).resolves.toEqual(parseSucceeded())
 
     expect(event.reply).toHaveBeenCalledWith(['rendered-comment-image'])
     expect(loggerMock.error).toHaveBeenCalledWith(
@@ -233,7 +248,7 @@ describe('KuaiShou.Action media tasks', () => {
     renderMock.mockRejectedValueOnce(new Error('render failed'))
     downloadVideoMock.mockRejectedValueOnce(new Error('download failed'))
 
-    await expect(new KuaiShou(createEvent()).Action(buildVideoData()))
+    await expect(new KuaiShou(createEvent()).parse(buildVideoData()))
       .rejects.toThrow('All enabled media tasks failed')
   })
 
@@ -242,7 +257,7 @@ describe('KuaiShou.Action media tasks', () => {
     const payload = buildVideoData()
     payload.VideoData.data.visionVideoDetail.status = 0
 
-    expect(await new KuaiShou(event).Action(payload)).toBe(true)
+    expect(await new KuaiShou(event).parse(payload)).toEqual(parseUnresolved('快手作品状态不支持解析: 0'))
 
     expect(event.reply).toHaveBeenCalledWith('不支持解析的视频')
     // 早退在 fan-out 之前：评论取数、HEAD 探测、渲染、下载一个都不该启动
@@ -258,11 +273,11 @@ describe('KuaiShou.Action media tasks', () => {
   it('replies with the parse tip before either branch starts', async () => {
     configMock.app.parseTip = true
     const order: string[] = []
-    const event = { reply: vi.fn(async (message: unknown) => { order.push(String(message)) }) }
+    const event = { reply: vi.fn().mockImplementation(async (message: unknown) => { order.push(String(message)) }) }
     commentsMock.mockImplementation(async () => { order.push('comment:fetch'); return [] })
     downloadVideoMock.mockImplementation(async () => { order.push('video:download'); return true })
 
-    await new KuaiShou(event).Action(buildVideoData())
+    await new KuaiShou(event).parse(buildVideoData())
 
     expect(order[0]).toBe('检测到快手链接，开始解析')
   })
@@ -275,7 +290,7 @@ describe('KuaiShou.Action media tasks', () => {
    * 跟着放宽只会让卡死的渲染多挂 9 分钟。
    */
   it('widens only the video branch budget and leaves the comment card on the guard default', async () => {
-    await new KuaiShou(createEvent()).Action(buildVideoData())
+    await new KuaiShou(createEvent()).parse(buildVideoData())
 
     expect(runMediaTasksSpy).toHaveBeenCalledTimes(1)
     const [, options] = runMediaTasksSpy.mock.calls[0] as [unknown, { timeoutMs?: number, taskTimeoutMs?: Record<string, number> }]

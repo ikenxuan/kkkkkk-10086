@@ -7,9 +7,9 @@ import { describe, expect, it, vi } from 'vitest'
  * `timeout: 3000`，而且它排在 `...config` 之后，把 `getConfig()` 已经设好的
  * `this.timeout` 盖掉 —— 调用方传什么都无效。
  */
-vi.mock('../../src/module/utils/Config.js', () => ({ default: { request: {} } }))
+vi.mock('../../src/module/utils/Config', () => ({ default: { request: {} } }))
 
-const { Networks } = await import('../../src/module/utils/Network/client.js')
+const { Networks } = await import('../../src/module/utils/Network/client')
 
 describe('Networks 的探测预算', () => {
   it('maxRetries: 0 不再被兜底成 3', () => {

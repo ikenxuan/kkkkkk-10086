@@ -18,10 +18,7 @@ export interface LivePhotoBatchItemResult {
 export interface BuildLivePhotoBatchResult {
   /** 与输入 items 一一对应、顺序完全一致 */
   results: LivePhotoBatchItemResult[]
-  /**
-   * 整批产生的全部临时文件，含失败图已经落盘的那一半。
-   * 清理只看这一份 —— 逐图结果里刻意不再重复带一遍，免得调用方两处都收、删两次。
-   */
+  /** 整批全部临时文件，含失败图已落盘的那一半；清理只看这一份，逐图结果里刻意不重复带 */
   tempFiles: FileInfo[]
   /** 任意一张生成了实况图即为 true，决定要不要追加提示图 */
   generatedLivePhoto: boolean
@@ -29,12 +26,7 @@ export interface BuildLivePhotoBatchResult {
   context?: LoopVideoContext
 }
 
-/**
- * 直播录制支持的平台。
- *
- * 不是 `Platform` 的全集：快手和小红书这边既没有取流实现、也没有对应配置项，
- * 收成一个更窄的类型是为了让「新增平台」必须同时被类型逼着补全下面的分支。
- */
+/** 直播录制支持的平台。故意窄于 `Platform`：快手 / 小红书没有取流实现和配置项，新增平台时让类型逼着补全分支 */
 export type LiveRecordPlatform = 'douyin' | 'bilibili'
 
 /** 一张图自己的实况图参数。缺 staticUrl / liveVideoUrl 表示这张图不做实况图。 */

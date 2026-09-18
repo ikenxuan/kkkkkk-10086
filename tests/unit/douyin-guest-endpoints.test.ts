@@ -13,14 +13,14 @@ const mocks = vi.hoisted(() => ({
   buildAmagiRequestConfig: vi.fn(() => ({ timeout: 1 }))
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinGuest: mocks.guest,
   buildAmagiRequestConfig: mocks.buildAmagiRequestConfig
 }))
 
-import { syncDouyinEmojiResource } from '../../src/module/platform/douyin/emojiRes.js'
-import { fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/musicInfo.js'
-import { resolveDouyinUserByShortId } from '../../src/module/platform/douyin/resolveUser.js'
+import { syncDouyinEmojiResource } from '../../src/module/platform/douyin/emojiRes'
+import { fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/musicInfo'
+import { resolveDouyinUserByShortId } from '../../src/module/platform/douyin/resolveUser'
 
 /** `wrapAmagiClient` 把失败信封抛成 AmagiError；这里只需要「会抛」这一点 */
 class FakeAmagiError extends Error {}

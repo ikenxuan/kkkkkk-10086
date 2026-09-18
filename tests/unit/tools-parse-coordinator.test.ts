@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ParseCoordinator,
@@ -6,13 +6,16 @@ import {
   getParseCoordinatorSnapshot,
   type ParseJobIdentity,
   type ParseReactionPort
-} from '../../src/module/utils/ParseCoordinator.js'
-import type { ParseTask } from '../../src/module/utils/ParseScheduler.js'
+} from '../../src/module/utils/ParseCoordinator'
+import { parseSucceeded, type ParseAttempt } from '../../src/module/utils/parse-outcome'
+import type { ParseTask } from '../../src/module/utils/ParseScheduler'
+import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 
 const getDouyinIdMock = vi.hoisted(() => vi.fn())
 const douyinResourcesMock = vi.hoisted(() => vi.fn())
 const getBilibiliIdMock = vi.hoisted(() => vi.fn())
 const bilibiliResourcesMock = vi.hoisted(() => vi.fn())
+const getKuaishouIdMock = vi.hoisted(() => vi.fn())
 const getReplyMessageMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 const wrapWithErrorHandlerMock = vi.hoisted(() => vi.fn())
@@ -32,32 +35,34 @@ const configMock = vi.hoisted(() => ({
   xiaohongshu: { switch: true }
 }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+
+vi.mock('../../src/module/platform/douyin/index', () => ({
   getDouyinID: getDouyinIdMock,
   DouYin: class {
-    RESOURCES = douyinResourcesMock
+    parse = douyinResourcesMock
   }
 }))
 
-vi.mock('../../src/module/platform/bilibili/index.js', () => ({
+vi.mock('../../src/module/platform/bilibili/index', () => ({
   getBilibiliID: getBilibiliIdMock,
   Bilibili: class {
-    RESOURCES = bilibiliResourcesMock
+    parse = bilibiliResourcesMock
   }
 }))
 
-vi.mock('../../src/module/platform/kuaishou/index.js', () => ({
-  GetKuaishouID: vi.fn(),
+vi.mock('../../src/module/platform/kuaishou/index', () => ({
+  GetKuaishouID: getKuaishouIdMock,
   KuaiShou: class {},
   KuaishouData: class {}
 }))
 
-vi.mock('../../src/module/platform/xiaohongshu/index.js', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   getXiaohongshuID: vi.fn(),
   Xiaohongshu: class {}
 }))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Config: configMock,
   Common: { getReplyMessage: getReplyMessageMock },
   UploadRecord: vi.fn(),
@@ -66,13 +71,13 @@ vi.mock('../../src/module/utils/index.js', () => ({
   wrapWithErrorHandler: wrapWithErrorHandlerMock
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   getStatisticsDB: async () => ({ recordParse: recordParseMock }),
   PRIVATE_GROUP_ID: 'private'
 }))
 
 // 任何方法都返回 undefined，与旧的 `getDouyinData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
@@ -84,11 +89,11 @@ vi.mock('../../src/module/utils/amagiClient.js', () => ({
  */
 const recordLiveRoomMock = vi.hoisted(() => vi.fn(async () => true))
 
-vi.mock('../../src/module/platform/common/liveRecord.js', () => ({
+vi.mock('../../src/module/platform/common/liveRecord', () => ({
   recordLiveRoom: recordLiveRoomMock
 }))
 
-vi.mock('../../src/module/utils/EmojiReaction.js', () => ({
+vi.mock('../../src/module/utils/EmojiReaction', () => ({
   EmojiReactionManager: class {
     event: { message_id?: string }
 
@@ -98,7 +103,7 @@ vi.mock('../../src/module/utils/EmojiReaction.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/ParseReactionAdapter.js', () => ({
+vi.mock('../../src/module/utils/ParseReactionAdapter', () => ({
   createEmojiParseReactionPort: (manager: { event: { message_id?: string } }) => ({
     setState: (state: string) => {
       const key = manager.event.message_id || 'unknown'
@@ -109,14 +114,14 @@ vi.mock('../../src/module/utils/ParseReactionAdapter.js', () => ({
   })
 }))
 
-class PluginStub {}
-
-(globalThis as unknown as { plugin: unknown }).plugin = PluginStub
+// 不能写成 `(globalThis as …).plugin = …`：上一行的 vi.mock 以 `}))` 结尾，
+// 前置括号会被当成调用续行，vitest 提升 mock 之后直接是语法错误。
+Object.assign(globalThis, { plugin: PluginContextDouble as unknown as typeof plugin })
 globalThis.logger = {
   error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), mark: vi.fn()
 } as unknown as typeof logger
 
-const { kkkTools } = await import('../../src/apps/tools.js')
+const { kkkTools } = await import('../../src/apps/tools')
 
 /**
  * tools.ts 里的 parseCoordinator 是模块级单例，测试拿不到它的实例，
@@ -130,12 +135,28 @@ const realSubmit = ParseCoordinator.prototype.submit
 vi.spyOn(ParseCoordinator.prototype, 'submit').mockImplementation(function (
   this: ParseCoordinator,
   identity: ParseJobIdentity,
-  task: ParseTask<unknown>,
+  task: ParseTask<ParseAttempt<unknown>>,
   reaction?: ParseReactionPort
 ) {
   submittedIdentities.push(identity)
   return realSubmit.call(this, identity, task, reaction)
 })
+
+const warnMock = (): ReturnType<typeof vi.fn> => globalThis.logger.warn as unknown as ReturnType<typeof vi.fn>
+const errorMock = (): ReturnType<typeof vi.fn> => globalThis.logger.error as unknown as ReturnType<typeof vi.fn>
+
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve: (value: T) => void
+}
+
+const createDeferred = <T>(): Deferred<T> => {
+  let resolveDeferred!: (value: T) => void
+  const promise = new Promise<T>(resolve => {
+    resolveDeferred = resolve
+  })
+  return { promise, resolve: resolveDeferred }
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -147,14 +168,17 @@ beforeEach(() => {
   douyinResourcesMock.mockReset()
   bilibiliResourcesMock.mockReset()
   getBilibiliIdMock.mockReset()
+  getKuaishouIdMock.mockReset()
+})
+
+afterEach(() => {
+  resetPluginContexts()
 })
 
 describe('kkkTools parse coordination', () => {
   it('runs one winner for duplicate URLs in the same group and reacts only on that event', async () => {
-    let finishParse!: (value: boolean) => void
-    douyinResourcesMock.mockImplementation(async () => await new Promise<boolean>(resolve => {
-      finishParse = resolve
-    }))
+    const gate = createDeferred<ParseAttempt<unknown>>()
+    douyinResourcesMock.mockImplementation(async () => await gate.promise)
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const firstEvent = {
       msg: 'https://www.douyin.com/video/7345?b=2&a=1#share',
@@ -172,18 +196,22 @@ describe('kkkTools parse coordination', () => {
     } as never
 
     const first = tools.douyin(firstEvent)
-    await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
-    const duplicate = tools.douyin(duplicateEvent)
-    await Promise.resolve()
+    let duplicate: Promise<boolean> | undefined
+    try {
+      await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
+      duplicate = tools.douyin(duplicateEvent)
+      await Promise.resolve()
 
-    expect(getDouyinIdMock).toHaveBeenCalledTimes(1)
-    expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
-    expect(reactionStates.get('winner')).toEqual(['processing'])
-    expect(reactionStates.get('duplicate')).toBeUndefined()
+      expect(getDouyinIdMock).toHaveBeenCalledTimes(1)
+      expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
+      expect(reactionStates.get('winner')).toEqual(['queued', 'processing'])
+      expect(reactionStates.get('duplicate')).toBeUndefined()
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
 
-    finishParse(true)
     await expect(Promise.all([first, duplicate])).resolves.toEqual([true, true])
-    expect(reactionStates.get('winner')).toEqual(['processing', 'succeeded'])
+    expect(reactionStates.get('winner')).toEqual(['queued', 'processing', 'succeeded'])
     expect(reactionStates.get('duplicate')).toBeUndefined()
     expect(wrapWithErrorHandlerMock).toHaveBeenCalledWith(
       expect.any(Function),
@@ -195,10 +223,8 @@ describe('kkkTools parse coordination', () => {
   })
 
   it('coordinates duplicate raw Douyin media URLs before downloading', async () => {
-    let finishDownload!: () => void
-    downloadVideoMock.mockImplementation(async () => await new Promise<void>(resolve => {
-      finishDownload = resolve
-    }))
+    const gate = createDeferred<void>()
+    downloadVideoMock.mockImplementation(async () => await gate.promise)
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const firstEvent = {
       msg: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=raw-1&foo=bar',
@@ -216,33 +242,24 @@ describe('kkkTools parse coordination', () => {
     } as never
 
     const first = tools.prefix(firstEvent)
-    await vi.waitFor(() => expect(downloadVideoMock).toHaveBeenCalledTimes(1))
-    const duplicate = tools.prefix(duplicateEvent)
-    await new Promise(resolve => setTimeout(resolve, 10))
+    let duplicate: Promise<boolean> | undefined
+    try {
+      await vi.waitFor(() => expect(downloadVideoMock).toHaveBeenCalledTimes(1))
+      duplicate = tools.prefix(duplicateEvent)
+      await new Promise(resolve => setTimeout(resolve, 10))
 
-    expect(downloadVideoMock).toHaveBeenCalledTimes(1)
-    expect(reactionStates.get('raw-winner')).toEqual(['processing'])
-    expect(reactionStates.get('raw-duplicate')).toBeUndefined()
+      expect(downloadVideoMock).toHaveBeenCalledTimes(1)
+      expect(reactionStates.get('raw-winner')).toEqual(['queued', 'processing'])
+      expect(reactionStates.get('raw-duplicate')).toBeUndefined()
+    } finally {
+      gate.resolve()
+    }
 
-    finishDownload()
     await expect(Promise.all([first, duplicate])).resolves.toEqual([true, true])
-    expect(reactionStates.get('raw-winner')).toEqual(['processing', 'succeeded'])
+    expect(reactionStates.get('raw-winner')).toEqual(['queued', 'processing', 'succeeded'])
     expect(reactionStates.get('raw-duplicate')).toBeUndefined()
   })
 })
-
-interface Deferred<T> {
-  promise: Promise<T>
-  resolve: (value: T) => void
-}
-
-const createDeferred = <T>(): Deferred<T> => {
-  let resolveDeferred!: (value: T) => void
-  const promise = new Promise<T>(resolve => {
-    resolveDeferred = resolve
-  })
-  return { promise, resolve: resolveDeferred }
-}
 
 const createEvent = (overrides: {
   msg: string
@@ -259,8 +276,9 @@ const fingerprintsOf = (identities: readonly ParseJobIdentity[]): string[] =>
 
 describe('kkkTools bilibili episode selection coordination', () => {
   /**
-   * 先跑一次正常的B站解析，把 getBilibiliID 的结果存进选集表，
-   * 之后回复集号才有 stored 可用。
+   * 先跑一次正常的B站解析，让 getBilibiliID 给出番剧、setContext 把这条事件存进宿主上下文，
+   * 之后同一个用户回复集号才会被派到 kkkSelection。`e` 要照宿主那样挂在实例上：
+   * setContext 存的就是 `this.e`。
    */
   const primeBilibiliSelection = async (
     tools: InstanceType<typeof kkkTools>,
@@ -268,9 +286,13 @@ describe('kkkTools bilibili episode selection coordination', () => {
     idData: Record<string, unknown>
   ): Promise<void> => {
     getBilibiliIdMock.mockResolvedValueOnce(idData)
-    bilibiliResourcesMock.mockResolvedValueOnce(true)
+    bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded())
+    tools.e = event
     await tools.bilibili(event)
   }
+
+  /** 照宿主上下文派发的形状发一条「第N集」 */
+  const pickEpisode = (event: never): Promise<unknown> => dispatchWithContext(kkkTools, event)
 
   it('给不同番剧的同一集号算出不同指纹，同群两个人不会被错误去重', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
@@ -287,32 +309,35 @@ describe('kkkTools bilibili episode selection coordination', () => {
 
     submittedIdentities.length = 0
     reactionStates.clear()
-    // 预热那几次解析也走了协调器、也调过 RESOURCES，计数器必须清掉，
+    // 预热那几次解析也走了协调器、也调过 parse，计数器必须清掉，
     // 否则下面的断言会把预热次数算进选集入口。
     bilibiliResourcesMock.mockClear()
-    const gate = createDeferred<boolean>()
+    const gate = createDeferred<ParseAttempt<unknown>>()
     bilibiliResourcesMock.mockImplementation(async () => await gate.promise)
 
     // 两个人发的消息文本一模一样。从 e.msg 反推目标的话两边指纹相同、会被去重成
     // 一个任务，其中一个人拿到另一个番剧的结果 —— 这是本用例守的回归。
-    const first = tools.next(createEvent({ msg: '第1集', group_id: 10001, user_id: 1, message_id: 'pick-a' }))
-    const second = tools.next(createEvent({ msg: '第1集', group_id: 10001, user_id: 2, message_id: 'pick-b' }))
+    const first = pickEpisode(createEvent({ msg: '第1集', group_id: 10001, user_id: 1, message_id: 'pick-a' }))
+    const second = pickEpisode(createEvent({ msg: '第1集', group_id: 10001, user_id: 2, message_id: 'pick-b' }))
 
-    await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2))
-    expect(submittedIdentities).toHaveLength(2)
-    const [firstFingerprint, secondFingerprint] = fingerprintsOf(submittedIdentities)
-    expect(firstFingerprint).not.toBe(secondFingerprint)
-    expect(submittedIdentities[0]?.target.value).toContain('ep1001')
-    expect(submittedIdentities[1]?.target.value).toContain('ep2002')
-    expect(submittedIdentities.map(identity => identity.scope)).toEqual([
-      { type: 'group', id: '10001' },
-      { type: 'group', id: '10001' }
-    ])
+    try {
+      await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2))
+      expect(submittedIdentities).toHaveLength(2)
+      const [firstFingerprint, secondFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(firstFingerprint).not.toBe(secondFingerprint)
+      expect(submittedIdentities[0]?.target.value).toContain('ep1001')
+      expect(submittedIdentities[1]?.target.value).toContain('ep2002')
+      expect(submittedIdentities.map(identity => identity.scope)).toEqual([
+        { type: 'group', id: '10001' },
+        { type: 'group', id: '10001' }
+      ])
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
 
-    gate.resolve(true)
     await expect(Promise.all([first, second])).resolves.toEqual([true, true])
-    expect(reactionStates.get('pick-a')).toEqual(['processing', 'succeeded'])
-    expect(reactionStates.get('pick-b')).toEqual(['processing', 'succeeded'])
+    expect(reactionStates.get('pick-a')).toEqual(['queued', 'processing', 'succeeded'])
+    expect(reactionStates.get('pick-b')).toEqual(['queued', 'processing', 'succeeded'])
   })
 
   it('同一个选集并发点两次只跑一遍 handler，且两次指纹一致', async () => {
@@ -325,32 +350,88 @@ describe('kkkTools bilibili episode selection coordination', () => {
 
     submittedIdentities.length = 0
     reactionStates.clear()
-    // 预热那几次解析也走了协调器、也调过 RESOURCES，计数器必须清掉，
+    // 预热那几次解析也走了协调器、也调过 parse，计数器必须清掉，
     // 否则下面的断言会把预热次数算进选集入口。
     bilibiliResourcesMock.mockClear()
-    const gate = createDeferred<boolean>()
+    const gate = createDeferred<ParseAttempt<unknown>>()
     bilibiliResourcesMock.mockImplementation(async () => await gate.promise)
 
-    const winner = tools.next(createEvent({ msg: '第2集', group_id: 10002, user_id: 7, message_id: 'ep-winner' }))
-    await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1))
-    const duplicate = tools.next(createEvent({ msg: '第2集', group_id: 10002, user_id: 7, message_id: 'ep-duplicate' }))
-    await Promise.resolve()
+    const winner = pickEpisode(createEvent({ msg: '第2集', group_id: 10002, user_id: 7, message_id: 'ep-winner' }))
+    let duplicate: Promise<unknown> | undefined
+    try {
+      await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1))
+      // 番剧命中不 finish 上下文，第二次「第2集」照样派进来，由指纹去重兜住。
+      duplicate = pickEpisode(createEvent({ msg: '第2集', group_id: 10002, user_id: 7, message_id: 'ep-duplicate' }))
+      await Promise.resolve()
 
-    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
-    expect(submittedIdentities).toHaveLength(2)
-    const [winnerFingerprint, duplicateFingerprint] = fingerprintsOf(submittedIdentities)
-    expect(winnerFingerprint).toBe(duplicateFingerprint)
-    expect(reactionStates.get('ep-winner')).toEqual(['processing'])
-    expect(reactionStates.get('ep-duplicate')).toBeUndefined()
+      expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+      expect(submittedIdentities).toHaveLength(2)
+      const [winnerFingerprint, duplicateFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(winnerFingerprint).toBe(duplicateFingerprint)
+      expect(reactionStates.get('ep-winner')).toEqual(['queued', 'processing'])
+      expect(reactionStates.get('ep-duplicate')).toBeUndefined()
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
 
-    gate.resolve(true)
     await expect(Promise.all([winner, duplicate])).resolves.toEqual([true, true])
-    expect(reactionStates.get('ep-winner')).toEqual(['processing', 'succeeded'])
+    expect(reactionStates.get('ep-winner')).toEqual(['queued', 'processing', 'succeeded'])
     expect(reactionStates.get('ep-duplicate')).toBeUndefined()
+  })
+
+  it('同群两人并发发同一条番剧链接：后到的那位也要拿到待选集', async () => {
+    // 宿主每条消息都新建一个实例并把 this.e 设成那条消息（`loader.js:283`），
+    // setContext 存的就是 this.e —— 两个人必须用两个实例摆，否则测的是同一个人。
+    const first = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const second = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const link = 'https://www.bilibili.com/bangumi/play/ep6006'
+    getBilibiliIdMock.mockResolvedValue({ type: 'bangumi_video_info', isEpid: true, realid: 'ep6006' })
+
+    const gate = createDeferred<ParseAttempt<unknown>>()
+    bilibiliResourcesMock.mockImplementation(async () => await gate.promise)
+
+    const firstEvent = createEvent({ msg: link, group_id: 10005, user_id: 21, message_id: 'both-a' })
+    const secondEvent = createEvent({ msg: link, group_id: 10005, user_id: 22, message_id: 'both-b' })
+
+    first.e = firstEvent
+    const firstParse = first.bilibili(firstEvent)
+    let secondParse: Promise<boolean> | undefined
+    try {
+      await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1))
+      // 第一位的解析还悬在半空时第二位才到 —— 指纹相同，submit 返回的是共享 promise。
+      // 解析跑完 pending 就摘了，所以这个 bug 只在这个窗口里存在。
+      second.e = secondEvent
+      secondParse = second.bilibili(secondEvent)
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
+    await expect(Promise.all([firstParse, secondParse])).resolves.toEqual([true, true])
+
+    // 去重本身是对的：业务只该跑一遍，两人共享同一份解析结果
+    expect(getBilibiliIdMock).toHaveBeenCalledTimes(1)
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+
+    bilibiliResourcesMock.mockReset()
+    bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
+    submittedIdentities.length = 0
+
+    // 串行发「第3集」：pending 表已空，两人各自的选集都该真的跑一次。
+    // 后到那位拿不到待选集时 dispatchWithContext 返回 undefined（宿主根本没有他的上下文）。
+    await expect(pickEpisode(createEvent({
+      msg: '第3集', group_id: 10005, user_id: 21, message_id: 'both-pick-a'
+    }))).resolves.toBe(true)
+    await expect(pickEpisode(createEvent({
+      msg: '第3集', group_id: 10005, user_id: 22, message_id: 'both-pick-b'
+    }))).resolves.toBe(true)
+
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
+    expect(submittedIdentities).toHaveLength(2)
+    expect(submittedIdentities.map(identity => identity.target.value.includes('ep6006'))).toEqual([true, true])
   })
 
   it('区分群聊和私聊作用域：同一番剧同一集在两个作用域各跑一次', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    // 上下文按 user 分键、一个人同时只有一份待选集，所以群聊和私聊要用两个人来摆。
     await primeBilibiliSelection(
       tools,
       createEvent({ msg: 'https://www.bilibili.com/bangumi/play/ep4004', group_id: 10003, user_id: 9, message_id: 'prime-group' }),
@@ -358,29 +439,32 @@ describe('kkkTools bilibili episode selection coordination', () => {
     )
     await primeBilibiliSelection(
       tools,
-      createEvent({ msg: 'https://www.bilibili.com/bangumi/play/ep4004?from=dm', user_id: 9, message_id: 'prime-private' }),
+      createEvent({ msg: 'https://www.bilibili.com/bangumi/play/ep4004?from=dm', user_id: 10, message_id: 'prime-private' }),
       { type: 'bangumi_video_info', isEpid: true, realid: 'ep4004' }
     )
 
     submittedIdentities.length = 0
     bilibiliResourcesMock.mockClear()
-    const gate = createDeferred<boolean>()
+    const gate = createDeferred<ParseAttempt<unknown>>()
     bilibiliResourcesMock.mockImplementation(async () => await gate.promise)
 
-    const inGroup = tools.next(createEvent({ msg: '第5集', group_id: 10003, user_id: 9, message_id: 'scope-group' }))
-    const inPrivate = tools.next(createEvent({ msg: '第5集', user_id: 9, message_id: 'scope-private' }))
+    const inGroup = pickEpisode(createEvent({ msg: '第5集', group_id: 10003, user_id: 9, message_id: 'scope-group' }))
+    const inPrivate = pickEpisode(createEvent({ msg: '第5集', user_id: 10, message_id: 'scope-private' }))
 
-    await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2))
-    expect(submittedIdentities.map(identity => identity.scope)).toEqual([
-      { type: 'group', id: '10003' },
-      { type: 'private', id: '9' }
-    ])
-    // 目标完全相同，只有作用域把两者分开。
-    expect(submittedIdentities[0]?.target).toEqual(submittedIdentities[1]?.target)
-    const [groupFingerprint, privateFingerprint] = fingerprintsOf(submittedIdentities)
-    expect(groupFingerprint).not.toBe(privateFingerprint)
+    try {
+      await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2))
+      expect(submittedIdentities.map(identity => identity.scope)).toEqual([
+        { type: 'group', id: '10003' },
+        { type: 'private', id: '10' }
+      ])
+      // 目标完全相同，只有作用域把两者分开。
+      expect(submittedIdentities[0]?.target).toEqual(submittedIdentities[1]?.target)
+      const [groupFingerprint, privateFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(groupFingerprint).not.toBe(privateFingerprint)
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
 
-    gate.resolve(true)
     await expect(Promise.all([inGroup, inPrivate])).resolves.toEqual([true, true])
   })
 
@@ -394,10 +478,10 @@ describe('kkkTools bilibili episode selection coordination', () => {
 
     submittedIdentities.length = 0
     bilibiliResourcesMock.mockClear()
-    bilibiliResourcesMock.mockResolvedValue(true)
+    bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
     // 串行跑两次同一个选集：pending 表已清空，两次都真的执行，指纹必须照样一致。
-    await expect(tools.next(createEvent({ msg: '第1集', group_id: 10004, user_id: 3, message_id: 'stable-1' }))).resolves.toBe(true)
-    await expect(tools.next(createEvent({ msg: '第1集', group_id: 10004, user_id: 3, message_id: 'stable-2' }))).resolves.toBe(true)
+    await expect(pickEpisode(createEvent({ msg: '第1集', group_id: 10004, user_id: 3, message_id: 'stable-1' }))).resolves.toBe(true)
+    await expect(pickEpisode(createEvent({ msg: '第1集', group_id: 10004, user_id: 3, message_id: 'stable-2' }))).resolves.toBe(true)
 
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
     expect(submittedIdentities).toHaveLength(2)
@@ -416,19 +500,22 @@ describe('kkkTools bilibili episode selection coordination', () => {
 })
 
 describe('kkkTools douyin work selection coordination', () => {
-  /** 先跑一次主页解析，让 RESOURCES 返回选择列表，把候选作品存进选集表 */
+  /** 先跑一次主页解析，让 parse 返回选择列表，候选作品跟着宿主上下文存起来 */
   const primeDouyinSelection = async (
     tools: InstanceType<typeof kkkTools>,
     event: never,
     awemeIds: readonly string[]
   ): Promise<void> => {
-    douyinResourcesMock.mockResolvedValueOnce({
+    douyinResourcesMock.mockResolvedValueOnce(parseSucceeded({
       type: 'douyin_user_selection',
       timeoutSeconds: 60,
       videos: awemeIds.map(aweme_id => ({ aweme_id }))
-    })
+    }))
+    tools.e = event
     await tools.douyin(event)
   }
+
+  const pickWork = (event: never): Promise<unknown> => dispatchWithContext(kkkTools, event)
 
   it('用真实 aweme_id 作指纹：同群两人回同一个序号但选的不是同一个作品，各跑一次', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
@@ -446,26 +533,29 @@ describe('kkkTools douyin work selection coordination', () => {
     submittedIdentities.length = 0
     reactionStates.clear()
     douyinResourcesMock.mockClear()
-    const gate = createDeferred<boolean>()
+    const gate = createDeferred<ParseAttempt<unknown>>()
     douyinResourcesMock.mockImplementation(async () => await gate.promise)
 
     // 两人都回「1」。从 e.msg 反推目标会算出同一个指纹，其中一个人会拿到另一个人选的作品。
-    const first = tools.selectDouyinWork(createEvent({ msg: '1', group_id: 20001, user_id: 1, message_id: 'dy-pick-a' }))
-    const second = tools.selectDouyinWork(createEvent({ msg: '1', group_id: 20001, user_id: 2, message_id: 'dy-pick-b' }))
+    const first = pickWork(createEvent({ msg: '1', group_id: 20001, user_id: 1, message_id: 'dy-pick-a' }))
+    const second = pickWork(createEvent({ msg: '1', group_id: 20001, user_id: 2, message_id: 'dy-pick-b' }))
 
-    await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(2))
-    expect(submittedIdentities.map(identity => identity.target)).toEqual([
-      { type: 'work-id', value: '111' },
-      { type: 'work-id', value: '333' }
-    ])
-    const [firstFingerprint, secondFingerprint] = fingerprintsOf(submittedIdentities)
-    expect(firstFingerprint).not.toBe(secondFingerprint)
+    try {
+      await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(2))
+      expect(submittedIdentities.map(identity => identity.target)).toEqual([
+        { type: 'work-id', value: '111' },
+        { type: 'work-id', value: '333' }
+      ])
+      const [firstFingerprint, secondFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(firstFingerprint).not.toBe(secondFingerprint)
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
 
-    gate.resolve(true)
     await expect(Promise.all([first, second])).resolves.toEqual([true, true])
     // 表情回应是走协调器之后新拿到的能力；解析统计是原来就有、不能丢的。
-    expect(reactionStates.get('dy-pick-a')).toEqual(['processing', 'succeeded'])
-    expect(reactionStates.get('dy-pick-b')).toEqual(['processing', 'succeeded'])
+    expect(reactionStates.get('dy-pick-a')).toEqual(['queued', 'processing', 'succeeded'])
+    expect(reactionStates.get('dy-pick-b')).toEqual(['queued', 'processing', 'succeeded'])
     expect(recordParseMock).toHaveBeenCalledWith('20001', '1', 'douyin')
     expect(recordParseMock).toHaveBeenCalledWith('20001', '2', 'douyin')
   })
@@ -481,71 +571,90 @@ describe('kkkTools douyin work selection coordination', () => {
     submittedIdentities.length = 0
     reactionStates.clear()
     douyinResourcesMock.mockClear()
-    const gate = createDeferred<boolean>()
+    const gate = createDeferred<ParseAttempt<unknown>>()
     douyinResourcesMock.mockImplementation(async () => await gate.promise)
 
-    // selectDouyinWork 命中后会把选集表清掉，所以第二次点击走不到协调器；
+    // kkkSelection 命中后会 finish 掉上下文，所以第二次点击走不到协调器；
     // 这里直接用同一个显式目标再提交一次，验证去重是按真实 aweme_id 生效的。
-    const winner = tools.selectDouyinWork(createEvent({ msg: '2', group_id: 20002, user_id: 5, message_id: 'dy-winner' }))
-    await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
-    const duplicateHandler = vi.fn(async () => true)
-    const duplicate = tools.runCoordinatedParse(
-      createEvent({ msg: '2', group_id: 20002, user_id: 5, message_id: 'dy-duplicate' }),
-      'douyin',
-      '抖音主页作品选择解析',
-      duplicateHandler,
-      { type: 'work-id', value: '666' }
-    )
-    await Promise.resolve()
+    const winner = pickWork(createEvent({ msg: '2', group_id: 20002, user_id: 5, message_id: 'dy-winner' }))
+    const duplicateHandler = vi.fn(async () => parseSucceeded())
+    let duplicate: Promise<boolean> | undefined
+    try {
+      await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
+      duplicate = tools.runCoordinatedParse(
+        createEvent({ msg: '2', group_id: 20002, user_id: 5, message_id: 'dy-duplicate' }),
+        'douyin',
+        '抖音主页作品选择解析',
+        duplicateHandler,
+        { type: 'work-id', value: '666' }
+      )
+      await Promise.resolve()
 
-    expect(duplicateHandler).not.toHaveBeenCalled()
-    expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
-    expect(submittedIdentities).toHaveLength(2)
-    const [winnerFingerprint, duplicateFingerprint] = fingerprintsOf(submittedIdentities)
-    expect(winnerFingerprint).toBe(duplicateFingerprint)
-    expect(reactionStates.get('dy-winner')).toEqual(['processing'])
-    expect(reactionStates.get('dy-duplicate')).toBeUndefined()
+      expect(duplicateHandler).not.toHaveBeenCalled()
+      expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
+      expect(submittedIdentities).toHaveLength(2)
+      const [winnerFingerprint, duplicateFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(winnerFingerprint).toBe(duplicateFingerprint)
+      expect(reactionStates.get('dy-winner')).toEqual(['queued', 'processing'])
+      expect(reactionStates.get('dy-duplicate')).toBeUndefined()
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
 
-    gate.resolve(true)
     await expect(Promise.all([winner, duplicate])).resolves.toEqual([true, true])
   })
 })
 
 describe('kkkTools 指纹构造失败不再静默', () => {
   /*
-    e.msg 为空时 getParseTarget 会一路落到 `{ type: 'work-id', value: '' }`，
-    normalizeTarget 的非空校验就在指纹构造里抛 TypeError。这个异常谁都没处理过，
-    以前它掉进 runCoordinatedParse 末尾那个「吞掉业务异常」的 catch 里，
-    表现成解析静默跳过、连一行日志都没有。
+    显式目标落到 `{ type: 'work-id', value: '' }` 时，normalizeTarget 的非空校验会在
+    指纹构造里抛 TypeError。以前它掉进 runCoordinatedParse 末尾那个「吞掉业务异常」的
+    catch 里，表现成解析静默跳过、连一行日志都没有。
   */
-  it('e.msg 为空时记一条 error 日志，且不进并发队列、不跑 handler', async () => {
+  it('显式目标为空时记一条 error 日志，且不进并发队列、不跑 handler', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
-    bilibiliResourcesMock.mockResolvedValue(true)
+    const handler = vi.fn(async () => parseSucceeded())
 
-    await expect(
-      tools.bilibili(createEvent({ msg: '', group_id: 30001, user_id: 7, message_id: 'blank-msg' }))
-    ).resolves.toBe(true)
+    await expect(tools.runCoordinatedParse(
+      createEvent({ msg: 'BV1xx411c7mD', group_id: 30001, user_id: 7, message_id: 'blank-target' }),
+      'bilibili',
+      'B站视频解析',
+      handler,
+      { type: 'work-id', value: '' }
+    )).resolves.toBe(true)
 
     // 没进队列：submit 一次都没被调用，所以也不占并发额度、不产生表情回应。
     expect(submittedIdentities).toHaveLength(0)
-    expect(reactionStates.get('blank-msg')).toBeUndefined()
+    expect(reactionStates.get('blank-target')).toBeUndefined()
     // 更重要的是 handler 根本没跑 —— 校验前移到了进队列之前。
-    expect(getBilibiliIdMock).not.toHaveBeenCalled()
-    expect(bilibiliResourcesMock).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
 
     // 唯一的排查线索必须真的留下来，而且带上平台和业务名。
-    const errorMock = globalThis.logger.error as unknown as ReturnType<typeof vi.fn>
-    expect(errorMock).toHaveBeenCalledTimes(1)
-    const [message, cause] = errorMock.mock.calls[0] as [string, unknown]
+    expect(errorMock()).toHaveBeenCalledTimes(1)
+    const [message, cause] = errorMock().mock.calls[0] as [string, unknown]
     expect(message).toContain('bilibili')
     expect(message).toContain('B站视频解析')
     expect(cause).toBeInstanceOf(TypeError)
   })
 
+  it('e.msg 为空时没有链接可派发：交还宿主，不进队列也不记日志', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+
+    await expect(
+      tools.bilibili(createEvent({ msg: '', group_id: 30001, user_id: 7, message_id: 'blank-msg' }))
+    ).resolves.toBe(false)
+
+    expect(submittedIdentities).toHaveLength(0)
+    expect(reactionStates.get('blank-msg')).toBeUndefined()
+    expect(getBilibiliIdMock).not.toHaveBeenCalled()
+    expect(errorMock()).not.toHaveBeenCalled()
+    expect(warnMock()).not.toHaveBeenCalled()
+  })
+
   it('目标正常时不会误报，照旧进队列并跑 handler', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     getBilibiliIdMock.mockResolvedValue({ type: 'one_video', bvid: 'BV1xx411c7mD' })
-    bilibiliResourcesMock.mockResolvedValue(true)
+    bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
 
     await expect(
       tools.bilibili(createEvent({ msg: 'BV1xx411c7mD', group_id: 30002, user_id: 8, message_id: 'ok-msg' }))
@@ -556,10 +665,126 @@ describe('kkkTools 指纹构造失败不再静默', () => {
     // 只断言「没报指纹构造失败」，不断言「一条 error 都没有」：
     // 正常路径上别处（统计落库等）也可能记 error，那与本用例无关，
     // 用全局计数会让这条测试因为无关改动而脆断。
-    const errorMock = globalThis.logger.error as unknown as ReturnType<typeof vi.fn>
-    const fingerprintErrors = errorMock.mock.calls
+    const fingerprintErrors = errorMock().mock.calls
       .filter(call => String(call[0]).includes('解析指纹构造失败'))
     expect(fingerprintErrors).toHaveLength(0)
+  })
+})
+
+/**
+ * 派发器的两层去重与排队配额。
+ *
+ * 本文件用的是真的 ParseScheduler：concurrency 取 configMock 的 2，maxQueued 10、
+ * maxQueuedPerOwner 3 是调度器默认值。提交在 dispatchLinks 的循环里同步发生
+ * （submit 在第一个 await 之前），所以一条消息里的多条链接谁先进队列是确定的，
+ * 下面那两条配额用例才不用靠时序去凑。
+ */
+describe('kkkTools 链接派发的去重与配额', () => {
+  const createQuotaEvent = (
+    msg: string,
+    userId: number,
+    messageId: string,
+    groupId = 60001
+  ): { event: never, reply: ReturnType<typeof vi.fn> } => {
+    const reply = vi.fn()
+    return { event: { msg, user_id: userId, group_id: groupId, message_id: messageId, reply } as never, reply }
+  }
+
+  it('同一条消息里逐字相同的链接只入口一次', async () => {
+    douyinResourcesMock.mockResolvedValue(parseSucceeded())
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const link = 'https://www.douyin.com/video/7345'
+    const { event, reply } = createQuotaEvent(`${link} 再来一次 ${link}`, 61, 'same-text')
+
+    await expect(tools.douyin(event)).resolves.toBe(true)
+
+    // 第二条压根没进协调器：同文本去重发生在派发器里，不占指纹表也不占队列。
+    expect(submittedIdentities).toHaveLength(1)
+    expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  it('文本不同但规范化后同一个作品：提交两次、只跑一遍解析', async () => {
+    const gate = createDeferred<ParseAttempt<unknown>>()
+    douyinResourcesMock.mockImplementation(async () => await gate.promise)
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const { event } = createQuotaEvent(
+      'https://www.douyin.com/video/7345?b=2&a=1#share 和 https://www.douyin.com/video/7345?a=1&b=2',
+      62,
+      'same-identity'
+    )
+
+    const dispatched = tools.douyin(event)
+    try {
+      await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
+      expect(submittedIdentities).toHaveLength(2)
+      const [first, second] = fingerprintsOf(submittedIdentities)
+      expect(first).toBe(second)
+      expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
+
+    await expect(dispatched).resolves.toBe(true)
+    expect(getDouyinIdMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('每条链接都带上发消息的人做 owner，提交顺序等于链接在正文里的顺序', async () => {
+    douyinResourcesMock.mockResolvedValue(parseSucceeded())
+    bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
+    getBilibiliIdMock.mockResolvedValue({ type: 'one_video', bvid: 'BV1xx411c7mD' })
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const { event } = createQuotaEvent(
+      '先 https://www.bilibili.com/video/BV1xx411c7mD 再 https://www.douyin.com/video/7345',
+      63,
+      'owner-order'
+    )
+
+    await expect(tools.bilibili(event)).resolves.toBe(true)
+
+    expect(submittedIdentities.map(identity => identity.platform)).toEqual(['bilibili', 'douyin'])
+    // owner 只进排队配额、不进指纹，所以它必须是人而不是链接。
+    expect(submittedIdentities.map(identity => identity.owner)).toEqual([63, 63])
+  })
+
+  it('同一个人一次发 6 条链接：第 6 条被每人上限拒掉，只回一句提示', async () => {
+    douyinResourcesMock.mockResolvedValue(parseSucceeded())
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const links = Array.from({ length: 6 }, (_, index) => `https://www.douyin.com/video/71${index}`)
+    const { event, reply } = createQuotaEvent(links.join(' '), 64, 'owner-quota')
+
+    await expect(tools.douyin(event)).resolves.toBe(true)
+
+    // 并发 2 先跑掉两条，队列里攒满 3 条就到每人上限，第 6 条同步被拒。
+    expect(submittedIdentities).toHaveLength(6)
+    expect(douyinResourcesMock).toHaveBeenCalledTimes(5)
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith('你排队中的解析已达上限（3 条），请等前面的解析完成后再发')
+    // 被拒的那条不亮表情、不记统计：这两件事都发生在任务体里，而它根本没进队列。
+    const states = reactionStates.get('owner-quota') ?? []
+    expect(states.filter(state => state === 'queued')).toHaveLength(5)
+    expect(states.filter(state => state === 'succeeded')).toHaveLength(5)
+    expect(recordParseMock).toHaveBeenCalledTimes(5)
+  })
+
+  it('积压到全局上限时那条链接被拒并回一句队列已满', async () => {
+    douyinResourcesMock.mockResolvedValue(parseSucceeded())
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    // 每人一条、各自不同的人：不这么写会先撞上每人 3 条的上限，全局那道闸门永远测不到。
+    const entries = Array.from({ length: 13 }, (_, index) =>
+      createQuotaEvent(`https://www.douyin.com/video/72${index}`, 200 + index, `global-quota-${index}`))
+
+    // 不 await：13 次派发要在同一个同步回合里提交完，才会真的把队列堆到 10。
+    const dispatched = entries.map(entry => tools.douyin(entry.event))
+    await expect(Promise.all(dispatched)).resolves.toEqual(Array.from({ length: 13 }, () => true))
+
+    expect(submittedIdentities).toHaveLength(13)
+    expect(douyinResourcesMock).toHaveBeenCalledTimes(12)
+    const rejected = entries[12] as { reply: ReturnType<typeof vi.fn> }
+    expect(rejected.reply).toHaveBeenCalledTimes(1)
+    expect(rejected.reply).toHaveBeenCalledWith('解析队列已满（最多排队 10 条），请稍后再发')
+    for (const entry of entries.slice(0, 12)) expect(entry.reply).not.toHaveBeenCalled()
+    expect(reactionStates.get('global-quota-12')).toBeUndefined()
   })
 })
 
@@ -578,10 +803,8 @@ describe('诊断卡能读到解析队列', () => {
   })
 
   it('队列跑起来时快照里的数字跟着动', async () => {
-    let finishParse!: (value: boolean) => void
-    douyinResourcesMock.mockImplementation(async () => await new Promise<boolean>(resolve => {
-      finishParse = resolve
-    }))
+    const gate = createDeferred<ParseAttempt<unknown>>()
+    douyinResourcesMock.mockImplementation(async () => await gate.promise)
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
 
     const parsing = tools.douyin(createEvent({
@@ -590,11 +813,12 @@ describe('诊断卡能读到解析队列', () => {
       user_id: 9,
       message_id: 'snapshot-running'
     }))
-    await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
-
-    expect(getParseCoordinatorSnapshot()?.running).toBe(1)
-
-    finishParse(true)
+    try {
+      await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
+      expect(getParseCoordinatorSnapshot()?.running).toBe(1)
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
     await parsing
 
     expect(getParseCoordinatorSnapshot()?.running).toBe(0)
@@ -621,32 +845,36 @@ describe('kkkTools 录直播的指纹隔离', () => {
 
     // 先把普通解析卡在 handler 里、让它的指纹留在 pending 表上，
     // 这样「录制会不会被它去重掉」才真的被测到 —— 串行跑是测不出去重的。
-    const gate = createDeferred<boolean>()
+    const gate = createDeferred<ParseAttempt<unknown>>()
     douyinResourcesMock.mockImplementation(async () => await gate.promise)
 
     const parsing = tools.douyin(createEvent({
       msg: LIVE_URL, group_id: 50001, user_id: 1, message_id: 'live-parse'
     }))
-    await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
+    let recording: Promise<boolean> | undefined
+    try {
+      await vi.waitFor(() => expect(douyinResourcesMock).toHaveBeenCalledTimes(1))
 
-    const recording = tools.recordLive(createEvent({
-      msg: `#kkk录直播 ${LIVE_URL}`, group_id: 50001, user_id: 1, message_id: 'live-record'
-    }))
-    await vi.waitFor(() => expect(recordLiveRoomMock).toHaveBeenCalledTimes(1))
+      recording = tools.recordLive(createEvent({
+        msg: `#kkk录直播 ${LIVE_URL}`, group_id: 50001, user_id: 1, message_id: 'live-record'
+      }))
+      await vi.waitFor(() => expect(recordLiveRoomMock).toHaveBeenCalledTimes(1))
 
-    expect(submittedIdentities).toHaveLength(2)
-    const [parseFingerprint, recordFingerprint] = fingerprintsOf(submittedIdentities)
-    expect(parseFingerprint).not.toBe(recordFingerprint)
-    expect(submittedIdentities[0]?.target).toEqual({ type: 'url', value: LIVE_URL })
-    expect(submittedIdentities[1]?.target).toEqual({
-      type: 'work-id',
-      value: `live-record|douyin|${LIVE_URL}`
-    })
-    // 两条消息各自拿到表情回应；被去重的那一方是没有回应的（见上面几组用例）
-    expect(reactionStates.get('live-parse')).toEqual(['processing'])
-    expect(reactionStates.get('live-record')).toEqual(['processing', 'succeeded'])
+      expect(submittedIdentities).toHaveLength(2)
+      const [parseFingerprint, recordFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(parseFingerprint).not.toBe(recordFingerprint)
+      expect(submittedIdentities[0]?.target).toEqual({ type: 'url', value: LIVE_URL })
+      expect(submittedIdentities[1]?.target).toEqual({
+        type: 'work-id',
+        value: `live-record|douyin|${LIVE_URL}`
+      })
+      // 两条消息各自拿到表情回应；被去重的那一方是没有回应的（见上面几组用例）
+      expect(reactionStates.get('live-parse')).toEqual(['queued', 'processing'])
+      await vi.waitFor(() => expect(reactionStates.get('live-record')).toEqual(['queued', 'processing', 'succeeded']))
+    } finally {
+      gate.resolve(parseSucceeded())
+    }
 
-    gate.resolve(true)
     await expect(Promise.all([parsing, recording])).resolves.toEqual([true, true])
   })
 
@@ -678,19 +906,23 @@ describe('kkkTools 录直播的指纹隔离', () => {
     const winner = tools.recordLive(createEvent({
       msg: `#kkk录直播 ${LIVE_URL}`, group_id: 50003, user_id: 3, message_id: 'rec-winner'
     }))
-    await vi.waitFor(() => expect(recordLiveRoomMock).toHaveBeenCalledTimes(1))
-    const duplicate = tools.recordLive(createEvent({
-      msg: `#kkk录直播 ${LIVE_URL}`, group_id: 50003, user_id: 4, message_id: 'rec-duplicate'
-    }))
-    await Promise.resolve()
+    let duplicate: Promise<boolean> | undefined
+    try {
+      await vi.waitFor(() => expect(recordLiveRoomMock).toHaveBeenCalledTimes(1))
+      duplicate = tools.recordLive(createEvent({
+        msg: `#kkk录直播 ${LIVE_URL}`, group_id: 50003, user_id: 4, message_id: 'rec-duplicate'
+      }))
+      await Promise.resolve()
 
-    // 一场直播录两遍是纯浪费：占一个并发位、拉两份同样的流、发两个同样的文件
-    expect(recordLiveRoomMock).toHaveBeenCalledTimes(1)
-    const [winnerFingerprint, duplicateFingerprint] = fingerprintsOf(submittedIdentities)
-    expect(winnerFingerprint).toBe(duplicateFingerprint)
-    expect(reactionStates.get('rec-duplicate')).toBeUndefined()
+      // 一场直播录两遍是纯浪费：占一个并发位、拉两份同样的流、发两个同样的文件
+      expect(recordLiveRoomMock).toHaveBeenCalledTimes(1)
+      const [winnerFingerprint, duplicateFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(winnerFingerprint).toBe(duplicateFingerprint)
+      expect(reactionStates.get('rec-duplicate')).toBeUndefined()
+    } finally {
+      gate.resolve(true)
+    }
 
-    gate.resolve(true)
     await expect(Promise.all([winner, duplicate])).resolves.toEqual([true, true])
   })
 

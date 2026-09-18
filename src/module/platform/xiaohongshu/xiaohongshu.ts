@@ -1,5 +1,5 @@
 import type { AxiosRequestConfig } from 'axios'
-import { Base, downloadVideo } from '@/module/utils/Base'
+import { Base, downloadVideo, wasMessageSent } from '@/module/utils/Base'
 import { baseHeaders } from '@/module/utils/Network/index'
 import { Render } from '@/module/utils/Render'
 import Config from '@/module/utils/Config'
@@ -10,7 +10,7 @@ import {
   buildLivePhotoMessagesBatch,
   buildLivePhotoTipMessage,
   pickXiaohongshuImageUrl
-} from './livePhoto.js'
+} from './livePhoto'
 import {
   buildNoteStatistics,
   buildRenderComments,
@@ -18,7 +18,7 @@ import {
   buildXiaohongshuRichText,
   formatTime,
   getCommentLimit
-} from './comments.js'
+} from './comments'
 import type { FileInfo } from '@/types/platform'
 import type {
   XiaohongshuComment,
@@ -28,9 +28,9 @@ import type {
   XiaohongshuNoteId,
   XiaohongshuStreamData,
   XiaohongshuUserInfo
-} from './types.js'
+} from './types'
 import { buildAmagiRequestConfig, xiaohongshuFetcher } from '@/module/utils/amagiClient'
-import { buildXiaohongshuShareUrl } from './link.js'
+import { buildXiaohongshuShareUrl } from './link'
 import { getErrorMessage } from '@/module/utils/error-message'
 import {
   livePhotoBatchTimeoutMs,
@@ -39,6 +39,8 @@ import {
   type MediaTaskName
 } from '@/module/utils/MediaTasks'
 import { reportMedia } from '@/module/utils/media-metrics'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 笔记卡片中被解析逻辑读取的字段 */
 interface XiaohongshuNoteCard {
@@ -217,10 +219,10 @@ export class Xiaohongshu extends Base {
     this.type = iddata?.type
   }
 
-  async XiaohongshuHandler (data: XiaohongshuNoteId): Promise<boolean> {
+  async parse (data: XiaohongshuNoteId): Promise<ParseAttempt> {
     if (!Config.cookies.xiaohongshu) {
       await this.e!.reply!('我还没有小红书 Cookies，暂时无法解析')
-      return true
+      return parseUnresolved(`未配置小红书 Cookies；note_id=${data.note_id}`)
     }
 
     // 与本仓库其它平台（bilibili/douyin/kuaishou）保持一致：开了解析提示就先回一句，
@@ -238,8 +240,8 @@ export class Xiaohongshu extends Base {
     const card = getNoteCard(noteData)
     if (!card) {
       throw new Error(noteData?.success === false
-        ? `小红书笔记获取失败: ${noteData.message || '未知错误'}`
-        : '小红书笔记数据为空')
+        ? `小红书笔记获取失败: ${noteData.message || '未知错误'}；note_id=${data.note_id}`
+        : `小红书笔记数据为空；note_id=${data.note_id}`)
     }
 
     let emojiData: XiaohongshuEmoji[] = []
@@ -248,7 +250,7 @@ export class Xiaohongshu extends Base {
         const emojiList = await xiaohongshuFetcher.fetchEmojiList({ typeMode: 'strict' }, Config.cookies.xiaohongshu, buildAmagiRequestConfig())
         emojiData = buildXiaohongshuEmojiList(emojiList as Parameters<typeof buildXiaohongshuEmojiList>[0])
       } catch (error: unknown) {
-        logger.debug(`[小红书] 获取表情列表失败，使用纯文本渲染: ${getErrorMessage(error)}`)
+        kkkLogger.debug(`[小红书] 获取表情列表失败，使用纯文本渲染；note_id=${data.note_id}: ${getErrorMessage(error)}`)
       }
     }
 
@@ -260,6 +262,7 @@ export class Xiaohongshu extends Base {
      * 实际同时在跑的最多三条。
      */
     const noteVideo = card.video
+    let emittedContent = false
 
     const sendNoteInfo = sendContent.includes('info')
       ? async (): Promise<void> => {
@@ -282,7 +285,9 @@ export class Xiaohongshu extends Base {
             : (card.image_list || []).map(item => pickXiaohongshuImageUrl(item)).filter((item): item is string => Boolean(item)),
           is_video: Boolean(card.video)
         })
-        await this.e!.reply!(noteInfoImg)
+        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），
+        // 空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
+        if (wasMessageSent(await this.e!.reply!(noteInfoImg))) emittedContent = true
       }
       : undefined
 
@@ -312,7 +317,7 @@ export class Xiaohongshu extends Base {
           ImageLength: card.image_list?.length || 0,
           share_url: buildShareUrl(data)
         })
-        await this.e!.reply!(commentListImg)
+        if (wasMessageSent(await this.e!.reply!(commentListImg))) emittedContent = true
       }
       : undefined
 
@@ -353,9 +358,10 @@ export class Xiaohongshu extends Base {
 
         try {
           if (imageMessages.length === 1) {
-            await this.e!.reply!(imageMessages[0])
+            if (wasMessageSent(await this.e!.reply!(imageMessages[0]))) emittedContent = true
           } else if (imageMessages.length > 1) {
-            await this.e!.reply!(await common.makeForwardMsg(this.e, imageMessages, '小红书图集解析结果'))
+            const forwarded = await common.makeForwardMsg(this.e, imageMessages, '小红书图集解析结果')
+            if (wasMessageSent(await this.e!.reply!(forwarded))) emittedContent = true
           }
         } finally {
           for (const item of tempFiles) {
@@ -403,7 +409,7 @@ export class Xiaohongshu extends Base {
           `bytes` 用选中那条流自报的 size，拿不到就是 undefined（上报处自己会归一）。
         */
         reportMedia({ kind: 'video', bytes: stream?.size })
-        await downloadVideo(this.e as Parameters<typeof downloadVideo>[0], {
+        const sent = await downloadVideo(this.e as Parameters<typeof downloadVideo>[0], {
           video_url: videoUrl,
           title: {
             timestampTitle: `tmp_${Date.now()}.mp4`,
@@ -417,6 +423,7 @@ export class Xiaohongshu extends Base {
           candidates: videoCandidates,
           resource: noteId ? `xhs:${noteId}:video` : undefined
         })
+        if (sent) emittedContent = true
       }
       : undefined
 
@@ -444,10 +451,13 @@ export class Xiaohongshu extends Base {
         video: VIDEO_DOWNLOAD_TIMEOUT_MS
       },
       onTaskFailure: ({ task, error }) => {
-        logger.error(`[小红书] ${MEDIA_TASK_LABELS[task]}任务失败`, error)
+        kkkLogger.error(`[小红书] ${MEDIA_TASK_LABELS[task]}任务失败；note_id=${data.note_id}`, error)
       }
     })
 
-    return true
+    if (!emittedContent) {
+      return parseUnresolved(`小红书未产生可发送内容；note_id=${data.note_id}；sendContent=${JSON.stringify(sendContent)}`)
+    }
+    return parseSucceeded()
   }
 }

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Version.js', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: join(tmpdir(), 'kkkkkk-livepreviewdb-unused') }
 }))
 
@@ -18,7 +18,7 @@ globalThis.logger = {
   yellow: (message: string) => message
 } as unknown as typeof logger
 
-const { LivePreviewDBBase } = await import('../../src/module/db/livePreview.js')
+const { LivePreviewDBBase } = await import('../../src/module/db/livePreview')
 type LivePreviewDB = InstanceType<typeof LivePreviewDBBase>
 
 const temporaryDirectories: string[] = []

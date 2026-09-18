@@ -1,49 +1,29 @@
 import { isRecord } from '@/module/utils/record'
-import type { DouyinLiveItem, DouyinRoomData } from './live.js'
-import type { DouyinUser, LivePartition, LiveResponse, UserInfoResponse } from './types.js'
+import type { DouyinLiveItem, DouyinRoomData } from './live'
+import type { DouyinUser, LivePartition, LiveResponse, UserInfoResponse } from './types'
 
 /**
- * 「拿到一个可用的直播间」这一跳的取数口子。
- *
- * 抽成参数而不是在本文件里直接取 fetcher：解析卡片走的是 `Base` 里那个包了 amagi 的
- * Proxy（它顺带把接口报错渲染成错误卡片），录制没有解析上下文、走 `amagiClient` 的裸
- * `douyinFetcher`。两条路都需要下面那套「先把手上没有的号补齐、再拉直播间」的时序，但
- * 客户端不能互换 —— 让解析改用裸 fetcher 等于接口出错时不再出卡片。
- * 所以时序留在这里只写一份，客户端由调用方给。
+ * 「拿到一个可用的直播间」这一跳的取数口子。抽成参数：解析卡片走 `Base` 里包了 amagi 的 Proxy（接口报错会渲染成错误卡片），录制走 `amagiClient` 的裸 `douyinFetcher`；
+ * 两条路共用「先补齐缺的号、再拉直播间」的时序但客户端不能互换，所以时序只写一份、客户端由调用方给。
  */
 export type DouyinLiveApiFetcher = (
   method: 'fetchLiveRoomInfo' | 'fetchUserProfile',
   options: Record<string, unknown>
 ) => Promise<unknown>
 
-/**
- * 和 `douyin.ts` 里 `narrowApiResponse` 同一句报错。
- *
- * 没把那个泛型工具搬出来公用：它在 douyin.ts 里有 9 处调用，搬走只是把 import 换个方向，
- * 而这里真正需要的只有「不是对象就按接口异常抛」这一句。报错文案保持一致，
- * 因为用户看到的是同一类失败。
- */
+/** 和 `douyin.ts` 里 `narrowApiResponse` 同一句报错。没把那个泛型工具搬出来公用：这里只需要「不是对象就按接口异常抛」这一句；文案一致，因为用户看到的是同一类失败 */
 const narrowResponse = <T extends object>(value: unknown, label: string): T => {
   if (!isRecord(value)) throw new Error(`${label}返回格式异常`)
   return value as T
 }
 
-/**
- * 直播间信息数据的两种嵌套形态（`data.data` 与 `data`）在这里统一收口，
- * 让读房间列表和读主播 sec_uid 走同一份判据，不会一边跟着改、另一边漏掉。
- */
+/** 直播间信息的两种嵌套形态（`data.data` 与 `data`）在这里统一收口，读房间列表和读主播 sec_uid 走同一份判据 */
 const getLiveRoot = (response: LiveResponse): Record<string, unknown> => {
   const responseData = response.data
   return isRecord(responseData.data) ? responseData.data : responseData
 }
 
-/**
- * 直播间响应里的主播 sec_uid。
- *
- * `live.douyin.com/{web_rid}` 直链只能提取出 web_rid，而卡片要的昵称、粉丝、签名、
- * 作品数这些主播字段只有「用户主页数据」才给。web/enter 的响应里带 `user.sec_uid`，
- * 正好当从「房间号」跳到「主播」的那一跳，省掉一次搜索反查。
- */
+/** 直播间响应里的主播 sec_uid：`live.douyin.com/{web_rid}` 直链只有 web_rid，卡片要的主播字段只有用户主页才给；web/enter 响应带 `user.sec_uid`，正好当「房间号 → 主播」那一跳，省一次搜索反查 */
 export const getLiveAnchorSecUid = (response: LiveResponse): string => {
   const user = getLiveRoot(response).user
   return isRecord(user) && typeof user.sec_uid === 'string' ? user.sec_uid : ''
@@ -60,13 +40,7 @@ export const getLivePayload = (response: LiveResponse): { items: DouyinLiveItem[
   return { items, partition }
 }
 
-/**
- * {@link resolveDouyinLiveRoom} 的结果。
- *
- * 写成可辨识联合而不是「全字段可选 + living 布尔」：调用方拿到 `living: true` 之后
- * 就该无条件相信 `liveItem` 在，不用再补一次判空 —— 而房间项缺失这件事在下面是**抛**
- * 而不是返回，两处判据合成一处。
- */
+/** {@link resolveDouyinLiveRoom} 的结果。可辨识联合而非「全字段可选 + living 布尔」：`living: true` 时调用方无条件相信 `liveItem` 在；房间项缺失在下面是抛而不是返回 */
 export type DouyinLiveRoom =
   | { living: false, anchor: DouyinUser }
   | {
@@ -78,15 +52,8 @@ export type DouyinLiveRoom =
   }
 
 /**
- * 从「一条直播间链接解析出来的定位字段」走到「可用的直播间数据」。
- *
- * 两条入口给的定位字段不一样：webcast 分享链接只有 sec_uid，`live.douyin.com` 直链
- * 只有 web_rid。所以先把手上有的那个补成另一个，再走同一套「主页数据 + 直播间信息数据」。
- *
- * 注意 `直播间信息数据` 的 room_id 是**内部房间号**（用户主页的 `room_id_str`），
- * 跟 URL 里的 web_rid 不是一个号；amagi 的 zod 校验要求两者都是非空 string，
- * 少传一个会直接抛 `invalid_type` —— 曾经这里只传 sec_uid，两条分支都是死路。
- *
+ * 从「直播间链接解析出的定位字段」走到「可用的直播间数据」。webcast 分享链接只有 sec_uid、`live.douyin.com` 直链只有 web_rid，先把手上的补成另一个，再走同一套「主页数据 + 直播间信息数据」。
+ * `直播间信息数据` 的 room_id 是内部房间号（主页的 `room_id_str`），不是 URL 里的 web_rid；amagi 的 zod 要求两者都是非空 string，少传一个直接抛 `invalid_type`（曾经只传 sec_uid，两条分支都是死路）。
  * @param id 链接解析出来的定位字段，两个都可能缺（但不能同时缺）
  * @param fetchDouyin 取数客户端，见 {@link DouyinLiveApiFetcher}
  * @returns 主播在播时带上房间项与分区，未开播时只带主播（调用方要用昵称提示）

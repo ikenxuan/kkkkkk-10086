@@ -1,24 +1,8 @@
 import { Common } from '@/module/utils/index'
 
 /**
- * 喜欢列表 / 推荐列表两张推送卡片的数据构造。
- *
- * 照搬上游 `karin-plugin-kkk` 的 `renderFavoriteImage` / `renderRecommendImage`
- * （packages/core/src/platform/douyin/push/render.ts）。
- *
- * 这两个路由（`douyin/favorite-list`、`douyin/recommend-list`）连同模板一直随包
- * 构建，但在 `push.ts` 接上之前没有任何调用点：favorite / recommend 两种推送类型都落到了通用的
- * `douyin/dynamic` 上。通用卡片只有一个作者区，而这两种推送的语义是
- * 「甲喜欢/推荐了乙的作品」——订阅者是甲、作品作者是乙。于是卡片上只剩乙，
- * 「谁喜欢的」这个信息整块丢掉，标题却写着「抖音喜欢列表推送」。
- * `Detail_Data.source_user_info` 就是为这个准备的，此前只写不读。
- *
- * 注意本仓库与上游的字段命名是**反的**：
- * - 上游：`user_info` 是订阅者，`author_user_info` 是作品作者
- * - 本仓库：`user_info` 是作品作者（getAuthorUserInfo 拉的），`source_user_info` 是订阅者
- *
- * 两个构造函数都刻意不写返回类型标注：让 TS 推出字面量形状，
- * `Render('douyin/favorite-list', …)` 调用点就会拿契约来校验它。
+ * 喜欢 / 推荐列表两张推送卡片的数据构造，照搬上游 `karin-plugin-kkk` 的 `renderFavoriteImage` / `renderRecommendImage`。语义是「甲喜欢/推荐了乙的作品」：订阅者甲在 `Detail_Data.source_user_info`，作品作者乙在 `user_info`，与上游命名正好相反（上游 `user_info` 是订阅者、`author_user_info` 是作者）。
+ * 两个构造函数刻意不写返回类型：让 TS 推出字面量形状，`Render('douyin/favorite-list', …)` 调用点才拿契约校验。
  */
 
 /** 构造这两张卡片用到的用户字段 */
@@ -42,11 +26,7 @@ export interface DouyinListCardStatistics {
 const listCardDouyinId = (user: DouyinListCardUser | undefined): string =>
   user?.unique_id || user?.short_id || '无法获取'
 
-/**
- * 头像：`url_list` 是直链，只有 `uri` 时才拼 CDN 前缀。
- * 与 `live.ts` 的 `liveAvatarUrl` 同源——上游一律 `cdnAvatar(uri)`，
- * 但作品作者对象上常常只有 `avatar_thumb.url_list`，拿 uri 拼会得到空路径。
- */
+/** 头像：`url_list` 是直链，只有 `uri` 时才拼 CDN 前缀（同 `live.ts` 的 `liveAvatarUrl`）；上游一律 `cdnAvatar(uri)`，但作者对象常只有 `avatar_thumb.url_list`，拿 uri 拼会得到空路径 */
 const listCardAvatar = (user: DouyinListCardUser | undefined): string => {
   for (const avatar of [user?.avatar_larger, user?.avatar_thumb]) {
     if (avatar?.url_list?.[0]) return avatar.url_list[0]

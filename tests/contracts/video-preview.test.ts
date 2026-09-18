@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
-import { renderVideoPreviewPage } from '../../src/module/server/video-preview.js'
+import { renderVideoPreviewPage } from '../../src/module/server/video-preview'
 
 describe('React video preview page', () => {
   it('renders the preview state and escapes untrusted values', () => {

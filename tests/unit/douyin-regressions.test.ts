@@ -1,29 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const configMock = vi.hoisted(() => ({
-  app: { parseTip: true },
-  douyin: { douyinTip: [], push: { shareType: 'video' } },
-  cookies: { douyin: '' },
-  upload: { filelimit: 100 }
-}))
+const configMock = vi.hoisted(() => {
+  const douyin = {
+    douyinTip: [] as string[],
+    sendContent: [] as string[],
+    push: { shareType: 'video' }
+  }
+  return {
+    app: { parseTip: true },
+    douyin,
+    cookies: { douyin: '' },
+    upload: { filelimit: 100 },
+    getConfig: vi.fn(() => douyin)
+  }
+})
 
 const douyinDataMock = vi.hoisted(() => vi.fn())
 const renderMock = vi.hoisted(() => vi.fn())
+const douyinCommentsMock = vi.hoisted(() => vi.fn())
+const makeForwardMsgMock = vi.hoisted(() => vi.fn())
+const renderWorkImageMock = vi.hoisted(() => vi.fn())
+const uploadRecordMock = vi.hoisted(() => vi.fn())
+const downloadVideoMock = vi.hoisted(() => vi.fn())
+const isDouyinVideoMock = vi.hoisted(() => vi.fn())
 const addAwemeCacheMock = vi.hoisted(() => vi.fn())
 const shouldFilterMock = vi.hoisted(() => vi.fn())
 const getDouyinIdMock = vi.hoisted(() => vi.fn())
 const guardedDouyinDataMock = vi.hoisted(() => vi.fn())
 
-/**
- * 裸 fetcher 是「一个对象、每个方法一个键」，方法名当第一个实参汇进同一个 spy，
- * 旧的 `getDouyinData(method, options)` 形态原样保留。
- *
- * 分工的判据是方法名，而按名分流只对「只有一条路径会调」的方法成立。
- * `fetchUserFavoriteList` / `fetchUserRecommendList` 只有推送在调，进 guard 表；
- * `fetchLiveRoomInfo` 解析和推送都调，靠客户端区分（裸 fetcher 是推送，`this.amagi.douyin` 是解析）。
- * `fetchUserVideoList` 两条路径都走 `this.amagi.douyin`（douyin.ts:812 解析、push.ts:674 推送），
- * 客户端和方法名都区分不开，所以它不进任何 guard 表 —— 要断言它的用例直接断 douyinDataMock。
- */
+// 方法名汇进同一个 spy：guard 表里的方法走 guardedDouyinDataMock，其余走 douyinDataMock；
+// fetchLiveRoomInfo 只在裸 fetcher（推送）侧进 guard 表，解析侧走 this.amagi.douyin
 const AMAGI_GUARDED = vi.hoisted(() => new Set([
   'fetchUserFavoriteList', 'fetchUserRecommendList'
 ]))
@@ -39,7 +45,25 @@ const makeFetcherStub = vi.hoisted(() => (guarded: Set<string>) => new Proxy({},
 const amagiDouyinStub = vi.hoisted(() => makeFetcherStub(AMAGI_GUARDED))
 const bareDouyinFetcherStub = vi.hoisted(() => makeFetcherStub(BARE_GUARDED))
 
-vi.mock('../../src/module/utils/index.js', () => ({
+// 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
+// message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
+  if (typeof status !== 'object' || status === null) return false
+  const { message_id, data, error } = status as Record<string, unknown>
+  if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+  if (Array.isArray(message_id) && message_id.length > 0) return true
+  if (Array.isArray(data) && data.length > 0) return true
+  if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+  return true
+})
+
+/** 宿主 loader 把发送异常吞成这个形状（lib/plugins/loader.js:471-475），不抛也没发出去 */
+const failedSend = (): Record<string, unknown> => ({ message_id: [], data: [], error: [new Error('发送消息错误')] })
+
+/** 适配器汇报发送成功的形状，见 tests/unit/upload-send-result.test.ts */
+const sentOk = (): Record<string, unknown> => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
+
+vi.mock('../../src/module/utils/index', () => ({
   Base: class {
     e: Record<string, unknown>
     headers: Record<string, string> = {}
@@ -50,6 +74,7 @@ vi.mock('../../src/module/utils/index.js', () => ({
     }
   },
   Config: configMock,
+  wasMessageSent: wasMessageSentStub,
   Common: {
     count: (value: unknown) => String(value ?? 0),
     convertTimestampToDateTime: () => 'now',
@@ -57,44 +82,55 @@ vi.mock('../../src/module/utils/index.js', () => ({
   },
   Networks: class {},
   Render: renderMock,
-  UploadRecord: vi.fn(),
+  UploadRecord: uploadRecordMock,
   baseHeaders: {},
   downloadFile: vi.fn(),
-  downloadVideo: vi.fn(),
+  downloadVideo: downloadVideoMock,
   processImageUrl: vi.fn(),
+  sanitizeFilenameSegment: vi.fn((value: string | undefined, _max: number, fallback: string) => value || fallback),
   uploadFile: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
-  default: { makeForwardMsg: vi.fn() }
+vi.mock('../../src/runtime/host/common', () => ({
+  default: { makeForwardMsg: makeForwardMsgMock }
 }))
 
 vi.mock('@karinjs/md-html', () => ({ markdown: vi.fn((value: string) => value) }))
-vi.mock('../../src/module/platform/common/danmaku.js', () => ({ burnDanmaku: vi.fn() }))
+vi.mock('../../src/module/platform/common/danmaku', () => ({ burnDanmaku: vi.fn() }))
 // 直播间分支会动态 import 它，而它静态依赖 FFmpeg / liveRecord 那条链（要宿主的 lib/config）
-vi.mock('../../src/module/platform/common/livePreview.js', () => ({
+vi.mock('../../src/module/platform/common/livePreview', () => ({
   enqueueLivePreview: vi.fn()
 }))
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
-  douyinComments: vi.fn(),
+vi.mock('../../src/module/platform/douyin/index', () => ({
+  douyinComments: douyinCommentsMock,
   douyinProcessVideos: vi.fn(),
   getDouyinID: getDouyinIdMock
 }))
-vi.mock('../../src/module/platform/douyin/workType.js', () => ({
+vi.mock('../../src/module/platform/douyin/workType', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => ''),
+  getDouyinLiveVideoUrl: vi.fn(() => ''),
   isDouyinArticle: vi.fn(() => false),
   isDouyinImage: vi.fn(() => false),
-  isDouyinVideo: vi.fn(() => false),
+  isDouyinVideo: isDouyinVideoMock,
   normalizeArticleImages: vi.fn(() => []),
   parseJsonSafely: vi.fn(() => ({}))
 }))
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/platform/douyin/render', () => ({
+  renderWorkImage: renderWorkImageMock
+}))
+// 同模块的 Emoji() 是纯映射，走 importOriginal 保留真实实现
+vi.mock('../../src/module/platform/douyin/emojiRes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/douyin/emojiRes')>()),
+  mergeDouyinEmojiList: vi.fn((items: unknown[]) => items),
+  syncDouyinEmojiResourceOnce: vi.fn(async () => null)
+}))
+vi.mock('../../src/module/db/index', () => ({
   addAwemeCache: addAwemeCacheMock,
   cleanOldDynamicCache: vi.fn(),
   douyinDB: {
@@ -104,10 +140,10 @@ vi.mock('../../src/module/db/index.js', () => ({
     updateLiveStatus: vi.fn()
   }
 }))
-vi.mock('../../src/module/platform/douyin/getid.js', () => ({
+vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: getDouyinIdMock
 }))
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: bareDouyinFetcherStub,
   douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
@@ -127,15 +163,26 @@ globalThis.logger = {
   red: (value: string) => value
 } as unknown as typeof logger
 
-const { DouYin, pickDouyinPlayUrl } = await import('../../src/module/platform/douyin/douyin.js')
-const { DouYinpush } = await import('../../src/module/platform/douyin/push.js')
-const { DouyinPushPreview } = await import('../../src/module/platform/douyin/pushPreview.js')
+const { DouYin } = await import('../../src/module/platform/douyin/douyin')
+const { pickDouyinPlayUrl } = await import('../../src/module/platform/douyin/videoQuality')
+const { DouYinpush } = await import('../../src/module/platform/douyin/push')
+const { DouyinPushPreview } = await import('../../src/module/platform/douyin/pushPreview')
 
 beforeEach(() => {
   configMock.app.parseTip = true
+  configMock.douyin.douyinTip = []
+  configMock.douyin.sendContent = []
   configMock.douyin.push.shareType = 'video'
+  configMock.getConfig.mockClear()
   douyinDataMock.mockReset()
+  douyinCommentsMock.mockReset()
+  makeForwardMsgMock.mockReset()
   renderMock.mockReset()
+  renderWorkImageMock.mockReset()
+  uploadRecordMock.mockReset()
+  downloadVideoMock.mockReset()
+  isDouyinVideoMock.mockReset()
+  isDouyinVideoMock.mockReturnValue(false)
   addAwemeCacheMock.mockReset()
   shouldFilterMock.mockReset()
   shouldFilterMock.mockResolvedValue(false)
@@ -146,6 +193,288 @@ beforeEach(() => {
 })
 
 describe('Douyin migration regressions', () => {
+  const workDetail = {
+    data: {
+      aweme_detail: {
+        aweme_id: 'work-1',
+        share_url: 'https://douyin.test/work-1',
+        desc: 'work',
+        preview_title: 'work',
+        create_time: 1,
+        author: { nickname: 'author', sec_uid: 'sec-1' },
+        statistics: {}
+      }
+    }
+  }
+  const videoWorkDetail = {
+    data: {
+      aweme_detail: {
+        ...workDetail.data.aweme_detail,
+        video: {
+          play_addr_h264: { url_list: ['https://douyin.test/video.mp4'] },
+          bit_rate: []
+        }
+      }
+    }
+  }
+
+  it('returns unresolved when every work output is disabled', async () => {
+    douyinDataMock.mockResolvedValue(workDetail)
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('aweme_id=work-1')
+    })
+    expect(reply).toHaveBeenCalledOnce()
+    expect(reply).toHaveBeenCalledWith('检测到抖音链接，开始解析')
+  })
+
+  it('returns succeeded only after a work card is sent', async () => {
+    configMock.douyin.sendContent = ['info']
+    douyinDataMock.mockResolvedValue(workDetail)
+    renderWorkImageMock.mockResolvedValue(['rendered'])
+    // 这条的意图是「卡片确实到了用户手上」，所以 reply 要给适配器汇报成功的形状
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({ outcome: 'succeeded', value: undefined })
+    expect(reply).toHaveBeenCalledWith(['rendered'])
+  })
+
+  it('returns unresolved when an enabled branch completes without output', async () => {
+    configMock.douyin.sendContent = ['info']
+    douyinDataMock.mockResolvedValue(workDetail)
+    renderWorkImageMock.mockResolvedValue([])
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('aweme_id=work-1')
+    })
+    expect(reply).toHaveBeenCalledOnce()
+  })
+
+  it('returns succeeded after a video media branch sends output without reply', async () => {
+    configMock.app.parseTip = false
+    configMock.douyin.sendContent = ['video']
+    isDouyinVideoMock.mockReturnValue(true)
+    douyinDataMock.mockResolvedValue(videoWorkDetail)
+    downloadVideoMock.mockResolvedValue(true)
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: true }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(downloadVideoMock).toHaveBeenCalledOnce()
+    expect(reply).not.toHaveBeenCalled()
+    expect(outcome).toEqual({ outcome: 'succeeded', value: undefined })
+  })
+
+  it('returns unresolved when downloadVideo reports the video was not sent', async () => {
+    configMock.app.parseTip = false
+    configMock.douyin.sendContent = ['video']
+    isDouyinVideoMock.mockReturnValue(true)
+    douyinDataMock.mockResolvedValue(videoWorkDetail)
+    downloadVideoMock.mockResolvedValue(false)
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: true }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(downloadVideoMock).toHaveBeenCalledOnce()
+    expect(reply).not.toHaveBeenCalled()
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('视频支线返回 false')
+    })
+  })
+
+  it('does not send or count empty user profile renders', async () => {
+    douyinDataMock.mockImplementation(async (method: string) => method === 'fetchUserVideoList'
+      ? { data: { aweme_list: [] } }
+      : { data: { user: {} } })
+    renderMock.mockResolvedValue([])
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'user_dynamic', sec_uid: 'sec-empty' }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('sec_uid=sec-empty')
+    })
+    expect(reply).toHaveBeenCalledOnce()
+    expect(reply).toHaveBeenCalledWith('检测到抖音链接，开始解析')
+  })
+
+  it('does not send or count false live room renders', async () => {
+    douyinDataMock.mockImplementation(async (method: string) => {
+      if (method === 'fetchLiveRoomInfo') {
+        return { data: { data: { data: [{ title: 'Live', cover: { url_list: ['cover'] } }] } } }
+      }
+      return {
+        data: {
+          user: {
+            live_status: 1,
+            nickname: '主播',
+            sec_uid: 'sec-live',
+            room_id_str: 'room-1',
+            room_data: JSON.stringify({ owner: { web_rid: 'web-1' } })
+          }
+        }
+      }
+    })
+    renderMock.mockResolvedValue(false)
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'live_room_detail', sec_uid: 'sec-live' }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('sec_uid=sec-live')
+    })
+    expect(reply).toHaveBeenCalledOnce()
+  })
+
+  it('does not send or count false comment renders', async () => {
+    configMock.douyin.sendContent = ['comment']
+    douyinDataMock.mockImplementation(async (method: string) => {
+      if (method === 'parseWork') return workDetail
+      if (method === 'fetchWorkComments') return { data: {} }
+      return { data: { emoji_list: [] } }
+    })
+    douyinCommentsMock.mockResolvedValue({ CommentsData: [{}], image_url: [] })
+    renderMock.mockResolvedValue(false)
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('aweme_id=work-1')
+    })
+    expect(reply).toHaveBeenCalledOnce()
+  })
+
+  it('does not construct an empty image forward', async () => {
+    configMock.app.parseTip = false
+    configMock.douyin.douyinTip = ['图集']
+    douyinDataMock.mockResolvedValue({
+      data: { aweme_detail: { ...workDetail.data.aweme_detail, images: [] } }
+    })
+    makeForwardMsgMock.mockResolvedValue({ type: 'forward' })
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('aweme_id=work-1')
+    })
+    expect(makeForwardMsgMock).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  it('does not forward a live image set that produced nothing', async () => {
+    configMock.app.parseTip = false
+    configMock.douyin.douyinTip = ['图集']
+    douyinDataMock.mockResolvedValue({
+      data: { aweme_detail: { ...workDetail.data.aweme_detail, images: [{ clip_type: 3 }] } }
+    })
+    makeForwardMsgMock.mockResolvedValue({ type: 'forward' })
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('aweme_id=work-1')
+    })
+    expect(makeForwardMsgMock).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  /*
+    宿主 loader 发送抛错时 reply 返回 `{ error: [err] }` 而不是抛出去
+    （lib/plugins/loader.js:471-475），所以「reply 调过了」不等于内容到了用户手上。
+    判据统一走 wasMessageSent，四个平台一致。
+  */
+  it('returns unresolved when the only business reply reports a send failure', async () => {
+    configMock.douyin.sendContent = ['info']
+    douyinDataMock.mockResolvedValue(workDetail)
+    renderWorkImageMock.mockResolvedValue(['rendered'])
+    const reply = vi.fn().mockResolvedValue(failedSend())
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('aweme_id=work-1')
+    })
+    expect(reply).toHaveBeenCalledWith(['rendered'])
+  })
+
+  it('returns succeeded when the work card reply reports it was sent', async () => {
+    configMock.douyin.sendContent = ['info']
+    douyinDataMock.mockResolvedValue(workDetail)
+    renderWorkImageMock.mockResolvedValue(['rendered'])
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
+  })
+
+  // 封面卡发失败但评论卡发出去了：至少一条到用户手上就算这次解析有产出
+  it('stays succeeded when one branch fails to send and another succeeds', async () => {
+    configMock.douyin.sendContent = ['info', 'comment']
+    douyinDataMock.mockImplementation(async (method: string) => {
+      if (method === 'parseWork') return workDetail
+      if (method === 'fetchWorkComments') return { data: {} }
+      return { data: { emoji_list: [] } }
+    })
+    douyinCommentsMock.mockResolvedValue({ CommentsData: [{}], image_url: [] })
+    renderWorkImageMock.mockResolvedValue(['poster'])
+    renderMock.mockResolvedValue(['comment-image'])
+    const reply = vi.fn().mockImplementation(async (message: unknown) =>
+      Array.isArray(message) && message[0] === 'comment-image' ? sentOk() : failedSend())
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
+
+    expect(reply).toHaveBeenCalledWith(['poster'])
+    expect(reply).toHaveBeenCalledWith(['comment-image'])
+  })
+
+  // 「开始解析」发出去了用户手上仍然什么内容都没有，不能把 unresolved 顶成 succeeded
+  it('never counts the parse tip as business output', async () => {
+    configMock.app.parseTip = true
+    douyinDataMock.mockResolvedValue(workDetail)
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const data = { type: 'one_work', aweme_id: 'work-1', is_mp4: false }
+
+    const outcome = await new DouYin({ reply }, data).parse(data)
+
+    expect(outcome).toEqual({
+      outcome: 'unresolved',
+      reason: expect.stringContaining('aweme_id=work-1')
+    })
+    expect(reply).toHaveBeenCalledWith('检测到抖音链接，开始解析')
+  })
+
   it('announces the parse tip before requesting work data', async () => {
     const reply = vi.fn().mockResolvedValue(undefined)
     douyinDataMock.mockRejectedValueOnce(new Error('stop after ordering check'))
@@ -155,10 +484,8 @@ describe('Douyin migration regressions', () => {
     expect(parser.type).toBe('one_work')
     expect(parser.e.reply).toBe(reply)
     expect(configMock.app.parseTip).toBe(true)
-    // 这里注入的拒绝只是用来在顺序断言之后停住流程。RESOURCES 以前会把它咽掉并返回
-    // false，现在会原样抛出，交给 wrapWithErrorHandler 出错误卡片，所以断言从
-    // 「返回 false」改成「向上抛」——本用例真正要证明的是下面那条调用顺序。
-    await expect(parser.RESOURCES({ type: 'one_work', aweme_id: 'work-1' }))
+    // 注入的拒绝只为在顺序断言后停住流程；parse 现在原样抛出，本用例证明的是调用顺序
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1' }))
       .rejects.toThrow('stop after ordering check')
 
     expect(reply).toHaveBeenCalledWith('检测到抖音链接，开始解析')
@@ -206,9 +533,7 @@ describe('Douyin migration regressions', () => {
     const result = await new DouYinpush({ group_id: 'group-1' }).getdata({ 'live-1': pushItem })
 
     expect(result).toBe(true)
-    // 断言的是 ktr/template/douyin/live 的契约形状，不是 art-template 时代的旧形状：
-    // image_url 直接进 <img src>，所以必须是字符串；分区和房间号是两个独立字段，
-    // 不是拼好的 liveinf 串（模板里没有 liveinf 这个字段）。
+    // 断言 ktr/template/douyin/live 的契约形状：image_url 是字符串，分区与房间号是独立字段
     expect(renderMock).toHaveBeenCalledWith('douyin/live', expect.objectContaining({
       image_url: 'cover',
       text: 'Live title',
@@ -239,14 +564,11 @@ describe('Douyin migration regressions', () => {
     })
   })
 
-  // live.douyin.com 直链只能提取出 web_rid，而卡片要的主播字段只有「用户主页数据」才给。
-  // 这条断言钉住那一跳：先用 web_rid 探直播间，从响应的 user.sec_uid 反查主播，
-  // 再带着主页的 room_id_str 取正式的直播间信息。
-  // 回归的是「room_id 分支根本没接上消费方」——原来这里只读 data.sec_uid，
-  // 直链解析出的 room_id 无人使用，且只传 sec_uid 会被 amagi 的 zod 校验直接拒掉。
+  // 直链只有 web_rid：先探直播间拿 sec_uid，反查主页，再带 room_id_str 取正式直播间信息
   it('resolves a live room from a web_rid-only direct link', async () => {
     renderMock.mockResolvedValue(['rendered'])
-    const reply = vi.fn().mockResolvedValue(undefined)
+    // 直播间卡片发出去了才算解析成功，reply 给适配器汇报成功的形状
+    const reply = vi.fn().mockResolvedValue(sentOk())
 
     const liveItem = {
       cover: { url_list: ['cover'] },
@@ -286,7 +608,7 @@ describe('Douyin migration regressions', () => {
     })
 
     const data = { type: 'live_room_detail', room_id: '26139686' }
-    expect(await new DouYin({ reply }, data).RESOURCES(data)).toBe(true)
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
 
     // 用 web_rid 探一次直播间，拿到 sec_uid
     expect(douyinDataMock).toHaveBeenNthCalledWith(1, 'fetchLiveRoomInfo', {
@@ -317,7 +639,7 @@ describe('Douyin migration regressions', () => {
   // 这条确认它不再多探一次直播间，直接走主页 -> 直播间信息。
   it('resolves a live room from a sec_uid-only webcast link', async () => {
     renderMock.mockResolvedValue(['rendered'])
-    const reply = vi.fn().mockResolvedValue(undefined)
+    const reply = vi.fn().mockResolvedValue(sentOk())
 
     douyinDataMock.mockImplementation(async (method: string) => {
       if (method === 'fetchLiveRoomInfo') {
@@ -338,7 +660,7 @@ describe('Douyin migration regressions', () => {
     })
 
     const data = { type: 'live_room_detail', sec_uid: 'sec-webcast' }
-    expect(await new DouYin({ reply }, data).RESOURCES(data)).toBe(true)
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(douyinDataMock).toHaveBeenNthCalledWith(1, 'fetchUserProfile', {
       sec_uid: 'sec-webcast',
@@ -352,11 +674,12 @@ describe('Douyin migration regressions', () => {
   })
 
   it('tells the user the anchor is offline instead of rendering a card', async () => {
-    const reply = vi.fn().mockResolvedValue(undefined)
+    // 「未开播」是这条支线唯一的产出，发出去了才算解析有结果
+    const reply = vi.fn().mockResolvedValue(sentOk())
     douyinDataMock.mockResolvedValue({ data: { user: { live_status: 0, nickname: '主播' } } })
 
     const data = { type: 'live_room_detail', sec_uid: 'sec-offline' }
-    expect(await new DouYin({ reply }, data).RESOURCES(data)).toBe(true)
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(reply).toHaveBeenCalledWith('「主播」\n未开播，正在休息中~')
     expect(renderMock).not.toHaveBeenCalled()
@@ -480,12 +803,7 @@ describe('Douyin migration regressions', () => {
   })
 })
 
-/**
- * url_list[2] 是 www.douyin.com/aweme/v1/play 的包装 URL，会按抖音负载均衡 302 到任意 CDN，
- * 部分 CDN 返回非 MP4 乱码字节，下下来的文件放不出来。旧实现取的正是 [2]，还额外用
- * getLongLink 主动跟随那个 302 —— 等于把「落到坏 CDN」的概率全吃下来。
- * 上游的修法是直接用 url_list[0] 的签名直链绕开这层跳转。
- */
+// url_list[2] 是 aweme/v1/play 包装地址，302 可能落到返回非 MP4 字节的坏 CDN，所以优先 [0] 的签名直链
 describe('pickDouyinPlayUrl 绕开 aweme/v1/play 包装地址', () => {
   const wrapped = 'https://www.douyin.com/aweme/v1/play/?video_id=v1&ratio=1080p'
 
@@ -512,10 +830,7 @@ describe('pickDouyinPlayUrl 绕开 aweme/v1/play 包装地址', () => {
   })
 })
 
-/**
- * 账号注销后主页接口照样有响应，但作品/直播列表恒空。上游在拿到 special_state 后就 continue，
- * 本仓库原来没拦：每一轮推送都会为这个 sec_uid 白打一遍作品列表接口、白吃一次风控额度。
- */
+// 注销账号的主页接口仍有响应但列表恒空，不拦就每轮白打一遍作品列表、白吃风控额度
 describe('抖音推送跳过已注销账号', () => {
   const deletedProfile = {
     data: {

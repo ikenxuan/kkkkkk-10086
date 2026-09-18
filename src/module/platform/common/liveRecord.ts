@@ -5,53 +5,30 @@ import { DEFAULT_PARSE_TIMEOUT_MS } from '@/module/utils/ParseCoordinator'
 import { getDouyinID } from '@/module/platform/douyin/index'
 import { getBilibiliID } from '@/module/platform/bilibili/index'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
-// 两个取流模块都**不在**各自平台的 barrel 里（douyin/index.ts 与 bilibili/index.ts
-// 的导出清单都没有它们），所以只能深引用。别顺手加进 barrel：那两个 barrel 被大量
-// 测试用手写字面量 mock，加一项就得同步改一圈。
+// 两个取流模块都不在各自平台的 barrel 里，只能深引用；别加进 barrel，那两个 barrel 被大量测试手写字面量 mock
 import { pickDouyinLiveStream } from '@/module/platform/douyin/live'
 import { resolveDouyinLiveRoom } from '@/module/platform/douyin/live-room'
 import { fetchBilibiliLiveStream } from '@/module/platform/bilibili/live-stream'
 import type { CommandEvent } from '@/types/message'
 import type { DouyinLiveRoomOptions, DouyinUserOptions } from '@ikenxuan/amagi'
-import type { LiveRecordPlatform } from './types.js'
+import type { LiveRecordPlatform } from './types'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 配置缺项时的录制时长，秒。与 `config/default_config/*.yaml` 里的 `live.maxDuration` 同值 */
 const DEFAULT_RECORD_SECONDS = 300
 
-/**
- * 录制收尾（探体积 + 上传）要留的余量。
- *
- * 上传一个上百 MB 的文件在群文件通道上是按分钟计的，所以它必须从录制时长里扣，
- * 而不是指望它「顺便就完了」。取 2 分钟，和 `ParseCoordinator` 里
- * `PARSE_DISPATCH_HEADROOM_MS` 同一个量级、同一个理由。
- */
+/** 录制收尾（探体积 + 上传上百 MB 按分钟计）要从录制时长里扣的余量，与 ParseCoordinator 的 `PARSE_DISPATCH_HEADROOM_MS` 同量级同理由 */
 const LIVE_RECORD_UPLOAD_HEADROOM_MS = 120_000
 
 /**
- * 单次录制的硬上限，**从协调器的整次解析预算推导，不是独立选的数字**。
- *
- * 锅巴给 `live.maxDuration` 开的范围是 1~7200 秒，而录制整段跑在
- * `runCoordinatedParse` 里面。超过 `DEFAULT_PARSE_TIMEOUT_MS` 的那部分不是
- * 「录得更久」，而是 ParseCoordinator 注释里写明的那个赛跑：协调器在预算处判这次解析
- * 失败、把指纹和并发位都放掉，而 ffmpeg 还在录 —— 表情回应先翻成失败，几十分钟后
- * 文件又发出来，用户看到「失败了但又成功了」，期间同一个直播间重发还会再起一次录制。
- *
- * 所以这里按上限截断并如实告知用户，而不是让它跑进一个已知的坏状态。
- * 要放宽，去调 ParseCoordinator 的预算，别把这里换成字面量。
+ * 单次录制硬上限，从协调器整次解析预算推导：录制跑在 `runCoordinatedParse` 里，超过预算协调器先判失败、放掉指纹和并发位，ffmpeg 却还在录，用户看到「失败了又成功」。
+ * 要放宽去调 ParseCoordinator 的预算，别换成字面量。
  */
 export const LIVE_RECORD_MAX_DURATION_MS = DEFAULT_PARSE_TIMEOUT_MS - LIVE_RECORD_UPLOAD_HEADROOM_MS
 
 /**
- * B站直播的容器格式 -> 落盘后缀。
- *
- * `fetchBilibiliLiveStream` 的 `format` 是响应里实际命中的那一档
- * （它按 `protocol=0,1` / `format=0,1,2` 的顺序取第一个可用项，所以正常情况下就是
- * http-flv），这里只负责把它翻成后缀 —— ffmpeg 是按输出文件的扩展名选封装器的，
- * 后缀写错等于让它把 ts 的字节塞进 flv 封装。
- *
- * `fmp4` 映射到 `.mp4` 是如实映射，但它是这三档里唯一在「外层 timeout 不得不 SIGTERM」
- * 时会废掉的（moov atom 收尾才写）。正常路径上 ffmpeg 靠 `-t` 自己收口、文件是完整的，
- * 所以不为这一档单独发明转封装 —— 那是 recordLiveStream 明确划在职责外的事。
+ * B站直播容器格式 -> 落盘后缀。ffmpeg 按输出扩展名选封装器，写错等于把 ts 字节塞进 flv 封装。
+ * `fmp4` 是唯一在外层 timeout SIGTERM 时会废掉的（moov 收尾才写）；正常路径 ffmpeg 靠 `-t` 自己收口，不为它单独转封装。
  */
 const BILIBILI_LIVE_SUFFIX: Record<string, string> = {
   flv: 'flv',
@@ -75,21 +52,14 @@ export interface LiveSource {
   title: string
 }
 
-/**
- * 取流的结果。失败原因直接带上给用户看的那句话 —— 「录不到」有五六种原因
- * （不是直播间链接、没开播、拿不到地址……），统一回一句「录制失败」等于把排查成本
- * 全推给用户。
- */
+/** 取流结果。失败原因直接带上给用户看的那句话：「录不到」有五六种原因，统一回「录制失败」等于把排查推给用户 */
 export type LiveSourceResult =
   | { ok: true, source: LiveSource }
   | { ok: false, message: string }
 
 /**
- * 配置的录制时长，换算成毫秒并按 {@link LIVE_RECORD_MAX_DURATION_MS} 截断。
- *
- * 逐项读 `live?.maxDuration || 默认值` 而不是指望配置合并补默认值：`getDefOrConfig`
- * 是浅展开，用户 yaml 里写了 `live: { quality: 'SD1' }` 而没写 maxDuration 时，
- * 拿到的是 `maxDuration: undefined`，默认值**不会**逐键填进来。
+ * 配置的录制时长换算成毫秒并按 {@link LIVE_RECORD_MAX_DURATION_MS} 截断。
+ * 逐项 `live?.maxDuration || 默认值`：`getDefOrConfig` 是浅展开，用户只写了 `live.quality` 时 maxDuration 是 undefined，默认值不会逐键填进来。
  */
 const resolveMaxDuration = (configuredSeconds: number | undefined): { ms: number, clamped: boolean } => {
   const seconds = Number(configuredSeconds) > 0 ? Number(configuredSeconds) : DEFAULT_RECORD_SECONDS
@@ -128,9 +98,8 @@ const resolveDouyinSource = async (url: string, quality?: string): Promise<LiveS
     return { ok: false, message: `「${room.anchor.nickname}」未开播，没有流可以录` }
   }
 
-  // 配置的档位只是「插到队首」，不是「只认它」：抖音某个档位没转码是常态，
-  // 只认配置值会让一条其实可播的流被判成录不到（见 pickDouyinLiveStream 的注释）。
-  // `quality` 给了就顶掉配置值 —— 预览录制走的是固定中档，不跟用户配的录制画质。
+  // 配置档位只是插到队首而非只认它（抖音某档没转码是常态，见 pickDouyinLiveStream）；
+  // `quality` 给了就顶掉配置值：预览录制走固定中档
   const pick = pickDouyinLiveStream(room.liveItem, quality || Config.douyin.live?.quality || 'FULL_HD1')
   if (!pick.url) {
     return { ok: false, message: '这个直播间没给出可用的 flv 拉流地址，录不了' }
@@ -143,14 +112,8 @@ const resolveDouyinSource = async (url: string, quality?: string): Promise<LiveS
       qualityName: pick.qualityName,
       // 抖音的 `flv_pull_url` 本来就是 flv，不需要换封装
       suffix: 'flv',
-      // 抖音的拉流地址自带签名、实测不校验 Referer，但仍然照着
-      // `tools.ts` 抖音直链下载那条路的形状带上 UA 与 Referer：多给两个头不会让
-      // 拉流失败，缺了却可能在 CDN 侧被当成非浏览器流量。
-      //
-      // 那句 as 和 `bilibili/live-stream.ts` 里的同源：`baseHeaders` 是 axios 的
-      // 请求头类型（每个值都可能是 null / number / string[]），而
-      // `recordLiveStream` 要的是纯 `Record<string, string>`（它要把这些拼进
-      // ffmpeg 的 `-headers`）。实际值全是字符串，收窄的是类型不是内容。
+      // 抖音拉流实测不校验 Referer，仍照 tools.ts 直链下载的形状带上 UA 与 Referer，免得被 CDN 当成非浏览器流量。
+      // 那句 as 同 bilibili/live-stream.ts：baseHeaders 是 axios 头类型，实际值全是字符串，收窄的是类型不是内容
       headers: { ...(baseHeaders as Record<string, string>), Referer: 'https://live.douyin.com/' },
       name: sanitizeFilenameSegment(`抖音直播_${room.anchor.nickname}_${room.webRid}`),
       title: room.liveItem.title ?? ''
@@ -178,9 +141,7 @@ const resolveBilibiliSource = async (url: string, qn?: number): Promise<LiveSour
       url: pick.url,
       qualityName: pick.qualityName,
       suffix: BILIBILI_LIVE_SUFFIX[pick.format] ?? 'flv',
-      // 这份 headers 是 fetchBilibiliLiveStream 请求时实际用的那一份，原样带下去：
-      // B站的拉流 CDN 校验 Referer，少了就是 403，而 403 在 ffmpeg 日志里长得像
-      // 「地址失效」。
+      // 原样带上 fetchBilibiliLiveStream 实际用的那份 headers：B站拉流 CDN 校验 Referer，少了就是 403，在 ffmpeg 日志里长得像「地址失效」
       headers: pick.headers,
       name: sanitizeFilenameSegment(`B站直播_${roomId}`),
       title: ''
@@ -197,14 +158,10 @@ export interface LiveSourceQualityOverride {
 }
 
 /**
- * 从一条直播间链接取一路可录的流。
- *
- * 导出是给预览录制（`common/livePreview.ts`）复用的 —— 它要的取流步骤和录制完全一样，
- * 只有画质不同。抄第二份的代价是两条路对「不是直播间链接」「没开播」「拿不到地址」
- * 三种失败给出不同的判据，而这三种恰恰是最常见的。
+ * 从直播间链接取一路可录的流。导出给预览录制（`common/livePreview.ts`）复用：两条路对「不是直播间」「没开播」「拿不到地址」必须是同一套判据。
+ * @param override 画质覆盖，不给就用各平台的录制配置
  * @param platform 已判定好的平台
  * @param url 直播间链接
- * @param override 画质覆盖，不给就用各平台的录制配置
  * @returns 取流结果，失败时带一句给用户看的话
  */
 export const resolveLiveSource = async (
@@ -217,16 +174,11 @@ export const resolveLiveSource = async (
     : await resolveBilibiliSource(url, override.bilibiliQn)
 
 /**
- * 录一段直播并上传。
- *
- * 跑在 `runCoordinatedParse` 里面，所以这里**不**自己兜异常：取流那几步抛出来的
- * 错误要一路交给统一错误处理层去弹卡片。可预期的「录不到」是用返回值 + 一句话说明
- * 表达的，不是靠抛异常。
- *
+ * 录一段直播并上传。跑在 `runCoordinatedParse` 里，不自己兜异常：抛出的错误交给统一错误层弹卡片，可预期的「录不到」走返回值。
+ * @returns 文件真的发出去了才是 true
  * @param e 消息事件
  * @param platform 已判定好的平台
  * @param url 已从消息里抽出来的直播间链接
- * @returns 文件真的发出去了才是 true
  */
 export const recordLiveRoom = async (
   e: CommandEvent,
@@ -244,7 +196,7 @@ export const recordLiveRoom = async (
     platform === 'douyin' ? Config.douyin.live?.maxDuration : Config.bilibili.live?.maxDuration
   )
   if (clamped) {
-    logger.warn(`[直播录制] 配置的录制时长超过单次上限，已截断到 ${LIVE_RECORD_MAX_DURATION_MS / 1000} 秒`)
+    kkkLogger.warn(`[直播录制] 配置的录制时长超过单次上限，已截断到 ${LIVE_RECORD_MAX_DURATION_MS / 1000} 秒`)
   }
 
   // 目录正常在 `src/index.ts` 启动时就建好了，这里再兜一次：缺目录时 ffmpeg 报的是
@@ -276,10 +228,8 @@ export const recordLiveRoom = async (
 
   const sizeMB = await Common.getVideoFileSize(result.filePath)
 
-  // 这道闸必须在调用点自己判：`uploadFile` 里没有体积门（`downloadVideo` 那道
-  // `usefilelimit` 判断在它自己函数体内，这条路不经过它）。默认配置注释里写的
-  // 「超过视频拦截阈值的部分在上传环节会被直接拒掉」指的就是这里。
-  // 不判的话用户等满五分钟只换来一次静默的发送失败。
+  // 体积闸必须在这里判：`uploadFile` 没有体积门，`downloadVideo` 的 usefilelimit 判断在它自己函数体内，这条路不经过。
+  // 不判的话用户等满五分钟只换来一次静默的发送失败
   if (Config.upload.usefilelimit && Config.upload.filelimit && sizeMB > Config.upload.filelimit) {
     await Common.removeFile(result.filePath, true)
     await e.reply!(
@@ -289,14 +239,8 @@ export const recordLiveRoom = async (
     return false
   }
 
-  // useGroupFile 照 `downloadVideo` 的算法给：消息内嵌视频段在 ICQQ / OneBot v11 上
-  // 约 102MB 见顶、QQBot 约 75MB，而「原画档录几分钟」轻松越过这条线。
-  // 传 false 只表示「不强制」，用户自己配的 usegroupfile 仍然生效（uploadFile 里取或）。
-  //
-  // 媒体度量在体积闸之后、发送之前上报，和 bilibili.ts 那处同一个位置：超限那条分支
-  // 上面已经 return，文件压根没发出去，不该计入统计。
-  // durationMs 用的是录制这一段的墙上时间（recordLiveStream 自己算的），
-  // 而不是流的时间戳时长 —— `-t` 收口的录像这两者只差一个 ffmpeg 启动的量级。
+  // useGroupFile 不强制（照 `downloadVideo` 的算法：内嵌视频段 ICQQ/OneBot v11 约 102MB 见顶、QQBot 约 75MB），用户配的 usegroupfile 仍生效。
+  // 媒体度量在体积闸之后、发送之前上报（超限分支已 return，不该计入）；durationMs 是录制的墙上时间，`-t` 收口时与流时长只差一个 ffmpeg 启动
   reportMedia({
     kind: 'video',
     durationMs: fromMilliseconds(result.durationMs),

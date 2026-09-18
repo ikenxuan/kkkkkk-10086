@@ -12,7 +12,7 @@ const getData = vi.hoisted(() => vi.fn())
 // 15 条畸形响应用例照样全绿（它们只断言「返回空 url」，而真实请求打不通时
 // 返回的也是空 url），整体耗时从 20ms 涨到 2.6s。
 // 所以判断 mock 有没有脱靶，看耗时比看红绿准。
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: { 'User-Agent': 'test-agent' },
   Networks: class {
     constructor (options: { url: string, headers?: Record<string, string> }) {
@@ -23,11 +23,11 @@ vi.mock('../../src/module/utils/Network/index.js', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+vi.mock('../../src/module/utils/Config', () => ({
   default: { cookies: { bilibili: 'SESSDATA=test' } }
 }))
 
-const { fetchBilibiliLiveStream, listBilibiliLiveStreams } = await import('../../src/module/platform/bilibili/live-stream.js')
+const { fetchBilibiliLiveStream, listBilibiliLiveStreams } = await import('../../src/module/platform/bilibili/live-stream')
 
 /**
  * 一份结构完整的正常响应，畸形用例都从它上面剪字段。

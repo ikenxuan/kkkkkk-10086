@@ -1,6 +1,7 @@
 import { baseHeaders, Networks } from '@/module/utils/index'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
 import Config from '@/module/utils/Config'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** B站数据类型 */
 export type BilibiliDataType =
@@ -48,12 +49,7 @@ interface ConvertAvToBvResult {
   }
 }
 
-/**
- * getid 的可注入依赖，仅用于测试替换真实 amagi。
- *
- * `typeMode` 写成字面量而不是 string：amagi 的严格重载按 `typeMode: 'strict'` 挑返回类型，
- * 宽化成 string 会让下面那个 fetcher 调用两个重载都匹配不上。
- */
+/** getid 的可注入依赖，仅供测试替换真实 amagi。`typeMode` 必须是字面量：amagi 严格重载按 `typeMode: 'strict'` 挑返回类型，宽化成 string 两个重载都匹配不上 */
 export interface BilibiliIdDependencies {
   convertAvToBv: (options: { avid: number, typeMode: 'strict' }) => Promise<ConvertAvToBvResult>
 }
@@ -71,27 +67,13 @@ const getDefaultDependencies = (): BilibiliIdDependencies => {
 /** 链接模式匹配表项：[类型名称, 匹配函数, 提取函数] */
 type UrlPattern = [string, (url: string) => boolean, (url: string) => BilibiliIdData | Promise<BilibiliIdData>]
 
-/**
- * 补全缺失的协议头。
- *
- * B站的分享文案里常见 `www.bilibili.com/video/BV1xx411c7mD` 这种裸域名形式，
- * 而 `src/apps/tools.ts` 的链接提取正则把 `https?://` 写成可选（`(?:https?:\/\/)?`），
- * 所以裸域名会原样传进来。不补协议有两个代价：
- * `getLongLink()` 的 axios 请求直接失败、白跑三次重试；接着 `new URL()` 抛
- * `Invalid URL`，被外层 catch 咽掉只留一行日志 —— 用户看到的是「B站解析没反应」。
- */
+/** 补全缺失的协议头：`src/apps/tools.ts` 的提取正则把 `https?://` 写成可选，裸域名会原样传进来，不补的话 `getLongLink()` 白跑三次重试、`new URL()` 再抛 Invalid URL */
 const ensureAbsoluteUrl = (link: string): string => {
   if (!link) return link
   return /^[a-z][a-z\d+.-]*:\/\//i.test(link) ? link : `https://${link.replace(/^\/+/, '')}`
 }
 
-/**
- * `new URL()` 失败时返回 undefined。
- *
- * 匹配函数里裸调 `new URL()` 的后果比丢一条链接更重：`test()` 抛异常会中断整张模式表，
- * 排在它后面的直播间等类型再也匹配不到。长链接是网络返回的、不在本函数控制内，
- * 所以这里不假设它一定合法。
- */
+/** `new URL()` 失败时返回 undefined：匹配函数里裸调抛异常会中断整张模式表，后面的直播间等类型再也匹配不到，而长链接来自网络、不保证合法 */
 const parseUrlSafely = (link: string): URL | undefined => {
   try {
     return new URL(link)
@@ -101,20 +83,14 @@ const parseUrlSafely = (link: string): URL | undefined => {
 }
 
 /**
- * 从直播间链接里取房间号。
- *
- * 房间号不一定紧跟域名：手机端和 QQ / 空间分享出来的是 `live.bilibili.com/h5/<房间号>`，
- * 网页版还有 `/blanc/<房间号>` 这一支。只认域名后直接跟数字的话，这两种形状会匹配成
- * live 类型但房间号是 undefined，用户看到的是「该直播间链接缺少房间号」。
- *
- * 不走 `new URL()` 取 pathname，是因为长链接可能连协议头都没有 —— `getLongLink()`
- * 请求失败时原样回显入参，裸域名进来就是裸域名出去。
+ * 从直播间链接里取房间号。房间号不一定紧跟域名：手机端 / QQ 分享是 `live.bilibili.com/h5/<房间号>`，网页版还有 `/blanc/<房间号>`。
+ * 不走 `new URL()` 取 pathname：`getLongLink()` 请求失败时原样回显入参，长链接可能连协议头都没有。
  */
 const extractLiveRoomId = (link: string): string | undefined =>
   /live\.bilibili\.com(?:\/[^/?#]*)*?\/(\d+)(?:[/?#]|$)/.exec(link)?.[1]
 
 /**
- * 解析B站分享链接，返回作品ID对象
+ * 解析 B站 分享链接，返回作品 ID 对象；`dependencies` 缺省用统一 B站 API wrapper
  * @param url 分享链接
  * @param log 是否记录日志
  * @param dependencies 可注入的 av 号转换实现，缺省使用统一 B站 API wrapper
@@ -134,13 +110,12 @@ export const getBilibiliID = async (
     }).getLongLink()
 
     if (!longLink || longLink === '') {
-      logger.error('获取B站长链接失败，请稍后再试')
+      kkkLogger.error('获取B站长链接失败，请稍后再试')
       return { type: 'undefined' }
     }
 
-    // 长链接和入参一样，说明 getLongLink() 没跟出重定向，这里用 fetch 再试一次。
-    // 比较对象必须是补过协议的 absoluteUrl：拿原始 url 比，裸域名输入永远不相等，
-    // 这条兜底就被无声跳过，短链该跟的重定向再也跟不到
+    // 长链接和入参一样说明 getLongLink() 没跟出重定向，用 fetch 再试一次；
+    // 比较对象必须是补过协议的 absoluteUrl，拿原始 url 比时裸域名输入永远不相等，这条兜底会被无声跳过
     if (longLink === absoluteUrl) {
       const response = await fetch(longLink, { redirect: 'follow' })
       if (response.url && response.url !== absoluteUrl) longLink = response.url
@@ -253,15 +228,15 @@ export const getBilibiliID = async (
       if (test(longLink)) {
         const extractResult = extract(longLink)
         result = extractResult instanceof Promise ? await extractResult : extractResult
-        if (log) logger.info(`[B站链接] 类型: ${name}`, result)
+        if (log) kkkLogger.info(`[B站链接] 类型: ${name}`, result)
         break
       }
     }
   } catch (error) {
-    logger.error('[B站链接] 解析失败:', error)
+    kkkLogger.error('[B站链接] 解析失败:', error)
   }
   if (result.type === 'undefined' && log) {
-    logger.warn('[B站链接] 无法识别的链接:', longLink)
+    kkkLogger.warn('[B站链接] 无法识别的链接:', longLink)
   }
   return result
 }

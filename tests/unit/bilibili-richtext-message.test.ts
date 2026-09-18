@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { getUsernameMetadata } from '../../src/module/platform/bilibili/dynamicText.js'
+import { getUsernameMetadata } from '../../src/module/platform/bilibili/dynamicText'
 import {
   createBilibiliRichTextForwardMessage,
   mapBilibiliRichTextNodesToSegments
-} from '../../src/module/platform/bilibili/richtext-message.js'
+} from '../../src/module/platform/bilibili/richtext-message'
 
 const createSegmentFactory = () => ({
   text: vi.fn((value: string) => ({ kind: 'text', value })),

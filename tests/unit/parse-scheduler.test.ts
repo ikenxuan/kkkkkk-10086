@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  ParseQueueCapacityError,
   ParseScheduler,
   type ParseSchedulerStateEvent
-} from '../../src/module/utils/ParseScheduler.js'
+} from '../../src/module/utils/ParseScheduler'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -26,9 +27,13 @@ const createDeferred = <T>(): Deferred<T> => {
   }
 }
 
-const flushMicrotasks = async (): Promise<void> => {
-  await Promise.resolve()
-  await Promise.resolve()
+const waitForCondition = async (condition: () => boolean): Promise<void> => {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (condition()) return
+    await Promise.resolve()
+  }
+
+  throw new Error('condition was not met')
 }
 
 describe('ParseScheduler', () => {
@@ -60,26 +65,22 @@ describe('ParseScheduler', () => {
     const third = submit('third', thirdGate)
     const fourth = submit('fourth', fourthGate)
 
-    await flushMicrotasks()
-
-    expect(starts).toEqual(['first', 'second'])
+    await waitForCondition(() => starts.length === 2)
     expect(scheduler.getSnapshot()).toEqual({
       concurrency: 2,
       running: 2,
       queued: 2,
-      pending: 4,
-      runningFingerprints: ['first', 'second'],
-      queuedFingerprints: ['third', 'fourth']
+      pending: 4
     })
 
     secondGate.resolve('second-result')
     await expect(second).resolves.toBe('second-result')
-    await flushMicrotasks()
+    await waitForCondition(() => starts.length === 3)
     expect(starts).toEqual(['first', 'second', 'third'])
 
     firstGate.resolve('first-result')
     await expect(first).resolves.toBe('first-result')
-    await flushMicrotasks()
+    await waitForCondition(() => starts.length === 4)
     expect(starts).toEqual(['first', 'second', 'third', 'fourth'])
 
     thirdGate.resolve('third-result')
@@ -94,9 +95,7 @@ describe('ParseScheduler', () => {
       concurrency: 2,
       running: 0,
       queued: 0,
-      pending: 0,
-      runningFingerprints: [],
-      queuedFingerprints: []
+      pending: 0
     })
   })
 
@@ -123,11 +122,11 @@ describe('ParseScheduler', () => {
     })
 
     try {
-      await flushMicrotasks()
+      await waitForCondition(() => starts.length === 1)
       expect(starts).toEqual(['stuck-link'])
 
       await vi.advanceTimersByTimeAsync(50)
-      await flushMicrotasks()
+      await waitForCondition(() => starts.length === 2)
 
       expect(starts).toEqual(['stuck-link', 'next-link'])
       await stuckAssertion
@@ -169,7 +168,7 @@ describe('ParseScheduler', () => {
 
     blockerGate.resolve()
     await blocker
-    await flushMicrotasks()
+    await waitForCondition(() => executions === 1)
 
     expect(executions).toBe(1)
     const runningDuplicate = scheduler.submit('same-link', () => 'must-not-run')
@@ -257,6 +256,201 @@ describe('ParseScheduler', () => {
     expect(() => new ParseScheduler({ concurrency: 1.5 })).toThrow(RangeError)
   })
 
+  it('limits only queued work to the default global capacity', async () => {
+    const scheduler = new ParseScheduler({ concurrency: 1 })
+    const runningGate = createDeferred<void>()
+    const running = scheduler.submit('running', () => runningGate.promise)
+    const tracked: Array<Promise<unknown>> = [running]
+
+    try {
+      await waitForCondition(() => scheduler.getSnapshot().running === 1)
+      const queued = Array.from({ length: 10 }, (_, index) => (
+        scheduler.submit(`queued-${index}`, () => index)
+      ))
+      tracked.push(...queued)
+      const rejected = scheduler.submit('over-global-limit', () => 'must-not-run')
+
+      await expect(rejected).rejects.toMatchObject({
+        name: 'ParseQueueCapacityError',
+        code: 'ERR_PARSE_QUEUE_CAPACITY',
+        scope: 'global',
+        limit: 10
+      })
+      expect(scheduler.getSnapshot()).toEqual({
+        concurrency: 1,
+        running: 1,
+        queued: 10,
+        pending: 11
+      })
+
+      runningGate.resolve()
+      await expect(running).resolves.toBeUndefined()
+      await expect(Promise.all(queued)).resolves.toEqual(
+        Array.from({ length: 10 }, (_, index) => index)
+      )
+    } finally {
+      runningGate.resolve()
+      await Promise.allSettled(tracked)
+    }
+  })
+
+  it('limits queued work per normalized owner without counting running work', async () => {
+    const scheduler = new ParseScheduler({ concurrency: 1 })
+    const runningGate = createDeferred<void>()
+    const running = scheduler.submit('running', () => runningGate.promise, 'owner-a')
+    const tracked: Array<Promise<unknown>> = [running]
+
+    try {
+      await waitForCondition(() => scheduler.getSnapshot().running === 1)
+      const ownerA = Array.from({ length: 3 }, (_, index) => (
+        scheduler.submit(`owner-a-${index}`, () => index, 'owner-a')
+      ))
+      const ownerARejected = scheduler.submit('owner-a-over-limit', () => -1, 'owner-a')
+      const ownerB = scheduler.submit('owner-b', () => 'b', 'owner-b')
+      const ownerMissing = scheduler.submit('owner-missing', () => 'missing')
+      const ownerEmpty = scheduler.submit('owner-empty', () => 'empty', '')
+      tracked.push(...ownerA, ownerARejected, ownerB, ownerMissing, ownerEmpty)
+
+      await expect(ownerARejected).rejects.toMatchObject({
+        name: 'ParseQueueCapacityError',
+        code: 'ERR_PARSE_QUEUE_CAPACITY',
+        scope: 'owner',
+        limit: 3
+      })
+      expect(scheduler.getSnapshot()).toEqual({
+        concurrency: 1,
+        running: 1,
+        queued: 6,
+        pending: 7
+      })
+
+      runningGate.resolve()
+      await expect(running).resolves.toBeUndefined()
+      await expect(Promise.all([...ownerA, ownerB, ownerMissing, ownerEmpty])).resolves.toEqual([
+        0, 1, 2, 'b', 'missing', 'empty'
+      ])
+    } finally {
+      runningGate.resolve()
+      await Promise.allSettled(tracked)
+    }
+  })
+
+  it('does not enable owner capacity for missing or blank owners', async () => {
+    const scheduler = new ParseScheduler({ concurrency: 1, maxQueuedPerOwner: 0 })
+    const gate = createDeferred<void>()
+    const running = scheduler.submit('running', () => gate.promise)
+    running.catch(() => {})
+
+    try {
+      await waitForCondition(() => scheduler.getSnapshot().running === 1)
+      const missingOwner = scheduler.submit('missing-owner', () => 'missing')
+      const blankOwner = scheduler.submit('blank-owner', () => 'blank', '   ')
+      const realOwner = scheduler.submit('real-owner', () => 'must-not-run', 'owner')
+
+      await expect(realOwner).rejects.toMatchObject({ scope: 'owner', limit: 0 })
+      gate.resolve()
+      await expect(running).resolves.toBeUndefined()
+      await expect(Promise.all([missingOwner, blankOwner])).resolves.toEqual(['missing', 'blank'])
+    } finally {
+      gate.resolve()
+      await Promise.allSettled([running])
+    }
+  })
+
+  it('deduplicates before capacity checks and does not include owner in the fingerprint', async () => {
+    const scheduler = new ParseScheduler({ concurrency: 1 })
+    const runningGate = createDeferred<void>()
+    const running = scheduler.submit('running', () => runningGate.promise)
+    const tracked: Array<Promise<unknown>> = [running]
+
+    try {
+      await waitForCondition(() => scheduler.getSnapshot().running === 1)
+      const original = scheduler.submit('shared', () => 'shared-result', 'owner-a')
+      const queued = Array.from({ length: 9 }, (_, index) => (
+        scheduler.submit(`queued-${index}`, () => index)
+      ))
+      const duplicate = scheduler.submit('shared', () => 'must-not-run', 'owner-b')
+      tracked.push(original, duplicate, ...queued)
+
+      expect(duplicate).toBe(original)
+      expect(scheduler.getSnapshot()).toEqual({
+        concurrency: 1,
+        running: 1,
+        queued: 10,
+        pending: 11
+      })
+
+      runningGate.resolve()
+      await expect(running).resolves.toBeUndefined()
+      await expect(Promise.all([original, duplicate, ...queued])).resolves.toEqual([
+        'shared-result', 'shared-result', ...Array.from({ length: 9 }, (_, index) => index)
+      ])
+    } finally {
+      runningGate.resolve()
+      await Promise.allSettled(tracked)
+    }
+  })
+
+  it('decrements owner queued count as soon as work shifts to running', async () => {
+    const scheduler = new ParseScheduler({ concurrency: 1 })
+    const firstGate = createDeferred<void>()
+    const secondGate = createDeferred<void>()
+    const first = scheduler.submit('first', () => firstGate.promise)
+    const second = scheduler.submit('second', () => secondGate.promise, 42)
+    const waiting = [0, 1].map(index => scheduler.submit(`waiting-${index}`, () => index, '42'))
+    const tracked: Array<Promise<unknown>> = [first, second, ...waiting]
+
+    try {
+      await waitForCondition(() => scheduler.getSnapshot().running === 1)
+      firstGate.resolve()
+      await expect(first).resolves.toBeUndefined()
+      await waitForCondition(() => scheduler.getSnapshot().running === 1 && scheduler.getSnapshot().queued === 2)
+
+      const replacement = scheduler.submit('replacement', () => 'replacement', 42)
+      tracked.push(replacement)
+      expect(scheduler.getSnapshot()).toEqual({
+        concurrency: 1,
+        running: 1,
+        queued: 3,
+        pending: 4
+      })
+
+      secondGate.resolve()
+      await expect(second).resolves.toBeUndefined()
+      await expect(Promise.all([...waiting, replacement])).resolves.toEqual([0, 1, 'replacement'])
+    } finally {
+      firstGate.resolve()
+      secondGate.resolve()
+      await Promise.allSettled(tracked)
+    }
+  })
+
+  it('returns a typed capacity error instance', async () => {
+    const scheduler = new ParseScheduler({ concurrency: 1, maxQueued: 1 })
+    const gate = createDeferred<void>()
+    const running = scheduler.submit('running', () => gate.promise)
+    const tracked: Array<Promise<unknown>> = [running]
+
+    try {
+      await waitForCondition(() => scheduler.getSnapshot().running === 1)
+      const queued = scheduler.submit('queued', () => undefined)
+      const rejected = scheduler.submit('rejected', () => undefined)
+      tracked.push(queued, rejected)
+
+      await expect(rejected).rejects.toBeInstanceOf(ParseQueueCapacityError)
+      gate.resolve()
+      await Promise.all([running, queued])
+    } finally {
+      gate.resolve()
+      await Promise.allSettled(tracked)
+    }
+  })
+
+  it('rejects invalid queue limits', () => {
+    expect(() => new ParseScheduler({ maxQueued: -1 })).toThrow(RangeError)
+    expect(() => new ParseScheduler({ maxQueuedPerOwner: 1.5 })).toThrow(RangeError)
+  })
+
   it('把 guard 的取消信号交到任务手里，超时后任务侧看得见 aborted', async () => {
     vi.useFakeTimers()
     const stuckGate = createDeferred<void>()
@@ -271,18 +465,17 @@ describe('ParseScheduler', () => {
     })
 
     try {
-      await flushMicrotasks()
+      await waitForCondition(() => observed !== undefined)
       // 任务一开始就该拿到一个还没触发的信号，而不是 undefined。
       expect(observed).toBeInstanceOf(AbortSignal)
       expect(observed?.aborted).toBe(false)
 
       await vi.advanceTimersByTimeAsync(50)
-      await flushMicrotasks()
+      await stuckAssertion
 
       // 超时不只是让外面的 Promise reject：任务侧必须真的被通知到，
       // 否则它会带着连接和内存一路跑到底。
       expect(observed?.aborted).toBe(true)
-      await stuckAssertion
     } finally {
       stuckGate.resolve()
       await Promise.allSettled([stuck])

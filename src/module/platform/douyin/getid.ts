@@ -1,4 +1,5 @@
 import { baseHeaders, Networks } from '@/module/utils/index'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 抖音数据类型 */
 export type DouyinDataType =
@@ -44,7 +45,7 @@ export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData
     }).getLongLink()
 
     if (!longLink || longLink === '') {
-      logger.error('获取抖音长链接失败，请稍后再试')
+      kkkLogger.error('获取抖音长链接失败，请稍后再试')
       return { type: 'undefined' }
     }
 
@@ -69,13 +70,8 @@ export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData
         'live_direct',
         url => url.includes('live.douyin.com'),
         url => {
-          // 用正则取路径首段，不能用 `url.split('/').pop()`：真实分享链接普遍带 query
-          // （`live.douyin.com/26139686?unique_k=2333` → `26139686?unique_k=2333`），
-          // 带尾斜杠时 pop() 更是直接得到空串。两种情况都会把脏值当房间号发出去。
-          //
-          // 注意这里取到的是 **web_rid**（可直接访问 live.douyin.com/{web_rid} 的展示号），
-          // 不是接口要的 room_id_str。字段名沿用 `room_id` 是为了兼容既有消费方
-          // （pushPreview.ts 就把它当 webRid 用），真正的 room_id 由消费方向接口反查。
+          // 用正则取路径首段而不是 `split('/').pop()`：分享链接普遍带 query、有时带尾斜杠，pop() 会把脏值或空串当房间号发出去。
+          // 取到的是 web_rid（live.douyin.com/{web_rid} 的展示号）而非接口要的 room_id_str；字段名沿用 `room_id` 是兼容既有消费方（pushPreview.ts 当 webRid 用），真正的 room_id 由消费方反查。
           const match = /live\.douyin\.com\/([A-Za-z\d_-]+)/.exec(url)
           return {
             type: 'live_room_detail',
@@ -130,15 +126,15 @@ export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData
     for (const [name, test, extract] of urlPatterns) {
       if (test(longLink)) {
         result = extract(longLink)
-        if (log) logger.info(`[抖音链接] 类型: ${name}`, result)
+        if (log) kkkLogger.info(`[抖音链接] 类型: ${name}`, result)
         break
       }
     }
   } catch (error) {
-    logger.error('[抖音链接] 解析失败:', error)
+    kkkLogger.error('[抖音链接] 解析失败:', error)
   }
   if (result.type === 'undefined' && log) {
-    logger.warn(`[抖音链接] 无法识别的链接: ${longLink}`)
+    kkkLogger.warn(`[抖音链接] 无法识别的链接: ${longLink}`)
   }
   return result
 }

@@ -35,7 +35,7 @@ commentImageCollection: true
 videopriority: false
 
 # 视频画质偏好设置，0 为自动根据大小选择，其他为固定画质
-#  - 0: 自动根据大小选择
+#  - 0: 自动根据大小选择（自动档：在装得下体积上限的清晰度里挑最好的，上限见下方 maxAutoVideoSize）
 #  - 6: 240P 极速 (仅MP4格式支持)
 #  - 16: 360P 流畅
 #  - 32: 480P 清晰
@@ -48,7 +48,11 @@ videopriority: false
 #  - 127: 8K 超高清 (需大会员且支持8K)
 videoQuality: 0
 
-# 自动画质模式下可接受的最大视频大小（单位：MB），仅在 videoQuality 为 0 时生效
+# 自动画质模式（videoQuality: 0）下可接受的最大视频大小（单位：MB），仅 videoQuality 为 0 时生效
+# 与「视频拦截阈值」upload.filelimit 同时生效，谁更严谁说话：填得比 filelimit 大不会放开体积，
+# 因为超过 filelimit 的视频在上传环节会被直接拒掉（filelimit 要开着「视频上传拦截」usefilelimit 才算数）。
+# 填 0 表示这一路不设限，只受 filelimit 约束；两边都没有效值时兜底 100MB
+# 固定档位（videoQuality 非 0）时本项不生效，改由 filelimit 单独限体积。推送路径另有 pushMaxAutoVideoSize
 maxAutoVideoSize: 50
 
 # 谁可以触发扫码登录

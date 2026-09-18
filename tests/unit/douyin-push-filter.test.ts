@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const shouldFilterMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
@@ -18,24 +18,24 @@ vi.mock('../../src/module/utils/index.js', () => ({
   processImageUrl: vi.fn()
 }))
 
-vi.mock('../../src/module/db/index.js', () => ({
+vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
   douyinDB: { shouldFilter: shouldFilterMock }
 }))
 
-vi.mock('../../src/module/platform/douyin/index.js', () => ({
+vi.mock('../../src/module/platform/douyin/index', () => ({
   getDouyinID: vi.fn(),
   douyinProcessVideos: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -49,10 +49,10 @@ globalThis.logger = {
 
 const {
   normalizePushTypes,
-  getDouyinMusicUrl,
   getDouyinLiveVideoUrl,
   skipDynamic
-} = await import('../../src/module/platform/douyin/push.js')
+} = await import('../../src/module/platform/douyin/push')
+const { getDouyinMusicUrl } = await import('../../src/module/platform/douyin/musicUrl')
 
 beforeEach(() => {
   shouldFilterMock.mockReset()

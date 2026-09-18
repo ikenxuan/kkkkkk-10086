@@ -1,10 +1,10 @@
 // 导入即注册 B 站风控（-352）错误处理策略
-import './riskControl.js'
+import './riskControl'
 
-export * from './types.js'
-export * from './bilibili.js'
-export * from './login.js'
-export * from './getid.js'
-export * from './genParams.js'
-export * from './comments.js'
-export * from './push.js'
+export * from './types'
+export * from './bilibili'
+export * from './login'
+export * from './getid'
+export * from './genParams'
+export * from './comments'
+export * from './push'

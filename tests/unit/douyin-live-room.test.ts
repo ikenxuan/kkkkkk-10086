@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/live-room.js'
+import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/live-room'
 
 /**
  * `douyin/live-room.ts` 的两步解析护栏。
@@ -24,7 +24,7 @@ globalThis.logger = {
   debug: vi.fn(), error: vi.fn(), info: vi.fn(), mark: vi.fn(), warn: vi.fn()
 } as unknown as typeof logger
 
-const { resolveDouyinLiveRoom } = await import('../../src/module/platform/douyin/live-room.js')
+const { resolveDouyinLiveRoom } = await import('../../src/module/platform/douyin/live-room')
 
 /**
  * 方法名从被测模块的入参类型上取，下面的期望序列都用 `satisfies` 钉在它上面。

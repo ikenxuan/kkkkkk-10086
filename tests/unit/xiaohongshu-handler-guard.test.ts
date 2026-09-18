@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { xiaohongshuFetcher } from '../../src/module/utils/amagiClient.js'
+import type { xiaohongshuFetcher } from '../../src/module/utils/amagiClient'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
 
 /**
  * 取数方法名的全集。下面的期望数组都用 `satisfies` 钉在它上面：`toEqual` 的形参是
@@ -35,32 +36,40 @@ const api = vi.hoisted(() => {
   }
 })
 const renderMock = vi.hoisted(() => vi.fn())
+const downloadVideoMock = vi.hoisted(() => vi.fn())
+const loggerDebug = vi.fn()
+const loggerError = vi.fn()
 
-vi.mock('../../src/module/utils/Config.js', () => ({
+globalThis.logger = {
+  debug: loggerDebug,
+  error: loggerError
+} as unknown as typeof logger
+
+vi.mock('../../src/module/utils/Config', () => ({
   default: configMock
 }))
 
-vi.mock('../../src/module/utils/Network/index.js', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {}
 }))
 
-vi.mock('../../src/module/utils/Render.js', () => ({
+vi.mock('../../src/module/utils/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/module/utils/Common.js', () => ({
+vi.mock('../../src/module/utils/Common', () => ({
   default: { removeFile: vi.fn() }
 }))
 
-vi.mock('../../src/module/utils/ImageHelper.js', () => ({
+vi.mock('../../src/module/utils/ImageHelper', () => ({
   processImageUrl: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common.js', () => ({
+vi.mock('../../src/runtime/host/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
-vi.mock('../../src/module/platform/xiaohongshu/livePhoto.js', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
@@ -72,7 +81,19 @@ vi.mock('../../src/module/platform/xiaohongshu/livePhoto.js', () => ({
 // 都在里面，桩掉「置顶排在前面」这条就没在验真东西了。Config / ImageHelper 已经打过桩，
 // 真模块跑起来没有外部依赖（表情列表拿 { success: true } 时 buildXiaohongshuEmojiList 自然返回 []）。
 
-vi.mock('../../src/module/utils/Base.js', () => ({
+// 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
+// message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
+  if (typeof status !== 'object' || status === null) return false
+  const { message_id, data, error } = status as Record<string, unknown>
+  if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+  if (Array.isArray(message_id) && message_id.length > 0) return true
+  if (Array.isArray(data) && data.length > 0) return true
+  if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+  return true
+})
+
+vi.mock('../../src/module/utils/Base', () => ({
   Base: class {
     e: unknown
 
@@ -80,15 +101,22 @@ vi.mock('../../src/module/utils/Base.js', () => ({
       this.e = e
     }
   },
-  downloadVideo: vi.fn()
+  downloadVideo: downloadVideoMock,
+  wasMessageSent: wasMessageSentStub
 }))
 
-vi.mock('../../src/module/utils/amagiClient.js', () => ({
+vi.mock('../../src/module/utils/amagiClient', () => ({
   xiaohongshuFetcher: api.fetcher,
   buildAmagiRequestConfig: api.buildAmagiRequestConfig
 }))
 
-const { Xiaohongshu, fetchConfiguredNoteComments } = await import('../../src/module/platform/xiaohongshu/xiaohongshu.js')
+/** 宿主 loader 把发送异常吞成这个形状（lib/plugins/loader.js:471-475），不抛也没发出去 */
+const failedSend = () => ({ message_id: [], data: [], error: [new Error('发送消息错误')] })
+
+/** 适配器汇报发送成功的形状，见 tests/unit/upload-send-result.test.ts */
+const sentOk = () => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
+
+const { Xiaohongshu, fetchConfiguredNoteComments } = await import('../../src/module/platform/xiaohongshu/xiaohongshu')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */
 const touchedApiMethods = (): XiaohongshuApiMethod[] => {
@@ -102,6 +130,10 @@ beforeEach(() => {
   configMock.xiaohongshu.sendContent = []
   configMock.xiaohongshu.numcomment = 5
   renderMock.mockReset()
+  downloadVideoMock.mockReset()
+  downloadVideoMock.mockResolvedValue(true)
+  loggerDebug.mockClear()
+  loggerError.mockClear()
   for (const method of Object.values(api.fetcher)) method.mockReset()
   api.fetcher.fetchNoteDetail.mockResolvedValue({
     success: true,
@@ -120,8 +152,8 @@ describe('Xiaohongshu guarded Amagi integration', () => {
     const reply = vi.fn()
     const handler = new Xiaohongshu({ reply } as never)
 
-    await expect(handler.XiaohongshuHandler({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' }))
-      .resolves.toBe(true)
+    await expect(handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-1；sendContent=[]'))
 
     expect(api.fetcher.fetchNoteDetail).toHaveBeenCalledWith(
       { typeMode: 'strict', note_id: 'note-1', xsec_token: 'token-1' },
@@ -142,10 +174,91 @@ describe('Xiaohongshu guarded Amagi integration', () => {
     const reply = vi.fn()
     const handler = new Xiaohongshu({ reply } as never)
 
-    await expect(handler.XiaohongshuHandler({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' }))
-      .resolves.toBe(true)
+    await expect(handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-1；sendContent=[]'))
 
     expect(reply).toHaveBeenCalledWith('检测到小红书链接，开始解析')
+  })
+
+  it('replies and stays unresolved when the configured Cookie is missing', async () => {
+    configMock.cookies.xiaohongshu = ''
+    const reply = vi.fn()
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-cookie', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseUnresolved('未配置小红书 Cookies；note_id=note-cookie'))
+
+    expect(reply).toHaveBeenCalledWith('我还没有小红书 Cookies，暂时无法解析')
+    expect(touchedApiMethods()).toEqual([])
+  })
+
+  it('keeps note_id in an empty detail error', async () => {
+    api.fetcher.fetchNoteDetail.mockResolvedValue({ success: true, data: { data: { items: [] } } })
+    const handler = new Xiaohongshu({ reply: vi.fn() } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-empty', xsec_token: 'token-1' }))
+      .rejects.toThrow('小红书笔记数据为空；note_id=note-empty')
+  })
+
+  it('keeps note_id in the emoji fallback log', async () => {
+    configMock.xiaohongshu.sendContent = ['info']
+    const emojiError = new Error('emoji exploded')
+    api.fetcher.fetchEmojiList.mockRejectedValue(emojiError)
+    renderMock.mockResolvedValue('rendered-note-card')
+    const handler = new Xiaohongshu({ reply: vi.fn() } as never)
+
+    await handler.parse({ type: 'note', note_id: 'note-emoji', xsec_token: 'token-1' })
+
+    expect(loggerDebug).toHaveBeenCalledWith('[小红书] 获取表情列表失败，使用纯文本渲染；note_id=note-emoji: emoji exploded')
+  })
+
+  it('returns succeeded only after sending a rendered card', async () => {
+    configMock.xiaohongshu.sendContent = ['info']
+    renderMock.mockResolvedValue('rendered-note-card')
+    // 用例意图是「卡片发到用户手上了」，所以 reply 要回适配器汇报成功的形状
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-output', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseSucceeded())
+
+    expect(reply).toHaveBeenCalledWith('rendered-note-card')
+  })
+
+  it('stays unresolved when video delivery reports no output', async () => {
+    configMock.xiaohongshu.sendContent = ['video']
+    api.fetcher.fetchNoteDetail.mockResolvedValue({
+      success: true,
+      data: {
+        data: {
+          items: [{ note_card: { note_id: 'note-video', video: { url_default: 'https://example.com/video.mp4' } } }]
+        }
+      }
+    })
+    downloadVideoMock.mockResolvedValue(false)
+    const handler = new Xiaohongshu({ reply: vi.fn() } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-video', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-video；sendContent=["video"]'))
+  })
+
+  it('propagates a technical media task failure instead of reporting success or unresolved', async () => {
+    configMock.xiaohongshu.sendContent = ['video']
+    api.fetcher.fetchNoteDetail.mockResolvedValue({
+      success: true,
+      data: {
+        data: {
+          items: [{ note_card: { note_id: 'note-throw', video: { url_default: 'https://example.com/video.mp4' } } }]
+        }
+      }
+    })
+    const technicalError = new Error('download exploded')
+    downloadVideoMock.mockRejectedValue(technicalError)
+    const handler = new Xiaohongshu({ reply: vi.fn() } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-throw', xsec_token: 'token-1' }))
+      .rejects.toMatchObject({ name: 'AggregateError', errors: [technicalError] })
+    expect(loggerError).toHaveBeenCalledWith('[小红书] 视频下载与发送任务失败；note_id=note-throw', technicalError)
   })
 
   it('stays silent when parseTip is disabled', async () => {
@@ -153,9 +266,105 @@ describe('Xiaohongshu guarded Amagi integration', () => {
     const reply = vi.fn()
     const handler = new Xiaohongshu({ reply } as never)
 
-    await handler.XiaohongshuHandler({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
+    await handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
 
     expect(reply).not.toHaveBeenCalledWith('检测到小红书链接，开始解析')
+  })
+})
+
+/*
+  宿主 loader 发送抛错时 reply 返回 `{ error: [err] }` 而不是抛出去
+  （lib/plugins/loader.js:471-475），所以「reply 调过了」不等于内容到了用户手上。
+  判据统一走 wasMessageSent，四个平台一致。
+*/
+describe('Xiaohongshu 只把真发出去的 reply 算作产出', () => {
+  const NOTE = { type: 'note' as const, note_id: 'note-send', xsec_token: 'token-1' }
+
+  it('每条 reply 都报发送失败时判 unresolved', async () => {
+    configMock.xiaohongshu.sendContent = ['info']
+    renderMock.mockResolvedValue('rendered-note-card')
+    const reply = vi.fn().mockResolvedValue(failedSend())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-send；sendContent=["info"]'))
+
+    expect(reply).toHaveBeenCalledWith('rendered-note-card')
+  })
+
+  it('reply 报已发送时判 succeeded', async () => {
+    configMock.xiaohongshu.sendContent = ['info']
+    renderMock.mockResolvedValue('rendered-note-card')
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE)).resolves.toEqual(parseSucceeded())
+  })
+
+  // 笔记卡发失败、评论卡发出去了：至少一条到用户手上就算这次解析有产出
+  it('一条支线发失败另一条发成功时仍判 succeeded', async () => {
+    configMock.xiaohongshu.sendContent = ['info', 'comment']
+    renderMock.mockImplementation(async (route: string) => `rendered:${route}`)
+    api.fetcher.fetchNoteComments.mockResolvedValue({
+      success: true,
+      data: { data: { comments: [{ id: 'c1', user_info: { nickname: 'u1' }, show_tags: [] }], has_more: false } }
+    })
+    const reply = vi.fn(async (message: unknown) =>
+      message === 'rendered:xiaohongshu/comment' ? sentOk() : failedSend())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE)).resolves.toEqual(parseSucceeded())
+
+    expect(reply).toHaveBeenCalledWith('rendered:xiaohongshu/noteInfo')
+    expect(reply).toHaveBeenCalledWith('rendered:xiaohongshu/comment')
+  })
+
+  /*
+    「开始解析」「这个笔记没有评论 ~」「未找到可用的视频地址」都只是状态说明，
+    发出去了用户手上仍然什么内容都没有，不能把 unresolved 顶成 succeeded。
+  */
+  it('进度提示与「没有评论」这类说明不算业务内容', async () => {
+    configMock.app.parseTip = true
+    configMock.xiaohongshu.sendContent = ['comment']
+    api.fetcher.fetchNoteComments.mockResolvedValue({
+      success: true,
+      data: { data: { comments: [], has_more: false } }
+    })
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-send；sendContent=["comment"]'))
+
+    expect(reply).toHaveBeenCalledWith('检测到小红书链接，开始解析')
+    expect(reply).toHaveBeenCalledWith('这个笔记没有评论 ~')
+  })
+
+  it('「未找到可用的视频地址」发出去了也不算产出', async () => {
+    configMock.xiaohongshu.sendContent = ['video']
+    api.fetcher.fetchNoteDetail.mockResolvedValue({
+      success: true,
+      data: { data: { items: [{ note_card: { note_id: 'note-send', video: { media: { stream: {} } } } }] } }
+    })
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-send；sendContent=["video"]'))
+
+    expect(reply).toHaveBeenCalledWith('未找到可用的视频地址')
+    expect(downloadVideoMock).not.toHaveBeenCalled()
+  })
+
+  // 「我还没有小红书 Cookies」同理：这条早退在 reply 之前就定了 unresolved，
+  // 提示发成功也不能翻案
+  it('缺 Cookie 的提示发送成功也仍判 unresolved', async () => {
+    configMock.cookies.xiaohongshu = ''
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE))
+      .resolves.toEqual(parseUnresolved('未配置小红书 Cookies；note_id=note-send'))
   })
 })
 
@@ -359,7 +568,7 @@ describe('Xiaohongshu comment rendering after pagination', () => {
     renderMock.mockResolvedValue('rendered-comment-image')
 
     const handler = new Xiaohongshu({ reply: vi.fn() } as never)
-    await handler.XiaohongshuHandler({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
+    await handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
 
     expect(renderMock).toHaveBeenCalledWith('xiaohongshu/comment', expect.objectContaining({
       CommentLength: 2,
@@ -395,7 +604,7 @@ describe('Xiaohongshu comment rendering after pagination', () => {
     renderMock.mockResolvedValue('rendered-comment-image')
 
     const handler = new Xiaohongshu({ reply: vi.fn() } as never)
-    await handler.XiaohongshuHandler({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
+    await handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
 
     const payload = renderMock.mock.calls.find(([template]) => template === 'xiaohongshu/comment')?.[1]
     expect(payload.CommentsData).toHaveLength(2)

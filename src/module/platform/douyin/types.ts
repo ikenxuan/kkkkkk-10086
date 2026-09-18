@@ -5,15 +5,16 @@
  * 那几个，push 侧统一加 `Push` 前缀区分。
  */
 
-import type { douyinComments } from './comments.js'
-import type { DouyinDanmakuElem } from './danmaku.js'
-import type { DouyinDataType, DouyinIdData } from './getid.js'
-import type { DouyinLiveItem, DouyinRoomData } from './live.js'
-import type { DouyinAweme as WorkTypeDouyinAweme, DouyinLiveImageVideo } from './workType.js'
+import type { douyinComments } from './comments'
+import type { DouyinDanmakuElem } from './danmaku'
+import type { DouyinDataType, DouyinIdData } from './getid'
+import type { DouyinLiveItem, DouyinRoomData } from './live'
+import type { DouyinAweme as WorkTypeDouyinAweme, DouyinLiveImageVideo } from './workType'
 import type { DouyinFilterPushItem } from '@/module/db/douyin'
 import type { Base, UploadRecord } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/types'
 import type { DouyinPushType } from '@/types/database'
+import type { MessageEvent } from '@/types/message'
 import type { DyEmojiList } from '@ikenxuan/amagi'
 
 // ==================== 来自 douyin.ts ====================
@@ -179,13 +180,11 @@ export type DouyinResourceType = DouyinDataType
 
 export type BaseDouyinEvent = NonNullable<ConstructorParameters<typeof Base>[0]>
 
-export type DouyinEvent = BaseDouyinEvent & {
-  message_id?: string | number
-}
+/** `message_id` 取自宿主事件，用来做表情回应与语音的引用回复 */
+export type DouyinEvent = BaseDouyinEvent & Pick<MessageEvent, 'message_id'>
 
-export type DouyinRuntimeEvent = DouyinEvent & {
-  reply: (...args: unknown[]) => Promise<unknown>
-}
+/** 解析路径上的事件：`reply` 必填，这条路径由命令触发 */
+export type DouyinRuntimeEvent = DouyinEvent & Required<Pick<BaseEvent, 'reply'>>
 
 export type DouyinConstructorData = Omit<DouyinIdData, 'type'> & { type: string }
 
@@ -254,14 +253,8 @@ export interface PushDouyinLiveImageItem {
   video?: DouyinLiveImageVideo
 }
 
-export interface DouyinPushEvent extends BaseEvent {
-  group_id?: string | number
-  groupId?: string | number
-  self_id?: string | number
-  selfId?: string | number
-  group_name?: string
-  msg?: string
-}
+/** 推送路径上的事件：在 `BaseEvent` 之外还要读会话号与群名 */
+export type DouyinPushEvent = BaseEvent & Pick<MessageEvent, 'group_id' | 'groupId' | 'self_id' | 'group_name' | 'msg'>
 
 export interface PushTarget {
   groupId: string

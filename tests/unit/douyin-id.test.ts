@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const getLongLink = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index.js', () => ({
+vi.mock('../../src/module/utils/index', () => ({
   baseHeaders: {},
   Networks: class {
     getLongLink = getLongLink
@@ -20,7 +20,7 @@ globalThis.logger = {
   debug: vi.fn()
 } as unknown as typeof logger
 
-const { getDouyinID } = await import('../../src/module/platform/douyin/getid.js')
+const { getDouyinID } = await import('../../src/module/platform/douyin/getid')
 
 const fetchSpy = vi.spyOn(globalThis, 'fetch')
 

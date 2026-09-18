@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { isParseUnresolved, parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
 
 const axiosGet = vi.hoisted(() => vi.fn())
 
@@ -13,7 +14,7 @@ globalThis.logger = {
   warn: vi.fn()
 } as unknown as typeof logger
 
-const { getXiaohongshuID } = await import('../../src/module/platform/xiaohongshu/getid.js')
+const { getXiaohongshuID } = await import('../../src/module/platform/xiaohongshu/getid')
 
 /** 模拟 axios 跟随重定向后的最终地址 */
 const respondWith = (responseUrl?: string): void => {
@@ -55,24 +56,41 @@ describe('getXiaohongshuID', () => {
     it(`extracts the note id from ${name}`, async () => {
       respondWith(responseUrl)
 
-      expect(await getXiaohongshuID('https://xhslink.com/share')).toEqual(expected)
+      expect(await getXiaohongshuID('https://xhslink.com/share')).toEqual(parseSucceeded(expected))
     })
   }
 
   it('falls back to the requested url when the response exposes no final url', async () => {
     respondWith(undefined)
 
-    expect(await getXiaohongshuID('https://www.xiaohongshu.com/explore/mno345?xsec_token=TOKEN4')).toEqual({
+    expect(await getXiaohongshuID('https://www.xiaohongshu.com/explore/mno345?xsec_token=TOKEN4')).toEqual(parseSucceeded({
       type: 'note',
       note_id: 'mno345',
       xsec_token: 'TOKEN4'
-    })
+    }))
   })
 
-  it('rejects a link that carries no note id', async () => {
+  it('returns unresolved with note id and input context when no note id can be extracted', async () => {
     respondWith('https://www.xiaohongshu.com/user/profile/abc')
 
-    await expect(getXiaohongshuID('https://xhslink.com/share')).rejects.toThrow('无法从链接中提取小红书笔记ID')
+    await expect(getXiaohongshuID('https://xhslink.com/share')).resolves.toEqual(parseUnresolved(
+      '无法从链接中提取小红书笔记ID；note_id=missing；input=https://xhslink.com/share；resolved=https://www.xiaohongshu.com/user/profile/abc'
+    ))
+  })
+
+  it('redacts tokens from unresolved input and redirect context', async () => {
+    respondWith('https://www.xiaohongshu.com/user/profile/abc?xsec_token=REDIRECT_SECRET&xsec_source=pc')
+
+    const result = await getXiaohongshuID('https://xhslink.com/share?xsec_token=INPUT_SECRET')
+
+    expect(isParseUnresolved(result)).toBe(true)
+    if (!isParseUnresolved(result)) throw new Error('expected unresolved result')
+    expect(result.reason).toContain('note_id=missing')
+    expect(result.reason).toContain('https://xhslink.com/share')
+    expect(result.reason).toContain('https://www.xiaohongshu.com/user/profile/abc')
+    expect(result.reason).not.toContain('INPUT_SECRET')
+    expect(result.reason).not.toContain('REDIRECT_SECRET')
+    expect(result.reason).not.toContain('xsec_token')
   })
 
   it('logs the parsed result unless logging is disabled', async () => {

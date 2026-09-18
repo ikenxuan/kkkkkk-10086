@@ -29,7 +29,7 @@ import { at } from '@/module/utils/record'
 import type { ImageMessage } from '@/module/utils/imagePayload'
 
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
-import { buildDouyinResolutionInfo, type DouyinBitRateItem, isDouyinHdrStream } from './videoQuality.js'
+import { buildDouyinResolutionInfo, type DouyinBitRateItem, isDouyinHdrStream } from './videoQuality'
 import {
   getDouyinWorkCoverUrl,
   isDouyinArticle,
@@ -38,7 +38,7 @@ import {
   normalizeArticleImages,
   parseJsonSafely,
   type DouyinAweme as WorkTypeDouyinAweme
-} from './workType.js'
+} from './workType'
 
 /**
  * @param Desc - 作品原始描述文本

@@ -12,17 +12,10 @@
  */
 
 import { buildAmagiRequestConfig, douyinGuest } from '@/module/utils/amagiClient'
+import { kkkLogger } from '@/module/utils/logger'
 import { isRecord } from '@/module/utils/record'
 
-import type { DouyinMusicInfo } from './types.js'
-
-/** 同 `musicUrl.ts`：裸写 `logger?.debug?.()` 会 ReferenceError，所以显式窄化一次 */
-type HostLogger = {
-  debug?: (message: string, ...rest: unknown[]) => void
-  info?: (message: string) => void
-  mark?: (message: string) => void
-}
-const hostLogger = (globalThis as { logger?: HostLogger }).logger
+import type { DouyinMusicInfo } from './types'
 
 export interface GuestMusicFetchOptions {
   fetchGuestMusicInfo?: (musicId: string) => Promise<unknown>
@@ -96,7 +89,7 @@ export const fetchGuestDouyinMusicInfo = async (
     return isRecord(info) && typeof info.mid === 'string' && info.mid !== '' ? info : null
   } catch (error) {
     // 原声不存在时抖音回非 0 的 status_code，被抛成 AmagiError —— 干净的失败信号，吞掉走兜底
-    hostLogger?.debug?.(`[抖音原声] 游客接口取原声失败 music_id=${id}`, error)
+    kkkLogger.debug(`[抖音原声] 游客接口取原声失败 music_id=${id}`, error)
     return null
   }
 }
@@ -126,7 +119,7 @@ export const fetchGuestDouyinMusicAwemeIds = async (
       .map((item: unknown) => (isRecord(item) && typeof item.aweme_id === 'string' ? item.aweme_id : ''))
       .filter(Boolean)
   } catch (error) {
-    hostLogger?.debug?.(`[抖音原声] 游客接口取作品列表失败 music_id=${id}`, error)
+    kkkLogger.debug(`[抖音原声] 游客接口取作品列表失败 music_id=${id}`, error)
     return []
   }
 }
@@ -235,7 +228,7 @@ export const resolveDouyinMusicInfo = async (
       return true
     } catch (error) {
       // 源作品可能已删、私密，或这次被 Argus 拦下 —— 都只影响 mp3，不影响原声本体
-      hostLogger?.debug?.(`[抖音原声] 源作品 ${awemeId} 取数失败，换下一个候选`, error)
+      kkkLogger.debug(`[抖音原声] 源作品 ${awemeId} 取数失败，换下一个候选`, error)
       return false
     }
   }
@@ -250,10 +243,7 @@ export const resolveDouyinMusicInfo = async (
   }
 
   const music_info = mergeDouyinMusicInfo(guest, workMusic)
-  // 取 `mark` 再退回 `info`，不写 `hostLogger?.mark?.()` —— 宿主没有 mark 时那样写会静默丢日志
-  const emitLog = hostLogger?.mark ?? hostLogger?.info
-  emitLog?.call(
-    hostLogger,
+  kkkLogger.mark(
     `[抖音原声] 游客接口取数成功 music_id=${id} 源作品=${sourceAwemeId || '无'} 音频=${workMusic ? '有' : '无'}`
   )
   return { music_info, source: workMusic ? 'guest+work' : 'guest', sourceAwemeId }
@@ -285,17 +275,15 @@ export const fetchDouyinMusicDetail = async (
   try {
     music = readMusicDetail(await fetchMusicInfo(id))
   } catch (error) {
-    hostLogger?.debug?.(`[抖音原声] music/detail 取数失败，退回游客接口 music_id=${id}`, error)
+    kkkLogger.debug(`[抖音原声] music/detail 取数失败，退回游客接口 music_id=${id}`, error)
     return null
   }
   if (!music) {
-    hostLogger?.debug?.(`[抖音原声] music/detail 没回可用的 music_info，退回游客接口 music_id=${id}`)
+    kkkLogger.debug(`[抖音原声] music/detail 没回可用的 music_info，退回游客接口 music_id=${id}`)
     return null
   }
 
-  const emitLog = hostLogger?.mark ?? hostLogger?.info
-  emitLog?.call(
-    hostLogger,
+  kkkLogger.mark(
     `[抖音原声] music/detail 取数成功 music_id=${id} 字段=${Object.keys(music).length} 音频=${isRecord(music.play_url) ? '有' : '无'}`
   )
   return { music_info: music as unknown as DouyinMusicInfo, source: 'music_detail', sourceAwemeId: '' }

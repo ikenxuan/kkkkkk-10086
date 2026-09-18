@@ -1,5 +1,7 @@
 import axios from 'axios'
-import type { XiaohongshuNoteId } from './types.js'
+import type { XiaohongshuNoteId } from './types'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
+import { kkkLogger } from '@/module/utils/logger'
 
 const safeDecode = (value: string): string => {
   try {
@@ -35,6 +37,15 @@ export const resolveEffectiveLink = (link: string): string => {
   return normalizedLink
 }
 
+const describeLink = (link: string): string => {
+  try {
+    const url = new URL(link)
+    return `${url.origin}${url.pathname}`
+  } catch {
+    return link.split(/[?#]/, 1)[0] || '<invalid-url>'
+  }
+}
+
 const pickToken = (link: string): string | undefined => {
   try {
     const url = new URL(link)
@@ -53,7 +64,7 @@ const pickToken = (link: string): string | undefined => {
  * @param url 小红书分享链接
  * @param log 是否打印解析结果
  */
-export const getXiaohongshuID = async (url: string, log = true): Promise<XiaohongshuNoteId> => {
+export const getXiaohongshuID = async (url: string, log = true): Promise<ParseAttempt<XiaohongshuNoteId>> => {
   const response = await axios.get(url, {
     maxRedirects: 5,
     headers: {
@@ -71,7 +82,9 @@ export const getXiaohongshuID = async (url: string, log = true): Promise<Xiaohon
     /[?&]target_note_id=([0-9a-zA-Z]+)/.exec(normalizedLink)?.[1] ||
     /xiaohongshu\.com\/(?:discovery\/item|explore)\/([0-9a-zA-Z]+)/.exec(normalizedInput)?.[1]
 
-  if (!noteId) throw new Error('无法从链接中提取小红书笔记ID')
+  if (!noteId) {
+    return parseUnresolved(`无法从链接中提取小红书笔记ID；note_id=missing；input=${describeLink(url)}；resolved=${describeLink(longLink)}`)
+  }
 
   const result: XiaohongshuNoteId = {
     type: 'note',
@@ -79,6 +92,6 @@ export const getXiaohongshuID = async (url: string, log = true): Promise<Xiaohon
     xsec_token: token
   }
 
-  if (log) logger.debug(`[小红书] 链接解析结果: ${JSON.stringify(result)}`)
-  return result
+  if (log) kkkLogger.debug(`[小红书] 链接解析结果: ${JSON.stringify(result)}`)
+  return parseSucceeded(result)
 }

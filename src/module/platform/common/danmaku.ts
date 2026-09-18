@@ -1,5 +1,6 @@
 import fs from 'fs'
 import { ffmpeg, ffprobe } from '@/module/utils/FFmpeg'
+import { kkkLogger } from '@/module/utils/logger'
 
 /** 弹幕来源平台 */
 export type DanmakuSource = 'bilibili' | 'douyin'
@@ -198,7 +199,7 @@ export const burnDanmaku = async (
       outputPath
     ])
     if (!result?.status) {
-      logger.error(`[Danmaku] ${source} 弹幕烧录失败`, result)
+      kkkLogger.error(`[Danmaku] ${source} 弹幕烧录失败`, result)
       return false
     }
     return true

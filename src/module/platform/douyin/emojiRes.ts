@@ -21,16 +21,30 @@ import path from 'node:path'
 
 import { DataPath } from '@/dir'
 import { buildAmagiRequestConfig, douyinGuest } from '@/module/utils/amagiClient'
-import { isRecord } from '@/module/utils/record'
+import { kkkLogger } from '@/module/utils/logger'
+import { at, isRecord } from '@/module/utils/record'
+import type { DyEmojiList } from '@ikenxuan/amagi'
 
-type HostLogger = {
-  mark?: (...args: unknown[]) => void
-  info?: (...args: unknown[]) => void
-  debug?: (...args: unknown[]) => void
-  warn?: (...args: unknown[]) => void
+/**
+ * @param data - 表情数据对象
+ * @returns 表情名与地址的清单
+ */
+export const Emoji = (data: DyEmojiList): Array<{ name: string, url: string | undefined }> => {
+  const ListArray: Array<{ name: string, url: string | undefined }> = []
+
+  for (const i of data.emoji_list) {
+    const display_name = i.display_name
+    // amagi 把 emoji_url 声明成必填，接口真缺时照样抛；取不到给 undefined 正是返回类型承诺的形状
+    const url = at(i.emoji_url?.url_list)
+
+    const Objject = {
+      name: display_name,
+      url
+    }
+    ListArray.push(Objject)
+  }
+  return ListArray
 }
-
-const hostLogger = (globalThis as { logger?: HostLogger }).logger
 
 /** 一条补充表情，形状与 `Emoji()` 的产物一致，可直接并进表情表 */
 export interface EmojiSupplementItem {
@@ -132,11 +146,11 @@ export const syncDouyinEmojiResource = async (
   try {
     meta = readMeta(await requestMeta())
   } catch (error) {
-    hostLogger?.warn?.('[抖音表情] 资源包接口取数失败，补充表这轮跳过', error)
+    kkkLogger.warn('[抖音表情] 资源包接口取数失败，补充表这轮跳过', error)
     return null
   }
   if (!meta) {
-    hostLogger?.warn?.('[抖音表情] 资源包接口没回 android_emoji_resource，补充表这轮跳过')
+    kkkLogger.warn('[抖音表情] 资源包接口没回 android_emoji_resource，补充表这轮跳过')
     return null
   }
 
@@ -171,11 +185,10 @@ export const syncDouyinEmojiResource = async (
 
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, JSON.stringify({ md5: meta.md5, items } satisfies SupplementCache))
-    const emitLog = hostLogger?.mark ?? hostLogger?.info
-    emitLog?.call(hostLogger, `[抖音表情] 限时表情已更新 md5=${meta.md5.slice(0, 8)} 共 ${items.length} 条`)
+    kkkLogger.mark(`[抖音表情] 限时表情已更新 md5=${meta.md5.slice(0, 8)} 共 ${items.length} 条`)
     return { md5: meta.md5, count: items.length, source: 'downloaded' }
   } catch (error) {
-    hostLogger?.warn?.('[抖音表情] 资源包处理失败，补充表这轮跳过', error)
+    kkkLogger.warn('[抖音表情] 资源包处理失败，补充表这轮跳过', error)
     return null
   }
 }
@@ -200,7 +213,6 @@ export const mergeDouyinEmojiList = <T extends { name: string; url?: string }>(
 ): Array<T | EmojiSupplementItem> => {
   const extra = loadDouyinEmojiSupplement(new Set(base.map(item => item.name)))
   if (!extra.length) return [...base]
-  const emitLog = hostLogger?.mark ?? hostLogger?.info
-  emitLog?.call(hostLogger, `[抖音表情] 表情表 ${base.length} 条 + 限时补充 ${extra.length} 条`)
+  kkkLogger.mark(`[抖音表情] 表情表 ${base.length} 条 + 限时补充 ${extra.length} 条`)
   return [...base, ...extra]
 }
