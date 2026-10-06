@@ -63,7 +63,7 @@ export class DouyinDBBase {
   dbPath: string
 
   /**
-   * @param {string} [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
+   * @param [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
    */
   constructor (dataPath?: string) {
     this.dbPath = path.join(dataPath ?? path.join(Version.pluginPath, 'data'), 'douyin.db')
@@ -317,8 +317,7 @@ export class DouyinDBBase {
         updatedAt: now
       }
     } else {
-      // living 在表里是 INTEGER，SELECT * 读回来是 0/1，和 getDouyinUser 一样转成 boolean，
-      // 否则类型写着 boolean、运行时却是 number，`=== true` 之类的判断会静默失败
+      // living 列是 INTEGER，SELECT * 读回来是 0/1，不转 boolean 会让 `=== true` 这类判断静默失败
       user.living = !!user.living
       let needUpdate = false
       const updates: string[] = []
@@ -544,7 +543,7 @@ export class DouyinDBBase {
     // 1. 收集配置文件中的所有订阅关系
     const configSubscriptions = new Map<string, Set<string>>()
     for (const item of configItems) {
-      // 配置文件始终写入 sec_uid，补默认值会改变旧实现对缺失项的处理
+      // 配置里 sec_uid 必填，这里不补默认值：补了会让缺项静默走下去而不是就地暴露
       const sec_uid = item.sec_uid as string
       const short_id = item.short_id ?? ''
       const remark = item.remark ?? ''
@@ -589,10 +588,6 @@ export class DouyinDBBase {
         kkkLogger.mark(`已删除抖音用户 ${sec_uid} 的记录及相关过滤设置（不再被任何群组订阅）`)
       }
     }
-  }
-
-  async getGroupById (groupId: string): Promise<GroupRow | null> {
-    return await this.getQuery<GroupRow>('SELECT * FROM Groups WHERE id = ?', [groupId]) || null
   }
 
   async updateFilterMode (sec_uid: string, filterMode: FilterMode): Promise<DouyinUserRow> {
@@ -730,8 +725,7 @@ export class DouyinDBBase {
       }
       return false
     } else {
-      // 白名单模式：如果不包含任何白名单词或白名单标签，则过滤
-      // 注意：如果白名单为空，则不过滤任何内容
+      // 白名单模式：未命中白名单就过滤，但白名单为空时一条都不过滤
       if (filterWords.length === 0 && filterTags.length === 0) {
         return false
       }

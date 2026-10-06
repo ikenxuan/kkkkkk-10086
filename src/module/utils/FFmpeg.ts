@@ -71,6 +71,7 @@ export interface LoopVideoOptions {
   bgmPath?: string
   mergeMode?: 'independent' | 'continuous'
   context?: LoopVideoContext
+  signal?: AbortSignal
 }
 
 export interface NormalizedLoopVideoOptions extends LoopVideoOptions {
@@ -130,7 +131,7 @@ class FFmpeg {
   readonly type: OperationType
 
   /**
-   * @param {OperationType} type 处理类型
+   * @param type 处理类型
    */
   constructor (type: OperationType) {
     this.type = type
@@ -139,16 +140,16 @@ class FFmpeg {
   /**
    * @description 使用FFmpeg处理视频文件
    * @template {OperationType} T
-   * @param {Object} opt 配置选项
-   * @param {string} opt.path 输入视频文件路径
-   * @param {string} [opt.path2] 第二个输入文件路径(用于合成)
-   * @param {string} opt.resultPath 输出文件路径
-   * @param {Function} [opt.callback] 处理完成后的回调函数
-   * @param {number} [opt.targetBitrate] 目标比特率(kb/s)
-   * @param {number} [opt.maxRate] 最大比特率(kb/s)
-   * @param {number} [opt.bufSize] 缓冲大小(kb)
-   * @param {number} [opt.crf] CRF值(压缩质量,0-51)
-   * @returns {Promise<MergeFileResult<T>|number>} 处理结果
+   * @param opt 配置选项
+   * @param opt.path 输入视频文件路径
+   * @param [opt.path2] 第二个输入文件路径(用于合成)
+   * @param opt.resultPath 输出文件路径
+   * @param [opt.callback] 处理完成后的回调函数
+   * @param [opt.targetBitrate] 目标比特率(kb/s)
+   * @param [opt.maxRate] 最大比特率(kb/s)
+   * @param [opt.bufSize] 缓冲大小(kb)
+   * @param [opt.crf] CRF值(压缩质量,0-51)
+   * @returns 处理结果
    * @cspell:ignore ffprobe amix aout libx noprint nokey
    */
   async FFmpeg (opt: CompressionOptions): Promise<FFmpegExecResult | number | string> {
@@ -171,8 +172,7 @@ class FFmpeg {
           '-stream_loop', '2',
           '-i', opt.path,
           '-i', String(opt.path2),
-          // 滤镜图整串作为一个参数：`;` 在 shell 里是命令分隔符，在这里只是
-          // ffmpeg 滤镜语法的一部分，execFile 不经过 shell 所以无需转义
+          // 滤镜图整串作为一个参数：`;` 在 shell 里是命令分隔符，在这里只是 ffmpeg 滤镜语法的一部分，execFile 不经过 shell 所以无需转义
           '-filter_complex', '[0:v]setpts=N/FRAME_RATE/TB[v];[0:a][1:a]amix=inputs=2:duration=shortest:dropout_transition=3[aout]',
           '-map', '[v]',
           '-map', '[aout]',
@@ -206,8 +206,7 @@ class FFmpeg {
           '-crf', String(normalized.crf),
           '-preset', 'medium',
           '-c:v', 'libx264',
-          // 滤镜串里的单引号是 ffmpeg 自己的引号（保护 scale 表达式里的逗号），
-          // 不是 shell 的，所以原样保留
+          // 滤镜串里的单引号是 ffmpeg 自己的引号（保护 scale 表达式里的逗号），不是 shell 的，所以原样保留
           '-vf', "scale='if(gte(iw/ih,16/9),1280,-1)':'if(gte(iw/ih,16/9),-1,720)',scale=ceil(iw/2)*2:ceil(ih/2)*2",
           normalized.resultPath
         ])
@@ -234,7 +233,7 @@ const getFFprobePath = () => process.env.FFPROBE_PATH || 'ffprobe'
 
 /**
  * @description 检查ffmpeg工具是否可用
- * @returns {Promise<boolean>}
+ * @returns
  */
 const checkFFmpegAvailable = async (): Promise<boolean> => {
   try {
@@ -308,17 +307,17 @@ export async function ffprobe (
 /**
  * @description 使用 FFmpeg 对文件进行处理
  * @template {OperationType} T
- * @param {OperationType} type - 处理方法类型
- * @param {Object} options - 处理选项参数
- * @param {string} options.path 输入视频文件路径
- * @param {string} [options.path2] 第二个输入文件路径(用于合成)
- * @param {string} options.resultPath 输出文件路径
- * @param {Function} [options.callback] 处理完成后的回调函数
- * @param {number} [options.targetBitrate] 目标比特率(kb/s)
- * @param {number} [options.maxRate] 最大比特率(kb/s)
- * @param {number} [options.bufSize] 缓冲大小(kb)
- * @param {number} [options.crf] CRF值(压缩质量,0-51)
- * @returns {Promise<MergeFileResult<T>|number>} 处理结果
+ * @param type - 处理方法类型
+ * @param options - 处理选项参数
+ * @param options.path 输入视频文件路径
+ * @param [options.path2] 第二个输入文件路径(用于合成)
+ * @param options.resultPath 输出文件路径
+ * @param [options.callback] 处理完成后的回调函数
+ * @param [options.targetBitrate] 目标比特率(kb/s)
+ * @param [options.maxRate] 最大比特率(kb/s)
+ * @param [options.bufSize] 缓冲大小(kb)
+ * @param [options.crf] CRF值(压缩质量,0-51)
+ * @returns 处理结果
  *
  * @example
  * // 合并视频文件
@@ -349,8 +348,8 @@ export async function mergeFile (
 
 /**
  * 获取媒体时长（秒）
- * @param {string} filePath 媒体文件路径
- * @returns {Promise<number>}
+ * @param filePath 媒体文件路径
+ * @returns
  */
 export const getMediaDuration = async (filePath: string): Promise<number> => {
   const result = await ffprobe(durationProbeArgs(filePath), { trim: true })
@@ -361,8 +360,8 @@ export const getMediaDuration = async (filePath: string): Promise<number> => {
 
 /**
  * 获取媒体帧率（fps）
- * @param {string} filePath 媒体文件路径
- * @returns {Promise<number>}
+ * @param filePath 媒体文件路径
+ * @returns
  */
 export const getMediaFrameRate = async (filePath: string): Promise<number> => {
   const result = await ffprobe([
@@ -394,18 +393,23 @@ const hasAudioStream = async (filePath: string): Promise<boolean> => {
   return Boolean(typeof result === 'object' && result?.stdout)
 }
 
+/** 循环视频转码的 stdout/stderr 上限，理由同 `RECORD_LIVE_STREAM_MAX_BUFFER`：一满 Node 就杀进程 */
+export const LOOP_VIDEO_MAX_BUFFER = 16 * 1024 * 1024
+
 /**
  * 生成 Live Photo 风格循环视频，并按配置合并 BGM。
- * @param {Object} options
- * @param {string} options.inputPath 输入视频
- * @param {string} options.outputPath 输出视频
- * @param {number} options.loopCount 循环次数
- * @param {string} options.staticImagePath 静态图路径
- * @param {boolean} [options.transitionEnabled=true] 是否添加静态图过渡
- * @param {string} [options.bgmPath] BGM 路径
- * @param {'independent'|'continuous'} [options.mergeMode='independent'] BGM 合并模式
- * @param {{bgmPath: string, bgmDuration: number, usedDuration: number}} [options.context] 连续模式上下文
- * @returns {Promise<{success: boolean, context?: {bgmPath: string, bgmDuration: number, usedDuration: number}}>}
+ * @param options
+ * @param options.inputPath 输入视频
+ * @param options.outputPath 输出视频
+ * @param options.loopCount 循环次数
+ * @param options.staticImagePath 静态图路径
+ * @param [options.transitionEnabled=true] 是否添加静态图过渡
+ * @param [options.bgmPath] BGM 路径
+ * @param [options.mergeMode='independent'] BGM 合并模式
+ * @param [options.context] 连续模式上下文
+ * @param [options.signal] abort 时 Node 杀掉转码进程，超时后不再与后续任务抢 CPU
+ * @returns
+ * @cspell:ignore nostats loglevel
  */
 export const loopVideoWithTransition = async (
   options: LoopVideoOptions
@@ -418,8 +422,13 @@ export const loopVideoWithTransition = async (
     transitionEnabled,
     bgmPath,
     mergeMode,
-    context
+    context,
+    signal
   } = normalizeLoopVideoOptions(options)
+  if (signal?.aborted) return { success: false }
+  // 2880×2160 的 xfade 能编几十分钟，进度行会顶满默认 1MB 的 maxBuffer，Node 随之杀进程并报 ERR_CHILD_PROCESS_STDIO_MAXBUFFER
+  const quietArgs = ['-hide_banner', '-loglevel', 'error', '-nostats']
+  const execOptions = { signal, maxBuffer: LOOP_VIDEO_MAX_BUFFER }
 
   const duration = await getMediaDuration(inputPath)
   const videoFps = await getMediaFrameRate(inputPath)
@@ -506,12 +515,12 @@ export const loopVideoWithTransition = async (
       ? `${filterComplex};[0:a][${bgmInputIndex}:a]amix=inputs=2:duration=longest:dropout_transition=3[aout]`
       : `${filterComplex};[${bgmInputIndex}:a]asetpts=PTS-STARTPTS[aout]`
     const result = await ffmpeg([
+      ...quietArgs,
       '-y',
       ...inputArgs,
       ...bgmInputArgs,
       '-filter_complex', audioFilter,
-      // `[outv]` 这类流标签原来在命令串里带着引号，那是为了躲开 shell 的方括号globbing；
-      // execFile 不经过 shell，ffmpeg 要看到的就是裸的 `[outv]`
+      // `[outv]` 这类流标签不带引号：引号是用来躲 shell 的方括号 globbing 的，而 execFile 不经过 shell，ffmpeg 要看到的就是裸的 `[outv]`
       '-map', '[outv]',
       '-map', '[aout]',
       '-c:v', 'libx264',
@@ -520,7 +529,7 @@ export const loopVideoWithTransition = async (
       '-pix_fmt', 'yuv420p',
       '-shortest',
       outputPath
-    ])
+    ], execOptions)
 
     let mergeContext: LoopVideoContext | undefined
     if (mergeMode === 'continuous') {
@@ -537,6 +546,7 @@ export const loopVideoWithTransition = async (
   }
 
   const result = await ffmpeg([
+    ...quietArgs,
     '-y',
     ...inputArgs,
     '-filter_complex', filterComplex,
@@ -544,7 +554,7 @@ export const loopVideoWithTransition = async (
     '-c:v', 'libx264',
     '-pix_fmt', 'yuv420p',
     outputPath
-  ])
+  ], execOptions)
   result.status ? kkkLogger.debug(`Live Photo 效果视频生成成功: ${outputPath}`) : kkkLogger.error('Live Photo 效果视频生成失败', result)
   return { success: result.status }
 }
@@ -608,8 +618,7 @@ const buildLiveStreamHeaderArgs = (headers?: Record<string, string>): string[] =
     extraLines.push(`${name}: ${value}`)
   }
 
-  // 末尾那个 CRLF 不是多余的：ffmpeg 把这串原样拼进请求头块，
-  // 少了它最后一行会和它后面的内容黏在一起。
+  // 末尾那个 CRLF 不是多余的：ffmpeg 把这串原样拼进请求头块，少了它最后一行会和它后面的内容黏在一起
   if (extraLines.length > 0) args.push('-headers', `${extraLines.join('\r\n')}\r\n`)
   return args
 }
@@ -650,8 +659,7 @@ export const recordLiveStream = async (
   const { url, outputPath, maxDurationMs, headers } = options
   const startedAt = Date.now()
 
-  // 前置校验用 checkFFmpegAvailable 而不是等 execFile 报 ENOENT：后者的错误里
-  // 只有 `code: 'ENOENT'` 和 spawnargs，日志上和「输出目录不存在」长得差不多。
+  // 前置校验用 checkFFmpegAvailable 而不是等 execFile 报 ENOENT：后者的错误里只有 `code: 'ENOENT'` 和 spawnargs，日志上和「输出目录不存在」长得差不多
   if (!await checkFFmpegAvailable()) {
     kkkLogger.error(`${operation}失败：FFmpeg 工具未安装或不可用`)
     return { success: false, filePath: outputPath, durationMs: Date.now() - startedAt, bytes: 0 }
@@ -664,8 +672,7 @@ export const recordLiveStream = async (
     '-loglevel', 'error',
     '-nostats',
     '-y',
-    // 请求头必须排在 `-i` 前面：它们是**输入侧**（http 协议）选项，
-    // 放到 `-i` 后面会被当成输出选项，ffmpeg 不报错、头也不会发出去
+    // 请求头必须排在 `-i` 前面：它们是**输入侧**（http 协议）选项，放到 `-i` 后面会被当成输出选项，ffmpeg 不报错、头也不会发出去
     ...buildLiveStreamHeaderArgs(headers),
     '-i', url,
     '-c', 'copy',
@@ -684,8 +691,7 @@ export const recordLiveStream = async (
     return { success: true, filePath: outputPath, durationMs, bytes }
   }
 
-  // 半成功。`exec` 那边 `status: !error`，而「被外层 timeout 的 SIGTERM 打断」一定带 error，
-  // 按失败处理会丢掉一份能用的录像；flv 的流式特性让「盘上有没有内容」成为更准的判据。
+  // 半成功。`exec` 那边 `status: !error`，而「被外层 timeout 的 SIGTERM 打断」一定带 error，按失败处理会丢掉一份能用的录像；flv 的流式特性让「盘上有没有内容」成为更准的判据
   if (bytes > 0) {
     kkkLogger.warn(`${operation}被中断，但文件可用：${outputPath}（${bytes} 字节 / ${durationMs}ms）`)
     return { success: true, filePath: outputPath, durationMs, bytes }
@@ -737,8 +743,7 @@ function exec (
         '[exec] 执行命令:',
         `pwd: ${options?.cwd || process.cwd()}`,
         `file: ${file}`,
-        // 逐个参数打印，不拼成一行：拼起来会让「一个带空格的参数」和
-        // 「两个参数」在日志里看起来一模一样，排查命令问题时正好需要区分
+        // 逐个参数打印，不拼成一行：拼起来会让「一个带空格的参数」和「两个参数」在日志里看起来一模一样，排查命令问题时正好需要区分
         `args: ${JSON.stringify(args)}`,
         `options: ${JSON.stringify(options)}`
       ].join('\n'))

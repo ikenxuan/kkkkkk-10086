@@ -1,7 +1,4 @@
-// 进程内的接口响应缓存。`withApiCache` 目前只有 tests/unit/api-cache.test.ts 在驱动，已从 amagi 取数路径摘掉。
-// 两个不可省的设计：① in-flight 合并 —— ParseCoordinator 的去重指纹含 scope，多群同链接不去重、会双双 miss；
-// ② 键里带 Cookie 短哈希 —— 同一 work-id 在登录态下返回不同内容，不带指纹会表现成「换了 Cookie 也没用」；
-// 存哈希不存原文是因为键会进日志和诊断快照。
+// 进程内的接口响应缓存；`withApiCache` 目前只有 tests/unit/api-cache.test.ts 在驱动，没有生产调用点。两个不可省的设计：① in-flight 合并 —— ParseCoordinator 的去重指纹含 scope，多群同链接不去重、会双双 miss；② 键里带 Cookie 短哈希 —— 同一 work-id 在登录态下返回不同内容，不带指纹会表现成「换了 Cookie 也没用」，存哈希不存原文是因为键会进日志和诊断快照
 import { createHash } from 'node:crypto'
 
 import { isRecord } from './record'
@@ -82,7 +79,7 @@ export const API_CACHE_POLICY: Readonly<Record<ApiCachePlatform, Readonly<Record
     fetchUserCard: 'detail'
   },
   kuaishou: {
-    /** 平台级表情清单，原来每次解析都重拉一遍 */
+    /** 平台级表情清单，与作品、账号都无关 */
     fetchEmojiList: 'static',
     /** 作品元数据按 photoId 定死 */
     fetchVideoWork: 'detail',
@@ -90,7 +87,7 @@ export const API_CACHE_POLICY: Readonly<Record<ApiCachePlatform, Readonly<Record
     fetchWorkComments: 'detail'
   },
   xiaohongshu: {
-    /** 原来每次解析都重拉一次（`xiaohongshu.ts` 的 `parse`），这套缓存最直接的收益点 */
+    /** 平台级表情清单；`xiaohongshu.ts` 的 `parse` 每次解析都要重拉一次，是这套缓存最直接的收益点 */
     fetchEmojiList: 'static',
     /** 笔记正文与图集按 note id 定死 */
     fetchNoteDetail: 'detail',

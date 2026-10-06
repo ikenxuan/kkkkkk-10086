@@ -18,7 +18,5 @@ export * from './ErrorHandler/index'
 // ==================== 基础类 ====================
 export * from './types'
 export * from './Base'
-// statBotId 原本在 Base.ts 里，随 sendMasterMessage 一起搬到 masterMessage.ts。
-// 这里显式转口，保持 `utils/index.js` 的导出面不变（约 20 个测试的 mock 工厂逐项
-// 列举导出，少一项就在 import 期直接炸）。
+// statBotId 住在 masterMessage.ts，这里显式转口是为了保持 `utils/index.js` 的导出面不变（约 20 个测试的 mock 工厂逐项列举导出，少一项就在 import 期直接炸）
 export { statBotId } from './masterMessage'

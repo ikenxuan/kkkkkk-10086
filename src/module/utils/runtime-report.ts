@@ -1,5 +1,4 @@
-// `#kkk版本` 的运行环境快照，照搬上游 karin-plugin-kkk 的 runtime-report.ts（模板契约一致），只替换了宿主设施：
-// isDocker/logs()/Message → detectContainer/sliceChangelog/MessageEvent；「并发与缓存」段和按 git 分支判的 releaseType 是本仓库独有。
+// `#kkk版本` 的运行环境快照，照搬上游 karin-plugin-kkk 的 runtime-report.ts（模板契约一致），只替换了宿主设施：isDocker/logs()/Message → detectContainer/sliceChangelog/MessageEvent；「并发与缓存」段和按 git 分支判的 releaseType 是本仓库独有
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -65,7 +64,7 @@ const VERSION_HEADING = /^##\s+\[?v?\d+\.\d+\.\d+/
 
 /**
  * 按 release-please 的 `## [x.y.z](...)` 二级标题切出最近若干个版本段；切不出来整篇返回，好过给模板空串。
- * 之前按 `# 版本号` 匹配一个都命中不到，`#kkk更新日志` 会把 60 KB 全量日志塞给模板。
+ * 标题必须按 `##` 二级匹配：按 `# 版本号` 一条都命中不到，`#kkk更新日志` 会把 60 KB 全量日志塞给模板。
  * @param content CHANGELOG.md 全文
  * @param length 要保留的版本段数量
  */
@@ -104,8 +103,7 @@ export const getConnectedFor = (event: MessageEvent): string => {
     ? event.bot.stat as Record<string, unknown>
     : {}
 
-  // `adapter.connectTime` 是 Karin 字段，TRSS-Yunzai 里不存在（plugins/adapter 与 lib 全量搜过），此格在 Yunzai 恒为「未知」；
-  // Yunzai 的连接时刻在 `bot.stat.start_time`，七个适配器里六个有，单位都是秒。
+  // `adapter.connectTime` 是 Karin 字段，TRSS-Yunzai 里不存在（plugins/adapter 与 lib 全量搜过），此格在 Yunzai 恒为「未知」；Yunzai 的连接时刻在 `bot.stat.start_time`，七个适配器里六个有，单位都是秒
   const stamp = [stat.start_time, adapterRecord.connectTime]
     .map(Number)
     .find(value => Number.isFinite(value) && value > 0)
@@ -131,11 +129,12 @@ const API_CACHE_TIER_LABELS: Readonly<Record<ApiCacheTier, string>> = {
   detail: '作品详情'
 }
 
-// 四种性质在 CdnRegistry 里惩罚一样，区分只为卡上说清「怎么坏的」：限速和 403 的排查方向完全不同
+// 几种性质在 CdnRegistry 里惩罚一样，区分只为卡上说清「怎么坏的」：限速和 403 的排查方向完全不同
 const CDN_FAILURE_LABELS: Readonly<Record<CdnFailureKind, string>> = {
   blocked: '拒绝服务',
   missing: '资源缺失',
   slow: '持续低速',
+  reset: '传输被掐断',
   network: '连接失败'
 }
 
@@ -286,8 +285,7 @@ export const collectRuntimeReport = (event: MessageEvent) => {
     concurrency: {
       cache: {
         enabled: cacheSnapshot.enabled,
-        // withApiCache 目前没有生产调用点（见 ApiCache.ts 头部），计数恒为 0；
-        // 这个标记让模板显示「尚未产生请求」，而不是印 0/0 算出的 0.0% 命中率
+        // withApiCache 目前没有生产调用点（见 ApiCache.ts 头部），计数恒为 0；这个标记让模板显示「尚未产生请求」，而不是印 0/0 算出的 0.0% 命中率
         sampled: cacheLookups > 0,
         hitRate: formatPercent(cacheSnapshot.hitRate),
         hits: cacheSnapshot.hits,
@@ -315,7 +313,7 @@ export const collectRuntimeReport = (event: MessageEvent) => {
           queued: bucket.queued
         }))
       },
-      // 只往外给主机名，完整地址一律不给：路径里带鉴权签名，而这张卡在群里也会被画出来；新增字段时要守住这条线
+      // 只往外给主机名，完整地址一律不给：路径里带鉴权签名，而这张卡在群里也会被画出来；往下加字段也要守住这条线
       cdn: {
         resources: cdnSnapshot.resources,
         hosts: cdnSnapshot.hosts,
@@ -332,8 +330,7 @@ export const collectRuntimeReport = (event: MessageEvent) => {
         probes: probeSnapshot.entries.map(entry => ({
           host: entry.host,
           speed: formatProbeSpeed(entry.kbPerSecond),
-          // 失败分支里 ttfbMs 是「失败前耗时」不是首字节时间（地址畸形是 0，超时是整个窗口），印出来会误导；
-          // 也不能一律写「超时」，403 的耗时是真的，所以什么都不声称
+          // 失败分支里 ttfbMs 是「失败前耗时」不是首字节时间（地址畸形是 0，超时是整个窗口），印出来会误导；也不能一律写「超时」，403 的耗时是真的，所以什么都不声称
           ttfb: entry.ok ? `${entry.ttfbMs}ms` : '—',
           ok: entry.ok
         }))

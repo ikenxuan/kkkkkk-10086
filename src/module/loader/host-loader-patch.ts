@@ -179,8 +179,7 @@ const installValidatedLoader = (loader: HostLoader, warn?: WarnFn): HostLoaderPa
   const setDescriptor = Object.getOwnPropertyDescriptor(loader, 'setLimit')
   const originalCheckLimit = loader.checkLimit
   const originalSetLimit = loader.setLimit
-  // checkLimit 前不能异步读取引用消息，这里只判断当前同步可见的正文/raw/消息段；
-  // 它跑在宿主全部消息的分发热路径上，识别抛错只能退回原配置，不能炸整个分发
+  // 跑在宿主全部消息的分发热路径上：checkLimit 前读不了异步的引用消息，只判同步可见的正文/raw/消息段，识别抛错也只能退回原配置、不能炸整个分发
   const configFor = (event: unknown, config?: Record<string, unknown>): Record<string, unknown> | undefined => {
     if (!config || !isRecord(event) || !event.group_id) return config
     try {

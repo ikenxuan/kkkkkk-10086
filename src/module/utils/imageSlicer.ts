@@ -34,8 +34,7 @@ export const sliceTallImage = async (image: ImageMessage, maxHeight: number): Pr
     const { height = 0, width = 0 } = await sharp(bytes).metadata()
     if (!height || !width || height <= maxHeight) return [image]
 
-    // 向上取整，保证每片都不超过 maxHeight（宿主用的是 Math.round，
-    // 四舍五入到下时最后一片会比 pageHeight 高出一截）
+    // 向上取整，保证每片都不超过 maxHeight（宿主用的是 Math.round，四舍五入到下时最后一片会比 pageHeight 高出一截）
     const count = Math.ceil(height / maxHeight)
     const sliceHeight = Math.ceil(height / count)
 

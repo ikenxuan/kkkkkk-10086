@@ -43,10 +43,9 @@ const { default: hostPuppeteer } = await importHost<HostPuppeteerModule>('lib', 
 const yunzaiPuppeteer = hostPuppeteer as YunzaiPuppeteer
 
 /**
- * Yunzai's legacy renderer preprocesses every `tplFile` with art-template.
- * Intercept only KKK's explicitly marked standalone documents and return their
- * renderer-relative path unchanged; ordinary Yunzai templates keep the native
- * `dealTpl` implementation.
+ * 宿主旧渲染器会拿 art-template 预处理每一个 `tplFile`。
+ * 这里只拦 KKK 显式标记过的独立文档，原样返回相对渲染器的路径；
+ * 普通 Yunzai 模板仍走宿主自己的 `dealTpl`。
  */
 const originalDealTemplate = yunzaiPuppeteer.dealTpl
 if (originalDealTemplate) {

@@ -97,7 +97,7 @@ export class BilibiliDBBase {
   dbPath: string
 
   /**
-   * @param {string} [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
+   * @param [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
    */
   constructor (dataPath?: string) {
     this.dbPath = path.join(dataPath ?? path.join(Version.pluginPath, 'data'), 'bilibili.db')
@@ -618,7 +618,7 @@ export class BilibiliDBBase {
     }
   }
 
-  async extractTextAndTags (dynamicData: BilibiliDynamicPayload): Promise<{ text: string, tags: string[] }> {
+  extractTextAndTags (dynamicData: BilibiliDynamicPayload): { text: string, tags: string[] } {
     let text = ''
     const tags: string[] = []
     if (!dynamicData || !dynamicData.modules || !dynamicData.modules.module_dynamic) {
@@ -649,7 +649,7 @@ export class BilibiliDBBase {
     const DynamicType = getDynamicType()
     if (dynamicData.type === DynamicType.FORWARD && 'orig' in dynamicData) {
       if (dynamicData.orig!.type === DynamicType.AV) {
-        // 与旧实现一致：缺失字段时直接抛错，由调用方处理
+        // 缺字段直接抛给调用方，不在这里兜底
         text += dynamicData.orig!.modules!.module_dynamic!.major!.archive!.title + ''
       } else {
         kkkLogger.debug(`提取子动态文本和tag：https://t.bilibili.com/${dynamicData.id_str}`)
@@ -674,7 +674,7 @@ export class BilibiliDBBase {
       过滤词：${filterWords}
       过滤标签：${filterTags}
       `)
-    const { text: mainText, tags: mainTags } = await this.extractTextAndTags(PushItem.Dynamic_Data)
+    const { text: mainText, tags: mainTags } = this.extractTextAndTags(PushItem.Dynamic_Data)
     kkkLogger.debug(`
       提取主动态的文本和标签：
       文本：${mainText}
@@ -684,7 +684,7 @@ export class BilibiliDBBase {
     let allText = mainText
     const DynamicType = getDynamicType()
     if (PushItem.Dynamic_Data.type === DynamicType.FORWARD && 'orig' in PushItem.Dynamic_Data) {
-      const { text: origText, tags: origTags } = await this.extractTextAndTags(PushItem.Dynamic_Data.orig as BilibiliDynamicPayload)
+      const { text: origText, tags: origTags } = this.extractTextAndTags(PushItem.Dynamic_Data.orig as BilibiliDynamicPayload)
       allText += ' ' + origText
       allTags = [...allTags, ...origTags]
     }
@@ -715,8 +715,7 @@ export class BilibiliDBBase {
       }
       return false
     } else {
-      // 白名单模式：如果不包含任何白名单词或白名单标签，则过滤
-      // 注意：如果白名单为空，则不过滤任何内容
+      // 白名单模式：未命中白名单就过滤，但白名单为空时一条都不过滤
       if (filterWords.length === 0 && filterTags.length === 0) {
         return false
       }

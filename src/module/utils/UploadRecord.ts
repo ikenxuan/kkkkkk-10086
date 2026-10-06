@@ -176,9 +176,9 @@ const ErrorMessage: Record<number, string | undefined> = {
 }
 
 /**
- * @param {number} code 错误代码
- * @param {string} [message] 错误信息
- * @throws {core.ApiRejection} API错误异常
+ * @param code 错误代码
+ * @param [message] 错误信息
+ * @throws API错误异常
  */
 errors.drop = function (code: number, message?: string): never {
   if (!message || !message.length) {
@@ -189,12 +189,12 @@ errors.drop = function (code: number, message?: string): never {
 
 /**
  * 上传高清语音
- * @param {any} e 事件对象
- * @param {any} record_url 音频地址
- * @param {number} seconds 音频时长
- * @param {boolean} transcoding 是否转码
- * @param {string} brief 简介
- * @returns {Promise<ReturnType<typeof segment.record> | MessageElement>} 返回语音消息对象
+ * @param e 事件对象
+ * @param record_url 音频地址
+ * @param seconds 音频时长
+ * @param transcoding 是否转码
+ * @param brief 简介
+ * @returns 返回语音消息对象
  */
 async function UploadRecord (
   e: UploadRecordEvent,
@@ -209,19 +209,13 @@ async function UploadRecord (
   let cleanupFile = false
   try {
     filePath = await prepareAudioFile(record_url)
-    // 拿到路径就立刻标记要清理，别等到流程末尾：下面「没有 sendUni」「转换失败」
-    // 「拿不到 buffer」三条 return 都在末尾之前，原来那些路径上 finally 判假，
-    // 每次都往系统临时目录留一个文件。非 ICQQ 适配器走的正是第一条，不是异常路径。
-    // startsWith(TMP_DIR) 这个判据必须跟着一起搬：prepareAudioFile 对已是本地文件的
-    // 入参会原样返回，那种情况下删的就是用户自己的文件。
+    // 拿到路径就立刻标记要清理，别等到流程末尾：「没有 sendUni」「转换失败」「拿不到 buffer」三条 return 都在末尾之前，标记晚了 finally 判假、每次都往系统临时目录留一个文件，而非 ICQQ 适配器走的正是第一条、不是异常路径。startsWith(TMP_DIR) 这个判据必须一起带上：prepareAudioFile 对已是本地文件的入参会原样返回，那种情况下删的就是用户自己的文件
     cleanupFile = filePath.startsWith(TMP_DIR)
 
     if (!bot?.sendUni) {
       const silkBuffer = await audioTrans(filePath)
       if (!silkBuffer) return segment.record(record_url)
-      // 这条路（非 ICQQ 适配器）拿不到时长：audioTrans 只做编码转换、不 probe。
-      // 仍然上报一条，让条数对得上——durationMs 缺省时写库端只增 mediaCount，
-      // 不动平均时长的分母（见 media-metrics.ts）
+      // 这条路（非 ICQQ 适配器）拿不到时长：audioTrans 只做编码转换、不 probe。仍然上报一条，让条数对得上 —— durationMs 缺省时写库端只增 mediaCount，不动平均时长的分母（见 media-metrics.ts）
       reportMedia({ kind: 'audio' })
       return segment.record(`base64://${silkBuffer.toString('base64')}`)
     }
@@ -231,8 +225,7 @@ async function UploadRecord (
     if (transcoding) await fs.promises.writeFile(filePath, result.buffer)
     const recordSize = (await fs.promises.stat(filePath)).size
     if (seconds === 0 && result.time) seconds = result.time.seconds
-    // getPttBuffer 那几条分支给的都是秒（SILK/WAV 自己算、大文件走 ffprobe），
-    // 所以用 fromSeconds。作用域外调用是空操作，推送任务不会凭空写进统计。
+    // getPttBuffer 那几条分支给的都是秒（SILK/WAV 自己算、大文件走 ffprobe），所以用 fromSeconds；作用域外调用是空操作，推送任务不会凭空写进统计
     reportMedia({ kind: 'audio', durationMs: fromSeconds(seconds), bytes: recordSize })
     const hash = md5(result.buffer)
     let codec = 0
@@ -322,8 +315,8 @@ async function UploadRecord (
 }
 
 /**
- * @param {any} file 音频文件路径、URL、Buffer或base64数据
- * @returns {Promise<string>} 返回本地文件路径
+ * @param file 音频文件路径、URL、Buffer或base64数据
+ * @returns 返回本地文件路径
  */
 async function prepareAudioFile (file: RecordSource): Promise<string> {
   let filePath = `${TMP_DIR}/${uuid()}`
@@ -373,9 +366,9 @@ async function prepareAudioFile (file: RecordSource): Promise<string> {
 }
 
 /**
- * @param {string} filePath 音频文件路径（必须是已存在的本地文件）
- * @param {boolean} transcoding 是否转码
- * @returns {Promise<PttBufferResult>} 返回音频缓冲区和可选的音频时长信息
+ * @param filePath 音频文件路径（必须是已存在的本地文件）
+ * @param transcoding 是否转码
+ * @returns 返回音频缓冲区和可选的音频时长信息
  */
 async function getPttBuffer (filePath: string, transcoding = true): Promise<PttBufferResult> {
   let buffer: Buffer = Buffer.alloc(0)
@@ -414,8 +407,8 @@ async function getPttBuffer (filePath: string, transcoding = true): Promise<PttB
 }
 
 /**
- * @param {string} file 音频文件路径
- * @returns {Promise<AudioTimeResult>} 返回状态码、可选音频缓冲区和时长信息
+ * @param file 音频文件路径
+ * @returns 返回状态码、可选音频缓冲区和时长信息
  */
 async function getAudioTime (file: string): Promise<AudioTimeResult> {
   try {
@@ -453,9 +446,7 @@ async function getAudioTime (file: string): Promise<AudioTimeResult> {
       if (isCommandResult(result) && result.status) {
         const buffer = fs.readFileSync(`${file}.mp3`)
 
-        // ffprobe 必须在 unlink 之前跑：原来是先删再 probe 同一个路径，
-        // probe 恒失败 → 走到最后的 return { code: -1 }，连已经转好的 buffer 一起丢掉，
-        // 于是 ≥10MB 的音频每次都白转一遍、还永远拿不到时长。
+        // ffprobe 必须在 unlink 之前跑：先删再 probe 同一个路径会让 probe 恒失败 → 走到最后的 return { code: -1 }，连已经转好的 buffer 一起丢掉，于是 ≥10MB 的音频每次都白转一遍、还永远拿不到时长
         const probeResult = await ffprobe(durationProbeArgs(`${file}.mp3`))
         // 放 finally 之外的话，probe 失败那条路径又会把临时 mp3 留在磁盘上。
         try {
@@ -491,8 +482,8 @@ async function getAudioTime (file: string): Promise<AudioTimeResult> {
 }
 
 /**
- * @param {string} file 音频文件路径
- * @returns {Promise<Buffer|false>} 返回转码后的SILK音频数据
+ * @param file 音频文件路径
+ * @returns 返回转码后的SILK音频数据
  */
 async function audioTrans (file: string): Promise<Buffer | false> {
   try {
@@ -536,8 +527,8 @@ async function audioTrans (file: string): Promise<Buffer | false> {
 }
 
 /**
- * @param {string} file 音频文件路径
- * @returns {Promise<Buffer|false>} 返回转码后的AMR音频数据
+ * @param file 音频文件路径
+ * @returns 返回转码后的AMR音频数据
  */
 async function audioTransFallback (file: string): Promise<Buffer | false> {
   const tmpfile = `${TMP_DIR}/${uuid()}`
@@ -559,8 +550,8 @@ async function audioTransFallback (file: string): Promise<Buffer | false> {
 
 /**
  * 读取文件前7个字节（用于检测音频格式）
- * @param {string} file 文件路径
- * @returns {Promise<Buffer>} 返回前7个字节的Buffer
+ * @param file 文件路径
+ * @returns 返回前7个字节的Buffer
  */
 async function read7Bytes (file: string): Promise<Buffer> {
   const fd = await fs.promises.open(file, 'r')
@@ -574,8 +565,8 @@ async function read7Bytes (file: string): Promise<Buffer> {
 }
 
 /**
- * @param {any} ip 32位整数IP或字符串IP
- * @returns {string} 返回点分十进制IP字符串
+ * @param ip 32位整数IP或字符串IP
+ * @returns 返回点分十进制IP字符串
  */
 function int32ip2str (ip: number | string): string {
   if (typeof ip === 'string') return ip

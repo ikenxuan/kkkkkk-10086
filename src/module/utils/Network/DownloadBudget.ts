@@ -7,9 +7,9 @@
  * 一个 30 图的实况图集瞬间能开出几十条连接，平台直接把 IP 限掉。
  *
  * 桶的单位是「解析上下文的平台」，不是 hostname。抖音光硬编码的就有 www.douyin.com /
- * aweme.snssdk.com / p3-pc.douyinpic.com / p3.douyinpic.com / live.douyin.com 五个域名，
+ * aweme.snssdk.com / p3-pc.douyinpic.com / live.douyin.com / iesdouyin.com 等好几个域名，
  * 而真正下大文件的 CDN 域名（douyinvod.com 那一类）是接口响应里动态返回的、没法预先列举。
- * 按 eTLD+1 自动分桶会把抖音拆成四个桶，等于把上限悄悄放宽四倍。
+ * 按 eTLD+1 自动分桶会把抖音拆成好几个桶，等于把上限悄悄放宽同样的倍数。
  *
  * 桶标签怎么传：`withDownloadBucket()` 用 AsyncLocalStorage 把标签套在整段调用链上，
  * 于是 `downloadFile` / `downloadVideo` / `processImageUrl` / `buildLivePhotoMessages`
@@ -28,14 +28,14 @@ import { kkkLogger } from '@/module/utils/logger'
 export const MIN_DOWNLOAD_CONCURRENCY = 2
 
 /**
- * 额度上限。语义从「单文件分片数」改成「按平台的连接总数」之后，8 已经贴着默认值，
- * 上限跟着抬到 16：宽带用户想把一个图集压满时有余量，同时仍然远离平台的限流线。
+ * 额度上限。按「平台连接总数」算，16 让宽带用户想把一个图集压满时有余量，
+ * 同时仍然远离平台的限流线；照「单文件分片数」的口径定这个数会贴着默认值，太紧。
  */
 export const MAX_DOWNLOAD_CONCURRENCY = 16
 
 /**
- * 默认额度。旧默认值 4 是「单文件分片数」，换成平台连接总数后 4 反而比原来更紧
- * （原来一个文件就能开 4 条），所以抬到 8。
+ * 默认额度。同样按「平台连接总数」算，所以不能照搬「单文件分片数」时代的 4 ——
+ * 那反而更紧（按分片算时光一个文件就能开 4 条）。
  */
 export const DEFAULT_DOWNLOAD_CONCURRENCY = 8
 
@@ -135,8 +135,7 @@ const resolveBucketName = (explicit?: string): string => {
   if (normalized !== undefined) return normalized
   const inherited = storage.getStore()?.bucket
   if (inherited !== undefined) return inherited
-  // 不抛错：漏套上下文只该让限流变保守，不该把一次解析炸掉。
-  // 记一条 debug 是为了日后能查出还有哪条路径没套。
+  // 不抛错：漏套上下文只该让限流变保守，不该把一次解析炸掉；debug 是为了日后能查出还有哪条路径没套
   kkkLogger.debug?.('[下载预算] 当前调用链没有平台上下文，本次下载记入 default 桶')
   return DEFAULT_DOWNLOAD_BUCKET
 }
@@ -154,8 +153,7 @@ const drain = (state: DownloadBucketState): void => {
   while (state.running < limit) {
     const waiter = state.waiters.shift()
     if (waiter === undefined) return
-    // 额度在这里就记上，而不是等 waiter 的 Promise 真的恢复执行：
-    // 否则同一个 release 会把整队人一起放进来。
+    // 额度在这里就记上，而不是等 waiter 的 Promise 真的恢复执行：否则同一个 release 会把整队人一起放进来
     state.running += 1
     waiter()
   }

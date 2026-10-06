@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path, { join, sep } from 'node:path'
 import { scan } from '@ikenxuan/qrcode'
@@ -7,11 +8,13 @@ import Config from './Config'
 import { getErrorMessage } from './error-message'
 import { Networks } from './Network/index'
 import Version from './Version'
-import { XIAOHONGSHU_LINK_PATTERN } from '@/module/platform/xiaohongshu/link'
+import { SUPPORTED_PLATFORM_REGISTRY, buildPlatformRoutePattern } from '@/module/platform/supported-links'
 import { isRecord } from './record'
 import { kkkLogger } from './logger'
 
 interface VideoPreview {
+  /** 对外寻址用的随机令牌：预览页、视频流、SSE 都只认它，磁盘文件名 `tmp_<毫秒>.mp4` 一猜就中 */
+  token: string
   filename: string
   filePath: string
   removeCache: boolean
@@ -20,13 +23,47 @@ interface VideoPreview {
   removedAt?: number
 }
 
-const supportedLinkPatterns = [
-  /(https?:\/\/)?(www|v|jx|m|jingxuan)\.(douyin|iesdouyin)\.com/i,
-  /https:\/\/aweme\.snssdk\.com\/aweme\/v1\/play/i,
-  /(bilibili\.com|b23\.tv|t\.bilibili\.com|bili2233\.cn|\bBV[1-9a-zA-Z]{10}\b|\bav\d+\b)/i,
-  /(快手.*快手|v\.kuaishou\.com|kuaishou\.com)/,
-  XIAOHONGSHU_LINK_PATTERN
-]
+// 与宿主 rule[] 同一套路由粗筛，平台开关不在这里看：引用/二维码只判「像不像可解析内容」，真正的判定在解析入口
+const supportedLinkPatterns = SUPPORTED_PLATFORM_REGISTRY.map(buildPlatformRoutePattern)
+
+/**
+ * 判断 URL 是否可安全拉取：仅允许 http(s)，且主机不是本机/内网地址。
+ * 用于拦截引用消息里伪装成图片地址的内网探测（localhost、私网 IP 字面量等）。
+ * @remarks 不校验域名解析结果 —— 攻击者若控制 DNS 直接用自己的服务器即可，此处只挡内网字面量。
+ */
+const isSafePublicHttpUrl = (url: string): boolean => {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  const host = parsed.hostname.toLowerCase()
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (ipv4) {
+    const octets = ipv4.slice(1).map(Number)
+    if (octets.some((value) => value > 255)) return false
+    const [first, second = 0] = octets
+    if (first === 0 || first === 10 || first === 127) return false
+    if (first === 169 && second === 254) return false
+    if (first === 172 && second >= 16 && second <= 31) return false
+    if (first === 192 && second === 168) return false
+    if (first === 100 && second >= 64 && second <= 127) return false
+    return true
+  }
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const value = host.slice(1, -1)
+    if (value === '::' || value === '::1') return false
+    // URL 会把 [::ffff:127.0.0.1] 规范成 [::ffff:7f00:1]，上面的 IPv4 字面量判断接不住
+    if (value.startsWith('::ffff:')) return false
+    const firstGroup = value.split(':')[0] ?? ''
+    if (/^fe[89ab]/i.test(firstGroup)) return false
+    if (/^f[cd]/i.test(firstGroup)) return false
+  }
+  return true
+}
 
 export interface CoverThemeStats {
   averageLuma: number
@@ -213,39 +250,63 @@ class Tools {
     }
   }
 
+  /**
+   * 登记一个可预览的视频，签发访问令牌。
+   * @param filePath 视频文件绝对路径
+   * @param removeCache 文件是否会在 TTL 到期后被删
+   * @param ttlMs 预览状态的生存时间（毫秒）
+   * @returns 登记后的预览状态；`token` 是对外寻址句柄
+   */
   registerVideoPreview (filePath: string, removeCache = Config.app.removeCache, ttlMs = 10 * 60 * 1000): VideoPreview {
     const filename = path.basename(filePath)
     const createdAt = Date.now()
+    // 同一文件重复登记复用原令牌、只刷新生存期，不然同一个文件会有好几个入口
+    const token = this.findPreviewByFilename(filename)?.token ?? randomBytes(8).toString('hex')
     const info: VideoPreview = {
+      token,
       filename,
       filePath,
       removeCache: Boolean(removeCache),
       createdAt,
       expireAt: removeCache ? createdAt + ttlMs : undefined
     }
-    this.videoPreviews.set(filename, info)
+    this.videoPreviews.set(token, info)
     return info
   }
 
-  getVideoPreview (filename: string): VideoPreview | undefined {
-    return this.videoPreviews.get(path.basename(filename))
+  /**
+   * @param token 预览令牌
+   * @returns 命中的预览状态；没登记过的令牌为 `undefined`
+   */
+  getVideoPreview (token: string): VideoPreview | undefined {
+    return this.videoPreviews.get(token)
   }
 
-  markVideoPreviewRemoved (filename: string): void {
-    const safeName = path.basename(filename)
-    const info = this.videoPreviews.get(safeName)
-    if (info) {
-      info.removedAt = Date.now()
-      this.videoPreviews.set(safeName, info)
+  /** 按磁盘文件名反查，只供登记时复用令牌，不能拿来对外寻址 */
+  private findPreviewByFilename (filename: string): VideoPreview | undefined {
+    for (const info of this.videoPreviews.values()) {
+      if (info.filename === filename) return info
     }
+    return undefined
   }
 
-  validateVideoRequest (filename: string): string | null {
-    if (!filename) return null
-    const safeName = path.basename(filename)
-    if (safeName !== filename || filename.includes('/') || filename.includes('\\')) return null
-    const previewInfo = this.getVideoPreview(safeName)
-    const videoPath = previewInfo?.filePath || path.join(this.tempDri.video, safeName)
+  markVideoPreviewRemoved (token: string): void {
+    const info = this.videoPreviews.get(token)
+    if (info) info.removedAt = Date.now()
+  }
+
+  /**
+   * 令牌 → 可以安全读的视频绝对路径。
+   *
+   * 只认登记过的令牌：以前按文件名寻址且未登记时回落到临时目录，等于临时目录里谁的文件都能按名字拉走。
+   * @param token 预览令牌
+   * @returns 校验通过的绝对路径；令牌没登记、路径逃出临时目录或文件已不在时为 `null`
+   */
+  validateVideoRequest (token: string): string | null {
+    if (!token) return null
+    const previewInfo = this.getVideoPreview(token)
+    if (!previewInfo) return null
+    const videoPath = previewInfo.filePath
     const resolvedVideoDir = path.resolve(this.tempDri.video)
     const resolvedPath = path.resolve(videoPath)
     if (!resolvedPath.startsWith(resolvedVideoDir + path.sep) && resolvedPath !== resolvedVideoDir) return null
@@ -280,6 +341,10 @@ class Tools {
       return Buffer.from(image.replace(/^data:image\/\w+;base64,/, ''), 'base64')
     }
     if (/^https?:\/\//i.test(image)) {
+      if (!isSafePublicHttpUrl(image)) {
+        kkkLogger.warn(`图片地址不是公网 http(s) 链接，跳过二维码识别: ${image}`)
+        return null
+      }
       const data = await new Networks({ url: image, type: 'arraybuffer' }).getData<ArrayBuffer>()
       return Buffer.from(data)
     }
@@ -476,14 +541,7 @@ class Tools {
     return `${seconds}秒`
   }
 
-  /**
-   * 真的等 `ms` 毫秒再 resolve。
-   *
-   * 原来的写法是 `setTimeout(() => {}, ms)` 而没有包 Promise —— 函数体同步跑完就
-   * resolve，`await` 它等于零延迟。唯一调用点是 bilibili 扫码登录的 `while (true)`
-   * 轮询末尾（login.ts），于是那个循环变成忙轮询、无节流地打 B站 的二维码状态接口，
-   * 直到扫码成功或二维码失效才退出。
-   */
+  /** 真的等 `ms` 毫秒再 resolve —— 不包 Promise 的 `setTimeout` 会让 `await` 变成零延迟 */
   async sleep (ms: number): Promise<void> {
     await new Promise<void>(resolve => { setTimeout(resolve, ms) })
   }

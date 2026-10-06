@@ -20,10 +20,10 @@ export const isVideoToolEnabled = (app: AppConfig | undefined): boolean =>
 /**
  * 是否抢最高优先级（`-Infinity`）。
  *
- * 两个 app 必须同口径：`kkkTools` 一直读 `defaulttool` 并在缺失时退到 `videoTool`，
- * 而 `kkkPush` 原来裸读 `Config.app.defaulttool`。用户配置里没有 `defaulttool`
- * 这一行时（浅合并只补顶层，写了 `app:` 就可能整键丢失），前者判 `-Infinity`、
- * 后者落到数值优先级，两个 app 的派发次序就此分叉。
+ * 两个 app 必须共用这个判据（缺 `defaulttool` 时退到 `videoTool`）：用户配置里没有
+ * `defaulttool` 这一行时（浅合并只补顶层，写了 `app:` 就可能整键丢失），裸读
+ * `Config.app.defaulttool` 的一方会落到数值优先级、退到 `videoTool` 的一方判 `-Infinity`，
+ * 两个 app 的派发次序就此分叉。
  */
 export const isDefaultTool = (app: AppConfig | undefined): boolean =>
   getConfigValue(app?.defaulttool, app?.videoTool) !== false

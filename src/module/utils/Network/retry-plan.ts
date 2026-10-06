@@ -1,9 +1,9 @@
 /**
  * 下载重试的退避与降速决策。
  *
- * 从 `attemptDownloadStream` 的 catch 块里提出来是为了能单测：原来这段埋在
- * 「真的下载失败」之后，想钉住「403 等多久、断流降到多少」就得先造出一个
- * 会 403 的服务器。摘成纯函数以后，只要喂一个 AxiosError 形状就够了。
+ * 保持成不碰 IO 的纯函数是为了能单测：埋回 `attemptDownloadStream` 的 catch 块里，
+ * 想钉住「403 等多久、断流降到多少」就得先造出一个会 403 的服务器，
+ * 摘出来只要喂一个 AxiosError 形状就够了。
  */
 
 import type { AxiosError } from 'axios'
@@ -41,8 +41,7 @@ export const computeRetryPlan = (input: RetryPlanInput): RetryPlan => {
   const nextSpeed = isReset && throttle.enabled && throttle.autoReduce
     ? Math.max(throttle.currentSpeed * 0.6, throttle.minSpeed)
     : throttle.currentSpeed
-  // 换到新地址时不必退避：慢/坏的是刚才那个节点，新节点没有理由为它的问题等待。
-  // 但 429 例外 —— 那是按 IP 算的，换节点也躲不掉，还是要等。
+  // 换新地址不必退避（慢/坏的是刚才那个节点），但 429 例外 —— 按 IP 算的，换节点也躲不掉
   const waitMs = willSwitchUrl && !is403or429
     ? 0
     : is403or429

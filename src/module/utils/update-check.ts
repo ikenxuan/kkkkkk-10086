@@ -271,9 +271,7 @@ export const checkRemoteVersion = async (): Promise<UpdateCheckResult> => {
   checking = true
 
   try {
-    // 插件目录不是自己的 git 仓库（压缩包安装）时，所有 git 探测都会去回答宿主 Yunzai 仓库的
-    // 状态，那跟插件装的是哪个版本毫无关系，只能报测不出来。判据借 getInstallState 的 source
-    // ——它为 'metadata' 正是 release-channel 里 ownsGitRepo() 为 false，而那个函数没有导出。
+    // 压缩包安装时 git 探测回答的是宿主 Yunzai 仓库的状态，跟插件版本无关；判据借 getInstallState 的 source，它为 'metadata' 正是 release-channel 里没导出的 ownsGitRepo() 为 false
     if (getInstallState().source !== 'git') return unknown('不是 git 安装，测不出远端版本')
 
     const upstream = await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], GIT_TIMEOUT_MS)
@@ -283,8 +281,7 @@ export const checkRemoteVersion = async (): Promise<UpdateCheckResult> => {
     const remote = upstream.slice(0, slash)
     const branch = upstream.slice(slash + 1)
 
-    // 只 fetch 跟踪的那一条分支，且绝不带 --depth：在完整克隆上传 --depth 会把仓库改成浅克隆，
-    // 连 `#更新日志` 依赖的 git log 一起废掉。fetch 本身不动 HEAD、不动工作区。
+    // 只 fetch 跟踪的那一条分支且绝不带 --depth：在完整克隆上传 --depth 会把仓库改成浅克隆，连 `#更新日志` 依赖的 git log 一起废掉；fetch 本身不动 HEAD、不动工作区
     if (await runGit(['fetch', '--quiet', remote, branch], FETCH_TIMEOUT_MS) === null) {
       return unknown('git fetch 失败（网络或凭据问题）')
     }

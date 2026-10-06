@@ -1,30 +1,51 @@
 import type { MessageEvent, MessageId } from '@/types/message'
-import cfg from '@/runtime/host/config'
+import type { Platform } from '@/types/platform'
+import cfg from '@/runtime/config'
 import Config from '@/module/utils/Config'
 import { getErrorMessage } from '@/module/utils/error-message'
+import { statBotId } from '@/module/utils/masterMessage'
 import type { ErrorHandlerContext } from './types'
 import { kkkLogger } from '@/module/utils/logger'
 
-const getBotId = (event?: MessageEvent): MessageId | undefined => {
-  return (event?.self_id || event?.bot?.uin || event?.bot?.self_id) as
+/**
+ * 找这次报错该挂在哪个 Bot 上。
+ *
+ * 定时推送没有事件对象，只按事件取会一路返回 undefined，主人一张卡都收不到；
+ * 那种场景下 botId 只能从 `Config.pushlist` 推 —— 推送本来就是在那些群上跑的，
+ * 群号写成 `群号:botId`，`statBotId` 取的就是冒号后半段。
+ *
+ * 不往 `ctx.event` 注入东西：事件一旦成真，那些 `Boolean(event)` 才 match 的策略
+ * （B站风控验证券）就会被带上，而推送路径拿不到它们要的上下文。
+ *
+ * @param event 触发事件；定时推送为 undefined
+ * @param platform 业务所属平台，只有推送路径用得上
+ * @returns 目标 Bot 的账号；两条路都取不到时为 undefined
+ */
+const getBotId = (event?: MessageEvent, platform?: Platform): MessageId | undefined => {
+  const fromEvent = (event?.self_id || event?.bot?.uin || event?.bot?.self_id) as
     | MessageId
     | undefined
+  if (fromEvent) return fromEvent
+  if (platform !== 'douyin' && platform !== 'bilibili') return undefined
+
+  const botId = statBotId(Config.pushlist)[platform].botId
+  return botId || undefined
 }
 
 /**
  * 主人列表必须按 Bot 取，不能用全局那份扁平表。
  *
  * TRSS 的 `cfg.master` 是 `{ "botUin": ["masterId"] }`，而 `cfg.masterQQ` 不带 Bot 归属。
- * 原来先读 masterQQ，就会把 ICQQ 的 QQ 号配到 QQBot 的 self_id 上 —— QQBot 的 user_id
- * 是 openid，于是 `POST /v2/users/<QQ号>/messages` 返回 11255「请求的资源不存在(用户/群已注销)」。
+ * 先读 masterQQ 会把 ICQQ 的 QQ 号配到 QQBot 的 self_id 上 —— QQBot 的 user_id 是 openid，
+ * `POST /v2/users/<QQ号>/messages` 会返回 11255「请求的资源不存在(用户/群已注销)」，
  * 而在那之前错误卡片已经渲染好、并被适配器走 markdown 上传到图床了，
  * 等于每次报错白烧一次 puppeteer 渲染加一次图床上传，最后消息还是发不出去。
  *
  * 规则：`cfg.master` 有内容时以它为准，当前 Bot 没登记主人就不发私聊
  * （与 Base.ts 在 TRSS 上委托 `Bot.sendMasterMsg` 的行为一致，那边本来就只认这张表）；
- * 只填了 masterQQ 的宿主（Miao-Yunzai）行为不变。
+ * 只填了 masterQQ 的宿主（Miao-Yunzai）不受影响。
  *
- * @param botId 目标 Bot 的账号；取不到时退回不带归属的旧行为
+ * @param botId 目标 Bot 的账号；取不到时退回不带归属的扁平表
  */
 const getMasterList = (botId?: MessageId): string[] => {
   const master = cfg.master
@@ -32,8 +53,7 @@ const getMasterList = (botId?: MessageId): string[] => {
     const scoped = master[String(botId)]
     return Array.isArray(scoped) ? scoped.map(String).filter(Boolean) : []
   }
-  // 判「非空」而不是「是数组」：空数组也是数组，写成 isArray 会让第一条抢先返回 []，
-  // 把后面的兜底全挡住（新增用例 master 真是数组时也能用 正是踩在这上面）。
+  // 判「非空」而不是「是数组」：空数组也是数组，写成 isArray 会让第一条抢先返回 [] 把后面的兜底全挡住（用例「master 真是数组时也能用」正是踩在这上面）
   if (Array.isArray(cfg.masterQQ) && cfg.masterQQ.length > 0) {
     return cfg.masterQQ.map(String).filter(Boolean)
   }
@@ -53,7 +73,7 @@ const sendPrivate = async (botId: MessageId, userId: string, message: unknown): 
 }
 
 /**
- * 三个 sendErrorToXxx 各自的前置条件之或。用来在 handler 里决定要不要起 puppeteer ——
+ * 各个 `sendErrorToXxx` 前置条件之或。用来在 handler 里决定要不要起 puppeteer ——
  * 没人收的时候那张图纯属白烧：渲染要几秒，而且适配器还会顺手把它上传一次图床。
  *
  * @param ctx 错误上下文
@@ -63,12 +83,10 @@ export const hasErrorReportTarget = (ctx: ErrorHandlerContext): boolean => {
   const sendTo = Config.app.errorLogSendTo
   if (!sendTo?.length) return false
 
-  // 触发者永远兜得住：主人表按 Bot 取不到人时，handleBusinessError 会把卡片退回给他。
-  // 原来这里要求 sendTo 里显式有 'trigger'，于是默认配置（只有 master）碰上「这个 Bot
-  // 没在宿主 other.yaml 登记」就返回 false —— 一张卡都不渲，用户只剩一行「处理失败」。
+  // 触发者永远兜得住（主人表按 Bot 取不到人时 handleBusinessError 会把卡片退回给他），所以不要求 sendTo 里显式有 'trigger' —— 那样默认配置（只有 master）碰上「这个 Bot 没在宿主 other.yaml 登记」就一张卡都不渲，用户只剩一行「处理失败」
   if (ctx.event?.reply) return true
 
-  const botId = getBotId(ctx.event)
+  const botId = getBotId(ctx.event, ctx.options.platform)
   if (!botId) return false
   const masters = getMasterList(botId)
   if (masters.length === 0) return false
@@ -89,8 +107,8 @@ const replyToTrigger = async (ctx: ErrorHandlerContext, message: unknown): Promi
 }
 
 /**
- * 返回「触发者到底收到没有」：调用方要靠它决定还要不要补那条 `处理失败：...` 纯文字。
- * 原来这里是 void，于是卡片已经发到触发者眼前了，调用方还是照发一遍文字，
+ * 返回「触发者到底收到没有」：调用方靠它决定还要不要补那条 `处理失败：...` 纯文字 ——
+ * 给 void 会让卡片已经发到触发者眼前了、调用方还是照发一遍文字，
  * 同一个错误在同一个会话里出现两次。
  */
 export const sendErrorToTrigger = async (ctx: ErrorHandlerContext, message: unknown): Promise<boolean> => {
@@ -112,8 +130,10 @@ export const sendErrorToTriggerAsFallback = async (
 
 export const sendErrorToMaster = async (ctx: ErrorHandlerContext, message: unknown): Promise<boolean> => {
   if (!Config.app.errorLogSendTo?.includes('master')) return false
+  // 两项都勾时让给 allMasters：它遍历的整张表里本来就有 [0]，否则第一个主人会收到两张一模一样的卡
+  if (Config.app.errorLogSendTo.includes('allMasters')) return false
 
-  const botId = getBotId(ctx.event)
+  const botId = getBotId(ctx.event, ctx.options.platform)
   const master = getMasterList(botId)[0]
   if (!master || !botId) return false
 
@@ -128,7 +148,7 @@ export const sendErrorToMaster = async (ctx: ErrorHandlerContext, message: unkno
 export const sendErrorToAllMasters = async (ctx: ErrorHandlerContext, message: unknown): Promise<boolean> => {
   if (!Config.app.errorLogSendTo?.includes('allMasters')) return false
 
-  const botId = getBotId(ctx.event)
+  const botId = getBotId(ctx.event, ctx.options.platform)
   if (!botId) return false
 
   let delivered = false

@@ -6,6 +6,24 @@ export interface RunResult {
 
 export type StatisticsPlatform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 
+/**
+ * 解析出来的内容形态。
+ *
+ * 跨平台取统一值域，才画得出「平台 × 形态」的对比图：抖音走 `getWorkTypeInfo()`、
+ * B站取链接解析出的类型、快手/小红书按作品数据里有没有视频流判定。
+ * `unknown` 只是兜底，正常路径不该落进来。
+ */
+export type ParseWorkType =
+  | 'video'
+  | 'gallery'
+  | 'collection'
+  | 'article'
+  | 'live'
+  | 'bangumi'
+  | 'dynamic'
+  | 'music'
+  | 'unknown'
+
 export type FilterMode = 'blacklist' | 'whitelist'
 
 export type DouyinPushType = 'post' | 'favorite' | 'recommend' | 'live'
@@ -42,6 +60,47 @@ export interface ParseHistoryRow {
   kuaishou: number
   xiaohongshu: number
   createdAt: string
+}
+
+/** GroupParseHistory 表行：群 × 日 × 平台的解析次数，单群趋势图的数据源 */
+export interface GroupParseHistoryRow {
+  groupId: string
+  /** YYYY-MM-DD，UTC 日粒度，与 `ParseHistoryRow.date` 同口径 */
+  date: string
+  platform: StatisticsPlatform
+  parseCount: number
+  updatedAt: string
+}
+
+/** ParseHourStats 表行：群 × 小时 × 平台的解析次数，活跃时段图的数据源 */
+export interface ParseHourStatsRow {
+  groupId: string
+  /** 0-23，服务器本地时区（与 date 的 UTC 口径不同，理由见 statistics.ts 建表处） */
+  hour: number
+  platform: StatisticsPlatform
+  parseCount: number
+  updatedAt: string
+}
+
+/** ParseWorkTypeStats 表行：群 × 平台 × 内容形态的解析次数 */
+export interface ParseWorkTypeStatsRow {
+  groupId: string
+  platform: StatisticsPlatform
+  workType: ParseWorkType
+  parseCount: number
+  updatedAt: string
+}
+
+/**
+ * `getGlobalWorkTypeStats()` 的返回元素：跨群折叠之后只剩平台 × 形态。
+ *
+ * 不复用 `ParseWorkTypeStatsRow`：groupId 在聚合里被折叠掉了，投影它只会拿到
+ * SQLite 的 bare column（组内任意一行），声明成完整行类型等于骗调用方。
+ */
+export interface GlobalWorkTypeStatsRow {
+  platform: StatisticsPlatform
+  workType: ParseWorkType
+  parseCount: number
 }
 
 /**

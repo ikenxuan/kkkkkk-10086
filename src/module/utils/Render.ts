@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
-import puppeteer from '@/runtime/host/puppeteer'
+import puppeteer from '@/runtime/puppeteer'
 import { getBuildMetadata } from '@/module/tooling/build-metadata'
 import { sliceTallImage } from './imageSlicer'
 import { getInstallState, getReleaseChannel } from '@/module/tooling/release-channel'
@@ -13,6 +13,8 @@ import { readImageBytes, type ImageMessage } from './imagePayload'
 import { getErrorMessage } from './error-message'
 import { kkkLogger } from './logger'
 import { getUpdateState } from './update-check'
+// 只为副作用：import 即给 richtext 注册 Unicode emoji 图源解析器，见 ./emojiAssets
+import './emojiAssets'
 
 const getRenderScale = (pct = 1): number => {
   const renderScale = Math.min(2, Math.max(0.5, Number(Config.app.renderScale) / 100))
@@ -97,22 +99,17 @@ export const Render = async <R extends ReactTemplateRoute> (
     throw new Error(`[Render] 未注册 React 模板路由：${templatePath}`)
   }
   const useDarkTheme = await resolveRenderTheme(reactRoute, params)
-  // 页脚的版本信息一律带上（上游 ac96199：所有图片强制展示底部版本信息）。
-  //
-  // 页脚的短提交号取构建时烘进 build-metadata.json 的源码提交：
-  // master / preview 分支的 git 历史是产物历史，问本地 git 拿不到源码提交号；
-  // 而 lib/ 就是那次构建出来的，这个号描述的正是「现在跑的是哪份代码」。
-  // 'unknown' 是 build-metadata 在没有 git 时写下的占位，别让它印成 -gunknown。
+  // 页脚的版本信息一律带上（上游 ac96199：所有图片强制展示底部版本信息）；短提交号取构建时烘进 build-metadata.json 的源码提交 —— master / preview 分支的 git 历史是产物历史、问本地 git 拿不到源码提交号，而 lib/ 就是那次构建出来的，这个号描述的正是「现在跑的是哪份代码」；'unknown' 是 build-metadata 在没有 git 时写下的占位，别让它印成 -gunknown
   const buildMetadata = getBuildMetadata()
   const commitId = buildMetadata?.shortCommitHash && buildMetadata.shortCommitHash !== 'unknown'
     ? buildMetadata.shortCommitHash
     : undefined
-  // 工作区状态来自安装目录自己的 git 仓库；测不出来时两个字段都是 null，
-  // 页脚对应那两段就不显示（见 release-channel.ts 里为什么 null 不等于干净）
+  // 工作区状态来自安装目录自己的 git 仓库；测不出来时两个字段都是 null，页脚对应那两段就不显示（见 release-channel.ts 里为什么 null 不等于干净）
   const installState = getInstallState()
   const version: Record<string, unknown> = {
     plugin: 'yunzai-plugin',
-    pluginName: Version.pluginName,
+    // 页脚显示名写死成 `kkk`（照搬上游）：Version.pluginName 是 basename(pluginPath)，拿它当显示名会让「用户把目录改了名」直接印到每张图上，而它同时还在拼临时目录与截图模板路由
+    pluginName: 'kkk',
     pluginVersion: Version.version,
     commitId,
     commitsAhead: installState.ahead ?? undefined,
@@ -145,8 +142,7 @@ export const Render = async <R extends ReactTemplateRoute> (
     saveId: `${saveStem}-${randomUUID()}`,
     imgType: 'png',
     omitBackground: true,
-    // 一定要是 false：宿主见到它为真就把 imgType 覆盖成 jpeg，alpha 就没了。
-    // 分片由 captureImages 自己用 sharp 做，宿主的 multiPageHeight 因此也不再需要。
+    // 一定要是 false：宿主见到它为真就把 imgType 覆盖成 jpeg，alpha 就没了；分片由 captureImages 自己用 sharp 做，宿主的 multiPageHeight 因此也不需要
     multiPage: false,
     pageGotoParams: {
       waitUntil: 'load',
@@ -167,8 +163,6 @@ export const Render = async <R extends ReactTemplateRoute> (
 
   await logImageStats(images)
 
-  // 成图原样返回：`captureImages` 拿到的就是带 alpha 的 png，圆角外那圈透明像素
-  // 到这里为止没有任何再编码的环节。以后要在这条线上加后处理，先确认它保得住 alpha，
-  // 否则四角会变成白三角（`imageSlicer.ts` 开头记了宿主分片是怎么把它弄没的）。
+  // 成图原样返回：`captureImages` 拿到的就是带 alpha 的 png，圆角外那圈透明像素到这里为止没有任何再编码的环节。以后要在这条线上加后处理，先确认它保得住 alpha，否则四角会变成白三角（`imageSlicer.ts` 开头记了宿主分片是怎么把它弄没的）
   return images
 }

@@ -15,6 +15,8 @@
  * 正好在最需要判定时失灵。看守只接受「当前累计字节数」，由调用方用独立 `setInterval` 喂。
  */
 
+import { formatSpeed, MB } from './units'
+
 /** 和进度回调的节流窗口同宽，日志与判定用同一个尺度 */
 export const SAMPLE_INTERVAL_MS = 2000
 
@@ -36,7 +38,19 @@ export const DEFAULT_SUSTAIN_MS = 20000
  */
 export const MIN_REMAINING_BYTES = 2 * 1024 * 1024
 
-export const DEFAULT_SLOW_FLOOR_BYTES = 256 * 1024
+/**
+ * 地板速默认 1MB/s。
+ *
+ * 原来是 256KB/s，实测挡不住真实的限速：用户遇到的那次是先跑到 1.4MB/s、再被掐到
+ * 0.07MB/s，均速要熬很久才跌破 256KB/s，而连接往往先被对端 ECONNRESET 掐断 ——
+ * 于是这道判定一次都没响过。1MB/s 才是「还值得等下去」的下限。
+ *
+ * 抬高的代价由 {@link SlowSpeedGuardOptions.floorBytesPerSecond} 之外的两道闸兜住：
+ * 主动限速开着时地板速会被压到限速值的一半（见 `normalizeSlowGuard`），
+ * 而重试预算用尽的那一次不再判定（见 `download-pipeline.ts`），
+ * 所以慢线路最坏只是白费几次重启，不会下不完。
+ */
+export const DEFAULT_SLOW_FLOOR_BYTES = MB
 
 export interface SlowSpeedGuardOptions {
   /** 地板速，字节/秒。低于它才开始累计 */
@@ -122,8 +136,7 @@ export const createSlowSpeedGuard = (options: SlowSpeedGuardOptions): SlowSpeedG
       }
 
       const elapsed = now - lastAt
-      // 时间没走（同毫秒内两次采样、或时钟被回拨）时不产出速率：拿 0 当间隔会得到
-      // Infinity 或 NaN，判定就失去意义了
+      // 时间没走（同毫秒内两次采样、或时钟被回拨）时不产出速率：拿 0 当间隔会得到 Infinity 或 NaN，判定就失去意义了
       if (elapsed <= 0) return NOT_TRIGGERED(0, slowForMs)
 
       const delta = Math.max(0, downloadedBytes - lastBytes)
@@ -171,9 +184,9 @@ export const createSlowDownloadError = (
   bytesPerSecond: number,
   floorBytesPerSecond: number
 ): Error & { code: string, kkkSlowAbort: true } => {
-  const toKb = (value: number): string => `${(value / 1024).toFixed(0)}KB/s`
+  // 走 formatSpeed 而不是自己换算成 KB：地板速现在默认 1MB/s，钉死 KB 会打出「1024KB/s」这种要用户自己换算的文案
   return Object.assign(
-    new Error(`下载速度持续低于下限（${toKb(bytesPerSecond)} < ${toKb(floorBytesPerSecond)}）`),
+    new Error(`下载速度持续低于下限（${formatSpeed(bytesPerSecond)} < ${formatSpeed(floorBytesPerSecond)}）`),
     { code: SLOW_DOWNLOAD_ABORT_CODE, kkkSlowAbort: true as const }
   )
 }

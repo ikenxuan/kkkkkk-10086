@@ -64,7 +64,7 @@ export interface ReloadOptions {
  * 补丁叠在旧代的补丁上，之后旧代 restore 一跑就把两层一起掀掉；API 服务会撞
  * `EADDRINUSE`；同一个直播间会被两代同时录。
  *
- * 换代之后再让宿主重建 `priority[]`，新增或改名的命令才即时生效 —— `rule[]` 是宿主的
+ * 换代之后再让宿主重建 `priority[]`，新命令和改了名的命令才即时生效 —— `rule[]` 是宿主的
  * 加载期快照，光换模块代次只换掉模块级状态（配置、平台模块、各种单例），已经注册进
  * 宿主的 app 实例仍是旧代的。这一步失败不算整体失败：模块代次已经换成功了，
  * 宿主接口对不上时退回旧行为（命令表照旧，改完命令仍需重启），由回复告知用户。
@@ -99,8 +99,7 @@ export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadR
     }
   }
 
-  // 重入会让两次重载的「撤销」和「重新求值」交错，第二次的 disposer 表里
-  // 装的是第一次刚登记到一半的条目
+  // 重入会让两次重载的撤销与重新求值交错，第二次的 disposer 表里装的是第一次刚登记到一半的条目
   if (runtime.reloading) {
     return {
       ok: false,
@@ -134,9 +133,7 @@ export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadR
       }
     }
 
-    // 宿主那步失败不翻 ok：模块代次已经换成功了，退化成「命令表照旧」而不是「重载失败」。
-    // reloadHostPlugin 自己已经收口成 status，这里的 catch 是给注入替身兜底 —— 让它漏出来
-    // 会把「命令表没重建」升级成「整次重载失败」，而旧代的副作用早就撤了，回不去。
+    // 宿主那步失败不翻 ok：代次已经换成功、旧代副作用早撤了回不去，让异常漏出去会把「命令表照旧」升级成「整次重载失败」
     let host: HostReloadResult | undefined
     if (reloadHost) {
       try {

@@ -4,9 +4,11 @@ import Config from './module/utils/Config'
 import { currentGeneration, installGenerationHooks, registerDisposer } from '@/module/hot-reload/index'
 import { kkkLogger } from '@/module/utils/logger'
 
-// 必须在其余 import 之前生效才有意义：钩子只影响它装上之后的 resolve，
-// 这里是插件模块图的根，从这一句往下的动态 import 才带得上代次
+// 钩子只影响装上之后的 resolve，这里是插件模块图的根，必须抢在其余 import 之前，往下的动态 import 才带得上代次
 installGenerationHooks()
+
+// 静态 import 在模块体之前就求值完了，所以这里量的是模块体自身那段：建目录、补丁、loadApps、初始化数据库 —— 也就是能优化的那一半
+const loadStart = process.hrtime.bigint()
 
 // 初始化数据库
 const { initAllDatabases } = await import('@/module/db/index')
@@ -26,21 +28,15 @@ try {
   kkkLogger.error('创建目录失败', e)
 }
 
-/*
-  宿主形状变化时只放弃补丁，不能阻断本插件 apps 加载。
-
-  补丁句柄要登记成 disposer：热重载的顺序必须是「旧代 restore → 新代 install」。
-  反过来的话新代会看到旧代留下的 marker 而直接复用旧代那份 restore，
-  之后旧代再撤一次就把补丁整个掀掉，singleCD 放行从此失效。
-*/
+// 宿主形状变化时只放弃补丁，不能阻断本插件 apps 加载
 try {
   const { installHostLoaderPatch } = await import('@/module/loader/host-loader-patch')
   const patch = await installHostLoaderPatch()
   if (patch.installed) {
+    // 登记成 disposer 才能保证「旧代 restore → 新代 install」的顺序；反过来新代会复用旧代的 restore，旧代再撤一次就把补丁整个掀掉，singleCD 放行从此失效
     registerDisposer('hostLoaderPatch', () => {
       const status = patch.restore()
-      // conflict 表示补丁方法被第三方换过，这一代没能干净撤下来 —— 留个可观测的日志，
-      // 否则下一代装上去的补丁会叠在别人的包装上，谁都看不出来
+      // conflict 表示补丁方法被第三方换过，这一代没干净撤下来；不留日志的话下一代会叠在别人的包装上，谁都看不出来
       if (status === 'conflict') {
         kkkLogger.warn('[宿主 loader 补丁] 撤销时发现方法已被第三方替换，未完全还原')
       }
@@ -56,24 +52,20 @@ for (const { file, error } of failedFiles) {
   kkkLogger.error(`载入插件错误：${file}`, error)
 }
 
-/*
-  直播预览队列的重启恢复。
-
-  放在 apps 之后：恢复出来的项会立刻开始录制并主动发消息，而主动发消息要 `Bot[self_id]`
-  已经就位。放在目录创建之后也是必要的 —— 录制要往 tempDri.video 落盘。
-
-  不 await：账本里可能有二十个房间，逐个录是分钟级的，卡在这里会让整个插件的加载
-  停在启动阶段。失败只记日志，恢复不了不该拖垮插件本身。
-*/
+// 必须排在 apps 与建目录之后：恢复出来的项会立刻录制并主动发消息，要 `Bot[self_id]` 就位、要往 tempDri.video 落盘
 const { restoreLivePreviewQueue } = await import('@/module/platform/common/livePreview')
+// 不 await：账本里可能有二十个房间，逐个录是分钟级的，会把插件加载卡死在启动阶段
 restoreLivePreviewQueue().catch(error => kkkLogger.error('[直播预览] 队列恢复失败', error))
 
 export { apps }
 
 // 横幅只在进程首次加载时打。热重载每换一代都重打一遍五行，刷屏且会让人误以为 Bot 重启了
 if (currentGeneration() === 0) {
+  // 大于 1 秒就按秒印：启动慢的时候 `12.34s` 比 `12340ms` 好读
+  const elapsedMs = Number(process.hrtime.bigint() - loadStart) / 1e6
+  const elapsed = elapsedMs >= 1000 ? `${parseFloat((elapsedMs / 1000).toFixed(2))}s` : `${Math.round(elapsedMs)}ms`
   kkkLogger.info('---------- ₍˄·͈༝·͈˄*₎◞ ̑̑ -----------')
-  kkkLogger.info('kkkkkk-10086初始化~')
+  kkkLogger.info(`kkkkkk-10086初始化~ 耗时 ${elapsed}`)
   kkkLogger.info('Created By ikenxuan')
   kkkLogger.info('交流群：795874649')
   kkkLogger.info('---------------------------------')

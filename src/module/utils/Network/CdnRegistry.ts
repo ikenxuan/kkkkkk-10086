@@ -4,9 +4,9 @@
  * ## 要治的病
  *
  * 各平台的播放接口都给出**多个**下载地址（B站 `base_url` + `backup_url[]`，
- * 抖音 `play_addr.url_list` 恒有 3 条），但本仓库一直只挑一条用：
- * `pickBilibiliStreamUrl` 取第一个非 PCDN 的，`pickDouyinPlayUrl` 取 `url_list[0]`。
- * 挑中的那条要是落到坏节点，表现就是整次解析失败 —— 明明手里还攥着两条没试过的地址。
+ * 抖音 `play_addr.url_list` 恒有 3 条），而 `pickBilibiliStreamUrl` / `pickDouyinPlayUrl`
+ * 这类取值器一次只挑得出一条。只揣着那一条去下载，它要是落到坏节点，
+ * 表现就是整次解析失败 —— 明明手里还攥着没试过的地址。
  *
  * 更要紧的是 `downloadVideo` 开头那次 `getHeaders()` 探体积：403 时它重试三次然后抛，
  * 于是**连下载都没开始**就整条炸掉。用户看到的是「有时候能解析有时候不能」，
@@ -60,8 +60,13 @@ export type CdnFailureKind =
   | 'missing'
   /** 持续低速，被限速看守判定 */
   | 'slow'
+  /** 传输中被对端掐断（`ECONNRESET` / `EPIPE`） */
+  | 'reset'
   /** 连不上、握手失败、读超时 */
   | 'network'
+
+/** 对端在传输中途断开的错误码。`ECONNABORTED` 在 Windows 上是同一症状的另一个码。 */
+const RESET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ECONNABORTED'])
 
 interface HostHealth {
   failures: number
@@ -100,8 +105,7 @@ export interface CdnRegistrySnapshot {
 const readHostname = (url: string): string | null => {
   try {
     const parsed = new URL(url)
-    // 只认 http(s)。别的协议（file:、ftp:）不该出现在下载地址里，
-    // 混进来时当成不可用而不是硬塞给下载器 —— 那是本地文件读取的口子。
+    // 只认 http(s)：别的协议（file:、ftp:）当成不可用而不是硬塞给下载器 —— 那是本地文件读取的口子
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
     return parsed.hostname.toLowerCase()
   } catch {
@@ -303,10 +307,15 @@ export const resetCdnRegistry = (): void => {
  * 换地址只对「这个节点有问题」有意义。判定按代价不对称来定：
  *
  * - **换**：403/401（拒绝服务）、404/410（这个节点没有这份资源）、
- *   `slow`（持续低速）、以及连不上/握手失败这类没有响应的网络错。
+ *   `slow`（持续低速）、以及连不上/握手失败/被对端掐断这类没有完整响应的网络错。
  * - **不换**：429（限流是按 IP 算的，换节点照样被限，而且换了等于绕过重试退避
  *   去打第二个节点，把限流搞得更严）、5xx（源站问题，所有镜像回同一个源）、
  *   本地超时/取消。
+ *
+ * `ECONNRESET` / `EPIPE` 曾经落在「不换」那侧，代价是用户实测的那次失败：
+ * B站 把音频流掐到 0.07MB/s 后直接 reset，三次重试全打在同一个死主机上，
+ * 每次都等 2 秒退避然后原样再死一次。对端掐断连接是**主机级**症状，
+ * 和「我们自己超时了」不是一回事，必须换地址。
  *
  * @param error 捕获到的错误
  * @returns 该换地址时返回失败性质，不该换时返回 null
@@ -319,6 +328,7 @@ export const classifyCdnFailure = (error: unknown): CdnFailureKind | null => {
     return null
   }
   const code = isRecord(error) && typeof error.code === 'string' ? error.code : ''
+  if (RESET_CODES.has(code)) return 'reset'
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ECONNREFUSED' || code === 'EHOSTUNREACH') {
     return 'network'
   }

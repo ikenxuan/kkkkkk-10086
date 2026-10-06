@@ -37,7 +37,7 @@ const getImagePayload = (image: ImageMessage): unknown => {
     image
 }
 
-/** 写回时保持原段的编码形式：原来是 `base64://` 就还给 `base64://`，是 Buffer 就还 Buffer */
+/** 写回时保持原段的编码形式：`base64://` 进来就 `base64://` 出去，Buffer 进来就还 Buffer */
 const encodeImagePayload = (source: unknown, payload: Buffer): Buffer | string => {
   if (typeof source !== 'string') return payload
   if (/^base64:\/\//i.test(source)) return `base64://${payload.toString('base64')}`
@@ -45,7 +45,8 @@ const encodeImagePayload = (source: unknown, payload: Buffer): Buffer | string =
   return payload
 }
 
-const setImagePayload = (image: ImageMessage, payload: Buffer): ImageMessage => {
+/** 把新的图片字节写回消息段，保持原段的字段形状与编码形式 */
+export const replaceImageBytes = (image: ImageMessage, payload: Buffer): ImageMessage => {
   if (!isRecord(image)) return segment.image(payload) as ImageMessage
   if (Object.prototype.hasOwnProperty.call(image, 'file')) {
     return { ...image, file: encodeImagePayload(image.file, payload) }
@@ -64,6 +65,3 @@ const setImagePayload = (image: ImageMessage, payload: Buffer): ImageMessage => 
 
 /** 取出消息段里的图片字节，取不到返回 null */
 export const readImageBytes = (image: ImageMessage): Buffer | null => toImageBuffer(getImagePayload(image))
-
-/** 把新的图片字节写回消息段，保持原段的字段形状与编码形式 */
-export const replaceImageBytes = (image: ImageMessage, payload: Buffer): ImageMessage => setImagePayload(image, payload)

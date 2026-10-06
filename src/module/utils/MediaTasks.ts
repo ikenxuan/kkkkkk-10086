@@ -8,7 +8,8 @@ import { DEFAULT_REQUEST_TIMEOUT_MS, runWithRequestGuard } from './RequestGuard'
  */
 export type MediaTaskName = 'poster' | 'video' | 'image' | 'comment'
 
-type MediaTask = () => Promise<void>
+// 超时时守卫会 abort 这个 signal；不往下传，ffmpeg 这类子进程就会在超时后继续跑完，与后续任务抢 CPU
+type MediaTask = (signal: AbortSignal) => Promise<void>
 
 export interface MediaTaskFailure {
   task: MediaTaskName
@@ -36,8 +37,7 @@ export const MAX_MEDIA_TASK_TIMEOUT_MS = 600_000
  */
 export const VIDEO_DOWNLOAD_TIMEOUT_MS = MAX_MEDIA_TASK_TIMEOUT_MS
 
-// 取自 `platform/common/livePhoto.ts` 单个素材下载的 `timeout: 30000`；下载按 downloadConcurrency
-// 并发摊到每张约 4s，余下留给串行的 ffmpeg
+// 取自 `platform/common/livePhoto.ts` 单个素材下载的 `timeout: 30000`；下载按 downloadConcurrency 并发摊到每张约 4s，余下留给串行的 ffmpeg
 const LIVE_PHOTO_BUDGET_PER_IMAGE_MS = 30_000
 
 /**
@@ -86,7 +86,7 @@ export const runMediaTasks = async (
 
   const settled = await Promise.allSettled(
     entries.map(([name, task]) => runWithRequestGuard(
-      () => Promise.resolve().then(task),
+      signal => Promise.resolve().then(() => task(signal)),
       { timeoutMs: resolveMediaTaskTimeoutMs(name, options), maxRetries: 0 }
     ))
   )

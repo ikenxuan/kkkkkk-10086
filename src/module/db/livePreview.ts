@@ -40,7 +40,7 @@ export class LivePreviewDBBase {
   dbPath: string
 
   /**
-   * @param {string} [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
+   * @param [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
    */
   constructor (dataPath?: string) {
     this.dbPath = path.join(dataPath ?? path.join(Version.pluginPath, 'data'), 'livePreview.db')

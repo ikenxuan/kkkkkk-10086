@@ -10,13 +10,13 @@ import {
   DEFAULT_SUSTAIN_MS,
   SAMPLE_INTERVAL_MS
 } from './DownloadWatchdog'
-import { MB } from './units'
+import { MB, parseBytesPerSecond } from './units'
 
 /**
- * 这个数字原来是 `download-pipeline.ts` 里 `isLiveStream ? 120000 : 90000` 的左半边，
- * 也就是「抓直播流」那条探针支路的 abort 时限。搬到这里是为了让它和
- * `liveStreamMaxSize` 一样只有一份：那个字面量之前也在两处各写一遍，改一处漏一处。
+ * 「抓直播流」那条探针支路的 abort 时限（`download-pipeline.ts` 里
+ * `isLiveStream ? liveStreamMaxDurationMs : 90000` 的左半边）。
  *
+ * 和 `liveStreamMaxSize` 一样只留这一份，字面量在两处各写一遍必然改一处漏一处。
  * 导出是给单测拿同一个数字断言用，而不是在测试里抄一遍字面量。
  */
 export const DEFAULT_LIVE_STREAM_MAX_DURATION_MS = 120_000
@@ -66,9 +66,8 @@ export const normalizeDownloadOptions = (
  */
 const normalizeSlowGuard = (uploadConfig: DownloadUploadConfig): NormalizedSlowGuardOptions => {
   const enabled = uploadConfig.downloadSlowRestart !== false
-  const configured = uploadConfig.downloadSlowFloor
-  const floorKb = configured === undefined ? DEFAULT_SLOW_FLOOR_BYTES / 1024 : Math.max(0, Number(configured) || 0)
-  let floorBytesPerSecond = enabled ? floorKb * 1024 : 0
+  const configured = parseBytesPerSecond(uploadConfig.downloadSlowFloor)
+  let floorBytesPerSecond = enabled ? configured ?? DEFAULT_SLOW_FLOOR_BYTES : 0
   if (floorBytesPerSecond > 0 && uploadConfig.downloadThrottle) {
     const cap = Math.max(0.1, Number(uploadConfig.downloadMaxSpeed || 10)) * MB
     // 留一半余量：限速流的实际吞吐总在设定值下面浮动，贴着设定值判会误伤

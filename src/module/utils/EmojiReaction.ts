@@ -20,13 +20,8 @@ const getMessageId = (event?: MessageEvent): MessageId | undefined => {
   return event?.message_id ?? nestedId
 }
 
-const getMessageSequence = (event?: MessageEvent): MessageId | undefined =>
-  event?.message_seq ?? getMessageId(event)
-
 const getGroupId = (event?: MessageEvent): MessageId | undefined =>
   event?.group_id
-
-const getContact = (event?: MessageEvent): unknown => event?.contact || event?.group || event?.friend
 
 const hasId = (value: MessageId | undefined): value is MessageId =>
   value !== undefined && value !== ''
@@ -80,9 +75,6 @@ const getImplementationLabels = (event: MessageEvent): string[] => {
 const labelsInclude = (labels: string[], value: string): boolean =>
   labels.some(label => label.includes(value))
 
-const isMilkyAdapter = (event: MessageEvent): boolean =>
-  labelsInclude(getImplementationLabels(event), 'milky')
-
 const isOneBotAdapter = (event: MessageEvent): boolean => getImplementationLabels(event).some(label =>
   label === 'qq' ||
   label.includes('onebot') ||
@@ -111,9 +103,9 @@ const buildRawReactionRequest = (
   const messageId = getMessageId(event)
   if (!hasId(messageId)) return undefined
 
-  if (isMilkyAdapter(event)) {
+  if (labelsInclude(getImplementationLabels(event), 'milky')) {
     const groupId = toInteger(getGroupId(event))
-    const messageSequence = toInteger(getMessageSequence(event))
+    const messageSequence = toInteger(event.message_seq ?? messageId)
     if (groupId === undefined || messageSequence === undefined) return undefined
     return {
       action: 'send_group_message_reaction',
@@ -218,7 +210,7 @@ const setByRawApi = async (event: MessageEvent, emojiId: EmojiId, isSet: boolean
 const setByBotMethod = async (event: MessageEvent, emojiId: EmojiId, isSet: boolean): Promise<boolean> => {
   const bot = event.bot
   const messageId = getMessageId(event)
-  const contact = getContact(event)
+  const contact = event.contact || event.group || event.friend
 
   if (typeof bot?.setMsgReaction === 'function' && contact && hasId(messageId)) {
     try {
@@ -254,13 +246,9 @@ export class EmojiReactionManager {
     this.event = event
   }
 
-  getPlatformEmojiId (type: EmojiType): EmojiId {
-    return getEmojiId(this.event, type)
-  }
-
   normalizeEmojiId (emojiId: EmojiId | EmojiType): EmojiId {
     return typeof emojiId === 'string' && isEmojiType(emojiId)
-      ? this.getPlatformEmojiId(emojiId)
+      ? getEmojiId(this.event, emojiId)
       : emojiId
   }
 

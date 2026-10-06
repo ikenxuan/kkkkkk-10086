@@ -13,8 +13,10 @@ import type {
   DouyinConfig,
   KuaishouConfig,
   PluginConfigMap,
+  ProxyConfig,
   PushlistConfig,
   RequestConfig,
+  ResolvedProxy,
   UploadConfig,
   XiaohongshuConfig
 } from '@/types/config'
@@ -83,6 +85,19 @@ const asCookieString = (value: unknown): string => {
 }
 
 /**
+ * 把用户配置的 proxy 段翻译成请求层认的形状。
+ *
+ * 只此一份，各调用点不许再抄：端口在这里统一走 `Number()`（空端口得 0），
+ * 抄成 `parseInt()` 的地方同一份空配置会得出 NaN，两条链的行为就此分叉。
+ * @param proxy 用户配置里的 `request.proxy` 段
+ * @returns 开关关着或整段没配时为 `false`
+ */
+export const resolveProxy = (proxy: ProxyConfig | undefined): ResolvedProxy =>
+  proxy?.switch
+    ? { host: proxy.host, port: Number(proxy.port), protocol: proxy.protocol, auth: proxy.auth }
+    : false
+
+/**
  * `source` 里有没有 `target` 缺的键（含嵌套）。
  *
  * 只回答有无，不回答是哪些：`initCfg()` 用它决定要不要为这个文件建 document，
@@ -146,7 +161,7 @@ export class Cfg {
   }
 
   /**
-   * 建出用户配置目录，并把版本升级后 default 里新增的键补进用户文件。
+   * 建出用户配置目录，并把 default 里有、用户文件里缺的键补进去。
    * @returns 本实例，方便 `new Cfg().initCfg()` 连写
    */
   initCfg (): this {
@@ -164,8 +179,7 @@ export class Cfg {
       if (!fs.existsSync(userFile)) {
         fs.copyFileSync(defaultFile, userFile)
       } else {
-        // 解析失败就只 watch 不写：覆盖一个读不懂的用户文件等于清空它。
-        // 这两次 parse 顺带把结果登记给 `#kkk版本` 的诊断卡
+        // 解析失败就只 watch 不写：覆盖一个读不懂的用户文件等于清空它。这两次 parse 顺带把结果登记给 `#kkk版本` 的诊断卡
         const configResult = this.parseYamlRecordResult(userFile)
         if (!configResult.valid) {
           this.watch(userFile, name, 'config')
@@ -176,8 +190,7 @@ export class Cfg {
           this.watch(userFile, name, 'config')
           continue
         }
-        // 先用解析好的普通对象判一次：绝大多数启动一个键都不缺，
-        // 这样就不用再把两个文件读成 document 才发现没事可做
+        // 先用解析好的普通对象判一次：绝大多数启动一个键都不缺，这样就不用再把两个文件读成 document 才发现没事可做
         if (hasMissingKey(configResult.value, defConfigResult.value)) {
           this.supplementUserConfig(userFile, defaultFile, name)
         }
@@ -236,7 +249,7 @@ export class Cfg {
     return {
       timeout: request.timeout,
       'User-Agent': request['User-Agent'],
-      proxy: request.proxy,
+      proxy: resolveProxy(request.proxy),
       cookies: this.cookies,
       APIServer: app.APIServer,
       APIServerMount: app.APIServerMount,
@@ -326,7 +339,7 @@ export class Cfg {
     if (isRecord(cached)) return cached
 
     let value: Record<string, unknown> = {}
-    if (fs.existsSync(file)) value = this.parseYamlRecord(file)
+    if (fs.existsSync(file)) value = this.parseYamlRecordResult(file).value
     this.config[key] = value
     this.watch(file, name, type)
     return value
@@ -380,12 +393,12 @@ export class Cfg {
   async closeWatchers (): Promise<void> {
     const watchers = Object.values(this.watcher)
     this.watcher = {}
-    await Promise.all(watchers.map(async watcher => watcher.close()))
+    await Promise.all(watchers.map(watcher => watcher.close()))
   }
 
   /**
-   * 返回是否真的写进去了：YamlReader 拒写（用户 yaml 解析失败时的保护）曾对调用方不可见，
-   * 锅巴无条件回「保存成功」。写失败不删缓存，文件没动内存那份仍是对的。
+   * 返回是否真的写进去了：YamlReader 在用户 yaml 解析失败时会拒写，不把这个结果透出来，
+   * 锅巴就会无条件回「保存成功」。写失败不删缓存，文件没动内存那份仍是对的。
    */
   modify<K extends ConfigName> (name: K, key: string, value: unknown, type: ConfigSource = 'config'): boolean {
     const ok = new YamlReader(this.configFile(type, name)).set(key, value)
@@ -395,7 +408,7 @@ export class Cfg {
 
   /**
    * 读盘 → 改 → 写盘一次做完。`getDefOrConfig` 深拷贝后「读快照 → await → modify(整份数组)」
-   * 会用过期快照覆盖磁盘，抹掉这期间别处写进去的东西（深拷贝前碰巧安全，因为并发改的是同一个共享数组）。
+   * 会用过期快照覆盖磁盘，抹掉这期间别处写进去的东西。
    * 改动函数是同步的，有意不留 await 的余地。
    *
    * @param name 配置名
@@ -510,12 +523,11 @@ export class Cfg {
   }
 
   /**
-   * 把 default 里新增而用户文件缺的键补进用户文件，其余一个字节都不动。
+   * 把 default 里有而用户文件缺的键补进用户文件，其余一个字节都不动。
    *
-   * 原来是「算出合并结果 → `copyFileSync(default → user)` → 逐键 `modify()` 回写」。
-   * 键值确实能被回写恢复，但整份文件已经换成 default 的了，用户自己写的注释一并没了；
-   * 而触发条件宽到「任何一个标量值和 default 不一样」——填过 cookie、关过一个开关就中，
-   * 于是每次启动都覆盖一遍。现在只做增量插入。
+   * 只做增量插入，不走「算出合并结果 → `copyFileSync(default → user)` → 逐键 `modify()` 回写」：
+   * 键值是能被回写恢复，但整份文件已经换成 default 的了，用户自己写的注释一并没了；而那条路的
+   * 触发条件宽到「任何一个标量值和 default 不一样」——填过 cookie、关过一个开关就中，等于每次启动都覆盖一遍。
    *
    * default 里删掉、用户文件里还留着的键**保留不删**：它可能是用户手写的、也可能是
    * 上游改名后暂时并存的旧键（本仓 `videotool` / `videoTool` 就是这种），
@@ -604,10 +616,6 @@ export class Cfg {
     return join(this.configDirectory(type), `${name}.yaml`)
   }
 
-  private parseYamlRecord (file: string): Record<string, unknown> {
-    return this.parseYamlRecordResult(file).value
-  }
-
   private parseYamlRecordResult (file: string): {
     valid: boolean
     value: Record<string, unknown>
@@ -618,8 +626,7 @@ export class Cfg {
       recordConfigParseSuccess(file)
       return { valid: true, value }
     } catch (error: unknown) {
-      // 返回的 `{}` 会被 getYaml 写进缓存、整份配置退回默认值（cookies.yaml 一处缩进错四个 ck 全成 null），
-      // 所以用 error 不用 warn；再登记给 `#kkk版本` 诊断卡，因为 initCfg() 碰到坏文件只 continue，日志只出现一次
+      // 返回的 `{}` 会被 getYaml 写进缓存、整份配置退回默认值（cookies.yaml 一处缩进错四个 ck 全成 null），所以用 error 不用 warn；再登记给 `#kkk版本` 诊断卡，因为 initCfg() 碰到坏文件只 continue、日志只出现一次
       recordConfigParseFailure(file, error)
       kkkLogger.error(
         `[Config] 解析配置文件失败，该文件的配置已全部退回默认值: ${file}\n` +
@@ -659,7 +666,7 @@ const getConfigInstance = (): ConfigService => {
 }
 
 // 只撤已经建出来的那个实例：这里调 getConfigInstance() 等于为了关监听先把监听装起来
-registerDisposer('config:watchers', async () => configInstance?.closeWatchers())
+registerDisposer('config:watchers', () => configInstance?.closeWatchers())
 
 export default new Proxy({} as ConfigService, {
   get (_target, prop): unknown {

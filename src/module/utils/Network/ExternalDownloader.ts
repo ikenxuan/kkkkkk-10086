@@ -1,5 +1,4 @@
-// 用系统 curl/wget 替代内建 axios 下载：curl --speed-limit 是原生低速中断，wget 无等价物由 DownloadWatchdog 盯文件体积；
-// 默认不开（工具不一定存在，auto 探不到静默回落）；进度靠轮询 fs.stat 而非解析 stderr；一律 execFile + 参数数组防注入。
+// 用系统 curl/wget 替代内建 axios 下载：curl --speed-limit 是原生低速中断、wget 无等价物由本模块轮询 fs.stat 盯体积；默认不开（工具不一定存在，auto 探不到静默回落）；进度同样靠轮询而非解析 stderr；一律 execFile + 参数数组防注入。
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -295,8 +294,7 @@ export const downloadWithTool = async (
       stderr = (stderr + chunk.toString()).slice(-4096)
     })
 
-    // wget 那条路的低速看守；curl 的 --speed-limit 在 C 代码里判到了自己退出，不需要。
-    // 不盯的话选了 wget 就等于把限速重下整个关掉，那正是引入外部下载器要解决的毛病之一。
+    // 只有 wget 这条路要低速看守（curl 的 --speed-limit 判到了自己退出）；不盯的话选了 wget 就等于把限速重下整个关掉
     const floor = Math.round(options.slowFloorBytesPerSecond ?? 0)
     const slowGuard = tool === 'wget' && floor > 0
       ? createSlowSpeedGuard({ floorBytesPerSecond: floor, sustainMs: options.slowSustainMs })

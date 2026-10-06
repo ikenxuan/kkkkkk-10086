@@ -43,6 +43,9 @@ export interface AppConfig {
   APIServer?: boolean
   APIServerPort?: number
   APIServerMount?: boolean
+  APIServerAuthKey?: string
+  qrLoginAddrType?: 'lan' | 'external'
+  qrLoginExternalAddr?: string
   RenderWaitTime?: number
   EmojiReply?: boolean
   parseTip?: boolean
@@ -74,7 +77,7 @@ export type VideoCodec = 'h264' | 'h265' | 'av1'
 /**
  * 抖音直播录制配置。
  *
- * `quality` 是 flv 拉流地址的档位键，不是本仓自己定义的枚举 —— 抖音随时可能新增档位，
+ * `quality` 是 flv 拉流地址的档位键，不是本仓自己定义的枚举 —— 抖音随时可能多出新档位，
  * 收成联合类型会让「上游给了新档、用户想用」变成改代码才能解决的事。
  * 填了不存在或没转码的档位不会失败，`pickDouyinLiveStream` 会自动往下试其它档。
  */
@@ -186,7 +189,7 @@ export interface BilibiliConfig {
    */
   bilibiliCdnMode?: BilibiliCdnMode
   /**
-   * 下载前实测候选地址的速度，挑快的用。默认关。
+   * 下载前实测候选地址的速度，挑快的用。默认开。
    *
    * 测的是首字节延迟加一小段真实传输 —— 被限速的节点握手很快，只有拉数据才分得出来。
    * 见 `module/utils/Network/CdnProbe.ts`。
@@ -255,6 +258,17 @@ export interface ProxyConfig {
   auth: ProxyAuth
 }
 
+/**
+ * 交给请求层的 proxy 形状。不走代理时必须是 `false`：`ProxyConfig` 本身是个真值对象，
+ * axios 会当成「有代理」，空的鉴权字段当场报 `ERR_BAD_OPTION | Invalid proxy authorization`。
+ */
+export type ResolvedProxy = false | {
+  host: string
+  port: number
+  protocol: string
+  auth: ProxyAuth
+}
+
 export interface RequestConfig {
   timeout: number
   'User-Agent': string
@@ -264,7 +278,7 @@ export interface RequestConfig {
 export interface AmagiConfig {
   timeout?: number
   'User-Agent'?: string
-  proxy?: ProxyConfig
+  proxy?: ResolvedProxy
   cookies: CookiesConfig
   APIServer?: boolean
   APIServerMount?: boolean
@@ -303,11 +317,13 @@ export interface UploadConfig {
    */
   downloadSlowRestart?: boolean
   /**
-   * 低速判定的地板速，单位 KB/s，默认 256。
+   * 低速判定的地板速，默认 1MB/s。
    *
+   * 可以写 `1mb/s` 这类人话，也可以填裸数字 —— **裸数字按 KB/s 解释**，
+   * 老配置里的 `256` 仍是 256KB/s（见 `Network/units.ts` 的 `parseBytesPerSecond`）。
    * 填 0 等于关掉判定（与 `downloadSlowRestart: false` 等效）。
    */
-  downloadSlowFloor?: number
+  downloadSlowFloor?: number | string
   /**
    * 低速要持续多少秒才动手，默认 20。
    *

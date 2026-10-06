@@ -59,7 +59,7 @@ const truncateMessage = (text: string): string => {
 /**
  * 把一条日志记进当前 {@link createLogContext} 上下文；不在活动上下文里时直接返回。
  *
- * 只有插件自己的日志出口（`utils/logger.ts`）会调它。宿主 logger 不再被包装：
+ * 只有插件自己的日志出口（`utils/logger.ts`）会调它。不包装宿主 logger：
  * `Bot.makeLog` 打的是内层 `logger.logger[level]`，包外层等于采不到。
  *
  * @param level 日志级别
@@ -75,8 +75,7 @@ export const appendLog = (level: CapturedLogLevel, args: unknown[]): void => {
     context.entries.push({ timestamp: raw.slice(1, 13), level, message, raw })
     context.bytes += Buffer.byteLength(raw, 'utf8')
 
-    // 环形淘汰：预算用满时丢最旧的，高频进度条日志才不会把离故障最近的几行挤掉；
-    // 单条超预算时留它自己（length > 1），有一条总比一条都没有好。
+    // 环形淘汰：预算用满时丢最旧的，高频进度条日志才不会把离故障最近的几行挤掉；单条超预算时留它自己（length > 1），有一条总比一条都没有好
     while (
       context.entries.length > context.maxEntries ||
       (context.bytes > context.maxBytes && context.entries.length > 1)

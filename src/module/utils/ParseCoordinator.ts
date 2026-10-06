@@ -49,12 +49,10 @@ export interface ParseCoordinatorOptions {
   timeoutMs?: number
 }
 
-// 下载支线可合法跑满 MAX_MEDIA_TASK_TIMEOUT_MS，之后还有上传/发送/清理；
-// 这只是余量不是第二个业务预算，留太多会让死掉的解析长期占并发位。
+// 下载支线可合法跑满 MAX_MEDIA_TASK_TIMEOUT_MS，之后还有上传/发送/清理；这只是余量不是第二个业务预算，留太多会让死掉的解析长期占并发位
 const PARSE_DISPATCH_HEADROOM_MS = 120_000
 
-// 不变量：外层守卫必须严格晚于内层最重支线放弃，否则表情先翻 ERROR 而视频随后照发、指纹提前摘除、并发提前释放。
-// 只允许写成「内层上限 + 收尾余量」，要调就调 PARSE_DISPATCH_HEADROOM_MS，不要换成字面量。
+// 不变量：外层守卫必须严格晚于内层最重支线放弃，否则表情先翻 ERROR 而视频随后照发、指纹提前摘除、并发提前释放。只允许写成「内层上限 + 收尾余量」，要调就调 PARSE_DISPATCH_HEADROOM_MS，不要换成字面量
 export const DEFAULT_PARSE_TIMEOUT_MS = MAX_MEDIA_TASK_TIMEOUT_MS + PARSE_DISPATCH_HEADROOM_MS
 
 const FINGERPRINT_VERSION = 'parse:v1:'
@@ -153,8 +151,7 @@ export class ParseCoordinator {
   ): Promise<T> {
     const fingerprint = createParseFingerprint(identity)
 
-    // withDownloadBucket 必须套在任务闭包里面：run() 在任务真正开始时进入，排队后启动的任务才继承得到桶上下文。
-    // 两层闭包都要把 signal 接住往里递；'queued' 只能走 onEnqueue，去重命中的一方进不来所以不会重复发。
+    // withDownloadBucket 必须套在任务闭包里面：run() 在任务真正开始时进入，排队后启动的任务才继承得到桶上下文；两层闭包都要把 signal 接住往里递，'queued' 只能走 onEnqueue，去重命中的一方进不来所以不会重复发
     return this.scheduler.submit(fingerprint, async signal => await withDownloadBucket(identity.platform, async () => {
       notifyReaction(reaction, 'processing')
 

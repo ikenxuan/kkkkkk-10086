@@ -54,8 +54,7 @@ export const installGenerationHooks = (): boolean => {
       resolve: (specifier, context, nextResolve) => {
         const resolved = nextResolve(specifier, context)
         if (!shouldTagUrl(resolved.url)) return resolved
-        // 跟随父模块的代次，入口才落到当前代：一个模块图必须整体同代，
-        // 否则同一个单例会在新旧两代里各存一份
+        // 跟随父模块的代次，入口才落到当前代：一个模块图必须整体同代，否则同一个单例会在新旧两代里各存一份
         const generation = generationFor(context.parentURL, currentGeneration())
         if (generation <= 0) return resolved
         return { ...resolved, url: tagUrl(resolved.url, generation) }

@@ -60,7 +60,7 @@ export interface ParseSchedulerOptions {
 
 /**
  * 收到的 signal 是外层守卫的取消信号。参数可选着用是刻意放宽：零参 `() => ...` 调用点不用改。
- * 目前 signal 只传到任务闭包，各平台解析内部尚未消费它，超时仍只是外层 Promise reject。
+ * 消费它的解析分支（图集 / 动态图片）会在超时后停下 ffmpeg 并丢弃晚到的结果，不消费的分支超时仍只是外层 Promise reject。
  */
 export type ParseTask<T> = (signal: AbortSignal) => T | PromiseLike<T>
 

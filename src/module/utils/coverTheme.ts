@@ -166,8 +166,7 @@ export const resolveRenderTheme = async (path: string, data: unknown): Promise<b
 
     if (coverUrl) {
       const pixels = await fetchCoverPixels(coverUrl)
-      // 决策函数是 Common.ts 的具名导出、不在 barrel 上；静态引 Common.js 会把 Base → 宿主 config 整条链
-      // 拖进只 mock 了 utils/index 的渲染单测，所以只在真要用时才加载
+      // 决策函数是 Common.ts 的具名导出、不在 barrel 上；静态引 Common.js 会把 Base → 宿主 config 整条链拖进只 mock 了 utils/index 的渲染单测，所以只在真要用时才加载
       const { decideCoverTheme } = await import('@/module/utils/Common')
       const decision = pixels ? decideCoverTheme(pixels) : null
 

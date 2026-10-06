@@ -10,7 +10,7 @@ import axios, {
   type ResponseType
 } from 'axios'
 import type { DownloadOptions, FileInfo } from '@/types/platform'
-import Config from '@/module/utils/Config'
+import Config, { resolveProxy } from '@/module/utils/Config'
 import { runWithDownloadSlot } from './DownloadBudget'
 import {
   attemptDownloadStream,
@@ -67,9 +67,7 @@ export class Networks {
     this.maxRetries = data.maxRetries ?? 3
     this.downloadBucket = data.downloadBucket
     this.userAgent = getRandomUserAgent()
-    this.proxy = Config.request?.proxy?.switch
-      ? { host: Config.request.proxy.host, port: parseInt(Config.request.proxy.port), protocol: Config.request.proxy.protocol, auth: Config.request.proxy.auth }
-      : false
+    this.proxy = resolveProxy(Config.request?.proxy)
 
     const agentOptions: http.AgentOptions = {
       keepAlive: true,
@@ -133,7 +131,7 @@ export class Networks {
         await delay(1000 * (retryCount + 1))
         return await this.request(retryCount + 1)
       }
-      // 必须抛 Error 而不是裸字符串：normalizeError（ErrorHandler/render.ts:12）拿不到 stack 时错误卡片的堆栈区不渲染
+      // 必须抛 Error 而不是裸字符串：ErrorHandler 的 normalizeError 拿不到 stack 时错误卡片的堆栈区不渲染
       throw axiosError
     }
   }

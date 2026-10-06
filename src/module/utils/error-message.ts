@@ -1,5 +1,4 @@
-// unknown -> 一句话文本，鸭子类型优先读 .message（裸对象、跨 realm Error 都能出内容），任何输入不抛。
-// 与 ErrorHandler/render.ts normalizeError（结构化卡片）、FFmpeg.ts stringifyError（日志序列化）分工不同，勿合并。
+// unknown -> 一句话文本，鸭子类型优先读 .message（裸对象、跨 realm Error 都能出内容），任何输入不抛；与 ErrorHandler/render.ts normalizeError（结构化卡片）、FFmpeg.ts stringifyError（日志序列化）分工不同，勿合并
 
 // 原型为 null 的对象没有 toString，String() 会抛
 const stringifyUnknown = (value: unknown): string => {

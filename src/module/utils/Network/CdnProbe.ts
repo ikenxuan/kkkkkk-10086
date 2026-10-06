@@ -6,6 +6,7 @@
  * `CdnRegistry` 是**被动**的：它记住哪个主机拒绝过我们，下次把它排后面。代价是
  * 每条坏地址都要靠一次真实失败换来经验，而一次失败在用户那边就是一次「解析失败」。
  *
+ * 另一种常见办法是把「哪个 CDN 快」写成固定名单
  * （`utils/bilibili.js` 里的 `fastCdnPatterns` / `slowCdnPatterns`），根本不测。
  * 那张名单在作者的网络上是对的 —— 但「哪个 CDN 快」取决于**用户自己的**出口线路：
  * 电信用户的最快节点在联通用户那里可能是最慢的，挂了代理的机器上更是完全另一套排序。
@@ -137,8 +138,7 @@ export const probeCdnUrl = async (url: string, options: ProbeOptions = {}): Prom
       maxRedirects: 5,
       decompress: false,
       proxy: options.proxy,
-      // 只要头部就能算 TTFB，但要算吞吐必须真读几个字节，所以用 Range 限量取。
-      // 不用 HEAD：upos 节点对 HEAD 的支持不一致，而且 HEAD 没有响应体，测不出吞吐。
+      // 只要头部就能算 TTFB，算吞吐必须真读几个字节，所以用 Range 限量取；不用 HEAD 是因为 upos 节点对它支持不一致、且没有响应体
       headers: { ...options.headers, Range: `bytes=0-${Math.max(0, sampleBytes - 1)}` },
       validateStatus: () => true
     })
@@ -166,8 +166,7 @@ export const probeCdnUrl = async (url: string, options: ProbeOptions = {}): Prom
     })
 
     const totalMs = Math.max(1, Date.now() - startedAt)
-    // 吞吐只按「读body的那段时间」算，把握手时间摘出去：握手是一次性成本，
-    // 而我们要预测的是接下来几十兆的持续速率。
+    // 吞吐只按「读 body 的那段时间」算，把握手摘出去：握手是一次性成本，要预测的是接下来几十兆的持续速率
     const bodyMs = Math.max(1, totalMs - ttfbMs)
     return {
       url,

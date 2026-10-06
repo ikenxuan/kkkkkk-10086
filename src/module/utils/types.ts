@@ -5,23 +5,18 @@
  * 让实现文件专注运行时逻辑，类型可以被别的模块直接引用而不必 import 整个 `Base`。
  */
 
-import type { BilibiliFetcher, DouyinFetcher } from '@ikenxuan/amagi'
+import type { SuccessBilibiliFetcher, SuccessDouyinFetcher } from '@ikenxuan/amagi'
 import type { FileTitle } from '@/types/platform'
 import type { MessageEvent } from '@/types/message'
 import type { AxiosRequestConfig } from 'axios'
 
-export interface AmagiClient {
-  [key: string]: unknown
-}
-
 export interface AmagiModule {
-  default: (options: unknown) => AmagiClient
   bilibiliErrorCodeMap: Record<number, unknown>
 }
 
 export interface AmagiDependencies extends AmagiModule {
-  bilibiliFetcher: BilibiliFetcher
-  douyinFetcher: DouyinFetcher
+  bilibiliFetcher: SuccessBilibiliFetcher
+  douyinFetcher: SuccessDouyinFetcher
 }
 
 /**
@@ -101,13 +96,13 @@ export interface ApiErrorRecord extends Record<string, unknown> {
 }
 
 /**
- * `Base` 暴露的 amagi 客户端。
+ * `Base` 暴露的 amagi fetcher。
  *
- * 两个平台的 fetcher 是**包过错误卡片的**那一层（见 `Base.ts` 的 Proxy），其余属性
- * 原样透传给 amagi Client。只有这两个平台在这里出现，因为只有它们的失败要出卡片
+ * 两个平台的 fetcher 是**包过错误卡片的**那一层（见 `Base.ts` 的 `wrapFetcherWithErrorCard`）。
+ * 只有这两个平台在这里出现，因为只有它们的失败要出卡片
  * —— 快手/小红书的调用点直接 import `utils/amagiClient` 的裸 fetcher。
  */
-export type AmagiProxyClient = AmagiClient & {
-  bilibili: BilibiliFetcher
-  douyin: DouyinFetcher
+export interface AmagiFetchers {
+  bilibili: SuccessBilibiliFetcher
+  douyin: SuccessDouyinFetcher
 }

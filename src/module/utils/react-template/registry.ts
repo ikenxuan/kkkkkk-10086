@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url'
 
 import type { RenderContext } from '@/template-sdk/index'
 import { PluginPath } from '@/dir'
+import { kkkLogger } from '@/module/utils/logger'
+import { templateFonts } from '@/module/utils/templateFonts'
 import { resolveReactTemplateRoute } from './routes'
 import type { ReactTemplateRoute } from './types'
 
@@ -23,6 +25,7 @@ interface StandaloneModule {
     outputDir?: string
     htmlFileName?: 'fixed' | 'timestamp' | ((templatePath: string) => string)
     captureDir?: string
+    extraStylePaths?: string[]
   }) => StandaloneRenderer
 }
 
@@ -52,6 +55,10 @@ let standaloneModulePromise: Promise<StandaloneModule> | undefined
 const loadStandaloneModule = async (): Promise<StandaloneModule> => {
   if (!existsSync(standaloneEntry)) {
     throw new Error(`React standalone 模板构建不存在：${standaloneEntry}，请先执行 pnpm build`)
+  }
+
+  if (templateFonts.missing.length > 0) {
+    kkkLogger.warn(`[Render] 字体包未解析到：${templateFonts.missing.join('、')}，模板将回退系统字体`)
   }
 
   const version = statSync(standaloneEntry).mtimeMs
@@ -104,7 +111,9 @@ export const renderReactTemplate = async (
     const renderTemplate = module.createTemplateRenderer({
       outputDir,
       htmlFileName: 'fixed',
-      captureDir
+      captureDir,
+      // 字体样式表留在 node_modules 里，由 ktr 在渲染时读进 HTML，不进构建产物
+      extraStylePaths: templateFonts.map(font => font.stylesheetPath)
     })
     const result = await renderTemplate(route, data, context)
     if (!result.success || !result.htmlPath) {

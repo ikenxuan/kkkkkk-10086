@@ -7,18 +7,25 @@ import type {
   CountResult,
   GlobalStatisticsRow,
   GlobalStatisticsSummary,
+  GlobalWorkTypeStatsRow,
+  GroupParseHistoryRow,
   GroupUserRankingRow,
   MediaMetricsPlatformSummary,
   MediaMetricsRow,
   MediaMetricsSummary,
   ParseHistoryRow,
+  ParseHourStatsRow,
   ParseStatisticsRow,
+  ParseWorkType,
+  ParseWorkTypeStatsRow,
   RunResult,
   StatisticsPlatform,
   SumResult
 } from '@/types/database'
 import type { MediaRecord } from '@/module/utils/media-metrics'
 import { kkkLogger } from '@/module/utils/logger'
+import { resolveMetricBucket } from './metric-buckets'
+import type { ParseMetric, ParseMetricBucketRow } from './metric-buckets'
 
 const PLATFORMS: StatisticsPlatform[] = ['douyin', 'bilibili', 'kuaishou', 'xiaohongshu']
 
@@ -42,7 +49,7 @@ export class StatisticsDBBase {
   dbPath: string
 
   /**
-   * @param {string} [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
+   * @param [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
    */
   constructor (dataPath?: string) {
     this.dbPath = path.join(dataPath ?? path.join(Version.pluginPath, 'data'), 'statistics.db')
@@ -127,6 +134,50 @@ export class StatisticsDBBase {
         createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
         updatedAt TEXT DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(groupId, platform)
+      )`,
+      // 群维度日粒度：ParseHistory 只有全局日粒度，画不出单群趋势
+      `CREATE TABLE IF NOT EXISTS GroupParseHistory (
+        groupId TEXT NOT NULL,
+        date TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        parseCount INTEGER DEFAULT 0,
+        updatedAt TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (groupId, date, platform)
+      )`,
+      // hour 是服务器本地时区，和上面 date 的 UTC 口径故意不一致：「几点最活跃」给中文用户看，走 UTC 会整体偏 8 小时
+      `CREATE TABLE IF NOT EXISTS ParseHourStats (
+        groupId TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        platform TEXT NOT NULL,
+        parseCount INTEGER DEFAULT 0,
+        updatedAt TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (groupId, hour, platform)
+      )`,
+      // 内容形态分布：支撑「平台 × 形态」图
+      `CREATE TABLE IF NOT EXISTS ParseWorkTypeStats (
+        groupId TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        workType TEXT NOT NULL,
+        parseCount INTEGER DEFAULT 0,
+        updatedAt TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (groupId, platform, workType)
+      )`,
+      /**
+       * 解析耗时的分桶分布。
+       *
+       * 存桶而不是原值：原值每次解析都不同，行数会随解析次数无限涨；分桶后行数上界是
+       * 群数 × 指标数 × 桶数（桶定义见 `./metric-buckets`）。
+       *
+       * 与 MediaMetrics 并存而不是替代它：那张表出平均耗时与成败率，这张出分桶分布 ——
+       * 平均值看不出长尾，分布看不出均值，两个都要。
+       */
+      `CREATE TABLE IF NOT EXISTS ParseMetricStats (
+        groupId TEXT NOT NULL,
+        metric TEXT NOT NULL,
+        bucket TEXT NOT NULL,
+        parseCount INTEGER DEFAULT 0,
+        updatedAt TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (groupId, metric, bucket)
       )`
     ]
 
@@ -219,7 +270,20 @@ export class StatisticsDBBase {
     })
   }
 
-  async recordParse (groupId: string, userId: string, platform: string): Promise<void> {
+  /**
+   * 记录一次解析。
+   * @param groupId 群号，私聊是 PRIVATE_GROUP_ID
+   * @param userId 用户ID
+   * @param platform 平台类型，不在 PLATFORMS 里的一概忽略
+   * @param options.workType 本次解析的内容形态，取不到时该维度不计数
+   * @param options.durationMs 本次解析耗时毫秒，取不到时该维度不计数
+   */
+  async recordParse (
+    groupId: string,
+    userId: string,
+    platform: string,
+    options: { workType?: ParseWorkType, durationMs?: number } = {}
+  ): Promise<void> {
     if (!isStatisticsPlatform(platform)) return
 
     const now = new Date().toISOString()
@@ -244,6 +308,72 @@ export class StatisticsDBBase {
 
     await this.incrementTotalParses()
     await this.updateDailyHistory(today, platform)
+
+    await this.safeIncrement('群维度日粒度', () => this.incrementGroupHistory(groupId, today, platform))
+    // 小时取本地时区，与 today 的 UTC 口径故意不同，理由见 createTables 里 ParseHourStats 那条
+    await this.safeIncrement('活跃时段', () => this.incrementHourStats(groupId, new Date().getHours(), platform))
+
+    const { workType, durationMs } = options
+    if (workType !== undefined) {
+      await this.safeIncrement('内容形态', () => this.incrementWorkTypeStats(groupId, platform, workType))
+    }
+    // 取不到耗时就跳过：解析在埋点之前抛错时根本没有这个值
+    if (durationMs !== undefined) {
+      await this.safeIncrement('解析耗时', () =>
+        this.incrementMetricStats(groupId, 'duration', resolveMetricBucket('duration', durationMs))
+      )
+    }
+  }
+
+  /**
+   * 跑一段自增写入，失败只记日志。
+   *
+   * 这些维度都是锦上添花，任何一张表写失败都不该把解析统计主流程或别的维度带崩。
+   * @param label 维度名，只进日志
+   * @param fn 实际的自增写入
+   */
+  private async safeIncrement (label: string, fn: () => Promise<void>): Promise<void> {
+    try {
+      await fn()
+    } catch (error) {
+      kkkLogger.error(`[StatisticsDB] 更新${label}统计失败:`, error)
+    }
+  }
+
+  /** 群维度日粒度自增 */
+  private async incrementGroupHistory (groupId: string, date: string, platform: StatisticsPlatform): Promise<void> {
+    await this.runQuery(
+      `INSERT INTO GroupParseHistory (groupId, date, platform, parseCount, updatedAt) VALUES (?, ?, ?, 1, ?)
+       ON CONFLICT(groupId, date, platform) DO UPDATE SET parseCount = parseCount + 1, updatedAt = excluded.updatedAt`,
+      [groupId, date, platform, new Date().toISOString()]
+    )
+  }
+
+  /** 小时粒度自增 */
+  private async incrementHourStats (groupId: string, hour: number, platform: StatisticsPlatform): Promise<void> {
+    await this.runQuery(
+      `INSERT INTO ParseHourStats (groupId, hour, platform, parseCount, updatedAt) VALUES (?, ?, ?, 1, ?)
+       ON CONFLICT(groupId, hour, platform) DO UPDATE SET parseCount = parseCount + 1, updatedAt = excluded.updatedAt`,
+      [groupId, hour, platform, new Date().toISOString()]
+    )
+  }
+
+  /** 内容形态自增 */
+  private async incrementWorkTypeStats (groupId: string, platform: StatisticsPlatform, workType: ParseWorkType): Promise<void> {
+    await this.runQuery(
+      `INSERT INTO ParseWorkTypeStats (groupId, platform, workType, parseCount, updatedAt) VALUES (?, ?, ?, 1, ?)
+       ON CONFLICT(groupId, platform, workType) DO UPDATE SET parseCount = parseCount + 1, updatedAt = excluded.updatedAt`,
+      [groupId, platform, workType, new Date().toISOString()]
+    )
+  }
+
+  /** 指标分桶自增 */
+  private async incrementMetricStats (groupId: string, metric: ParseMetric, bucket: string): Promise<void> {
+    await this.runQuery(
+      `INSERT INTO ParseMetricStats (groupId, metric, bucket, parseCount, updatedAt) VALUES (?, ?, ?, 1, ?)
+       ON CONFLICT(groupId, metric, bucket) DO UPDATE SET parseCount = parseCount + 1, updatedAt = excluded.updatedAt`,
+      [groupId, metric, bucket, new Date().toISOString()]
+    )
   }
 
   async updateDailyHistory (date: string, platform: StatisticsPlatform): Promise<void> {
@@ -347,6 +477,112 @@ export class StatisticsDBBase {
     return await this.allQuery<ParseHistoryRow>('SELECT * FROM ParseHistory ORDER BY date DESC LIMIT ?', [days])
   }
 
+  /**
+   * 某个群最近 N 天的日粒度记录，按日期升序，可以直接喂折线图。
+   *
+   * 写入端取 `toISOString()` 的 UTC 日期，SQLite 的 `date('now')` 同样是 UTC，两边不会错位。
+   * @param groupId 群号
+   * @param days 天数，默认 30 天
+   */
+  async getGroupRecentHistory (groupId: string, days = 30): Promise<GroupParseHistoryRow[]> {
+    return await this.allQuery<GroupParseHistoryRow>(
+      `SELECT * FROM GroupParseHistory
+       WHERE groupId = ? AND date >= date('now', ?)
+       ORDER BY date`,
+      [groupId, `-${Math.max(0, days - 1)} days`]
+    )
+  }
+
+  /**
+   * 某个群有解析记录的天数，不限于最近 N 天。
+   * @param groupId 群号
+   */
+  async getGroupActiveDays (groupId: string): Promise<number> {
+    const result = await this.getQuery<CountResult>(
+      'SELECT COUNT(DISTINCT date) as count FROM GroupParseHistory WHERE groupId = ?',
+      [groupId]
+    )
+    return result?.count || 0
+  }
+
+  /**
+   * 某个群的小时粒度分布。只返回有数据的小时，缺的由调用方补零。
+   * @param groupId 群号
+   */
+  async getGroupHourStats (groupId: string): Promise<ParseHourStatsRow[]> {
+    return await this.allQuery<ParseHourStatsRow>('SELECT * FROM ParseHourStats WHERE groupId = ? ORDER BY hour', [groupId])
+  }
+
+  /**
+   * 某个群的内容形态分布，按次数降序。
+   * @param groupId 群号
+   */
+  async getGroupWorkTypeStats (groupId: string): Promise<ParseWorkTypeStatsRow[]> {
+    return await this.allQuery<ParseWorkTypeStatsRow>(
+      'SELECT * FROM ParseWorkTypeStats WHERE groupId = ? ORDER BY parseCount DESC',
+      [groupId]
+    )
+  }
+
+  /**
+   * 全局内容形态分布，按平台 × 形态聚合。
+   *
+   * 刻意不投影 groupId：它被 GROUP BY 折叠掉了，投影出来只是 SQLite 的 bare column
+   * （组内任意一行），拿它当群号会得出错的结论。
+   */
+  async getGlobalWorkTypeStats (): Promise<GlobalWorkTypeStatsRow[]> {
+    return await this.allQuery<GlobalWorkTypeStatsRow>(
+      `SELECT platform, workType, SUM(parseCount) as parseCount
+       FROM ParseWorkTypeStats
+       GROUP BY platform, workType
+       ORDER BY platform, parseCount DESC`
+    )
+  }
+
+  /**
+   * 某个群的指标分桶分布。
+   * @param groupId 群号
+   */
+  async getGroupMetricStats (groupId: string): Promise<ParseMetricBucketRow[]> {
+    return await this.allQuery<ParseMetricBucketRow>(
+      'SELECT metric, bucket, SUM(parseCount) as count FROM ParseMetricStats WHERE groupId = ? GROUP BY metric, bucket',
+      [groupId]
+    )
+  }
+
+  /** 全局指标分桶分布 */
+  async getGlobalMetricStats (): Promise<ParseMetricBucketRow[]> {
+    return await this.allQuery<ParseMetricBucketRow>(
+      'SELECT metric, bucket, SUM(parseCount) as count FROM ParseMetricStats GROUP BY metric, bucket'
+    )
+  }
+
+  /**
+   * 全局日粒度趋势里「数据可信」的起始日期。
+   *
+   * `syncHistoryFromStats()` 的老库回填会把用户的历史总次数全记在他首次解析那天，
+   * 那批行的特征是 `date` 与写入时间 `createdAt` 不在同一天；增量写入的行两者必然同天
+   * （都取 UTC）。据此切出可信区间的起点，否则趋势图开头会是一根假的尖峰。
+   * @returns 可信起始日 YYYY-MM-DD；一行可信数据都没有时返回 undefined
+   */
+  async getHistoryCompleteFrom (): Promise<string | undefined> {
+    const result = await this.getQuery<{ date: string | null }>(
+      'SELECT MIN(date) as date FROM ParseHistory WHERE date = substr(createdAt, 1, 10)'
+    )
+    return result?.date || undefined
+  }
+
+  /**
+   * 每个群首次被记录解析的时间，群增长曲线的数据源。
+   *
+   * 不在这里排除 `PRIVATE_GROUP_ID`：按群过滤统一交给 app 层，db 层原样返回。
+   */
+  async getGroupFirstSeen (): Promise<Array<{ groupId: string, firstSeen: string }>> {
+    return await this.allQuery<{ groupId: string, firstSeen: string }>(
+      'SELECT groupId, MIN(createdAt) as firstSeen FROM ParseStatistics GROUP BY groupId'
+    )
+  }
+
   async getPlatformTotalParses (platform: string): Promise<number> {
     const result = await this.getQuery<SumResult>('SELECT SUM(parseCount) as total FROM ParseStatistics WHERE platform = ?', [platform])
     return result?.total || 0
@@ -429,8 +665,7 @@ export class StatisticsDBBase {
     processingMs?: number
   ): Promise<void> {
     if (!isStatisticsPlatform(platform)) return
-    // 一条媒体都没有、也没有耗时可记时不建行：否则每次纯图文解析都会
-    // 在表里留一行全 0，把「这个平台有没有媒体数据」这个判断搞糊
+    // 无媒体又无耗时就不建行：否则纯图文解析会留一行全 0，「这个平台有没有媒体数据」就判不出来
     if (records.length === 0 && processingMs === undefined) return
 
     let videoCount = 0

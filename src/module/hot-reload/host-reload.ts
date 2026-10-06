@@ -52,7 +52,7 @@ interface HostLoader {
 }
 
 export type HostReloadStatus =
-  /** `priority[]` 已重建，新增或改名的命令即时生效 */
+  /** `priority[]` 已重建，新命令和改了名的命令即时生效 */
   | 'reloaded'
   /** 宿主接口不齐或 key 对不上，一个字都没动，退回「只换模块代次」 */
   | 'unsupported'
@@ -153,24 +153,12 @@ const rebuild = async (loader: HostLoader, key: string): Promise<HostReloadResul
 
   await loader.unloadPlugin(key)
 
-  /*
-    自己拼路径，不调宿主 `changePlugin`：它拼的是 `../../plugins/<key>?<ts>`
-    （`loader.js:722`），对 index.js 型插件缺了 `/index.js`，直接
-    ERR_UNSUPPORTED_DIR_IMPORT。
-
-    破缓存参数是必需的：入口 `index.js` 在插件根、不在 `CodePath` 之内，
-    resolve 钩子不给它打代次标记，没有这个参数就会命中启动时的模块缓存、
-    拿回旧代的 apps。它里面那句 `export * from './lib/index.js'` 才吃得到代次标记。
-  */
+  // 自己拼路径不调宿主 changePlugin（它拼的 `../../plugins/<key>?<ts>` 对 index.js 型插件缺了 `/index.js`，直接 ERR_UNSUPPORTED_DIR_IMPORT）；破缓存参数必需 —— 入口在 `CodePath` 之外拿不到代次标记，不带就命中启动时的模块缓存、拿回旧代的 apps
   const path = `../../${loader.dir}/${key}/index.js?${HOST_BUSTER_QUERY}=${Date.now()}`
   const success = await loader.importPlugin({ name: key, path })
   const registered = loader.priority.filter(entry => entry.key === key).length
 
-  /*
-    只看 `importPlugin` 的返回值不够：`loadApps` 把每个 app 文件的失败都收进
-    `failedFiles` 而不抛，于是全军覆没时 `apps` 是空对象、宿主照样返回 true，
-    而 `priority[]` 里一个本插件的条目都没有 —— 所有命令会静默死到下次重启。
-  */
+  // 只看 importPlugin 的返回值不够：loadApps 把每个 app 文件的失败都收进 failedFiles 而不抛，全军覆没时宿主照样返回 true，而 priority[] 里一条本插件的记录都没有，所有命令会静默死到下次重启
   if (success === false || registered === 0) {
     await restoreOldState(loader, key, old)
     loader.priority = _.orderBy(loader.priority, ['priority'], ['asc'])
@@ -182,8 +170,7 @@ const rebuild = async (loader: HostLoader, key: string): Promise<HostReloadResul
     }
   }
 
-  // importPlugin 只往数组末尾 push；解析入口的 priority 是 -Infinity，
-  // 不重排就会被排到别人后面，链接消息先被其它插件截走
+  // importPlugin 只往数组末尾 push，而解析入口的 priority 是 -Infinity，不重排就会被排到别人后面、链接消息先被其它插件截走
   loader.priority = _.orderBy(loader.priority, ['priority'], ['asc'])
   // collectTask 只把 cron 收进 taskMap / this.task，真正 scheduleJob 的是 createTask
   loader.createTask()

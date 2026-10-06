@@ -10,8 +10,7 @@ import { readRiskVoucher } from '@/module/platform/bilibili/riskVoucher'
  * import ErrorHandler 里的东西，反向依赖会成环。
  */
 export const scrubStackPaths = (stack: string): string => {
-  // 两边先归一成正斜杠再比：Windows 上 `Version.pluginPath` 带的是反斜杠，而栈已归一化过，
-  // 不统一的话 replaceAll 一个都匹配不上、清洗静默失效。
+  // 两边先归一成正斜杠再比：Windows 上 `Version.pluginPath` 带的是反斜杠而栈已归一化过，不统一的话 replaceAll 一个都匹配不上、清洗静默失效
   const pluginPath = Version.pluginPath?.replace(/\\/g, '/')
   if (!pluginPath) return stack
   const yunzaiRoot = pluginPath.replace(/\/plugins\/[^/]+$/, '')
@@ -24,6 +23,65 @@ export const scrubStackPaths = (stack: string): string => {
 /** 只认字符串 / 数字，其余（对象、null、undefined）一律当空 —— 别让 `[object Object]` 印到卡片上 */
 const asText = (value: unknown): string =>
   typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
+
+/**
+ * 清洗要印到卡片上的字符串值。
+ *
+ * 必须在拷贝时逐个值清洗、不能对 inspect 的输出整体清洗：inspect 会把引号里的 Windows 路径转义成 `\\`，
+ * `scrubStackPaths` 再把反斜杠转成 `/` 就得到 `E://Yunzai//…`，跟插件路径对不上，清洗静默失效。
+ * 同一个坑对响应体原文也成立 —— 里面的 JSON 转义会被一并改坏，所以没清掉路径时一律退回原文。
+ * @param text 原始字符串
+ * @returns 清洗后的字符串；没命中任何本机路径时原样返回
+ */
+export const scrubDumpString = (text: string): string => {
+  const scrubbed = scrubStackPaths(text)
+  // scrubStackPaths 会顺手把所有反斜杠转成 `/`，没清掉路径就退回原文，别把响应体里的 JSON 转义改坏
+  return scrubbed === text.replace(/\\/g, '/') ? text : scrubbed
+}
+
+/** 响应体原文的印字上限：反爬页可能是整份 HTML，全印会把卡片撑到几十屏 */
+const RAW_BODY_LIMIT = 500
+
+const REDACTED_VALUE = '[已脱敏]'
+
+/**
+ * 文本里 `键=值` / `"键": "值"` 形态的敏感值。
+ *
+ * 键名表与 `render.ts` 的 `SENSITIVE_DUMP_KEY` 同源，但那条按键名整值替换、只对结构化对象有效；
+ * 响应体原文是一整块扁平文本，只能连值一起吃掉。
+ */
+const SENSITIVE_TEXT_VALUE =
+  /((?:cookie|authorization|token|ticket|sessdata|secret|passw\w*|csrf|bili_jct|v_voucher|uifid|verify_?fp|a_?bogus|x_?bogus|msToken|s_?signature)["']?\s*[:=]\s*["']?)([^"'&;,\s}]{4,})/gi
+
+/**
+ * 取响应体原文，给卡片的「响应体原文」块。
+ *
+ * **只收字符串 body** —— 那正是 amagi 判 `ANTIBOT_PAGE` 的情形（反爬页、Argus 拦截）。
+ * 这种响应下诊断区那条「错误描述」必然是 amagi 自己的兜底句，因为它的 `extractPlatformMessage`
+ * 只认对象、拿字符串 body 一律返回 undefined；平台究竟回了什么只有这里能看到。
+ *
+ * **对象 body 一概不收**：那份信息已由「业务码」与「错误描述」覆盖，而 B站 `-352` 的
+ * `v_voucher` 正是挂在对象形态的 `data` 上（见 `bilibili/riskVoucher.ts` 那张路径表），
+ * 整份印出去等于把验证凭据发到群里。
+ *
+ * 收下来的文本仍要过脱敏：反爬页自己也可能嵌验证 token。按键名匹配能挡住 `token=…` 这类写法，
+ * 但挡不住不带键名的裸串 —— 那种情况靠 500 字截断限制暴露面，不保证清零。
+ *
+ * @param error 抛出来的 `AmagiError`，或 `Base.ts` 整理过的记录
+ * @returns 脱敏并截断后的响应体原文；body 不是非空字符串时为 undefined
+ */
+export const collectRawBody = (error: unknown): string | undefined => {
+  const record = isRecord(error) ? error : {}
+  const inner = isRecord(record.rawError) ? record.rawError : {}
+  // `data` 是 AmagiError 归一好的位置（构造时取的 error.raw），`rawError.raw` 是 v7 裸契约
+  const raw = typeof record.data === 'string' ? record.data : inner.raw
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+
+  const redacted = scrubDumpString(raw).replace(SENSITIVE_TEXT_VALUE, `$1${REDACTED_VALUE}`)
+  return redacted.length > RAW_BODY_LIMIT
+    ? `${redacted.slice(0, RAW_BODY_LIMIT)}…（共 ${redacted.length} 字符）`
+    : redacted
+}
 
 /** 按顺序取第一个能印在卡片上的值 */
 export const pick = (...values: unknown[]): string => values.map(asText).find(Boolean) || ''
@@ -46,7 +104,7 @@ const RISK_CONTROL_CODE = -352
  *
  * @param platform 平台名
  * @param code 已经取好的业务码
- * @param inner amagi 的结构化错误子对象
+ * @param inner amagi v7 的结构化错误契约
  * @param error 原始失败对象。判 voucher 要从根上走路径，`inner` 已经剥掉了一层
  */
 const resolveFailureAdvice = (
@@ -59,28 +117,30 @@ const resolveFailureAdvice = (
   if (THROTTLED_CODES[platform]?.includes(numeric)) {
     return '当前出口 IP 被服务端风控，没有验证码可过，等一会儿再试；反复触发就得换出口或配代理'
   }
-  // 判据必须复用 readRiskVoucher —— 它同时是 `riskControl.match` 的判据。
-  // 各写一份的下场是卡片说「没有验证码可过」而策略同时在发二维码，两条消息互相打脸。
+  // 判据必须复用 readRiskVoucher —— 它同时是 `riskControl.match` 的判据，各写一份的下场是卡片说「没有验证码可过」而策略同时在发二维码
   if (platform === 'bilibili' && numeric === RISK_CONTROL_CODE && !readRiskVoucher(error)) {
     return 'B站这次没下发验证凭据，没有验证码可过。先查「请求配置」里的 User-Agent 是不是粘错了（把 header 名一起粘进值里最常见，实测就是这么撞上的）；确认没问题就是出口 IP 被风控，等一会儿再试或换出口 / 配代理'
   }
-  // amagi 对抖音失败一律折叠成 500，且这时候 rawError 是空的：真实业务码在 api:error
-  // 事件里（见 amagiClient 的 ensureAmagiEventBridge），卡片这边只能如实说不知道
-  if (platform === 'douyin' && numeric === 500 && Object.keys(inner).length === 0) {
+  // 不能拿「平台没给码」当判据：toFailureEnvelope 会把顶层 code 透传进 platform.code，抖音那个占位的 500 正落在这个位置上，于是两个条件互斥、这一句永远发不出去
+  if (platform === 'douyin' && numeric === 500 && (inner.kind === undefined || inner.kind === 'unknown')) {
     return '接口没有返回可用原因，通常是接口侧临时拒答，稍后再试'
   }
   return ''
 }
 
 /**
- * 把 amagi 的结构化报错字段整理成键值对，供模板的故障详情区独立展示。
+ * 把 amagi v7 的分层报错整理成键值对，供模板的故障详情区独立展示。
  *
- * 两条出卡路径共用（`Base.ts` 的 `buildApiErrorImage`、`render.ts` 的 `renderErrorReport`）。
- * 后者原来一个诊断字段都没有：`normalizeError` 只读 name / message / stack，
- * 而抖音与 B站 唯一有定位价值的 `requestUrl`、`errorDescription` 只活在 `AmagiError` 上。
+ * 两条出卡路径共用（`Base.ts` 的 `buildApiErrorImage`、`render.ts` 的 `renderErrorReport`）：
+ * `normalizeError` 只读 name / message / stack，而 v7 真正有定位价值的 `kind` / `error.code` /
+ * `platform.code` / `requestId` 只活在 `AmagiError` 上，少了这一步卡片一个诊断字段都没有。
  *
- * @param platform 平台名，用来选那句建议
- * @param method 接口方法名。业务路径给不出（它只有 businessName），留空即不渲染这一行
+ * **刻意不渲染 `meta.trace`**：卡片会直接发回群里，而 trace 里每条 URL 都带签名参数。
+ * 上游渲染它，本仓的字段集是白名单子集 —— 这是对用户的承诺，不是漏了。
+ * 同理 `issues[].received` 只取 `path` 与 `message`：收到的值可能就是 cookie 本身。
+ *
+ * @param platform 平台名，用来选那句建议；留空时退到 `meta.platform`
+ * @param method 接口方法名。业务路径给不出（它只有 businessName），这时退到 `meta.endpoint`
  * @param error 抛出来的 `AmagiError`，或任意对象
  */
 export const collectApiDiagnostics = (
@@ -89,7 +149,7 @@ export const collectApiDiagnostics = (
   error: unknown
 ): Array<{ label: string, value: string }> => {
   const record = isRecord(error) ? error : {}
-  // amagi 把结构化字段放 `error`（信封）或 `rawError`（AmagiError），两种都认
+  // v7 的结构化契约在 `rawError`（AmagiError 实例）或 `error`（Base.ts 整理过的记录）上，两种都认
   const inner = isRecord(record.rawError)
     ? record.rawError
     : isRecord(record.error)
@@ -97,15 +157,36 @@ export const collectApiDiagnostics = (
       : isRecord(record.data)
         ? record.data
         : {}
-  const code = pick(record.code, inner.code, inner.errorCode, inner.responseCode)
+  const platformError = isRecord(inner.platform) ? inner.platform : {}
+  const http = isRecord(inner.http) ? inner.http : {}
+  const envelope = isRecord(record.envelope) ? record.envelope : {}
+  const meta = isRecord(envelope.meta) ? envelope.meta : {}
+  // `record.code` 是 AmagiError 归一好的数字码，v7 裸契约只有 `platform.code`
+  const code = pick(platformError.code, record.code)
+  const durationMs = asText(meta.durationMs)
+  const issues = Array.isArray(inner.issues) ? inner.issues : []
 
   return [
-    { label: '平台', value: platform },
-    { label: '接口', value: method ?? '' },
+    { label: '平台', value: pick(platform, meta.platform) },
+    { label: '接口', value: pick(method, meta.endpoint) },
     { label: '业务码', value: code },
+    { label: '错误分类', value: [asText(inner.kind), asText(inner.code)].filter(Boolean).join('/') },
+    // 这三个 v6 键留着兜底：v7 的 compat 导出仍声明它们，而 toFailureEnvelope 的合成分支就是承认残缺形状在生产里真实存在
     { label: '请求类型', value: pick(inner.requestType, inner.request_type) },
-    { label: '错误描述', value: pick(inner.errorDescription, inner.amagiMessage) },
+    { label: '错误描述', value: pick(inner.message, platformError.message, inner.errorDescription, inner.amagiMessage) },
     { label: '接口地址', value: pick(inner.requestUrl, inner.request_url) },
+    { label: 'HTTP 状态', value: [asText(http.status), asText(http.statusText)].filter(Boolean).join(' ') },
+    { label: '可重试', value: typeof inner.retryable === 'boolean' ? (inner.retryable ? '是' : '否') : '' },
+    { label: '请求次数', value: asText(meta.attempts) },
+    { label: '耗时', value: durationMs && `${durationMs}ms` },
+    { label: 'requestId', value: asText(meta.requestId) },
+    {
+      label: '参数问题',
+      value: issues
+        .map(issue => isRecord(issue) ? [asText(issue.path), asText(issue.message)].filter(Boolean).join(': ') : '')
+        .filter(Boolean)
+        .join('；')
+    },
     { label: '建议', value: resolveFailureAdvice(platform, code, inner, error) }
   ].filter(item => item.value !== '')
 }

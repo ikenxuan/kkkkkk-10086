@@ -43,7 +43,7 @@ export default class YamlReader {
     }
   }
 
-  /** 返回值是「到底写进磁盘了没有」，与 `rm()` 同约定；原来是 void，锅巴面板会在拒写时照样回「保存成功」。 */
+  /** 返回值是「到底写进磁盘了没有」，与 `rm()` 同约定；不透出来锅巴面板会在拒写时照样回「保存成功」。 */
   set (key: string, value: unknown): boolean {
     try {
       if (key.includes('.')) this.document.setIn(key.split('.'), value)

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import axios, { type AxiosRequestConfig } from 'axios'
 import Common from './Common'
-import Config from './Config'
+import Config, { resolveProxy } from './Config'
 import { runWithDownloadSlot } from './Network/DownloadBudget'
 import { getErrorMessage } from './error-message'
 import { sanitizeFilenameSegment } from './filename'
@@ -11,8 +11,7 @@ import { kkkLogger } from './logger'
 
 const IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp)$/i
 
-// 这里只清洗标题本身，扩展名由 getExtension 单独决定，所以用 segment 版。
-// 清洗规则（含 shell 元字符）统一在 utils/filename.ts，理由见那里的说明。
+// 这里只清洗标题本身，扩展名由 getExtension 单独决定，所以用 segment 版；清洗规则（含 shell 元字符）统一在 utils/filename.ts，理由见那里的说明
 const sanitizeFilename = (filename: string): string => sanitizeFilenameSegment(filename, 50, 'image')
 
 const getExtension = (imageUrl: string): string => {
@@ -44,16 +43,13 @@ const downloadImageBuffer = async (
   }
   if (fs.existsSync(imageUrl)) return await fs.promises.readFile(imageUrl)
 
-  // 记入所属平台的连接预算：processImageUrls 是 Promise.all 全量展开的，
-  // 一个 30 图的图集在这里会一次性开 30 条连接。额度由桶统一压住。
+  // 记入所属平台的连接预算：processImageUrls 是 Promise.all 全量展开的，一个 30 图的图集在这里会一次性开 30 条连接，额度由桶统一压住
   const response = await runWithDownloadSlot(async () => await axios.get<ArrayBuffer>(imageUrl, {
     responseType: 'arraybuffer',
     timeout: Config.request?.timeout || 30000,
     maxRedirects: 5,
     headers: { ...baseHeaders, ...headers },
-    proxy: Config.request?.proxy?.switch
-      ? { host: Config.request.proxy.host, port: Number(Config.request.proxy.port), protocol: Config.request.proxy.protocol, auth: Config.request.proxy.auth }
-      : false
+    proxy: resolveProxy(Config.request?.proxy)
   }))
   return Buffer.from(response.data)
 }

@@ -3,24 +3,19 @@ import type { ErrorAdapterInfo } from './types'
 
 type AdapterRecord = Record<string, unknown>
 
-// 这张表在 ktr/template/other/handlerError/components/handlerError.tsx 里有一份等价副本。
-// 两份不是疏漏：ktr/ 是独立的 SSR/浏览器侧模板树，只从 ktr/utils/ 取共享代码，不导入 src/
-// （模板构建没有配 "@/" 别名，也不该把 node 侧运行时代码拖进 vite bundle）。
-// 改这里时必须同步改模板那一份，否则错误卡片上的适配器图标会和 src 侧判定结果不一致。
+// 改这里必须同步改 ktr/template/other/handlerError/components/handlerError.tsx 里那份等价副本（ktr/ 是独立模板树、不导入 src/，两份是刻意的），否则卡片图标会和 src 侧判定不一致
 const ADAPTER_LOGO_RULES: Array<{ pattern: RegExp; path: string }> = [
   { pattern: /napcat/i, path: '/image/other/handlerError/napcat.webp' },
   { pattern: /lagrange/i, path: '/image/other/handlerError/lagrange.webp' },
   { pattern: /chronocat/i, path: '/image/other/handlerError/chronocat.svg' },
   { pattern: /llonebot|lltwo(bot)?/i, path: '/image/other/handlerError/llonebot.webp' },
-  // 资源名沿用 Karin 的 conwechat 拼写，但宿主适配器自称 ComWeChat（plugins/adapter/ComWeChat.js
-  // 里 name = "ComWeChat"），只写 conwechat 的话这条规则在 Yunzai 上一次都命中不到。
+  // 资源名沿用 Karin 的 conwechat 拼写，而宿主适配器自称 ComWeChat（plugins/adapter/ComWeChat.js 里 name = "ComWeChat"），只写 conwechat 在 Yunzai 上一次都命中不到
   { pattern: /co[mn]wechat/i, path: '/image/other/handlerError/conwechat.webp' },
   { pattern: /go[-_ ]?cq|gocq[-_ ]?http/i, path: '/image/other/handlerError/gocq-http.webp' },
   { pattern: /milky/i, path: '/image/other/handlerError/Milky.png' },
   { pattern: /satori/i, path: '/image/other/handlerError/satori.png' },
   { pattern: /onebot|ob11/i, path: '/image/other/handlerError/onebot.png' },
-  // QQBot 放在 OneBot 系之后：官方 Bot 适配器的字段里不会出现 napcat/onebot 等标识，
-  // 反过来某些 OneBot 实现的 apk 信息里可能带 "QQ" 字样，让前面的规则先命中更稳。
+  // QQBot 放在 OneBot 系之后：官方 Bot 的字段里不会出现 napcat/onebot 标识，反过来某些 OneBot 实现的 apk 信息里带 "QQ" 字样，让前面的规则先命中更稳
   { pattern: /qq[-_ ]?bot/i, path: '/image/other/handlerError/QQBot.svg' }
 ]
 
@@ -125,7 +120,7 @@ const firstVersion = (...values: unknown[]): string => values.map(asVersionText)
 /**
  * 协议标准。取值同样对齐 Karin 的枚举（`onebot11` / `onebot12` / `satori` / `milky` / `qqbot`），
  * 一律小写：模板的 OneBot 角标判定写的是 `standard.includes('onebot')` ——大小写敏感，
- * 之前返回的 `OneBot` 永远命中不到，角标在 Yunzai 上从来没出现过。
+ * 返回 `OneBot` 这种大写写法角标就永远命中不到，在 Yunzai 上一次都不会出现。
  *
  * 出字由模板的 `formatStandard` 负责（`ktr/.../handlerError.tsx`）：品牌名有正规写法的查表，
  * 其余走 camelCase 兜底。别为了卡片好看在这里改大小写，会把角标判定一起弄坏。
@@ -136,8 +131,7 @@ const getStandard = (labels: string[], explicit: unknown): string => {
   const joined = labels.join(' ').toLowerCase()
   if (joined.includes('milky')) return 'milky'
   if (joined.includes('satori') || joined.includes('chronocat')) return 'satori'
-  // ComWeChat 实现的是 OneBot 12：宿主适配器调的是 ob12 的 `get_version`，不是 ob11 的
-  // `get_version_info`（见 plugins/adapter/ComWeChat.js）。这条必须排在通用 onebot 之前。
+  // ComWeChat 实现的是 OneBot 12（宿主适配器调的是 ob12 的 `get_version` 而非 ob11 的 `get_version_info`），必须排在通用 onebot 之前
   if (joined.includes('onebot12') || /co[mn]wechat/.test(joined)) return 'onebot12'
   if (
     joined.includes('onebot') ||
@@ -148,8 +142,7 @@ const getStandard = (labels: string[], explicit: unknown): string => {
     joined.includes('gocq') ||
     joined.includes('go-cq')
   ) return 'onebot11'
-  // QQBot 走官方 Bot 开放平台接口，不属于上面任何一种社区协议标准。
-  // 判定放在 OneBot 之后：'qqbot' 不含 'onebot'，但 OneBot 实现的 apk 信息里可能带 QQ 字样。
+  // QQBot 走官方开放平台接口，不属于上面任何一种社区协议标准；放在 OneBot 之后是因为 OneBot 实现的 apk 信息里可能带 QQ 字样
   if (joined.includes('qqbot')) return 'qqbot'
   return 'unknown'
 }
@@ -165,10 +158,10 @@ const isWebSocketLike = (value: AdapterRecord): boolean =>
  * 通信方式。
  *
  * Karin 的 `bot.adapter` 自带 `communication`（上游卡片上那个 `webSocketServer` 就是它），
- * Yunzai 的适配器对象里没有这个字段，所以只探适配器上的几个键必然一个都探不到
- * ——这一格在 Yunzai 上永远是 unknown。
+ * Yunzai 的适配器对象里没有这个字段 —— 只探适配器上那几个键必然一个都探不到，
+ * 这一格在 Yunzai 上就永远是 unknown。
  *
- * Yunzai 侧改成认 socket 实例。三个探测位置对应三种挂法：
+ * 所以 Yunzai 侧认 socket 实例。三个探测位置对应三种挂法：
  * - `bot.ws`：宿主自己的约定（lib/bot.js 的 cleanupBotConnection 就是按它反查 bot 的）。
  *   TRSS 起 `WebSocketServer`、协议端反连进来的那批都在这里（OneBotv11 / ComWeChat /
  *   GSUIDCore / OPQBot），Milky 的 ws 模式是主动外连、socket 也放这儿。
@@ -206,9 +199,9 @@ const getCommunication = (event: MessageEvent, adapterRecord: AdapterRecord): st
  *   `adapter.name` 恒为 `OneBotv11` 这种协议标准名，拿它当适配器名的话，接 LLOneBot、
  *   接 NapCat、接 Lagrange 全都显示成一个词，卡片对排障就没有价值了；Karin 上没有这一层，
  *   会自然落到 `adapter.name`（那边它已经是 `NapCat.Onebot`）。
- * - `protocol`：只认真正的实现标识，认不出就 unknown。之前拿 `adapter.id` 兜底，
- *   而 Yunzai 的 `adapter.id` 是平台（`"QQ"`），于是「协议实现」那格显示的是平台名。
- * - `platform`：不再拿 `app_name` 兜底 —— `LLOneBot` 是协议端不是平台。
+ * - `protocol`：只认真正的实现标识，认不出就 unknown。别拿 `adapter.id` 兜底 ——
+ *   Yunzai 的 `adapter.id` 是平台（`"QQ"`），那样「协议实现」那格显示的会是平台名。
+ * - `platform`：别拿 `app_name` 兜底 —— `LLOneBot` 是协议端不是平台。
  */
 export const getAdapterInfo = (event?: MessageEvent): ErrorAdapterInfo | undefined => {
   if (!event?.bot && !event?.adapter_name && !event?.adapter_id) return undefined
@@ -233,8 +226,7 @@ export const getAdapterInfo = (event?: MessageEvent): ErrorAdapterInfo | undefin
     'unknown'
   )
   const version = firstVersion(
-    // 协议端上报的版本优先于适配器自称的版本：Milky 适配器实例上的 `version` 是写死的
-    // `1.0.0`（宿主 Milky.js），真实现版本在 syncImplInfo 写进来的 `bot.version.version` 里
+    // 协议端上报的版本优先于适配器自称的版本：Milky 适配器实例上的 `version` 写死 `1.0.0`（宿主 Milky.js），真实现版本在 syncImplInfo 写进来的 `bot.version.version` 里
     botVersion.app_version,
     apk.version,
     botVersion.version,
