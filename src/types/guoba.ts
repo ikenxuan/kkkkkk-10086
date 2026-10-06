@@ -41,3 +41,33 @@ export interface GuobaSchemaOption {
   label: string
   value: string | number
 }
+
+/**
+ * 表单项的校验规则。
+ *
+ * 宿主声明里的 `rule?: Rule[]`（单数）是死键 —— 锅巴前端的 `handleRules` 只解构复数
+ * `rules`，而声明末尾的 `[k: string]: any` 让单数写法照样编译通过，错了也不报。
+ * 所以这里自己声明一份，拼写交给契约测试守。
+ *
+ * 刻意不收 `validator`，`pattern` 也只收字符串：schema 是以 JSON 送到浏览器的，
+ * 函数会整个消失、RegExp 会塌成 `{}`，只有字符串源串能活到 async-validator
+ * 的 `new RegExp(rule.pattern)` 分支。
+ */
+export interface GuobaRule {
+  /** 必填校验 */
+  required?: boolean
+  /** 校验失败时的提示文案 */
+  message?: string
+  /** 正则源串，不能写 RegExp 字面量 */
+  pattern?: string
+  /** 值类型；`InputNumber` 的 `'number'` 由锅巴自动补 */
+  type?: 'number' | 'string' | 'array' | 'boolean'
+  /** 数值下界，或字符串与数组的长度下界 */
+  min?: number
+  /** 数值上界，或字符串与数组的长度上界 */
+  max?: number
+  /** 校验触发时机 */
+  trigger?: 'blur' | 'change' | ['change', 'blur']
+  /** `type: 'array'` 时逐个元素套用的规则；数组本身挂 `pattern` 不会生效 */
+  defaultField?: GuobaRule
+}

@@ -40,6 +40,17 @@ APIServerPort: 4567
 # API 服务是否挂载到 Bot 框架自身 HTTP 服务上。Yunzai 版暂保留配置，当前独立 API 服务仍使用 APIServerPort。
 APIServerMount: false
 
+# API 服务鉴权密钥。调用 /api 与 /amagi/api 时要在请求头带上 Authorization: Bearer <密钥>。
+# 留空时启动会自动生成一串并写回本文件。
+APIServerAuthKey: ''
+
+# 扫码登录地址类型，可选值：lan（局域网 IP）、external（外部地址）
+qrLoginAddrType: lan
+
+# 扫码登录外部地址，公网 IP 或域名，如 123.45.67.89 或 example.com。
+# 留空时尝试自动获取公网 IP，取不到则回退局域网地址。
+qrLoginExternalAddr: ''
+
 # 渲染图片等待时间，单位：秒。传递 0 可禁用等待。
 RenderWaitTime: 60
 

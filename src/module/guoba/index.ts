@@ -57,8 +57,8 @@ export function supportGuoba (): GuobaSupport {
       name: 'kkkkkk-10086',
       title: 'kkkkkk-10086',
       author: '@ikenxuan',
-      authorLink: 'https://gitee.com/ikenxuan',
-      link: 'https://gitee.com/ikenxuan/kkkkkk-10086',
+      authorLink: 'https://github.com/ikenxuan',
+      link: 'https://github.com/ikenxuan/kkkkkk-10086',
       isV3: true,
       isV2: false,
       description: '视频解析与推送配置已迁移到锅巴面板',
@@ -98,10 +98,7 @@ export function supportGuoba (): GuobaSupport {
             const [filename, ...parts] = key.split('.')
             if (!filename || parts.length === 0) continue
             if (!isConfigName(filename)) throw new Error(`未知配置域: ${filename}`)
-            // 点分键（cookies.bilibili 这类）走这条。必须看返回值：用户 yaml 解析失败时
-            // YamlReader 会拒写以保护原文件，丢掉返回值就会在一个字都没落盘的情况下
-            // 回「保存成功」—— 面板显示存好了、磁盘没动，正是「设了 ck 却说未配置」的来源。
-            // 上面 ModifyPro 那支本来就是这么判的，两条路径口径对齐。
+            // 必须看 modify 的返回值（ModifyPro 那支同理）：yaml 解析失败时 YamlReader 拒写以保护原文件，丢了返回值就会「面板说存好了、磁盘一个字没动」，正是「设了 ck 却说未配置」的来源
             if (!Config.modify(filename, parts.join('.'), value)) {
               throw new Error(`配置写入失败: ${key}（${filename}.yaml 可能存在语法错误，已拒绝写入以避免清空原文件）`)
             }

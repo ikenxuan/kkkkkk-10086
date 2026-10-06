@@ -4,9 +4,20 @@
  * 推送列表写的是 pushlist.yaml，但它在面板上属于抖音分组，所以跟着抖音走。
  */
 import { divider, group, input, num, option, radio, select, sw } from '@/module/guoba/helpers'
-import { danmakuSchemas, displayContentOptions, permissionOptions, pushFilterSchemas, sendContentOptions, videoQualityOptions } from '@/module/guoba/shared'
+import { danmakuSchemas, displayContentOptions, permissionOptions, pushFilterSchemas, pushTargetSchema, sendContentOptions, videoQualityOptions } from '@/module/guoba/shared'
 
 import type { GuobaSchema } from '@/types/guoba'
+
+/**
+ * 生效前提拼在各项的 `bottomHelpMessage` 末尾。
+ *
+ * 面板上做不到真正的联动置灰：schema 以 JSON 送到浏览器，函数会整个消失，
+ * 锅巴的 `getDisable` 也没有字符串分支，所以上游那套 disabledRules 在这里只能是文案。
+ */
+const PARSE_GATE = '，需「抖音解析开关」打开才生效'
+/** 评论相关项还要「发送内容」里勾上「评论图」 */
+const COMMENT_GATE = '，需「抖音解析开关」打开、且「发送内容」里勾选「评论图」才生效'
+const PUSH_GATE = '，需「抖音推送」打开才生效'
 
 const douyinPushListSchema: GuobaSchema = {
   field: 'pushlist.douyin',
@@ -19,17 +30,7 @@ const douyinPushListSchema: GuobaSchema = {
       sw('switch', '是否启用', '是否启用该推送'),
       input('sec_uid', '用户 sec_uid', '可不填，推送过程中会自动补齐'),
       input('short_id', '抖音号', 'sec_uid 和抖音号二选一'),
-      {
-        field: 'group_id',
-        label: '推送群和推送账号',
-        bottomHelpMessage: '格式：群号:机器人账号，例如 123456789:987654321',
-        component: 'GTags',
-        required: true,
-        componentProps: {
-          allowAdd: true,
-          allowDel: true
-        }
-      },
+      pushTargetSchema,
       input('remark', '备注', '可不填，推送过程中会自动获取'),
       select('pushTypes', '推送类型', [
         option('作品', 'post'),
@@ -54,28 +55,28 @@ export const douyin: GuobaSchema[] = [
     option('视频'),
     option('图集')
   ], '抖音解析可选。已被「发送内容」取代，保留以兼容旧配置；可多选', true),
-  select('douyin.sendContent', '发送内容', sendContentOptions.filter(item => item.value !== 'image'), '解析时发送的内容，可选值：info、comment、video', true),
+  select('douyin.sendContent', '发送内容', sendContentOptions.filter(item => item.value !== 'image'), `解析时发送的内容，可选值：info、comment、video${PARSE_GATE}`, true),
   num('douyin.numcomments', '评论解析数量（旧版键）', 0, 9999, '条', '抖音评论数量，范围1~无限条。已被「评论解析数量」取代，保留以兼容旧配置'),
-  num('douyin.numcomment', '评论解析数量', 0, 9999, '条', '抖音评论数量（新项目配置名，兼容 numcomments）'),
-  num('douyin.subCommentLimit', '次级评论请求数量', 0, 100, '条', '次级评论请求数量'),
+  num('douyin.numcomment', '评论解析数量', 0, 9999, '条', `抖音评论数量（新项目配置名，兼容 numcomments）${COMMENT_GATE}`),
+  num('douyin.subCommentLimit', '次级评论请求数量', 0, 100, '条', `次级评论请求数量${COMMENT_GATE}`),
   num('douyin.subCommentDepth', '次级评论嵌套深度', 0, 10, '层', '次级评论嵌套深度'),
   sw('douyin.realCommentCount', '显示真实评论数量', '评论图是否显示真实评论数量，关闭则显示解析到的评论数量'),
-  sw('douyin.commentImageCollection', '收集评论区图片', '是否收集评论区的图片'),
+  sw('douyin.commentImageCollection', '收集评论区图片', `是否收集评论区的图片${COMMENT_GATE}`),
   sw('douyin.sendHDrecord', '图集 BGM 使用高清语音', '高清语音「ios/PC」系统均无法播放，自行衡量开关'),
   sw('douyin.autoResolution', '按画质偏好挑选视频源', '开启后按「视频画质偏好」定档、档内取体积装得下的最高码率（含 HDR 档）；关闭则直接用接口的 H.264 单档地址，实测最高只有 1080p'),
   radio('douyin.liveImageMergeMode', 'Live 图 BGM 合并模式', [
     option('连续合并', 'continuous'),
     option('独立发送', 'independent')
-  ], '合辑 Live 图 BGM 合并模式，可选值：continuous、independent'),
+  ], `合辑 Live 图 BGM 合并模式，可选值：continuous、independent${PARSE_GATE}，且「Live Photo 发送方式」不能选「仅 Live Photo」（那条路不生成视频）`),
   sw('douyin.textMode', '文本模式', '开启后直接输出文本，关闭后渲染为图片'),
-  radio('douyin.videoQuality', '视频画质偏好', videoQualityOptions, '目标档装不下时先向下降档，全都装不下才退回体积最小的那条；需要「按画质偏好挑选视频源」为开'),
-  num('douyin.maxAutoVideoSize', '自动画质最大视频大小', 0, 9999, 'MB', '仅画质偏好为 adapt 时生效，且与「视频上传拦截阈值」同时生效、谁更严谁说话：填得比它大不会放开体积，因为超过那个值的视频在上传环节会被直接拒掉。填 0 表示这一路不设限。固定档位时本项不生效，改由「视频上传拦截阈值」单独限体积'),
+  radio('douyin.videoQuality', '视频画质偏好', videoQualityOptions, `目标档装不下时先向下降档，全都装不下才退回体积最小的那条；需要「按画质偏好挑选视频源」为开${PARSE_GATE}`),
+  num('douyin.maxAutoVideoSize', '自动画质最大视频大小', 0, 9999, 'MB', `仅画质偏好为 adapt 时生效，且与「视频上传拦截阈值」同时生效、谁更严谁说话：填得比它大不会放开体积，因为超过那个值的视频在上传环节会被直接拒掉。填 0 表示这一路不设限。固定档位时本项不生效，改由「视频上传拦截阈值」单独限体积${PARSE_GATE}`),
   radio('douyin.loginPerm', '扫码登录权限', permissionOptions, '谁可以触发扫码登录'),
   radio('douyin.videoInfoMode', '视频信息返回形式', [
     option('文本', 'text'),
     option('图片', 'image')
-  ], '视频信息返回形式，可选值：text、image'),
-  select('douyin.displayContent', '视频信息内容', displayContentOptions.filter(item => item.value !== 'desc'), '视频信息的内容，可选值：cover、title、author、stats', true),
+  ], `视频信息返回形式，可选值：text、image${PARSE_GATE}`),
+  select('douyin.displayContent', '视频信息内容', displayContentOptions.filter(item => item.value !== 'desc'), `视频信息的内容，可选值：cover、title、author、stats${PARSE_GATE}，且「视频信息返回形式」要选「文本」`, true),
   ...danmakuSchemas('douyin'),
 
   divider('抖音直播录制'),
@@ -92,18 +93,18 @@ export const douyin: GuobaSchema[] = [
   {
     field: 'douyin.push.cron',
     label: 'Cron 表达式',
-    bottomHelpMessage: '默认每 10 分钟推送一次：*/10 * * * *',
+    bottomHelpMessage: `默认每 10 分钟推送一次：*/10 * * * *${PUSH_GATE}`,
     component: 'EasyCron',
     required: false
   },
   radio('douyin.push.permission', '设置推送权限', permissionOptions, '抖音推送添加权限'),
   sw('douyin.push.log', '定时任务日志', '打开或关闭定时任务日志'),
-  sw('douyin.push.parsedynamic', '一同发送作品视频', '和推送图一同发送新作品内容'),
+  sw('douyin.push.parsedynamic', '一同发送作品视频', `和推送图一同发送新作品内容${PUSH_GATE}`),
   radio('douyin.push.shareType', '分享二维码类型', [
     option('抖音网页', 'web'),
     option('视频下载直链', 'download')
-  ], 'web为跳转到抖音网页，download为视频下载直链'),
-  radio('douyin.push.pushVideoQuality', '推送视频画质偏好', videoQualityOptions, '推送路径单独的画质偏好，不受解析路径的「视频画质偏好」影响；仅「一同发送作品视频」为开时生效'),
-  num('douyin.push.pushMaxAutoVideoSize', '推送视频体积上限', 0, 9999, 'MB', '仅推送画质偏好为 adapt 时生效；固定档位时改由「视频拦截阈值」限体积'),
+  ], `web为跳转到抖音网页，download为视频下载直链${PUSH_GATE}`),
+  radio('douyin.push.pushVideoQuality', '推送视频画质偏好', videoQualityOptions, `推送路径单独的画质偏好，不受解析路径的「视频画质偏好」影响；仅「一同发送作品视频」为开时生效${PUSH_GATE}`),
+  num('douyin.push.pushMaxAutoVideoSize', '推送视频体积上限', 0, 9999, 'MB', `仅推送画质偏好为 adapt 时生效；固定档位时改由「视频拦截阈值」限体积${PUSH_GATE}`),
   douyinPushListSchema
 ]

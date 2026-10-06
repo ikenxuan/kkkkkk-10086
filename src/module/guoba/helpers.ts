@@ -7,7 +7,7 @@
  *
  * 这里不放任何业务知识，只负责拼出锅巴认识的表单项形状。
  */
-import type { GuobaComponentType, GuobaSchema, GuobaSchemaOption } from '@/types/guoba'
+import type { GuobaComponentType, GuobaRule, GuobaSchema, GuobaSchemaOption } from '@/types/guoba'
 
 export const option = (label: string, value: string | number = label): GuobaSchemaOption => ({ label, value })
 
@@ -113,4 +113,38 @@ export const tags = (field: string, label: string, bottomHelpMessage = ''): Guob
     allowAdd: true,
     allowDel: true
   }
+})
+
+export const slider = (
+  field: string,
+  label: string,
+  min = 0,
+  max = 1,
+  step = 0.01,
+  bottomHelpMessage = ''
+): GuobaSchema => ({
+  field,
+  label,
+  bottomHelpMessage,
+  component: 'Slider',
+  required: false,
+  componentProps: {
+    min,
+    max,
+    step
+  }
+})
+
+/**
+ * 给表单项挂校验规则。全仓唯一写 `rules` 的地方。
+ *
+ * 不让调用点自己拼这个键：宿主声明里单数的 `rule` 是死键（前端 `handleRules`
+ * 只解构复数 `rules`），而声明末尾的 `[k: string]: any` 让单数写法照样编译通过。
+ *
+ * @param schema 已经构造好的表单项
+ * @param rules 校验规则，按 async-validator 的语义逐条求值
+ */
+export const withRules = (schema: GuobaSchema, ...rules: GuobaRule[]): GuobaSchema => ({
+  ...schema,
+  rules
 })

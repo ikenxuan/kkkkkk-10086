@@ -1,7 +1,10 @@
 /** 「上传配置」分组：视频与图片的发送方式、上传拦截、压缩，以及下载并发与限速。 */
-import { divider, group, num, option, radio, sw } from '@/module/guoba/helpers'
+import { divider, group, input, num, option, radio, sw } from '@/module/guoba/helpers'
 
 import type { GuobaSchema } from '@/types/guoba'
+
+/** 生效前提拼在 `bottomHelpMessage` 末尾：锅巴的 `getDisable` 没有字符串分支，schema 里的函数也过不了 JSON，联动置灰做不到 */
+const THROTTLE_GATE = '，需「下载限速」打开才生效'
 
 export const upload: GuobaSchema[] = [
   group('上传配置'),
@@ -13,8 +16,7 @@ export const upload: GuobaSchema[] = [
     option('URL', 'url')
   ], '会同步兼容 sendbase64'),
   sw('upload.usefilelimit', '使用视频上传拦截', '视频上传拦截，开启后会根据解析的视频文件大小判断是否需要上传'),
-  // 默认 1536MB（1.5GB）。max 沿用原有的 114514，本来就装得下 1536，不必放宽。
-  // 面板上要把「插件放行多大」和「QQ 实际收得下多大」讲清楚，不然用户填完以为就能发。
+  // max 沿用 114514（本就装得下默认的 1536MB）；描述必须分清「插件放行多大」和「QQ 实际收得下多大」，不然用户填完以为就能发
   num('upload.filelimit', '视频上传拦截阈值', 5, 114514, 'MB', '视频大于该数值则直接放弃上传，「使用视频上传拦截」开启后才会生效。默认 1536MB（1.5GB）只是插件放行的闸门：消息内嵌视频段在 ICQQ / OneBot v11 上实测约 100MB 见顶、QQBot 官方接口约 75MB，1.5GB 只有走群文件通道才可能成功，需另外打开「使用文件上传」并让「群文件上传阈值」保持 100 左右。该值同时兼作抖音码率挑选上限，调大等于抖音永远取最高码率源'),
   sw('upload.compress', '使用压缩视频', '压缩视频，开启后会将视频文件压缩后再上传，适合上传大文件'),
   num('upload.compresstrigger', '压缩视频触发阈值', 5, 114514, 'MB', '触发视频压缩的阈值，单位：MB。当文件大小超过该值时，才会压缩视频，「使用压缩视频」开启后才会生效。该值同时被当成压缩目标体积用来算目标码率，所以不要跟着「视频上传拦截阈值」一起调大——调大等于关掉压缩'),
@@ -27,27 +29,18 @@ export const upload: GuobaSchema[] = [
     option('Base64', 'base64')
   ], '网络图片发送方式，可选值：url / file / base64'),
   sw('upload.downloadMultiThread', '启用多线程下载', '仅对支持 Range 的大文件生效，不支持时自动回退单线程'),
-  // min/max 必须和 DownloadBudget 的 clampConcurrency 区间逐字对齐（2-16），
-  // 否则面板允许填的值会被运行时静默夹掉，用户看到的和生效的不是一回事。
+  // min/max 要和 DownloadBudget 的 clampConcurrency 区间逐字对齐（2-16），否则面板允许填的值会被运行时静默夹掉
   num('upload.downloadConcurrency', '下载连接预算', 2, 16, '路', '同一个平台**同时**最多开几条下载连接，默认 8 路。文件级下载和多线程分片共享这一份额度，所以它是平台级的连接总上限，不是「一个文件切成几片」。按平台分桶（抖音 / B站 / 快手 / 小红书互不影响），调高会更快但更容易触发平台限流'),
   sw('upload.downloadThrottle', '下载限速', '下载限速开关，开启后会限制下载速度，避免触发服务器风控导致连接被重置'),
   num('upload.downloadMaxSpeed', '下载速度限制', 1, 1024, 'MB/s', '下载速度限制，单位：MB/s，仅在 downloadThrottle 开启后生效'),
-  sw('upload.downloadAutoReduce', '断流自动降速', '断流自动降速，检测到连接被重置时自动降低下载速度'),
-  num('upload.downloadMinSpeed', '最低下载速度', 1, 1024, 'MB/s', '最低下载速度，单位：MB/s，自动降速不会低于此值'),
-  // 单独分一节：上面那几个键治的是「我们主动限自己」，下面这一组治的是
-  // 「对端限我们」和「换个下载器」，两件事的排障路径不一样，混在一起看不出来。
+  sw('upload.downloadAutoReduce', '断流自动降速', `断流自动降速，检测到连接被重置时自动降低下载速度${THROTTLE_GATE}`),
+  num('upload.downloadMinSpeed', '最低下载速度', 1, 1024, 'MB/s', `最低下载速度，单位：MB/s，自动降速不会低于此值${THROTTLE_GATE}`),
+  // 单独分一节：上面几个键治的是「我们主动限自己」，下面这组治的是「对端限我们」和「换个下载器」，排障路径不一样
   divider('低速重启与外部下载器'),
   sw('upload.downloadSlowRestart', '低速自动换地址重下', '治的是「一直在动、但慢得没有意义」的下载：B站 偶尔把连接掐在 0.1MB/s，32MB 的分离流要下五分半。原有的断流看守判的是「30 秒一个字节都没来」，而限速时数据一直在来，那个看守永远不会响，所以这道判定是唯一能救回这种下载的。关掉之后持续低速只能等上层支线的预算耗尽（快手 / 小红书视频是 10 分钟）。直播流一律不判：那种下载的速率就是对端的推流码率，判它等于每次录播都自杀式重启'),
-  // min 必须是 0：Networks 的 normalizeSlowGuard 用 Math.max(0, ...) 收下界，
-  // 而 0 正是 YAML 写明的「关掉判定」开关，下界开到 1 会把这个语义从面板上抹掉。
-  // max 10240（10MB/s）没有对应的运行时夹取，是面板自己的护栏——地板速填得比正常
-  // CDN 速度还高时，每次下载都会被判低速，一路重启到重试次数用完。
-  num('upload.downloadSlowFloor', '低速判定下限', 0, 10240, 'KB/s', '连续低于该速度才算被限速，默认 256KB/s。256 的取法：比任何一种「正常但偏慢」的家宽都低（2Mbps 上行也有 250KB/s），又远高于观测到的限速值（0.1MB/s ≈ 102KB/s）。填 0 等于关掉判定，和关掉上面那个开关等效。往上调要当心：填得比线路真实速度还高会让每次下载都被判低速、一路重启到重试次数用完。另外「下载限速」开着时这里的值会被压到「下载速度限制」的一半，免得把自己限出来的速度当成对端在限速'),
-  // min 2 逐字对齐 DownloadWatchdog 的 SAMPLE_INTERVAL_MS（2000ms）：normalizeSlowGuard
-  // 里的 Math.max(SAMPLE_INTERVAL_MS, ...) 会把更小的值静默抬回 2 秒。下界不能开到 0——
-  // 填 0 走的是 `Number(x) * 1000 || DEFAULT_SUSTAIN_MS`，结果是回落默认 20 而不是关掉。
-  // max 600 对齐 MediaTasks 的 MAX_MEDIA_TASK_TIMEOUT_MS（10 分钟）：支线预算到点就被掐，
-  // 比它还长的持续窗口永远等不到判定。
+  // 只能是 Input 不能是 InputNumber：这个键收带单位的字符串（`1mb/s`），数字框会把单位吞掉
+  input('upload.downloadSlowFloor', '低速判定下限', '连续低于该速度才算被限速，默认 1MB/s。直接带单位填：`1mb/s`、`512kb/s`、`2MB` 都认；不写单位的裸数字按 KB/s 算，所以老配置里的 256 仍是 256KB/s。填 0 等于关掉判定，和关掉上面那个开关等效。原来的默认值是 256KB/s，实测挡不住真实的限速：被掐到 0.07MB/s 那次，均速要熬很久才跌破 256KB/s，而连接往往先被对端掐断，于是这道判定一次都没响过。往上调要当心：填得比线路真实速度还高会让每次下载都被判低速、一路重启到重试次数用完。另外「下载限速」开着时这里的值会被压到「下载速度限制」的一半，免得把自己限出来的速度当成对端在限速'),
+  // min 2 对齐 DownloadWatchdog 的 SAMPLE_INTERVAL_MS（更小会被 normalizeSlowGuard 静默抬回，而填 0 是回落默认 20 不是关掉）；max 600 对齐 MediaTasks 的 MAX_MEDIA_TASK_TIMEOUT_MS，更长的窗口永远等不到判定
   num('upload.downloadSlowSustain', '低速持续判定窗口', 2, 600, '秒', '低速要连续持续这么久才动手，默认 20 秒。不做成即判即断是因为一次采样撞上对端的短暂停顿就重启，是把抖动当故障；而 20 秒在 0.1MB/s 下也只下了 2MB，此时重启还来得及。采样间隔是 2 秒，所以填不到 2 会被运行时抬回 2 秒；填 0 不是关掉判定而是回落默认 20（要关请把「低速判定下限」填 0）。调到几分钟等于这道判定形同虚设，慢下载会一直慢到支线预算耗尽'),
   radio('upload.downloadExternalTool', '外部下载器', [
     option('关闭', 'off'),
@@ -55,9 +48,6 @@ export const upload: GuobaSchema[] = [
     option('curl', 'curl'),
     option('wget', 'wget')
   ], '用系统上的 curl / wget 替代内置的 axios 流式下载，默认关闭。值得开的场景是弱网和长连接：外部工具自带重试、断点续传与连接复用，而且不占 Node 的事件循环。代价是多一个进程、进度只能靠轮询目标文件体积拿到，并且它们不参与本插件除「下载连接预算」以外的任何流控。「自动」优先 curl，因为它的 --speed-limit 是原生的低速中断（wget 没有等价物，那条路的低速判定由插件自己盯文件体积做，效果一样但多占一点事件循环）。上面那三个低速设置对两条路都生效。指名的工具系统里没装时会静默回落内置下载，不会让解析失败。Windows 10 1803 以后自带 curl.exe，wget 要自己装；探测结果缓存到进程结束，装了新工具要重启才认'),
-  // min 8 借 MultipartDownloader 的 MULTIPART_MIN_SIZE（8MB）当锚：那已经是本仓
-  // 「多大才值得上特殊下载机制」的那条线，而运行时那边（Networks 的 externalMinBytes）
-  // 只做 `> 0` 的兜底，没有更紧的夹取区间可以逐字对齐。max 沿用本文件其它 MB 字段的
-  // 114514，免得凭空造一个上限去和 filelimit 打架。
+  // min 8 借 MultipartDownloader 的 MULTIPART_MIN_SIZE 当锚（运行时的 externalMinBytes 只做 > 0 兜底，没有更紧的区间可以逐字对齐）；max 沿用本文件其它 MB 字段的 114514，免得凭空造个上限去和 filelimit 打架
   num('upload.downloadExternalMinSize', '外部下载器体积门槛', 8, 114514, 'MB', '只有不小于该体积的文件才交给外部下载器，默认 64MB，更小的仍走内置下载。外部工具的好处（断点续传、自带重试）只在长时间下载里才划得来，小文件上多 spawn 一个进程、还要靠轮询文件体积拿进度，是净亏。调小到几 MB 会让每张图片都开一个子进程，反而更慢；调到比「视频上传拦截阈值」还大等于把外部下载器整个关掉，因为没有文件够得上这个门槛')
 ]
