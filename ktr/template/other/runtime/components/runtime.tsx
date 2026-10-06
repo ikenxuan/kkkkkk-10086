@@ -2,7 +2,7 @@ import { CheckCircle2, TriangleAlert } from 'lucide-react'
 import React from 'react'
 import ReactMarkdown from 'react-markdown'
 
-import { DefaultLayout } from '../../../components/DefaultLayout'
+import { DefaultLayout, RELEASE_TYPE_LABEL } from '../../../components/DefaultLayout'
 import type { PosterProps } from '../../../types/ctx'
 import { isDark as isDarkMode } from '../../../../utils/theme'
 import type { RuntimeReportData } from './types'
@@ -39,12 +39,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
   const cdn = data.concurrency.cdn
   const parse = data.concurrency.parse
   const configHealth = data.configHealth
-  const releaseLabel =
-    data.identity.releaseType.toLowerCase() === 'stable'
-      ? '正式版'
-      : data.identity.releaseType.toLowerCase() === 'preview'
-        ? '预览版'
-        : data.identity.releaseType
+  const releaseLabel = RELEASE_TYPE_LABEL[data.identity.releaseType]
   const buildStatus =
     data.build.state === 'matched'
       ? { label: '构建信息一致', icon: <CheckCircle2 className="h-8 w-8" />, color: '#22c55e' }
@@ -128,7 +123,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
           style={{ background: `radial-gradient(ellipse at center, ${palette.glowPrimary} 0%, transparent 72%)` }}
         />
         <div
-          className="absolute left-115 top-200 select-none text-[400px] -rotate-90 font-black leading-none tracking-[-0.06em] opacity-[0.03]"
+          className="absolute left-115 top-200 select-none text-[400px] -rotate-90 font-bold leading-none tracking-[-0.06em] opacity-[0.03]"
           style={{ color: palette.bgWord }}
         >
           RUNTIME
@@ -159,7 +154,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
               <span className="text-[24px] font-bold tracking-[0.28em] text-foreground/44">运行诊断 · RUNTIME REPORT</span>
             </div>
             <span
-              className="whitespace-nowrap rounded-full border px-6 py-2 text-[22px] font-black tracking-[0.14em]"
+              className="whitespace-nowrap rounded-full border px-6 py-2 text-[22px] font-bold tracking-[0.14em]"
               style={{ borderColor: palette.pillBorder, background: palette.pillBg, color: palette.pillText }}
             >
               {releaseLabel}
@@ -167,7 +162,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
           </div>
 
           <div className="mt-19">
-            <h1 className="whitespace-nowrap text-[136px] font-black leading-none tracking-[-0.05em] text-foreground">运行环境</h1>
+            <h1 className="whitespace-nowrap text-[136px] font-bold leading-none tracking-[-0.05em] text-foreground">运行环境</h1>
             <p className="mt-8 whitespace-nowrap text-[32px] font-semibold text-foreground/48">插件、框架与本地宿主的精简诊断快照</p>
           </div>
 
@@ -177,7 +172,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
               style={{ background: palette.versionGlow }}
             />
             <div className="relative text-[24px] font-bold tracking-[0.2em] text-foreground/36">插件版本</div>
-            <div className="relative mt-5 whitespace-nowrap font-mono text-[200px] font-black leading-none tracking-[-0.08em]">
+            <div className="relative mt-5 whitespace-nowrap font-mono text-[200px] font-bold leading-none tracking-[-0.08em]">
               <span className="mr-4 text-[64px]" style={{ color: palette.versionAccent }}>
                 v
               </span>
@@ -199,11 +194,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
           </div>
         </header>
 
-        {/*
-          配置告警排在环境摘要**之前**：这是整张卡上唯一一处「你需要动手」的信息，
-          而摘要往下全是只读指标。排在后面就等于要用户滚过五屏才看见自己的配置没生效。
-          全部正常时整段不画，正常那张卡的版式不受影响。
-        */}
+        {/* 配置告警排在环境摘要之前：这是整张卡上唯一一处「你需要动手」的信息，排在后面就等于要用户滚过五屏才看见自己的配置没生效；全部正常时整段不画 */}
         {configHealth.degraded ? (
           <section className="relative mt-25 flex items-start gap-6" style={{ color: palette.warnText }}>
             <TriangleAlert className="mt-2 h-13 w-13 shrink-0" />
@@ -221,11 +212,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                     <span className="whitespace-nowrap font-mono text-[26px] font-black">
                       {entry.file}
                     </span>
-                    {/*
-                      原因是 YAML 解析器的英文报错，长度不可控，所以这一格允许换行、
-                      不用 truncate：截断之后剩下的半句（「Implicit keys need to…」）
-                      对定位行号毫无用处，而行号往往就在被截掉的那半截里。
-                    */}
+                    {/* 原因是 YAML 解析器的英文报错，长度不可控，这一格允许换行而不 truncate：截断后剩下的半句对定位行号毫无用处，而行号往往就在被截掉的那半截里 */}
                     <span className="min-w-0 flex-1 text-right font-mono text-[24px] font-bold leading-[1.4] opacity-70">
                       {entry.origin} · {entry.reason}
                     </span>
@@ -239,7 +226,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
         <section className="relative mt-30">
           <div className="relative flex items-center gap-5">
             <span className="h-3 w-3 rounded-full" style={{ background: palette.statusDot }} />
-            <span className="text-[24px] font-black tracking-[0.28em]" style={{ color: palette.accentText }}>
+            <span className="text-[24px] font-bold tracking-[0.28em]" style={{ color: palette.accentText }}>
               环境摘要
             </span>
             <span className="ml-2 h-2 w-22 rounded-full" style={{ background: palette.barAccent }} />
@@ -248,7 +235,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
           <div className="relative mt-16 grid grid-cols-2 gap-x-18 gap-y-16">
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">操作系统</div>
-              <div className="mt-3 truncate whitespace-nowrap text-[48px] font-black tracking-[-0.02em] text-foreground">
+              <div className="mt-3 truncate whitespace-nowrap text-[48px] font-bold tracking-[-0.02em] text-foreground">
                 {data.runtime.os}
               </div>
               <div className="mt-4 whitespace-nowrap font-mono text-[26px] font-bold text-foreground/42">
@@ -258,17 +245,17 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
 
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">当前适配器</div>
-              <div className="mt-3 truncate whitespace-nowrap text-[48px] font-black tracking-[-0.02em] text-foreground">
+              <div className="mt-3 truncate whitespace-nowrap text-[48px] font-bold tracking-[-0.02em] text-foreground">
                 {data.adapter.name}
               </div>
-              <div className="mt-4 whitespace-nowrap font-mono text-[27px] font-black" style={{ color: palette.accentText }}>
+              <div className="mt-4 whitespace-nowrap font-mono text-[27px] font-bold" style={{ color: palette.accentText }}>
                 v{data.adapter.version}
               </div>
             </div>
 
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">Yunzai 版本</div>
-              <div className="mt-3 whitespace-nowrap font-mono text-[48px] font-black leading-none tracking-[-0.02em] text-foreground">
+              <div className="mt-3 whitespace-nowrap font-mono text-[48px] font-bold leading-none tracking-[-0.02em] text-foreground">
                 v{data.identity.karinVersion}
               </div>
             </div>
@@ -276,7 +263,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">Node.js 版本</div>
               <div
-                className="mt-3 whitespace-nowrap font-mono text-[48px] font-black leading-none tracking-[-0.02em]"
+                className="mt-3 whitespace-nowrap font-mono text-[48px] font-bold leading-none tracking-[-0.02em]"
                 style={{ color: palette.accentText }}
               >
                 {data.runtime.nodeVersion}
@@ -286,7 +273,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">内存占用</div>
               <div className="mt-3 flex items-end gap-5">
-                <span className="whitespace-nowrap font-mono text-[72px] font-black leading-none tracking-[-0.04em] text-foreground">
+                <span className="whitespace-nowrap font-mono text-[72px] font-bold leading-none tracking-[-0.04em] text-foreground">
                   {data.resources.memoryUsagePercent}
                 </span>
                 <span className="whitespace-nowrap pb-2 font-mono text-[24px] font-bold text-foreground/40">
@@ -303,7 +290,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
 
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">处理器</div>
-              <div className="mt-3 line-clamp-2 wrap-break-word text-[32px] font-black leading-[1.4] text-foreground/78">
+              <div className="mt-3 line-clamp-2 wrap-break-word text-[32px] font-bold leading-[1.4] text-foreground/78">
                 {data.resources.cpuModel}
               </div>
               <div className="mt-4 whitespace-nowrap font-mono text-[24px] font-bold text-foreground/40">
@@ -432,11 +419,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
             <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">
               CDN 地址簿 · 记着 {cdn.resources} 份资源 / {cdn.hosts} 个主机
             </div>
-            {/*
-              两张小表分开判空：地址簿一直在记（只要下过东西就有主机），而测速缓存
-              只在开了 `bilibiliCdnProbe` 之后才有内容。合成一个判空会让「开着测速但
-              还没有节点坏过」画成一整块「暂无异常」，把测速结果一起藏掉。
-            */}
+            {/* 两张小表分开判空：地址簿一直在记，而测速缓存只在开了 `bilibiliCdnProbe` 后才有内容；合成一个判空会让「开着测速但还没有节点坏过」画成一整块「暂无异常」，把测速结果一起藏掉 */}
             {cdn.penalized.length > 0 ? (
               <div className="mt-9 space-y-6">
                 {cdn.penalized.map(entry => (
@@ -463,11 +446,9 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                   {cdn.probes.map(probe => (
                     <div key={probe.host} className="flex items-end justify-between gap-10">
                       <span
-                        // 打底色写成 class 而不是留空：留空会让这一行去继承祖先的颜色，
-                        // 和上面惩罚期那张表的 `text-foreground/72` 对不齐。
+                        // 打底色写成 class 而不是留空：留空会去继承祖先颜色，和上面惩罚期那张表的 `text-foreground/72` 对不齐
                         className="min-w-0 flex-1 truncate font-mono text-[26px] font-black text-foreground/72"
-                        // 测失败的那行整体压暗：它的 speed 是「不可用」而不是一个数，
-                        // 和上面几行同样的字重会被读成「这个节点很慢」而不是「测不通」
+                        // 测失败的那行整体压暗：它的 speed 是「不可用」而不是一个数，同样字重会被读成「这个节点很慢」而不是「测不通」
                         style={probe.ok ? undefined : { color: 'rgba(127,127,127,0.55)' }}
                       >
                         {probe.host}
@@ -489,12 +470,12 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
         <section className="relative mt-32.5">
           <div className="relative flex items-center gap-5">
             <span className="h-3 w-3 rounded-full" style={{ background: palette.statusDot }} />
-            <span className="text-[24px] font-black tracking-[0.28em]" style={{ color: palette.accentText }}>
+            <span className="text-[24px] font-bold tracking-[0.28em]" style={{ color: palette.accentText }}>
               仅展示当前版本
             </span>
             <span className="ml-2 h-2 w-22 rounded-full" style={{ background: palette.barAccent }} />
           </div>
-          <h2 className="mt-7 text-[76px] font-black leading-none" style={{ color: palette.noteStrong }}>
+          <h2 className="mt-7 text-[76px] font-bold leading-none" style={{ color: palette.noteStrong }}>
             本版变更
           </h2>
 
@@ -503,13 +484,13 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
               <ReactMarkdown
                 components={{
                   h2: ({ children }) => (
-                    <h2 className="mb-11 whitespace-nowrap text-[48px] font-black leading-tight" style={{ color: palette.noteStrong }}>
+                    <h2 className="mb-11 whitespace-nowrap text-[48px] font-bold leading-tight" style={{ color: palette.noteStrong }}>
                       {children}
                     </h2>
                   ),
                   h3: ({ children }) => (
                     <h3
-                      className="mb-5 mt-10 flex items-center gap-5 whitespace-nowrap text-[36px] font-black leading-tight"
+                      className="mb-5 mt-10 flex items-center gap-5 whitespace-nowrap text-[36px] font-bold leading-tight"
                       style={{ color: palette.noteHeading }}
                     >
                       <span className="h-2.5 w-12 shrink-0 rounded-full" style={{ background: palette.barAccent }} />
@@ -532,7 +513,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                     </li>
                   ),
                   strong: ({ children }) => (
-                    <strong className="font-black" style={{ color: palette.noteStrong }}>
+                    <strong className="font-bold" style={{ color: palette.noteStrong }}>
                       {children}
                     </strong>
                   ),
@@ -558,7 +539,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
             <div className="relative mt-15 flex items-start gap-6" style={{ color: palette.warnText }}>
               <TriangleAlert className="mt-1 h-11 w-11 shrink-0" />
               <div>
-                <div className="text-[34px] font-black">当前构建没有可用的变更日志</div>
+                <div className="text-[34px] font-bold">当前构建没有可用的变更日志</div>
                 <div className="mt-3 text-[27px] font-semibold leading-[1.55] opacity-70">环境摘要仍可正常用于问题定位。</div>
               </div>
             </div>

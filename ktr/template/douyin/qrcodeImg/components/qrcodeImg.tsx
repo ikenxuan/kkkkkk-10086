@@ -29,7 +29,7 @@ export const DouyinQrcodeImg: React.FC<PosterProps<DouyinQrcodeImgData>> = React
   return (
     <DefaultLayout
       ctx={props.ctx}
-      className="relative overflow-hidden font-sans"
+      className="relative overflow-hidden"
       style={{
         background: theme.bg,
         color: theme.text

@@ -10,7 +10,7 @@ import React from 'react'
 import ReactMarkdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 
-import { DefaultLayout } from '../../../components/DefaultLayout'
+import { DefaultLayout, RELEASE_TYPE_LABEL } from '../../../components/DefaultLayout'
 import { GlowImage } from '../../../components/GlowImage'
 import type { PosterProps } from '../../../types/ctx'
 import { generateQRCode } from '../../../../utils/QRcode'
@@ -166,11 +166,14 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
             <div className="pt-32">
               <div className="text-5xl leading-relaxed text-center mb-8 opacity-50 text-foreground/70">以下任意方式均可更新</div>
 
-              <div className="mb-10 px-8 py-5 rounded-2xl border border-border/70 bg-surface/50 text-foreground/80 text-[2.2em] flex items-center justify-center gap-6">
-                <span>当前版本: v{props.data.localVersion}</span>
-                <span>→</span>
-                <span>最新版本: v{props.data.remoteVersion}</span>
-                <span>，共落后 {props.data.lagVersionCount ?? 0} 个版本</span>
+              {/* 落后数单起一行：预览通道的版本号长，挤在同一行会把整行顶出卡片 */}
+              <div className="mb-10 px-8 py-5 rounded-2xl border border-border/70 bg-surface/50 text-foreground/80 text-[2.2em] flex flex-col items-center gap-3">
+                <div className="flex items-center justify-center gap-6 flex-wrap">
+                  <span className="whitespace-nowrap">当前版本: v{props.data.localVersion}</span>
+                  <span className="text-muted">→</span>
+                  <span className="whitespace-nowrap font-semibold text-foreground">最新版本: v{props.data.remoteVersion}</span>
+                </div>
+                <div className="whitespace-nowrap text-[0.8em] leading-none text-foreground/60">共落后 {props.data.lagVersionCount ?? 0} 个版本</div>
               </div>
 
               <div className="flex flex-col gap-6 text-[2.8em] leading-relaxed text-foreground/80">
@@ -181,9 +184,9 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                   <span>立刻开始</span>
                 </div>
 
-                <div className="flex items-center gap-5">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-4">
                   <span className="text-muted text-[1.2em]">•</span>
-                  <span>进入</span>
+                  <span className="whitespace-nowrap">进入</span>
                   <InlineCalloutCode className="text-[0.9em] font-mono">锅巴</InlineCalloutCode>
                   <span>→</span>
                   <InlineCalloutCode className="text-[0.9em]">插件管理</InlineCalloutCode>
@@ -193,9 +196,9 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                   <span>一览更新</span>
                 </div>
 
-                <div className="flex items-center gap-5">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-4">
                   <span className="text-muted text-[1.2em]">•</span>
-                  <span>插件目录运行</span>
+                  <span className="whitespace-nowrap">插件目录运行</span>
                   <InlineCalloutCode className="text-[0.85em] whitespace-nowrap font-mono">
                     git pull
                   </InlineCalloutCode>
@@ -207,13 +210,14 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
         <div className="changelog-content px-6">
           <ReactMarkdown
             rehypePlugins={[rehypeHighlight]}
+            // react-markdown 会给每个覆写传 mdast 的 node，展开进 DOM 会渲染成 node="[object Object]"
             components={{
-              h1: ({ children, ...props }) => (
+              h1: ({ children, node, ...props }) => (
                 <h1 className="text-[5.28em] font-semibold mb-8 pb-2 border-b-2 border-muted text-foreground" {...props}>
                   {children}
                 </h1>
               ),
-              h2: ({ children, ...props }) => (
+              h2: ({ children, node, ...props }) => (
                 <div className="relative mt-25 mb-5">
                   <h2 className="ml-5 relative z-10 text-[5.28em] text-foreground font-light" {...props}>
                     {children}
@@ -221,48 +225,48 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                   <div className="w-full border-b border-muted" />
                 </div>
               ),
-              h3: ({ children, ...props }) => (
+              h3: ({ children, node, ...props }) => (
                 <h3 className="flex items-baseline gap-3 text-[3.2em] font-light mb-2 text-foreground" {...props}>
                   {children}
                   <CornerDownLeft className="w-[1em] h-[1em] text-foreground/10" />
                 </h3>
               ),
-              h4: ({ children, ...props }) => (
+              h4: ({ children, node, ...props }) => (
                 <h4 className="text-[2.64em] font-semibold mb-5 text-foreground" {...props}>
                   {children}
                 </h4>
               ),
-              h5: ({ children, ...props }) => (
+              h5: ({ children, node, ...props }) => (
                 <h5 className="text-[2.38em] font-semibold mb-5 text-foreground" {...props}>
                   {children}
                 </h5>
               ),
-              h6: ({ children, ...props }) => (
+              h6: ({ children, node, ...props }) => (
                 <h6 className="text-[2.11em] font-semibold mb-4 text-foreground/70" {...props}>
                   {children}
                 </h6>
               ),
-              p: ({ children, ...props }) => (
+              p: ({ children, node, ...props }) => (
                 <p className="text-[2.64em] leading-[1.75] mb-[2.64em] text-foreground" {...props}>
                   {children}
                 </p>
               ),
-              ul: ({ children, ...props }) => (
+              ul: ({ children, node, ...props }) => (
                 <ul className="pl-[5em] mb-[4em] list-disc text-foreground" {...props}>
                   {children}
                 </ul>
               ),
-              ol: ({ children, ...props }) => (
+              ol: ({ children, node, ...props }) => (
                 <ol className="pl-[3.6em] mb-[1.8em] list-decimal text-foreground" {...props}>
                   {children}
                 </ol>
               ),
-              li: ({ children, ...props }) => (
-                <li className="text-[2.6em] leading-[1.6] text-foreground font-black" {...props}>
+              li: ({ children, node, ...props }) => (
+                <li className="text-[2.6em] leading-[1.6] text-foreground font-bold" {...props}>
                   {children}
                 </li>
               ),
-              blockquote: ({ children, ...props }) => (
+              blockquote: ({ children, node, ...props }) => (
                 <blockquote className="border-l-4 border-muted pl-[1.8em] py-[0.9em] mb-[1.8em] text-foreground/80 bg-surface" {...props}>
                   {children}
                 </blockquote>
@@ -278,12 +282,12 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                   {children}
                 </code>
               ),
-              pre: ({ children, ...props }) => (
+              pre: ({ children, node, ...props }) => (
                 <pre className="p-[1.8em] mb-[1.8em] bg-surface-secondary rounded overflow-x-auto font-mono" {...props}>
                   {children}
                 </pre>
               ),
-              a: ({ children, href, ...props }) => {
+              a: ({ children, href, node, ...props }) => {
                 const isVersionLink = href?.includes('/compare/')
                 return (
                   <a
@@ -295,18 +299,18 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                   </a>
                 )
               },
-              img: ({ ...props }) => <img className="max-w-full h-auto rounded" {...props} />,
-              table: ({ children, ...props }) => (
+              img: ({ node, ...props }) => <img className="max-w-full h-auto rounded" {...props} />,
+              table: ({ children, node, ...props }) => (
                 <table className="w-full border-collapse mb-[1.8em] text-foreground" {...props}>
                   {children}
                 </table>
               ),
-              th: ({ children, ...props }) => (
+              th: ({ children, node, ...props }) => (
                 <th className="px-5 py-3 font-semibold text-left border text-foreground bg-surface-secondary border-muted" {...props}>
                   {children}
                 </th>
               ),
-              td: ({ children, ...props }) => (
+              td: ({ children, node, ...props }) => (
                 <td className="px-5 py-3 border text-foreground border-muted" {...props}>
                   {children}
                 </td>
@@ -341,7 +345,7 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                       <div className="flex items-end justify-between gap-8">
                         <div>
                           <div className="text-[1.65em] font-semibold tracking-[0.22em] text-foreground/45">PROJECT STACK</div>
-                          <div className="mt-2 text-[3.3em] font-black leading-none text-foreground/85">技术栈</div>
+                          <div className="mt-2 text-[3.3em] font-bold leading-none text-foreground/85">技术栈</div>
                         </div>
                         <div className="h-16 w-px bg-border/80" />
                       </div>
@@ -363,11 +367,12 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                   </div>
 
                   <div className="text-4xl leading-relaxed text-foreground/60">
-                    <span>扫码查看实际运行代码从</span>
-                    <span className="font-bold text-foreground/80"> v{props.data.localVersion}</span>
-                    <span> 到 </span>
-                    <span className="font-bold text-foreground/80"> v{props.data.remoteVersion}</span>
-                    <span> 的差异</span>
+                    <div>扫码查看实际运行代码差异</div>
+                    <div className="flex flex-wrap items-center gap-x-3 whitespace-nowrap text-foreground/80">
+                      <span className="font-bold">v{props.data.localVersion}</span>
+                      <span>→</span>
+                      <span className="font-bold">v{props.data.remoteVersion}</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -376,12 +381,13 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
                 <div className="w-120 h-auto">
                   <img src={generateQRCode(share_url, isDark)} alt="二维码" className="w-full h-full object-contain" />
                 </div>
-                <div className="text-4xl text-foreground/60">
-                  <span>扫码查看实际运行代码从</span>
-                  <span className="font-bold text-foreground/80"> v{props.data.localVersion}</span>
-                  <span> 到 </span>
-                  <span className="font-bold text-foreground/80"> v{props.data.remoteVersion}</span>
-                  <span> 的差异</span>
+                <div className="text-4xl leading-relaxed text-foreground/60">
+                  <div>扫码查看实际运行代码差异</div>
+                  <div className="flex flex-wrap items-center gap-x-3 whitespace-nowrap text-foreground/80">
+                    <span className="font-bold">v{props.data.localVersion}</span>
+                    <span>→</span>
+                    <span className="font-bold">v{props.data.remoteVersion}</span>
+                  </div>
                 </div>
               </div>
             )}
@@ -389,16 +395,20 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
         )}
 
         {/* 底部信息 */}
-        {isUpdateTip && props.data.buildTime && (
+        {isUpdateTip && (props.data.channel || props.data.buildTime) && (
           <div className="flex gap-8 justify-center text-foreground/60">
-            <div className="text-4xl">
-              更新频道:
-              <span className="font-bold text-foreground/80"> 正式版</span>
-            </div>
-            <div className="text-4xl">
-              编译于:
-              <span className="font-bold text-foreground/80"> {props.data.buildTime}</span>
-            </div>
+            {props.data.channel && (
+              <div className="text-4xl">
+                更新频道:
+                <span className="font-bold text-foreground/80"> {RELEASE_TYPE_LABEL[props.data.channel]}</span>
+              </div>
+            )}
+            {props.data.buildTime && (
+              <div className="text-4xl">
+                编译于:
+                <span className="font-bold text-foreground/80"> {props.data.buildTime}</span>
+              </div>
+            )}
           </div>
         )}
       </div>

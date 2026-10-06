@@ -4,9 +4,9 @@ import { zhCN } from 'date-fns/locale'
 import React, { type ReactNode, useEffect, useState } from 'react'
 
 import { DefaultLayout } from '../../../components/DefaultLayout'
+import { QRCodeWithAvatar } from '../../../components/QRCodeWithAvatar'
 import type { PosterProps } from '../../../types/ctx'
 import { cn } from '../../../../utils/cn'
-import { generateQRCode } from '../../../../utils/QRcode'
 import { isDark as isDarkMode } from '../../../../utils/theme'
 import { ThumbUpIcon } from '../../components/Icons'
 import type { FansDetail, QRCodeSectionProps } from '../../components/types'
@@ -50,7 +50,7 @@ const FansMedal: React.FC<{ detail: FansDetail }> = ({ detail }) => {
         <span className="font-medium whitespace-nowrap text-3xl" style={{ color: nameColor }}>
           {detail.medal_name}
         </span>
-        <span className="whitespace-nowrap ml-2 mb-1 text-4xl font-[fansmedal-num]" style={{ color: levelColor }}>
+        <span className="whitespace-nowrap ml-2 mb-1 text-4xl font-fansmedal-num" style={{ color: levelColor }}>
           {detail.level}
         </span>
       </div>
@@ -203,11 +203,17 @@ const BilibiliLogo: React.FC = () => {
  * @param props 组件属性
  * @returns JSX元素
  */
-const QRCodeSection: React.FC<QRCodeSectionProps> = ({ share_url, useDarkTheme }) => {
+const QRCodeSection: React.FC<QRCodeSectionProps & { avatarUrl?: string }> = ({ share_url, useDarkTheme, avatarUrl }) => {
   return (
     <div className="flex flex-col items-center">
       <div className="flex justify-center items-center w-100 h-100 p-4">
-        <img src={generateQRCode(share_url, useDarkTheme)} alt="二维码" className="object-contain w-full h-full rounded-lg" />
+        <QRCodeWithAvatar
+          value={share_url}
+          avatarUrl={avatarUrl}
+          useDarkTheme={useDarkTheme}
+          alt="二维码"
+          className="object-contain w-full h-full rounded-lg"
+        />
       </div>
     </div>
   )
@@ -273,7 +279,7 @@ const VideoInfoHeader: React.FC<Omit<BilibiliCommentData, 'CommentsData'> & Pick
 
         {/* 右侧二维码区域 */}
         <div className="shrink-0">
-          <QRCodeSection share_url={props.share_url} useDarkTheme={props.useDarkTheme} />
+          <QRCodeSection share_url={props.share_url} avatarUrl={props.AuthorAvatar} useDarkTheme={props.useDarkTheme} />
         </div>
       </div>
     </div>
@@ -348,7 +354,7 @@ const CommentItemComponent: React.FC<BilibiliCommentData['CommentsData'][number]
                   referrerPolicy="no-referrer"
                   crossOrigin="anonymous"
                 />
-                <div className="absolute bottom-15 right-8 w-[14%] h-full flex flex-col items-start justify-end leading-10 font-[bilifont]">
+                <div className="absolute bottom-15 right-8 w-[14%] h-full flex flex-col items-start justify-end leading-10 font-bilifont">
                   <span
                     className="text-4xl font-bold whitespace-nowrap"
                     style={{
@@ -520,7 +526,7 @@ const CommentItemComponent: React.FC<BilibiliCommentData['CommentsData'][number]
                               referrerPolicy="no-referrer"
                               crossOrigin="anonymous"
                             />
-                            <div className="absolute bottom-15 right-8 w-[14%] h-full flex flex-col items-start justify-end leading-10 font-[bilifont]">
+                            <div className="absolute bottom-15 right-8 w-[14%] h-full flex flex-col items-start justify-end leading-10 font-bilifont">
                               <span
                                 className="text-4xl font-bold whitespace-nowrap"
                                 style={{

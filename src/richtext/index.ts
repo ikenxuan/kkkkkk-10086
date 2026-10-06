@@ -3,7 +3,7 @@
  *
  * 约定：
  * - `src` 只导入这里的节点创建方法和类型，输出可序列化的 `RichTextDocument` JSON。
- * - `ktr` 导入 {@link ../../../../ktr/richtext/index.ts} 那个 barrel，它在本文件之上再补 React 渲染器。
+ * - `ktr` 导入 {@link ../../ktr/richtext/index.ts} 那个 barrel，它在本文件之上再补 React 渲染器。
  *
  * 为什么核心放在 `src/` 而不是 `ktr/`：`tsconfig.json` 的 `rootDir` 是 `./src`，
  * `src` 里 import `ktr/` 下的 `.ts` 会 TS6059（emit 会落到 outDir 之外）。上游用

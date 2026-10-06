@@ -34,8 +34,7 @@ export const runtimeStable: RuntimeReportData = {
     // matched = lib/build-metadata.json 的版本和当前 package.json 一致
     state: 'matched',
     version: '2.39.3',
-    // formatBuildTime 的产物，模板侧还要用 `yyyy年MM月dd日 HH:mm` 反解出「多久以前」，
-    // 换成 ISO 会解析失败、那半句相对时间直接消失
+    // formatBuildTime 的产物，模板侧还要用 `yyyy年MM月dd日 HH:mm` 反解出「多久以前」，换成 ISO 会解析失败、那半句相对时间直接消失
     buildTime: '2026年08月25日 21:40',
     shortCommitHash: '77e7636'
   },
@@ -80,10 +79,7 @@ export const runtimeStable: RuntimeReportData = {
     heapUsed: '186.24 MB'
   },
   concurrency: {
-    // 这一格照抄 getApiCacheSnapshot() 经 collectRuntimeReport 格式化后的形状：
-    // hitRate 已经是能直接当 CSS width 用的百分数文本，tiers[].detail 已经在 core 拼好，
-    // 模板只排版、不算数。给一组「有合并、有失败缓存、有排队」的值，
-    // 因为这三格恰好是全 0 时看不出排版问题的地方。
+    // 照抄 getApiCacheSnapshot() 经 collectRuntimeReport 格式化后的形状（hitRate 已是能直接当 CSS width 用的百分数文本，tiers[].detail 已在 core 拼好）；值刻意带上合并、失败缓存、排队，这三格全 0 时看不出排版问题
     cache: {
       enabled: true,
       sampled: true,
@@ -109,9 +105,7 @@ export const runtimeStable: RuntimeReportData = {
         { label: '小红书', running: 0, queued: 0 }
       ]
     },
-    // 这一格要同时画得出「惩罚期」和「测速结果」两张小表，所以给的值刻意覆盖
-    // 三种最容易画崩的情况：真实长度的 B站 镜像域名（最长的一种主机名）、
-    // 两种时长单位（秒 / 分钟），以及一条测速失败的行（模板要把它画成灰的）。
+    // 「惩罚期」和「测速结果」两张小表最容易画崩的三种情况：最长的 B站 镜像主机名、两种时长单位（秒 / 分钟）、一条要画成灰的测速失败行
     cdn: {
       resources: 6,
       hosts: 4,
@@ -124,13 +118,11 @@ export const runtimeStable: RuntimeReportData = {
       probes: [
         { host: 'upos-sz-mirrorcos.bilivideo.com', speed: '8.4MB/s', ttfb: '96ms', ok: true },
         { host: 'upos-sz-mirrorali.bilivideo.com', speed: '742KB/s', ttfb: '210ms', ok: true },
-        // 测失败的那条：speed 是「不可用」而不是 0，模板不该拿它去算条宽；
-        // ttfb 是占位符 `—`，因为失败时那个耗时说不出任何有用的话（见 runtime-report 的说明）
+        // 测失败的那条：speed 是「不可用」而不是 0（模板不该拿它去算条宽），ttfb 是占位符 `—`，因为失败时那个耗时说不出任何有用的话
         { host: 'cn-hbcd-cu-01-11.bilivideo.com', speed: '不可用', ttfb: '—', ok: false }
       ]
     },
-    // 给「跑满 + 有排队」的一组值：满额那根条正好是最容易画溢出的地方，
-    // 而 queued > 0 时才看得出 pending 和 running 的差
+    // 跑满是最容易画溢出的地方，而只有 queued > 0 才看得出 pending 和 running 的差
     parse: {
       available: true,
       concurrency: 2,
@@ -140,9 +132,7 @@ export const runtimeStable: RuntimeReportData = {
     }
   },
   releaseNotes: {
-    // 这块是按 markdown 渲染的，所以给真实的 release-please 切片形状：
-    // 一个 `##` 版本标题 + 若干 `###` 分类小标题 + 带 commit 链接的列表项。
-    // 单行文本看不出标题层级、列表缩进和长链接换行这些真正容易崩的排版。
+    // 按 markdown 渲染，所以给真实的 release-please 切片形状：单行文本看不出标题层级、列表缩进和长链接换行这些真正容易崩的排版
     markdown: [
       '## [2.39.3](https://github.com/ikenxuan/kkkkkk-10086/compare/v2.39.2...v2.39.3) (2026-08-25)',
       '',

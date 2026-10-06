@@ -1,7 +1,7 @@
 import { Chip } from '@heroui/react'
 import { formatDistanceToNow, parse } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { AlertCircle, Clock, Cpu, FileText, GitBranch, Puzzle, QrCode, Terminal } from 'lucide-react'
+import { AlertCircle, Braces, Clock, Cpu, FileText, FileWarning, GitBranch, Puzzle, QrCode, Terminal } from 'lucide-react'
 import _ from 'lodash'
 import React from 'react'
 import { MdSchedule } from 'react-icons/md'
@@ -105,7 +105,7 @@ const convertAnsiToHtml = (text: string): string => {
   const formatLogContent = (content: string) =>
     escapeHtml(content).replace(
       /([\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]+)/g,
-      '<span class="font-[HarmonyOSHans-Regular]">$1</span>'
+      '<span class="font-sans">$1</span>'
     )
   const makeSpan = (content: string) => {
     const hasClass = currentStyles.classes.length > 0,
@@ -157,6 +157,36 @@ const convertAnsiToHtml = (text: string): string => {
 }
 
 /**
+ * 取最后一个 `node_modules/` 之后的那一段（包名），供调用栈归属判定。
+ * 只看路径里有没有 `node_modules` 不够：装在 `node_modules` 里跑的本插件每一帧都会被压暗，所以改比「和本模块是不是同一个包」。
+ * 只做字符串切分、不引 `node:*`：模板按浏览器代码打包，`node:url` 会被 externalize 成空壳，模块求值期就抛。
+ * @param input 模块 URL 或帧里的路径原文
+ * @returns 包名；不在 `node_modules` 里时为 `undefined`
+ */
+const packageSegmentOf = (input: string): string | undefined => {
+  const path = input.replace(/\\/g, '/')
+  const marker = '/node_modules/'
+  const at = path.lastIndexOf(marker)
+  if (at < 0) return undefined
+  return path.slice(at + marker.length).split('/')[0]
+}
+
+/** 本模块所在的包名；从 Yunzai 的 `plugins/` 目录或源码树加载时为 `undefined` */
+const selfPackageSegment = packageSegmentOf(import.meta.url)
+
+/**
+ * 判断调用帧是否属于本插件自己的代码。
+ * @param location 帧里的位置原文，形如 `路径:行:列` 或 `node:internal/…`
+ * @returns 是否属于本插件自己的代码
+ */
+const isOwnFrameLocation = (location: string): boolean => {
+  const path = location.replace(/\\/g, '/')
+  if (/^node:|\(node:/.test(path)) return false
+  if (!path.includes('/node_modules/')) return true
+  return packageSegmentOf(path) === selfPackageSegment
+}
+
+/**
  * 不直接全换成 `highlightStack` 是为了不倒退：`stack` 的类型只是 string，
  * 将来若有人塞进一段已上色的转储，结构高亮不认识转义序列，会把 `ESC[31m`
  * escape 进 HTML —— 卡片上多出一串 `[31m` 残渣。
@@ -166,7 +196,7 @@ const convertAnsiToHtml = (text: string): string => {
  * @returns 可交给 dangerouslySetInnerHTML 的 HTML
  */
 const renderStack = (text: string, isDark: boolean): string =>
-  text.includes(String.fromCharCode(27)) ? convertAnsiToHtml(text) : highlightStack(text, isDark)
+  text.includes(String.fromCharCode(27)) ? convertAnsiToHtml(text) : highlightStack(text, isDark, { isOwnFrame: isOwnFrameLocation })
 
 const getLogLevelTheme = (level: LogLevel, isDark: boolean) => {
   const themeMap: Record<
@@ -240,23 +270,19 @@ const getLogLevelTheme = (level: LogLevel, isDark: boolean) => {
   return themeMap[level] || themeMap['TRAC']
 }
 
-// 这张表在 src/module/utils/ErrorHandler/adapter.ts 里有一份等价副本（那边还带单元测试）。
-// 两份不是疏漏：ktr/ 是独立模板树，不导入 src/，详见 adapter.ts 上方的说明。
-// 改这里时必须同步改 src 那一份。
+// src/module/utils/ErrorHandler/adapter.ts 里有一份等价副本（那边还带单元测试），因为 ktr/ 是独立模板树不导入 src/；改这里必须同步改那一份
 const ADAPTER_LOGO_RULES: Array<{ pattern: RegExp; path: string }> = [
   { pattern: /napcat/i, path: '/image/other/handlerError/napcat.webp' },
   { pattern: /lagrange/i, path: '/image/other/handlerError/lagrange.webp' },
   { pattern: /chronocat/i, path: '/image/other/handlerError/chronocat.svg' },
   { pattern: /llonebot|lltwo(bot)?/i, path: '/image/other/handlerError/llonebot.webp' },
-  // 资源名沿用 Karin 的 conwechat 拼写，但宿主适配器自称 ComWeChat（plugins/adapter/ComWeChat.js
-  // 里 name = "ComWeChat"），只写 conwechat 的话这条规则在 Yunzai 上一次都命中不到。
+  // 资源名沿用 Karin 的 conwechat 拼写，但宿主适配器自称 ComWeChat（plugins/adapter/ComWeChat.js），只写 conwechat 在 Yunzai 上一次都命中不到
   { pattern: /co[mn]wechat/i, path: '/image/other/handlerError/conwechat.webp' },
   { pattern: /go[-_ ]?cq|gocq[-_ ]?http/i, path: '/image/other/handlerError/gocq-http.webp' },
   { pattern: /milky/i, path: '/image/other/handlerError/Milky.png' },
   { pattern: /satori/i, path: '/image/other/handlerError/satori.png' },
   { pattern: /onebot|ob11/i, path: '/image/other/handlerError/onebot.png' },
-  // QQBot 放在 OneBot 系之后：官方 Bot 适配器的字段里不会出现 napcat/onebot 等标识，
-  // 反过来某些 OneBot 实现的 apk 信息里可能带 "QQ" 字样，让前面的规则先命中更稳。
+  // QQBot 排在 OneBot 系之后：官方 Bot 的字段里不会出现 napcat/onebot 标识，而某些 OneBot 实现的 apk 信息里可能带 "QQ" 字样
   { pattern: /qq[-_ ]?bot/i, path: '/image/other/handlerError/QQBot.svg' }
 ]
 
@@ -310,15 +336,11 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
   const isBusinessError = data.type === 'business_error'
   const businessError = isBusinessError ? (data.error as BusinessError) : null
   const displayMethod = businessError?.businessName || data.method
-  // 接口类错误没有 JS 调用栈，此时改用结构化诊断字段填充该区块，
-  // 两者都为空时整块不渲染，避免出现空盒子。
+  // 接口类错误没有 JS 调用栈，此时改用结构化诊断字段填充该区块；两者都为空时整块不渲染，避免出现空盒子
   const stackText = String(businessError?.stack || data.error?.stack || '')
   const diagnostics = businessError?.diagnostics ?? []
   const hasFailureDetail = stackText !== '' || diagnostics.length > 0
-  // name/message 以前只能靠 stack 顺带带出来（堆栈首行是 "Name: message"），可
-  // render.ts:15 的 normalizeError 对 `throw '字符串'` 这类非对象抛出只给得出 message、
-  // stack 为空，于是 hasFailureDetail 为 false、整块被跳过，卡片上只剩一个随机大标题和
-  // 方法名——真正的错误原因一个字都没有。所以这里单独渲染，不依赖 stack 是否存在。
+  // name/message 单独渲染、不依赖 stack：render.ts:15 的 normalizeError 对 `throw '字符串'` 这类非对象抛出只给得出 message，stack 为空会让整块被跳过，卡片上一个字的错误原因都没有
   const errorName = String(data.error?.name || '')
   const errorMessage = String(data.error?.message || '')
   const errorSummary = [errorName === 'Error' ? '' : errorName, errorMessage]
@@ -389,15 +411,14 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
       {/* 背景大字装饰：置于页首区域之后，避免与页脚重叠 */}
       <div className="absolute top-40 right-16 pointer-events-none select-none opacity-[0.03]">
         <span
-          className="text-[180px] font-black tracking-tighter leading-none block text-right"
+          className="text-[180px] font-bold tracking-tighter leading-none block text-right"
           style={{ color: isDark ? '#fff' : '#7f1d1d' }}
         >
           ERROR
         </span>
       </div>
 
-      {/* 四周装饰性图形点缀。页脚在画布内且背景透明，装饰层若铺到 inset-0
-          就会从页脚文字下面透出来，所以下边界留出页脚高度。 */}
+      {/* 四周装饰性图形点缀。页脚在画布内且背景透明，装饰层铺到 inset-0 会从页脚文字下面透出来，所以下边界留出页脚高度 */}
       <div className="absolute inset-x-0 top-0 bottom-72 pointer-events-none overflow-hidden z-0">
         {/* 右上角：实心方块阵列 */}
         <div className="absolute top-10 right-10 grid grid-cols-2 gap-3 opacity-20">
@@ -417,8 +438,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
           }}
         />
 
-        {/* 右侧：同心圆弧。只让右边缘裁切它——贴着装饰层下边界会被那条看不见的线
-            横切成两截弧，像渲染坏了，所以改为垂直居中浮在内容场里。 */}
+        {/* 右侧：同心圆弧。垂直居中浮在内容场里，只让右边缘裁它 —— 贴装饰层下边界会被那条看不见的线横切成两截弧，像渲染坏了 */}
         <div className="absolute top-1/2 -translate-y-1/2 -right-40 w-150 h-150 opacity-10 pointer-events-none">
           <div className="absolute bottom-0 right-0 w-full h-full border-40 rounded-full" style={{ borderColor: primaryColor }} />
           <div
@@ -484,7 +504,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                   >
                     System Alert
                   </span>
-                  <span className="text-2xl font-black tracking-[0.25em] uppercase" style={{ color: primaryColor }}>
+                  <span className="text-2xl font-bold tracking-[0.25em] uppercase" style={{ color: primaryColor }}>
                     Runtime Exception
                   </span>
                 </div>
@@ -502,12 +522,12 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
             {/* 时间数字显示 */}
             <div className="text-right">
               <div className="flex items-center justify-end gap-3 mb-1">
-                <span className="text-xs font-black tracking-[0.3em] uppercase opacity-60" style={{ color: mutedColor }}>
+                <span className="text-xs font-bold tracking-[0.3em] uppercase opacity-60" style={{ color: mutedColor }}>
                   System Time
                 </span>
                 <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: primaryColor }} />
               </div>
-              <div className="font-mono text-5xl font-black tracking-widest leading-none" style={{ color: mutedColor }}>
+              <div className="font-mono text-5xl font-bold tracking-widest leading-none" style={{ color: mutedColor }}>
                 {new Date(data.timestamp).toLocaleTimeString('en-GB', { hour12: false })}
               </div>
             </div>
@@ -517,7 +537,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
 
             {/* 日期显示 */}
             <div className="text-right">
-              <div className="text-xs font-black tracking-[0.3em] uppercase opacity-60 mb-1" style={{ color: mutedColor }}>
+              <div className="text-xs font-bold tracking-[0.3em] uppercase opacity-60 mb-1" style={{ color: mutedColor }}>
                 Date
               </div>
               <div className="font-mono text-3xl font-bold tracking-[0.2em]" style={{ color: secondaryColor }}>
@@ -531,7 +551,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
 
         {/* 主标题 */}
         <div className="mb-20">
-          <h1 className="text-[120px] font-black leading-none tracking-tight mb-10" style={{ color: accentColor }}>
+          <h1 className="text-[120px] font-bold leading-none tracking-tight mb-10" style={{ color: accentColor }}>
             {getRandomErrorTitle()}
           </h1>
           <p className="text-5xl font-semibold" style={{ color: primaryColor }}>
@@ -602,7 +622,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
             <SectionTitle
               icon={<AlertCircle size={36} style={{ color: mutedColor }} />}
               en={diagnostics.length > 0 ? 'Failure Details' : 'Stack Trace'}
-              zh={diagnostics.length > 0 ? '故障详情' : '错误堆栈'}
+              zh={diagnostics.length > 0 ? '故障详情' : businessError?.dump ? '调用栈（对象转储见下）' : '错误堆栈'}
               color={mutedColor}
             />
             <div
@@ -612,7 +632,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 border: `1px solid ${isDark ? 'rgba(248,113,113,0.2)' : 'rgba(252,165,165,0.5)'}`
               }}
             >
-              {/* 结构化字段用分隔线与间距分区，不再嵌套小卡片 */}
+              {/* 结构化字段用分隔线与间距分区，不嵌套小卡片 */}
               {diagnostics.length > 0 && (
                 <dl className="flex flex-col">
                   {diagnostics.map((item, index) => (
@@ -663,6 +683,51 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
           </div>
         )}
 
+        {/* 对象转储：非 amagi 异常的自有属性，帧已在上面单独高亮 */}
+        {businessError?.dump && (
+          <div className="mb-14">
+            <SectionTitle
+              icon={<Braces size={36} style={{ color: mutedColor }} />}
+              en="Object Dump"
+              zh="对象转储"
+              color={mutedColor}
+            />
+            <div
+              className="p-10 rounded-[36px]"
+              style={{ backgroundColor: isDark ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.5)' }}
+            >
+              <pre
+                className="text-2xl leading-relaxed whitespace-pre-wrap break-all font-mono"
+                style={{ color: isDark ? 'rgba(255,255,255,0.85)' : 'rgba(127,29,29,0.9)' }}
+                dangerouslySetInnerHTML={{ __html: convertAnsiToHtml(businessError.dump) }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* 响应体原文：只有反爬页 / 拦截文本那一类才有，诊断区那句「错误描述」在这种响应下是 amagi 的兜底句 */}
+        {businessError?.rawBody && (
+          <div className="mb-14">
+            <SectionTitle
+              icon={<FileWarning size={36} style={{ color: mutedColor }} />}
+              en="Response Body"
+              zh="响应体原文"
+              color={mutedColor}
+            />
+            <div
+              className="p-10 rounded-[36px]"
+              style={{ backgroundColor: isDark ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.5)' }}
+            >
+              <pre
+                className="text-2xl leading-relaxed whitespace-pre-wrap break-all font-mono"
+                style={{ color: isDark ? 'rgba(255,255,255,0.85)' : 'rgba(127,29,29,0.9)' }}
+              >
+                {businessError.rawBody}
+              </pre>
+            </div>
+          </div>
+        )}
+
         {/* 执行日志 */}
         {data.logs && data.logs.length > 0 && (
           <div className="mb-14">
@@ -695,7 +760,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
 
                     {/* 日志等级 */}
                     <div className="absolute bottom-2 right-6 pointer-events-none">
-                      <span className={`text-6xl font-black uppercase leading-none tracking-tight ${theme.levelClass}`}>{log.level}」</span>
+                      <span className={`text-6xl font-bold uppercase leading-none tracking-tight ${theme.levelClass}`}>{log.level}」</span>
                     </div>
 
                     {/* 日志内容 */}
@@ -713,8 +778,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
 
         {/* 底部版本信息 */}
         <div className="pt-16" style={{ borderTop: `2px solid ${isDark ? 'rgba(248,113,113,0.15)' : 'rgba(252,165,165,0.3)'}` }}>
-          {/* 和页脚各一份版本信息不是重复：这份是出错环境的框架/插件版本（截图报 bug
-              最先要读的），页脚那份是全模板统一的品牌带。适配器信息页脚没有，也留这里。 */}
+          {/* 和页脚各一份版本信息不是重复：这份是出错环境的框架/插件版本（截图报 bug 最先要读的），页脚那份是全模板统一的品牌带；适配器信息页脚没有 */}
           <div className="grid grid-cols-2 gap-10 mb-12">
             <div className="flex items-center gap-6">
               {/* 照 DefaultLayout:186 的先例，只是不需要那边的 GlowImage */}
@@ -758,17 +822,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                         Adapter / 适配器
                       </p>
                       <div className="flex items-center gap-4 flex-wrap">
-                        {/*
-                          这格原来是 `truncate`（overflow:hidden + nowrap + ellipsis），是这张图上
-                          唯一一个会裁字的字段 —— 同一张卡片里 Platform / Standard / Protocol /
-                          Communication 四格用的都是 `break-all`（换行不裁）。
-
-                          `truncate` 的省略号只在「元素自己溢出自己的盒子」时才画得出来；
-                          外层 `min-w-0` 把盒子压窄、再叠上截图时的亚像素取整，结果就是最后一个字母
-                          被从中间切掉而且连省略号都没有 —— 正是「字母有一部分被截断」的样子。
-                          适配器名现在取的是协议端真名（LLOneBot / NapCat.Onebot 这类），
-                          长度不受控，更不该裁。这一格所在的容器是 col-span-2 整行宽，换行有地方放。
-                        */}
+                        {/* 适配器名取的是协议端真名（LLOneBot / NapCat.Onebot 这类），长度不受控，和同卡另外四格一样用 break-all 换行不裁；`truncate` 在 min-w-0 压窄 + 截图亚像素取整下会把末尾字母从中间切掉且不画省略号 */}
                         <p className="text-3xl font-bold break-all min-w-0" style={{ color: accentColor }}>
                           {data.adapterInfo.name}
                         </p>
@@ -864,10 +918,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 <MdSchedule size={24} />
                 <span>
                   Built Time: {data.buildTime}
-                  {/* buildTime 是已经格式化过的字符串，这里再 parse 回去纯粹为了算"多久以前"。
-                      格式一旦对不上，parse 得到 Invalid Date，formatDistanceToNow 会抛 RangeError
-                      并且是在 SSR 阶段抛——整张错误卡片渲染失败，连原始错误都发不出去。
-                      所以校验后再用，算不出来就只显示绝对时间。 */}
+                  {/* buildTime 已经格式化过，这里 parse 回去纯粹为了算「多久以前」；格式对不上会得到 Invalid Date，formatDistanceToNow 在 SSR 阶段抛 RangeError 会让整张错误卡片发不出去，所以算不出来就只显示绝对时间 */}
                   {buildTimeAgo ? ` 于 ${buildTimeAgo}前` : ''}
                 </span>
               </div>
@@ -878,9 +929,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 <span>Commit Hash: {data.commitHash}</span>
               </div>
             )}
-            {/* 页脚缺席时在这里补一份纯文字版本号：这张图的用途正是拿去报 bug，版本号不能少。
-                `Render.ts` 现在一律传 ctx.version，所以这一支平时到不了；开发面板和单测
-                可以不传，留着它才不至于在那两处丢掉版本号。 */}
+            {/* 页脚缺席时在这里补一份纯文字版本号：这张图的用途正是拿去报 bug，版本号不能少。`Render.ts` 一律传 ctx.version，这一支只有开发面板和单测走得到 */}
             {!props.ctx?.version && (
               <>
                 {data.pluginVersion && (
@@ -911,7 +960,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 </p>
               </div>
               <span
-                className="text-xs font-black tracking-[0.2em] uppercase px-3 py-1 rounded-full"
+                className="text-xs font-bold tracking-[0.2em] uppercase px-3 py-1 rounded-full"
                 style={{
                   color: primaryColor,
                   backgroundColor: isDark ? 'rgba(248,113,113,0.12)' : 'rgba(220,38,38,0.08)'

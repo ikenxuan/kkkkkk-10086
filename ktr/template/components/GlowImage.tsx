@@ -87,7 +87,7 @@ export const GlowImage: React.FC<GlowImageProps> = ({
           setShadowColor(`rgba(${r}, ${g}, ${b}, ${Math.min(glowStrength, 0.85)})`)
         }
       } catch {
-        // ignore errors (e.g. tainted canvas), keep default color
+        // canvas 被跨域污染等情况直接吞掉，保留默认颜色
       }
     }
   }, [mode, src, glowStrength, crossOrigin])
@@ -545,8 +545,7 @@ export const SmartGlowBorder: React.FC<SmartGlowBorderProps> = ({
     if (container) {
       const glowElements = container.querySelectorAll('[style*="drop-shadow"], [style*="filter"]')
       if (glowElements.length > 0) {
-        // 这里可以添加更复杂的颜色提取逻辑
-        // 暂时使用默认的橙色
+        // 暂时统一用默认的橙色，没有做真正的颜色提取
         setDetectedGlowColor('rgb(245, 158, 11)')
       }
     }

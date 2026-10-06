@@ -1,12 +1,12 @@
 import { generateSync } from '@ikenxuan/qrcode'
 
 /**
- * Generates a QR code image in base64 format for the given text.
+ * 把文本生成成 base64 二维码图片。
  *
- * @param {string} text - The text to encode in the QR code.
- * @param {boolean} [useDarkTheme=false] - Whether to use a dark theme for the QR code.
- * @param {Uint8Array} [image] - Optional binary logo image embedded in the center of the QR code.
- * @return {string} The base64-encoded QR code image.
+ * @param text - 要编码进二维码的文本
+ * @param useDarkTheme - 是否用深色主题配色
+ * @param image - 可选的中心 logo 二进制图像
+ * @returns base64 编码的二维码图片
  */
 export const generateQRCode = (text: string, useDarkTheme: boolean = false, image?: Uint8Array) => {
   const hasImage = Boolean(image?.byteLength)

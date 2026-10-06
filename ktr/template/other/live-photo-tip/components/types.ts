@@ -1,14 +1,15 @@
 /**
  * 本模板的数据类型（路由 index.tsx 与 components/ 实现共用）。
  *
- * 这张图是纯静态的：标题与说明都写死在 LivePhotoTip.tsx 的 JSX 里（上游同一份组件也是），
- * 组件从不读 props.data。所以这里刻意不留任何字段 —— 之前有过 title / description 两个
- * 字段，传进来却没人消费，调用方以为改了文案就能改出图，实际改不动。
- *
- * 用 Record<string, never> 而不是空接口：空接口在 TS 里等价于「任意对象」，
- * 反而会把「传了没人读的字段」这个错误重新放进来。
- *
- * 要让文案可配，得先让组件消费 props.data，那是另一件事。
+ * 两个字段都是可选的：组件对各自有写死的兜底文案，现在唯一的调用方
+ * buildLivePhotoTipMessage 一个字段都不传，走的就是兜底。字段留在这里是因为
+ * 组件真的读 props.data（`props.data?.title ?? ...`），传了就改得动出图 ——
+ * 一旦组件改回写死文案，这两个字段必须跟着删掉，否则又会变成「传进来没人消费」。
  */
 
-export type LivePhotoTipData = Record<string, never>
+export interface LivePhotoTipData {
+  /** 提示标题 */
+  title?: string
+  /** 附加说明 */
+  description?: string
+}

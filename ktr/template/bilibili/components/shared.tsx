@@ -39,8 +39,7 @@ export const processCommentHTML = (htmlContent: string): string => {
   // 使用正则表达式匹配所有img标签并添加防盗链属性
   processed = processed.replace(/<img([^>]*?)>/gi, '<img$1 referrerpolicy="no-referrer" crossorigin="anonymous">')
 
-  // 替换不可见的分隔符字符 ¨ (U+00A8) 为更明显的点 • (U+2022)
-  // ·  •  ●  -
+  // 把不可见的分隔符 ¨ (U+00A8) 换成看得见的点 • (U+2022)
   processed = processed.replace(/¨/g, '•')
 
   return processed
@@ -134,7 +133,7 @@ export const DecorationCard: React.FC<{ data: DecorationCardData | undefined }> 
 
   return (
     <div
-      className="flex items-center justify-end font-[bilifont]"
+      className="flex items-center justify-end font-bilifont"
       style={{
         width: '500px',
         height: '150px',

@@ -19,8 +19,7 @@ type DouyinVideoInfoHeaderProps = Omit<DouyinCommentData, 'CommentsData'> & { us
 const douyinMentionClassName = 'text-[#04498d] dark:text-[#face15]'
 const douyinSearchKeywordClassName = 'font-medium text-[#04498d] dark:text-[#face15]'
 const douyinSearchKeywordIconClassName = 'opacity-90'
-// 注意不能提升到模块顶层调用：打包后注册表与共享 chunk 存在循环引用，
-// 模块求值期调用会在「未初始化」的绑定上炸出 is not a function，必须惰性创建。
+// 不能提升到模块顶层调用：打包后注册表与共享 chunk 存在循环引用，模块求值期调用会在「未初始化」的绑定上炸出 is not a function，必须惰性创建
 const createEmptyDouyinRichText = () => createRichTextDocument([], { platform: 'douyin' })
 
 const renderDouyinCommentRichText = (content: DouyinSubComment['text'] | DouyinCommentData['CommentsData'][number]['text']): ReactNode => {
@@ -65,27 +64,6 @@ const formatPublishTime = (timestamp: number): string => {
   return format(fromUnixTime(timestamp), 'yyyy年MM月dd日 HH:mm', { locale: zhCN })
 }
 
-// const DouyinLogo: React.FC<{ useDarkTheme?: boolean }> = ({ useDarkTheme }) => {
-//   const [hasError, setHasError] = React.useState(false)
-
-//   if (hasError) {
-//     return (
-//       <div className='flex items-center h-full text-6xl font-bold text-foreground/70'>
-//         抖音
-//       </div>
-//     )
-//   }
-
-//   return (
-//     <img
-//       src={useDarkTheme ? '/image/douyin/dylogo-light.svg' : '/image/douyin/dylogo-dark.svg'}
-//       alt='抖音Logo'
-//       className='object-contain h-full w-auto max-w-125'
-//       onError={() => setHasError(true)}
-//     />
-//   )
-// }
-
 /**
  * 二维码组件
  * @param props 组件属性
@@ -118,7 +96,7 @@ const VideoInfoHeader: React.FC<DouyinVideoInfoHeaderProps> = (props) => {
       <div className="flex items-start justify-between gap-10">
         {/* 左侧内容区 */}
         <div className="flex flex-col gap-10 flex-1 min-w-0">
-          {/* 作者信息 + Logo */}
+          {/* 作者信息 */}
           <div className="flex items-start justify-between gap-6">
             <div className="flex items-center gap-6 min-w-0">
               {/* 作者头像 */}
@@ -133,11 +111,6 @@ const VideoInfoHeader: React.FC<DouyinVideoInfoHeaderProps> = (props) => {
                 <span className="text-4xl text-muted">{formatPublishTime(props.CreateTime)}</span>
               </div>
             </div>
-
-            {/* 抖音 Logo */}
-            {/* <div className='h-28 flex items-center shrink-0'>
-              <DouyinLogo useDarkTheme={props.useDarkTheme} />
-            </div> */}
           </div>
 
           {/* 数据统计 */}
@@ -278,11 +251,7 @@ const ReplyItemComponent: React.FC<{ reply: ReplyNode; depth?: number; isLast?: 
   if (reply.hiddenCount) {
     return (
       <div className="flex relative flex-col mb-6">
-        {/*
-        外部网格：处理缩进和树连接
-        第1列：父级线程线（脊柱） + 连接到此评论的线（曲线）
-        第2列：评论本身
-      */}
+        {/* 外部网格：第 1 列是父级线程线（脊柱）+ 连到本条评论的曲线，第 2 列是评论本身 */}
         <div className="grid grid-cols-[100px_minmax(0,1fr)] relative">
           {/* 第1列：树连接区域 */}
           <div className="flex relative justify-center">
@@ -316,11 +285,7 @@ const ReplyItemComponent: React.FC<{ reply: ReplyNode; depth?: number; isLast?: 
 
   return (
     <div className="flex relative flex-col">
-      {/*
-        外部网格：处理缩进和树连接
-        第1列：父级线程线（脊柱） + 连接到此评论的线（曲线）
-        第2列：评论本身
-      */}
+      {/* 外部网格：第 1 列是父级线程线（脊柱）+ 连到本条评论的曲线，第 2 列是评论本身 */}
       <div className="grid grid-cols-[100px_minmax(0,1fr)] relative">
         {/* 第1列：树连接区域 */}
         <div className="flex relative justify-center">
@@ -439,10 +404,9 @@ const ReplyItemComponent: React.FC<{ reply: ReplyNode; depth?: number; isLast?: 
 }
 
 /**
- * 单个评论组件
+ * 单个根评论组件
  * @param props 组件属性
  * @returns JSX元素
- * @description Root comment component
  */
 const CommentItemComponent: React.FC<DouyinCommentData['CommentsData'][number] & { isLast?: boolean; maxDepth?: number }> = (props) => {
   return (
@@ -515,16 +479,7 @@ const CommentItemComponent: React.FC<DouyinCommentData['CommentsData'][number] &
         </div>
 
         {/* 回复容器 */}
-        {/*
-           根缩进调整：
-           根头像列为 140px。中心点为 70px。
-           子外部列为 100px。中心点为 50px。
-
-           我们需要子中心点（50px）与根中心点（70px）对齐。
-           所以我们需要将子元素向右推 20px。
-
-           容器上使用 pl-5。
-        */}
+        {/* pl-5：根头像列 140px（中心 70）而子外部列 100px（中心 50），要让两个中心对齐就得把子元素往右推 20px */}
         {props.replyComment && props.replyComment.length > 0 && (
           <div className="flex relative flex-col mt-8 ml-5">
             <div className="absolute -top-8 left-12.5 w-0.5 h-8 bg-border-secondary -ml-px"></div>

@@ -7,7 +7,7 @@ export interface ApiErrorData {
   /** 错误类型 */
   type: 'business_error'
   /** 平台名称 */
-  platform: 'douyin' | 'bilibili' | 'kuaishou' | 'system' | 'unknown'
+  platform: 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu' | 'system' | 'unknown'
   /** 错误信息 */
   error: BusinessError
   /** 调用的方法名 */
@@ -50,6 +50,15 @@ export interface BusinessError {
   businessName: string
   /** 结构化诊断字段：接口类错误没有 JS 调用栈，改用键值对呈现 */
   diagnostics?: ErrorDiagnostic[]
+  /** 自有属性转储（`util.inspect` 带 ANSI，已脱敏）；只有非 amagi 异常且带 message / name / stack 之外的自有属性时才有 */
+  dump?: string
+  /**
+   * 响应体原文（已脱敏并截断）。只在响应体是纯文本 / HTML 时才有（反爬页、Argus 拦截）。
+   *
+   * 这种响应下诊断区的「错误描述」必然是 amagi 的兜底句而不是平台说的话 ——
+   * 平台究竟回了什么只在这里。对象形态的响应体一概不收，见 `collectRawBody`。
+   */
+  rawBody?: string
 }
 
 /**
@@ -136,6 +145,11 @@ export const PLATFORM_CONFIG: Record<ApiErrorData['platform'], PlatformConfig> =
     color: '#ff6600',
     icon: '⚡'
   },
+  xiaohongshu: {
+    displayName: '小红书',
+    color: '#ff2442',
+    icon: '📖'
+  },
   system: {
     displayName: '系统',
     color: '#666666',
@@ -165,9 +179,9 @@ export interface HandlerErrorProps {
   timestamp: string
   /** 相关日志 */
   logs?: LogEntry[]
-  /** 触发命令 - 新增字段 */
+  /** 触发命令 */
   triggerCommand?: string
-  /** 分享链接 - 新增字段 */
+  /** 分享链接 */
   share_url?: string
   /** 模板类型 */
   templateType: string

@@ -19,20 +19,33 @@ license distributed with the installed `@heroui/styles` package.
 
 ## Fonts
 
-This migration does not add or download font binaries. It reuses font files
-that were already present in this repository:
+- Source of both font packages: <https://github.com/lobehub/lobe-assets>
+- Author declared by both packages: LobeHub <i@lobehub.com>
 
-- `resources/font/HarmonyOS_SansSC_Regular.woff2` supplies the poster sans
-  face and is emitted as a local Vite build asset.
-- `ktr/font/mono/` supplies the JetBrains Mono faces used for monospaced text.
-- `ktr/font/bilifont/` and `ktr/font/fansmedal-num/` supply the existing
-  Bilibili-specific glyph and numeric faces.
+The sans and monospaced faces are no longer checked into this repository. They
+are installed from npm as regular `dependencies` and their stylesheets are read
+from `node_modules` when a poster is rendered, so no font binary is copied into
+the build output:
 
-No standalone license text for those checked-in font binaries was identified
-alongside the assets during this migration. Their names and locations are
-recorded here for provenance only. Neither this notice nor the project's
-license grants additional rights to those fonts; distributors must verify the
-applicable upstream font terms before redistributing the binaries.
+- `@lobehub/webfont-harmony-sans-sc` `1.0.0` supplies the HarmonyOS Sans SC
+  faces. Its `package.json` declares `MIT`; the font binaries it ships are
+  covered by the `LICENSE` file inside the package, the HarmonyOS Sans Fonts
+  License Agreement (Copyright 2021 Huawei Device Co., Ltd.). That agreement
+  requires a prominent notice stating that the fonts are used, so it is stated
+  here: this project uses HarmonyOS Sans Fonts.
+- `@lobehub/webfont-geist-mono` `1.0.0` supplies the Geist Mono faces used for
+  monospaced text. Its `package.json` declares `MIT`; the font binaries it
+  ships are covered by the `LICENSE` file inside the package, the SIL Open Font
+  License, Version 1.1 (Copyright (c) 2023 Vercel, in collaboration with
+  basement.studio).
+
+The only font binaries still checked into this repository are the ones under
+`ktr/font/bilifont/` and `ktr/font/fansmedal-num/`, which supply the existing
+Bilibili-specific glyph and numeric faces. No standalone license text for those
+assets was identified alongside them. Their names and locations are recorded
+here for provenance only. Neither this notice nor the project's license grants
+additional rights to those fonts; distributors must verify the applicable
+upstream font terms before redistributing the binaries.
 
 ## Icons and brand marks
 

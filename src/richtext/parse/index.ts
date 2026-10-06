@@ -15,12 +15,9 @@ import type {
   RichTextVoteNode,
   RichTextViewPictureNode,
   RichTextInlineStyle
-// 走 "@/" 别名而不是 '../types.js'：src/ 的 lint 禁止跳出当前目录的相对导入。
-// 这里能这么写的前提是它必须保持 type-only —— 本目录同时被 ktr 的 vite 构建
-// （经 ktr/richtext/index.ts 这个 barrel）拉进去，而 karin.template.ts 里只配了
-// @kkk/richtext 一个别名，没有 "@/"。type-only 导入会被 esbuild 整条擦掉，
-// 说明符根本到不了 vite 的 resolver；一旦改成值导入，模板构建会立刻解析失败。
-} from '@/module/utils/richtext/types'
+// 必须保持 type-only：本目录也被 ktr 的 vite 构建拉进去，而 karin.template.ts 只配了 @kkk/richtext 没有 "@/"，type-only 会被 esbuild 整条擦掉、说明符到不了 resolver，改成值导入模板构建立刻解析失败（走别名是因为 src/ 的 lint 禁止跳出当前目录的相对导入）
+} from '@/richtext/types'
+import { splitUnicodeEmoji } from './unicodeEmoji'
 
 export const createTextNode = (text: string, style?: RichTextInlineStyle): RichTextTextNode => ({
   type: 'text',
@@ -95,17 +92,7 @@ export const createViewPictureNode = (text: string): RichTextViewPictureNode => 
   text
 })
 
-/*
- * 这里原来还有 9 个 block 级节点的构造函数（heading / paragraph / image /
- * horizontalRule / blockquote / list / listItem / codeBlock / linkCard），
- * 全部零引用，已删。
- *
- * 别照着上面的 inline 构造函数把它们补回来：block 节点唯一的生产者是
- * `platform/bilibili/dynamicText.ts`，它按对象字面量直接造（`{ type: 'heading', ... }`），
- * 因为那边是从 B 站专栏的 HTML 树递归转换、需要在一处同时决定 type 和字段。
- * 渲染侧（ktr/richtext/react）按 `node.type` 判别，不依赖谁构造的。
- * inline 那批构造函数是活的，被 dynamicText 的行内解析和其他平台共用。
- */
+// block 级节点不设构造函数：唯一生产者 bilibili/dynamicText.ts 从 HTML 树递归转换，需在一处同时决定 type 和字段，直接按对象字面量造；渲染侧按 node.type 判别，不关心谁构造的
 
 /**
  * 创建 hashtag 节点。
@@ -190,6 +177,23 @@ export const extractRichTextPlainText = (document: RichTextDocument): string => 
 }
 
 /**
+ * 把单个文本节点按 emoji 序列切成文本/表情节点。
+ *
+ * 没注册图源解析器、或整段没有可上图的 emoji 时原样返回同一个节点引用 ——
+ * 浏览器端（ktr 开发面板）走的就是这条路，不该为此多生成一层等价节点。
+ * @param node 文本节点
+ * @returns 切分后的节点；无需切分时是只含原节点的单元素数组
+ */
+const applyUnicodeEmoji = (node: RichTextNode & { type: 'text' }): RichTextNode[] => {
+  const parts = splitUnicodeEmoji(node.text)
+  if (parts.every(part => part.kind === 'text')) return [node]
+
+  return parts.map(part => part.kind === 'emoji'
+    ? createEmojiNode(part.sequence, part.src, { scale: 0.8 })
+    : createTextNode(part.text, node.style))
+}
+
+/**
  * 创建富文本文档。
  *
  * 这里不会生成任何 HTML，只返回可序列化 JSON，适合作为 core 到 template 的数据边界。
@@ -197,5 +201,9 @@ export const extractRichTextPlainText = (document: RichTextDocument): string => 
 export const createRichTextDocument = (nodes: RichTextNode[], options: { platform?: string } = {}): RichTextDocument => ({
   version: 1,
   platform: options.platform,
-  nodes: normalizeRichTextNodes(nodes)
+  // 文本节点内的 Unicode emoji 图片化：宿主注册了解析器才生效，命不中图源的序列保持文本
+  nodes: normalizeRichTextNodes(nodes.flatMap(node => node.type === 'text' ? applyUnicodeEmoji(node) : [node]))
 })
+
+export * from './unicodeEmoji'
+export { APPLE_EMOJI_64_FILES } from './appleEmojiFiles'

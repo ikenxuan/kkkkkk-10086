@@ -1,11 +1,10 @@
 import type { ComponentType } from 'react'
 
 /**
- * The small subset of the Karin template contract used by the poster sources.
+ * 海报源码用到的那一小撮 Karin 模板契约。
  *
- * This is intentionally owned by the Yunzai plugin.  The poster components are
- * authored against the upstream shape, but the bot runtime must not load
- * `node-karin` (or Karin's message/render/database globals).
+ * 故意由本插件自持：海报组件照着上游形状写，但 bot 运行时不能加载 `node-karin`
+ * （以及 Karin 的 message / render / database 全局）。
  */
 export interface RenderContext {
   scale: number
@@ -33,10 +32,10 @@ export type DataOf<Definition> = Definition extends TemplateDefinition<infer Dat
 
 export type LoadedRegistry = Record<string, TemplateDefinition>
 
-/** Keep the upstream authoring API while making it a zero-runtime wrapper. */
+/** 保留上游的编写 API，但实现上是零运行时开销的包装 */
 export const defineTemplate = <Data>(definition: TemplateDefinition<Data>): TemplateDefinition<Data> => definition
 
-/** Build configuration is consumed by our Vite config; this mirrors the authoring helper. */
+/** 构建配置由本仓 Vite config 消费，这里只是对齐上游的编写辅助函数 */
 export const defineConfig = <Value>(value: Value): Value => value
 
 export type TemplateRendererResult = {

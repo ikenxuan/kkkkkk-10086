@@ -1,20 +1,10 @@
-@font-face {
-  font-family: HarmonyOSHans-Regular;
-  src:
-    local('HarmonyOS Sans SC Regular'),
-    local('HarmonyOS Sans SC'),
-    url('../../resources/font/HarmonyOS_SansSC_Regular.woff2') format('woff2');
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
+/* 不内联 woff2：base64 会把文档撑到 5.5MB，而昵称/标题是任意汉字、CJK 没法子集化，只能让包里的 @font-face 按需取字形 */
 @layer base {
   html body {
-    font-family: HarmonyOSHans-Regular, bilifont, fansmedal-num, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', Arial, sans-serif;
+    font-family: var(--font-sans);
   }
 
   :where(code, pre, kbd, samp) {
-    font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+    font-family: var(--font-mono);
   }
 }

@@ -118,8 +118,8 @@ import {
 } from 'react-icons/ri'
 
 /**
- * Maps old iconify icon name strings to their replacement React components.
- * Used by Help.tsx for dynamic icon resolution from plugin config data.
+ * 旧的 iconify 图标名到替代 React 组件的映射表。
+ * Help.tsx 拿插件配置里的图标名动态查这张表。
  */
 export const iconRegistry: Record<string, ComponentType<any>> = {
   // === lucide (62 icons) ===

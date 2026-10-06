@@ -1,10 +1,4 @@
-/**
- * 全局类型声明文件
- * 确保DOM类型和其他全局类型正确加载
- */
-
-/// <reference lib="dom" />
-/// <reference lib="dom.iterable" />
+/** 资源导入的模块声明：模板里 `import icon from './x.png'` 这类导入本身没有类型，靠这里补上 */
 
 declare module '*.css' {
   const content: string
