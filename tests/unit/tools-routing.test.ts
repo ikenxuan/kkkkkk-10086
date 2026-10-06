@@ -39,7 +39,6 @@ vi.mock('../../src/module/db/index', () => ({ getStatisticsDB: vi.fn().mockResol
 vi.mock('../../src/module/platform/common/liveRecord', () => ({ recordLiveRoom: vi.fn() }))
 vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 vi.mock('../../src/module/platform/douyin/index', () => ({

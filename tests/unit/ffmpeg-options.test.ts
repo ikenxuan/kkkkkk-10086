@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { ProxyConfig, ResolvedProxy } from '../../src/types/config'
+
 const commonMock = vi.hoisted(() => ({
   calculateBitrate: vi.fn(() => 100),
   getVideoFileSize: vi.fn(async () => 1),
@@ -49,7 +51,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {}
 }))
 
-vi.mock('../../src/runtime/host/config', () => ({
+vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [] }
 }))
 
@@ -72,10 +74,13 @@ vi.mock('../../src/module/utils/Version', () => ({
 }))
 
 vi.mock('../../src/module/utils/Config', () => ({
-  default: configMock
+  default: configMock,
+  resolveProxy: (proxy: ProxyConfig | undefined): ResolvedProxy =>
+    proxy?.switch
+      ? { host: proxy.host, port: Number(proxy.port), protocol: proxy.protocol, auth: proxy.auth }
+      : false
 }))
 
-import type { BilibiliFetcher } from '@ikenxuan/amagi'
 import {
   normalizeCompressionOptions,
   normalizeLoopVideoOptions
@@ -87,12 +92,11 @@ import {
   isRemoteVideoTooLargeForUrlSend,
   uploadFile
 } from '../../src/module/utils/Base'
-import type { BaseEvent, MessageTarget } from '../../src/module/utils/types'
+import type { AmagiFetchers, BaseEvent, MessageTarget } from '../../src/module/utils/types'
 
-// default + bilibiliErrorCodeMap 同时给齐，getAmagiDependencies 才走短路分支、
+// 给了 bilibiliErrorCodeMap，getAmagiDependencies 才走短路分支、
 // 不去 require('@ikenxuan/amagi')；两个 fetcher 由上面的模块替身兜底。
 const amagiDependencies = {
-  default: vi.fn(() => ({})),
   bilibiliErrorCodeMap: {}
 }
 
@@ -206,47 +210,6 @@ describe('Base compatibility', () => {
     expect(loggerError).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves Amagi accessor receivers', () => {
-    class GetterClient {
-      #value = 'ready'
-
-      get status (): string {
-        return this.#value
-      }
-    }
-
-    const base = new Base(undefined, {
-      ...amagiDependencies,
-      default: vi.fn(() => new GetterClient()) as unknown as typeof amagiDependencies.default
-    })
-
-    expect(base.amagi.status).toBe('ready')
-  })
-
-  it('forwards configured null cookies unchanged', () => {
-    configMock.cookies = {
-      douyin: null,
-      bilibili: null,
-      kuaishou: null,
-      xiaohongshu: null
-    }
-    const Client = vi.fn(() => ({}))
-
-    expect(new Base(undefined, {
-      ...amagiDependencies,
-      default: Client
-    }).amagi).toBeTruthy()
-
-    expect(Client).toHaveBeenCalledWith(expect.objectContaining({
-      cookies: {
-        douyin: null,
-        bilibili: null,
-        kuaishou: null,
-        xiaohongshu: null
-      }
-    }))
-  })
-
   it('keeps handling string-valued Bilibili error codes', async () => {
     // 字符串码必须按线上的方式进来：wrapAmagiClient 把失败信封抛成 AmagiError，
     // 而 AmagiError.code 声明是 number —— 直接 new 一个就得给 code 加 cast，
@@ -261,12 +224,12 @@ describe('Base compatibility', () => {
         code: '-400',
         message: 'unexpected'
       })
-      // satisfies 而不是 as：方法名照 BilibiliFetcher 校验，上游改名时这里会红
-    } satisfies Partial<Record<keyof BilibiliFetcher, unknown>>
+      // satisfies 而不是 as：方法名照 AmagiFetchers['bilibili'] 校验，上游改名时这里会红
+    } satisfies Partial<Record<keyof AmagiFetchers['bilibili'], unknown>>
     const base = new Base(undefined, {
       ...amagiDependencies,
       bilibiliErrorCodeMap: { [-400]: true },
-      bilibiliFetcher: wrapAmagiClient(stub) as unknown as BilibiliFetcher
+      bilibiliFetcher: wrapAmagiClient(stub) as unknown as AmagiFetchers['bilibili']
     })
 
     await expect(base.amagi.bilibili.fetchVideoInfo({ bvid: 'BV1' })).rejects.toThrow('unexpected')

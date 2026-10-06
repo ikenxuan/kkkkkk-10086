@@ -69,8 +69,7 @@ describe('bilibiliRiskControlStrategy guarded Amagi requests', () => {
 
     // 只钉 options：cookie 与 requestConfig 不是本用例的被测面
     expect(requestCaptchaFromVoucher.mock.calls[0]?.[0]).toEqual({
-      v_voucher: 'voucher-1',
-      typeMode: 'strict'
+      v_voucher: 'voucher-1'
     })
   })
 
@@ -99,8 +98,7 @@ describe('bilibiliRiskControlStrategy guarded Amagi requests', () => {
       challenge: 'challenge-1',
       token: 'token-1',
       validate: 'validate-1',
-      seccode: 'seccode-1',
-      typeMode: 'strict'
+      seccode: 'seccode-1'
     })
   })
 })

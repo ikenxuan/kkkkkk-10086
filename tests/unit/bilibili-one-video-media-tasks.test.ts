@@ -120,7 +120,7 @@ vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: {
     makeForwardMsg: vi.fn()
   }
@@ -310,15 +310,13 @@ describe('Bilibili one_video media tasks', () => {
       videoGate.resolve()
       await expect(execution).resolves.not.toBe(false)
       expect(mocks.events).toContain('comment:reply')
-      // 参数顺序跟着 amagi fetcher 变了：options 在前、cookie 在中、请求配置在后
+      // 实例方法只收 (options, requestConfig)，匿名评论的空 Cookie 头由 bilibili-cookie-passing 钉着
       expect(fetchComments.mock.calls[0]).toEqual([
         {
           oid: '123',
           type: 1,
-          number: 1,
-          typeMode: 'strict'
+          number: 1
         },
-        '',
         expect.anything()
       ])
     } finally {
@@ -380,7 +378,7 @@ describe('Bilibili one_video media tasks', () => {
     })
 
     /*
-      12061 / 12002 不在 amagi 的 bilibiliErrorCodeMap 里，所以 Base 的 Proxy 不会拦成错误卡，
+      12061 / 12002 不在 amagi 的 bilibiliErrorCodeMap 里，所以 Base 的错误卡包装不会拦成错误卡，
       失败 Result 会一路交到业务层；而 bilibiliComments 对它只能给出空数组。
       改动前的表现是「评论图静默不出」——用户分不清是 UP 关了评论区还是解析坏了。
     */

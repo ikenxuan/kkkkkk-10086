@@ -18,7 +18,8 @@ const emojiData = [
   { name: '奥特曼', url: 'https://example.com/ultraman.png' }
 ]
 
-const wrap = (rootComments: RawKuaishouComment[]) => ({ data: { visionCommentList: { rootComments } } })
+/** H5 `photo/comment/list` 的响应：条目就在顶层，没有 PC GraphQL 那两层 `data.visionCommentList` */
+const wrap = (rootComments: RawKuaishouComment[]) => ({ result: 1, rootComments })
 
 describe('buildKuaishouRichText', () => {
   it('emits a rich text document instead of an HTML string', async () => {
@@ -86,10 +87,10 @@ describe('buildKuaishouRichText', () => {
 })
 
 describe('kuaishou comments payload', () => {
-  it('hands the template raw numbers so its own formatters still work', async () => {
+  it('hands the template raw numbers so its own formatters still work', () => {
     const now = 1700000000000
-    const result = await comments(wrap([
-      { commentId: 'c-1', authorName: '一号', headurl: 'a.png', content: '甲', timestamp: now, realLikedCount: 23456, likedCount: 1, subCommentCount: 7 }
+    const result = comments(wrap([
+      { comment_id: 'c-1', author_name: '一号', headurl: 'a.png', content: '甲', timestamp: now, likedCount: 23456, subCommentCount: 7 }
     ]), emojiData, NO_TRUNCATION)
 
     // 点赞数转成 '2.3w' 字符串会让模板里的 `count >= 10000` 恒为 false，万位换算等于被废掉
@@ -98,16 +99,18 @@ describe('kuaishou comments payload', () => {
     // 一路走到 date-fns 的 format(Invalid Date) 抛 RangeError
     expect(result[0].create_time).toBe(now)
     expect(result[0].reply_comment_total).toBe(7)
+    expect(result[0].nickname).toBe('一号')
   })
 
-  it('falls back to likedCount when realLikedCount is absent', async () => {
-    const result = await comments(wrap([{ commentId: 'c-1', content: '甲', likedCount: 88 }]), emojiData, NO_TRUNCATION)
+  it('falls back to 0 when likedCount is a display string', () => {
+    // H5 的 likedCount 有时是「1.2万」这种展示值，Number() 得 NaN，要落回 0 而不是把 NaN 交给模板
+    const result = comments(wrap([{ comment_id: 'c-1', content: '甲', likedCount: '1.2万' }]), emojiData, NO_TRUNCATION)
 
-    expect(result[0].digg_count).toBe(88)
+    expect(result[0].digg_count).toBe(0)
   })
 
-  it('defaults every required contract field instead of leaking undefined', async () => {
-    const result = await comments(wrap([{}]), emojiData, NO_TRUNCATION)
+  it('defaults every required contract field instead of leaking undefined', () => {
+    const result = comments(wrap([{}]), emojiData, NO_TRUNCATION)
 
     expect(result[0]).toMatchObject({
       cid: '',
@@ -121,38 +124,49 @@ describe('kuaishou comments payload', () => {
     expect(result[0].text.nodes).toEqual([])
   })
 
-  it('sorts by like count and truncates to the limit it is handed', async () => {
-    const result = await comments(wrap([
-      { commentId: 'low', content: '低', likedCount: 1 },
-      { commentId: 'high', content: '高', likedCount: 999 },
-      { commentId: 'mid', content: '中', likedCount: 50 }
+  it('sorts by like count and truncates to the limit it is handed', () => {
+    const result = comments(wrap([
+      { comment_id: 'low', content: '低', likedCount: 1 },
+      { comment_id: 'high', content: '高', likedCount: '999' },
+      { comment_id: 'mid', content: '中', likedCount: 50 }
     ]), emojiData, 2)
 
     expect(result.map(item => item.cid)).toEqual(['high', 'mid'])
   })
 
   // 0 的语义是「不发评论图」，调用点靠它决定整条支线要不要跑；真传进来也不该切出东西
-  it.each([[0], [-1]])('limit 为 %p 时一条都不留', async (limit) => {
-    const result = await comments(wrap([
-      { commentId: 'a', content: '甲', likedCount: 2 },
-      { commentId: 'b', content: '乙', likedCount: 1 }
+  it.each([[0], [-1]])('limit 为 %p 时一条都不留', (limit) => {
+    const result = comments(wrap([
+      { comment_id: 'a', content: '甲', likedCount: 2 },
+      { comment_id: 'b', content: '乙', likedCount: 1 }
     ]), emojiData, limit)
 
     expect(result).toEqual([])
   })
 
-  it('returns an empty list when the payload carries no comments', async () => {
-    await expect(comments(undefined, emojiData, NO_TRUNCATION)).resolves.toEqual([])
-    await expect(comments(wrap([]), emojiData, NO_TRUNCATION)).resolves.toEqual([])
+  it('returns an empty list when the payload carries no comments', () => {
+    expect(comments(undefined, emojiData, NO_TRUNCATION)).toEqual([])
+    expect(comments(wrap([]), emojiData, NO_TRUNCATION)).toEqual([])
   })
 
-  it('reads the flattened payload shape as well', async () => {
-    const result = await comments(
-      { visionCommentList: { rootComments: [{ commentId: 'c-1', content: '甲' }] } },
-      emojiData,
-      NO_TRUNCATION
-    )
+  it('emits root comments only and leaves subCommentsMap replies out', () => {
+    // 子评论在 H5 这套里按根评论 ID 分组放在 subCommentsMap，不再嵌在根评论的 subComments 里
+    const result = comments({
+      result: 1,
+      rootComments: [{ comment_id: 'root-1', content: '根', likedCount: 3, subCommentCount: 1 }],
+      subCommentsMap: {
+        'root-1': { subComments: [{ comment_id: 'sub-1', content: '回复', likedCount: 100 }], pcursor: 'no_more' }
+      }
+    }, emojiData, NO_TRUNCATION)
 
-    expect(result).toHaveLength(1)
+    expect(result.map(item => item.cid)).toEqual(['root-1'])
+    expect(result[0].reply_comment_total).toBe(1)
+  })
+
+  it('no longer reads the PC GraphQL nesting', () => {
+    // 带着 v6 那两层进来说明取数侧没跟上 H5，读空比从别的位置凑数更容易被发现
+    const legacy = { data: { visionCommentList: { rootComments: [{ commentId: 'c-1', content: '甲' }] } } }
+
+    expect(comments(legacy as unknown as Parameters<typeof comments>[0], emojiData, NO_TRUNCATION)).toEqual([])
   })
 })

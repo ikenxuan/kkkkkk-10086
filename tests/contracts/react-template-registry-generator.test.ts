@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const root = resolve(import.meta.dirname, '..', '..')
-const registryCli = resolve(root, 'src', 'module', 'tooling', 'react-template', 'registry-cli.ts')
+const registryCli = resolve(root, 'scripts', 'react-template', 'registry-cli.ts')
 const temporaryRoots: string[] = []
 
 const writeTemplateEntry = (temporaryRoot: string, route: string): void => {

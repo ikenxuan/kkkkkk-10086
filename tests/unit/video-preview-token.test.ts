@@ -1,0 +1,130 @@
+import fs from 'node:fs'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+
+/**
+ * 预览按令牌寻址的护栏。三条预览路由不鉴权（聊天里给人直接点开），访问控制只剩令牌本身：
+ *
+ * - 磁盘文件名是 `tmp_<毫秒>.mp4`，按文件名寻址等于按时间戳枚举；
+ * - 以前没登记的文件名会回落到临时目录里找，临时目录里谁的文件都能按名字拉走。
+ */
+
+// Tools 在模块求值时就按 clientPath 定死临时目录，所以目录要在 hoisted 里先建好
+const state = await vi.hoisted(async () => {
+  const [nodeFs, nodePath, nodeOs] = await Promise.all([import('node:fs'), import('node:path'), import('node:os')])
+  return { clientPath: nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'kkk-preview-')) }
+})
+
+vi.mock('../../src/module/utils/Base', () => ({
+  Base: { getBotAdapterName: () => '' }
+}))
+vi.mock('../../src/module/utils/Config', () => ({
+  default: { app: { Theme: 0, removeCache: false } }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  Networks: class NetworksMock {}
+}))
+vi.mock('../../src/module/utils/Version', () => ({
+  default: { clientPath: state.clientPath, pluginName: 'preview-test' }
+}))
+
+const { default: Common } = await import('../../src/module/utils/Common')
+
+const writeVideo = (name: string): string => {
+  fs.mkdirSync(Common.tempDri.video, { recursive: true })
+  const file = join(Common.tempDri.video, name)
+  fs.writeFileSync(file, '0123456789')
+  return file
+}
+
+afterAll(() => {
+  fs.rmSync(state.clientPath, { recursive: true, force: true })
+})
+
+describe('registerVideoPreview', () => {
+  it('签发 16 位十六进制令牌，与文件名无关', () => {
+    const info = Common.registerVideoPreview(writeVideo('tmp_1700000000001.mp4'), false)
+
+    expect(info.token).toMatch(/^[0-9a-f]{16}$/)
+    expect(info.token).not.toContain('1700000000001')
+    expect(info.filename).toBe('tmp_1700000000001.mp4')
+  })
+
+  it('同一个文件重复登记复用令牌，不多开入口', () => {
+    const file = writeVideo('tmp_1700000000002.mp4')
+
+    const first = Common.registerVideoPreview(file, false)
+    const second = Common.registerVideoPreview(file, true, 60_000)
+
+    expect(second.token).toBe(first.token)
+    expect(Common.getVideoPreview(first.token)?.removeCache).toBe(true)
+  })
+
+  it('不同文件拿到不同令牌', () => {
+    const a = Common.registerVideoPreview(writeVideo('tmp_1700000000003.mp4'), false)
+    const b = Common.registerVideoPreview(writeVideo('tmp_1700000000004.mp4'), false)
+
+    expect(a.token).not.toBe(b.token)
+  })
+})
+
+describe('validateVideoRequest', () => {
+  it('令牌换得到文件绝对路径', () => {
+    const file = writeVideo('tmp_1700000000005.mp4')
+    const { token } = Common.registerVideoPreview(file, false)
+
+    expect(Common.validateVideoRequest(token)).toBe(resolve(file))
+  })
+
+  it('拿磁盘文件名来寻址一律拒绝，登记过的也不行', () => {
+    const file = writeVideo('tmp_1700000000006.mp4')
+    Common.registerVideoPreview(file, false)
+
+    expect(Common.validateVideoRequest('tmp_1700000000006.mp4')).toBeNull()
+  })
+
+  it('临时目录里没登记过的文件按名字拉不走', () => {
+    writeVideo('someone-else.mp4')
+
+    expect(Common.validateVideoRequest('someone-else.mp4')).toBeNull()
+  })
+
+  it('登记的路径逃出临时目录时拒绝', () => {
+    const outside = join(tmpdir(), `kkk-outside-${process.pid}.mp4`)
+    fs.writeFileSync(outside, 'x')
+    try {
+      const { token } = Common.registerVideoPreview(outside, false)
+
+      expect(Common.validateVideoRequest(token)).toBeNull()
+    } finally {
+      fs.rmSync(outside, { force: true })
+    }
+  })
+
+  it('文件被删之后令牌失效', () => {
+    const file = writeVideo('tmp_1700000000007.mp4')
+    const { token } = Common.registerVideoPreview(file, false)
+    fs.rmSync(file)
+
+    expect(Common.validateVideoRequest(token)).toBeNull()
+  })
+
+  it('空串与未知令牌都是 null', () => {
+    expect(Common.validateVideoRequest('')).toBeNull()
+    expect(Common.validateVideoRequest('0000000000000000')).toBeNull()
+  })
+})
+
+describe('markVideoPreviewRemoved', () => {
+  it('按令牌标记，按文件名标不动', () => {
+    const file = writeVideo('tmp_1700000000008.mp4')
+    const { token } = Common.registerVideoPreview(file, false)
+
+    Common.markVideoPreviewRemoved('tmp_1700000000008.mp4')
+    expect(Common.getVideoPreview(token)?.removedAt).toBeUndefined()
+
+    Common.markVideoPreviewRemoved(token)
+    expect(Common.getVideoPreview(token)?.removedAt).toEqual(expect.any(Number))
+  })
+})

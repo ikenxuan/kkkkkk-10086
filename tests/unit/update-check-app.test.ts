@@ -25,6 +25,7 @@ const doubles = vi.hoisted(() => ({
   render: vi.fn(),
   checkRemoteVersion: vi.fn(),
   execFileSync: vi.fn(),
+  getInstallState: vi.fn(),
   loggerWarn: vi.fn(),
   loggerDebug: vi.fn(),
   loggerError: vi.fn()
@@ -37,6 +38,12 @@ vi.mock('../../src/module/utils/index', () => ({
 
 vi.mock('../../src/module/utils/update-check', () => ({
   checkRemoteVersion: doubles.checkRemoteVersion
+}))
+
+// 只替 getInstallState：真跑会拿上面那个 execFileSync 替身去探本机 .git，结论随跑测机器变；resolveChannel 用真的
+vi.mock('../../src/module/tooling/release-channel', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/module/tooling/release-channel')>(),
+  getInstallState: doubles.getInstallState
 }))
 
 // 走 kkkLogger 而不是全局 logger：断言 warn 的那几条要能收到
@@ -59,7 +66,7 @@ vi.mock('../../src/module/utils/Version', () => ({
   default: { version: '2.41.0', pluginName: 'kkkkkk-10086', BotName: 'TRSS-Yunzai' }
 }))
 
-vi.mock('../../src/runtime/host/update', () => ({ update: class {} }))
+vi.mock('../../src/runtime/update', () => ({ update: class {} }))
 
 /** Yunzai `plugin` 基类的最小替身：`kkkUpdate` 在模块求值时就会继承它 */
 class PluginDouble {
@@ -102,6 +109,7 @@ beforeEach(() => {
   globalWithHost.Bot = { sendMasterMsg }
   doubles.execFileSync.mockReturnValue(gitLog('abc1234||2026-01-02 03:04:05||feat: 新东西'))
   doubles.render.mockResolvedValue([{ type: 'image', file: 'base64://x' }])
+  doubles.getInstallState.mockReturnValue({ branch: 'master', dirty: false, ahead: 0, source: 'git' })
 })
 
 describe('更新检测定时任务', () => {
@@ -263,6 +271,28 @@ describe('提醒消息的形状', () => {
     expect(route).toBe('other/changelog')
     expect(params).toMatchObject({ Tip: true, localVersion: '2.41.0', remoteVersion: '2.42.0' })
     expect(String(params.markdown)).toContain('feat: 新东西')
+  })
+
+  it.each([
+    ['master', 'Stable'],
+    ['preview', 'Preview'],
+    ['feature/x', 'Dev']
+  ])('页脚「更新频道」按跟踪分支 %s 取 %s', async (branch, channel) => {
+    doubles.getInstallState.mockReturnValue({ branch, dirty: false, ahead: 0, source: 'git' })
+
+    await notice()
+
+    const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(params.channel).toBe(channel)
+  })
+
+  it('本地有改动也不把「更新频道」降成 Dev：要拉的仍是那条远端分支', async () => {
+    doubles.getInstallState.mockReturnValue({ branch: 'preview', dirty: true, ahead: 3, source: 'git' })
+
+    await notice()
+
+    const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(params.channel).toBe('Preview')
   })
 
   it('宿主没有 sendMasterMsg 时只打 warn，不抛', async () => {

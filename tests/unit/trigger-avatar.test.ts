@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { MessageEvent } from '../../src/types/message'
-import { qqUserAvatarUrl, resolveTriggerAvatarUrl } from '../../src/module/utils/avatar'
+import { hostGroupAvatarUrl, hostMemberAvatarUrl, qqUserAvatarUrl, resolveTriggerAvatarUrl } from '../../src/module/utils/avatar'
 
 /**
  * 登录二维码中心那张头像（上游 e498c5f）。
@@ -69,5 +69,85 @@ describe('resolveTriggerAvatarUrl', () => {
     expect(resolveTriggerAvatarUrl(undefined)).toBeUndefined()
     expect(resolveTriggerAvatarUrl(event({}))).toBeUndefined()
     expect(resolveTriggerAvatarUrl(event({ sender: {} }))).toBeUndefined()
+  })
+})
+
+/**
+ * 向宿主要头像的两个口子。
+ *
+ * 这里钉的全是「宿主给不出时必须回落」—— 各适配器的 `getAvatarUrl` 形态差得很远
+ * （ComWeChat 是 async、GSUIDCore 直接返回没填的 `i.avatar`、Satori 与 QQBot 的群对象压根没这方法），
+ * 任何一种被当成有效地址都会让卡片上挂一张打不开的图，而调用方的 dither / 直链兜底再也走不到。
+ */
+const pickGroupCalls: Array<[string | number, boolean | undefined]> = []
+
+/**
+ * 造一个只有 `pickGroup` 的假宿主 Bot。
+ * @param groups 群号 -> 群对象；表里没有的群号在 strict 下返回 false、非 strict 下返回一个随机 Bot 的群对象，与宿主 `lib/bot.js:522-534` 一致
+ */
+const stubBot = (groups: Record<string, unknown>): void => {
+  pickGroupCalls.length = 0
+  vi.stubGlobal('Bot', {
+    pickGroup: (groupId: string | number, strict?: boolean) => {
+      pickGroupCalls.push([groupId, strict])
+      if (groupId in groups) return groups[String(groupId)]
+      return strict ? false : { getAvatarUrl: () => 'https://随机Bot合成的地址/不该拿到' }
+    }
+  })
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('hostGroupAvatarUrl', () => {
+  it('宿主给得出就用宿主的，并且必须走 strict', () => {
+    stubBot({ 10086: { getAvatarUrl: () => 'https://适配器缓存/group.png' } })
+
+    expect(hostGroupAvatarUrl('10086')).toBe('https://适配器缓存/group.png')
+    // strict 是这条链的要害：漏了它查不到的群会拿到别的协议端合成的地址
+    expect(pickGroupCalls).toEqual([['10086', true]])
+  })
+
+  it('群不在任何 Bot 上时返回 undefined，不接受随机 Bot 合成的地址', () => {
+    stubBot({})
+
+    expect(hostGroupAvatarUrl('10086')).toBeUndefined()
+  })
+
+  it.each([
+    ['适配器没挂这个方法（Satori / QQBot 的群对象）', {}],
+    ['返回空串或 undefined（GSUIDCore 的 i.avatar 没填）', { getAvatarUrl: () => undefined }],
+    ['返回 Promise（ComWeChat 要发 RPC）', { getAvatarUrl: async () => 'https://await了才有/group.png' }],
+    ['方法本身抛了', { getAvatarUrl: () => { throw new Error('适配器炸了') } }]
+  ])('%s：返回 undefined 交给调用方回落', (_name, group) => {
+    stubBot({ 10086: group })
+
+    expect(hostGroupAvatarUrl('10086')).toBeUndefined()
+  })
+
+  it('没有全局 Bot 时不抛（单测环境、宿主还没起来）', () => {
+    expect(hostGroupAvatarUrl('10086')).toBeUndefined()
+  })
+})
+
+describe('hostMemberAvatarUrl', () => {
+  it('从 strict 取到的群对象上拿成员头像', () => {
+    stubBot({ 10086: { pickMember: (userId: string) => ({ getAvatarUrl: () => `https://适配器缓存/${userId}.png` }) } })
+
+    expect(hostMemberAvatarUrl('10086', '114514')).toBe('https://适配器缓存/114514.png')
+    expect(pickGroupCalls).toEqual([['10086', true]])
+  })
+
+  it('群对象没有 pickMember 时不抛', () => {
+    stubBot({ 10086: {} })
+
+    expect(hostMemberAvatarUrl('10086', '114514')).toBeUndefined()
+  })
+
+  it('群不在任何 Bot 上时返回 undefined', () => {
+    stubBot({})
+
+    expect(hostMemberAvatarUrl('10086', '114514')).toBeUndefined()
   })
 })

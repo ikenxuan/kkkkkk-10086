@@ -12,6 +12,7 @@ import {
   SLOW_DOWNLOAD_ABORT_CODE
 } from '../../src/module/utils/Network/DownloadWatchdog'
 import type { SlowSpeedGuard, SlowSpeedVerdict } from '../../src/module/utils/Network/DownloadWatchdog'
+import { formatSpeed, MB, parseBytesPerSecond } from '../../src/module/utils/Network/units'
 
 // 凡是会碰 Config / 宿主日志的模块都要先备一个 logger：vitest 并行跑多个 worker 时
 // 少了它会炸成 `ReferenceError: logger is not defined`，把别的问题伪装成本文件的断言失败。
@@ -30,7 +31,7 @@ const FLOOR = DEFAULT_SLOW_FLOOR_BYTES
 /** 每拍 32KB / 2 秒 = 16KB/s，远在地板速之下 */
 const SLOW_STEP = 32 * 1024
 
-/** 每拍 512KB / 2 秒 = 256KB/s，正好压在地板速上 */
+/** 每拍 2MB / 2 秒 = 1MB/s，正好压在地板速上 */
 const FLOOR_STEP = FLOOR * (SAMPLE_INTERVAL_MS / 1000)
 
 /** 仍然落在宽限期里的拍数：8 秒宽限期下是第 1~3 拍 */
@@ -333,11 +334,72 @@ describe('createSlowDownloadError', () => {
   })
 
   it('文案里带上观测速率与地板速', () => {
-    expect(createSlowDownloadError(100 * 1024, 256 * 1024).message).toBe('下载速度持续低于下限（100KB/s < 256KB/s）')
+    expect(createSlowDownloadError(100 * 1024, 256 * 1024).message).toBe('下载速度持续低于下限（100.0KB/s < 256.0KB/s）')
   })
 
-  it('速率取整到 KB，不出现小数', () => {
-    expect(createSlowDownloadError(0.1 * 1024 * 1024, FLOOR).message).toContain('102KB/s')
+  it('地板速够大时自动进到 MB 档，不打出「1024KB/s」这种要用户自己换算的文案', () => {
+    expect(createSlowDownloadError(0.1 * 1024 * 1024, FLOOR).message)
+      .toBe('下载速度持续低于下限（102.4KB/s < 1.0MB/s）')
+  })
+})
+
+// 地板速是这个仓库里唯一一个「用户能填单位」的配置键，解析口径错一位就是 1024 倍，
+// 而症状（每次下载都判低速 / 判定永远不响）都不像是单位问题，所以每种写法都要钉住。
+describe('parseBytesPerSecond', () => {
+  it.each([
+    ['1mb/s', MB],
+    ['1MB/s', MB],
+    ['1mb', MB],
+    ['1m', MB],
+    [' 2 MB / s ', 2 * MB],
+    ['512kb/s', 512 * 1024],
+    ['512k', 512 * 1024],
+    ['1.5mb/s', 1.5 * MB],
+    ['2048b/s', 2048],
+    ['1gb/s', 1024 * MB],
+    ['1mbps', MB]
+  ])('%s → %d 字节/秒', (input, expected) => {
+    expect(parseBytesPerSecond(input)).toBe(expected)
+  })
+
+  it('裸数字按 KB/s 算，老配置里的 256 仍是 256KB/s', () => {
+    // 改成按 MB/s 读会把它放大 1024 倍，于是每次下载都被判低速、一路重启到重试次数
+    // 用完 —— 而用户那份 yaml 一个字都没改。这条是整个单位改造的兼容性底线。
+    expect(parseBytesPerSecond(256)).toBe(256 * 1024)
+    expect(parseBytesPerSecond('256')).toBe(256 * 1024)
+    expect(parseBytesPerSecond(1024)).toBe(MB)
+  })
+
+  it.each([
+    ['0', 0],
+    ['字符串 0', '0'],
+    ['负数', -1],
+    ['带单位的负数', '-1mb/s']
+  ])('%s → 0，也就是 yaml 写明的「关掉判定」', (_label, input) => {
+    // 负数不能回落默认值：那等于把用户明确填的「别判」翻成「按默认判」，
+    // 于是每次下载都在判低速，而他以为自己已经关掉了。
+    expect(parseBytesPerSecond(input)).toBe(0)
+  })
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['空串', ''],
+    ['只有单位', 'mb/s'],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['认不出的单位', '1tb/s'],
+    ['带别的字', '快一点'],
+    ['对象', {}]
+  ])('%s → undefined，由调用方决定回落', (_label, input) => {
+    expect(parseBytesPerSecond(input)).toBeUndefined()
+  })
+
+  it('默认地板速正好是 formatSpeed 能说清的 1MB/s', () => {
+    // 面板文案、yaml 注释、判定日志三处都引用这个数，口径必须同源
+    expect(DEFAULT_SLOW_FLOOR_BYTES).toBe(MB)
+    expect(formatSpeed(DEFAULT_SLOW_FLOOR_BYTES)).toBe('1.0MB/s')
+    expect(parseBytesPerSecond('1mb/s')).toBe(DEFAULT_SLOW_FLOOR_BYTES)
   })
 })
 

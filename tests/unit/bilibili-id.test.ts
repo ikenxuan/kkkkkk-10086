@@ -172,36 +172,38 @@ describe('getBilibiliID link patterns', () => {
 describe('getBilibiliID av conversion', () => {
   it('routes the default av conversion through the guarded Bilibili API wrapper', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/av170001')
-    convertAvToBvFetcher.mockResolvedValue({ data: { data: { bvid: 'BV17x411w7KC' } } })
+    // amagi v7 信封：bvid 直接在 data 上，按 v6 的 data.data.bvid 读会抛 TypeError 落成 undefined 类型
+    convertAvToBvFetcher.mockResolvedValue({ success: true, data: { bvid: 'BV17x411w7KC' } })
 
     const result = await getBilibiliID('https://b23.tv/share')
 
     // 只钉 options：cookie 与 requestConfig 由 getDefaultDependencies 现算，不是本用例的被测面
-    expect(convertAvToBvFetcher.mock.calls[0]?.[0]).toEqual({ avid: 170001, typeMode: 'strict' })
+    expect(convertAvToBvFetcher.mock.calls[0]?.[0]).toEqual({ avid: 170001 })
     expect(result).toEqual({ type: 'one_video', bvid: 'BV17x411w7KC' })
+    expect(loggerError).not.toHaveBeenCalled()
   })
 
   it('converts an av number to a BV id', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/av170001')
-    convertAvToBv.mockResolvedValue({ data: { data: { bvid: 'BV17x411w7KC' } } })
+    convertAvToBv.mockResolvedValue('BV17x411w7KC')
 
     expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({
       type: 'one_video',
       bvid: 'BV17x411w7KC'
     })
-    expect(convertAvToBv).toHaveBeenCalledWith({ avid: 170001, typeMode: 'strict' })
+    expect(convertAvToBv).toHaveBeenCalledWith({ avid: 170001 })
   })
 
   it('converts an uppercase AV number as well', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/AV170001?p=2')
-    convertAvToBv.mockResolvedValue({ data: { data: { bvid: 'BV17x411w7KC' } } })
+    convertAvToBv.mockResolvedValue('BV17x411w7KC')
 
     expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({
       type: 'one_video',
       bvid: 'BV17x411w7KC',
       p: 2
     })
-    expect(convertAvToBv).toHaveBeenCalledWith({ avid: 170001, typeMode: 'strict' })
+    expect(convertAvToBv).toHaveBeenCalledWith({ avid: 170001 })
   })
 
   it('reports the undefined type when the conversion fails', async () => {

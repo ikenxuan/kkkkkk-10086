@@ -3,18 +3,13 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { buildGroupUserRanking } from '../../src/module/platform/common/userRanking'
-import type { GroupUserRankingRow } from '../../src/types/database'
 import type { MessageEvent } from '../../src/types/message'
 
-/** 造一行 getGroupUserRanking() 形状的聚合结果 */
-const row = (userId: string, overrides: Partial<GroupUserRankingRow> = {}): GroupUserRankingRow => ({
-  userId,
-  totalParses: 1,
-  douyin: 1,
-  bilibili: 0,
-  kuaishou: 0,
-  xiaohongshu: 0,
-  ...overrides
+/** 造一行 aggregateGroup() 的 topUserRows 形状 */
+const row = (userId: string, count = 1, segments: Array<{ platform: 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'; count: number }> = [{ platform: 'douyin', count }]) => ({
+  key: userId,
+  count,
+  segments
 })
 
 /** 造一个只带 gml 的假 Bot，模拟宿主的群成员表 */
@@ -29,7 +24,7 @@ describe('buildGroupUserRanking', () => {
   it('群名片优先于昵称', () => {
     const e = eventWithMembers(new Map([['1', { card: '名片', nickname: '昵称' }]]))
 
-    expect(buildGroupUserRanking(e, '10086', [row('1')])[0]?.nickname).toBe('名片')
+    expect(buildGroupUserRanking(e, '10086', [row('1')])[0]?.name).toBe('名片')
   })
 
   it('没有名片时退回昵称，两者都没有时退回 name', () => {
@@ -39,20 +34,20 @@ describe('buildGroupUserRanking', () => {
     ]))
 
     const ranking = buildGroupUserRanking(e, '10086', [row('1'), row('2')])
-    expect(ranking.map(entry => entry.nickname)).toEqual(['昵称', '只有 name'])
+    expect(ranking.map(entry => entry.name)).toEqual(['昵称', '只有 name'])
   })
 
   it('群号与用户号都按宿主的 Number(id) || id 归一化，number 键也查得到', () => {
     // icqq 的 gml 两层键都是 number
     const e = eventWithMembers(new Map<string | number, unknown>([[114514, { card: '数字键' }]]), 10086)
 
-    expect(buildGroupUserRanking(e, '10086', [row('114514')])[0]?.nickname).toBe('数字键')
+    expect(buildGroupUserRanking(e, '10086', [row('114514')])[0]?.name).toBe('数字键')
   })
 
   it('查不到昵称时短 ID 原样显示', () => {
     const e = eventWithMembers(new Map())
 
-    expect(buildGroupUserRanking(e, '10086', [row('114514')])[0]?.nickname).toBe('114514')
+    expect(buildGroupUserRanking(e, '10086', [row('114514')])[0]?.name).toBe('114514')
   })
 
   it('查不到昵称时长 openid 截断成头尾，不整串铺出来', () => {
@@ -60,39 +55,39 @@ describe('buildGroupUserRanking', () => {
     const e = eventWithMembers(new Map())
 
     const entry = buildGroupUserRanking(e, '10086', [row(openid)])[0]
-    expect(entry?.nickname).toBe('A1B2C3…8F90')
-    // userId 本身不动，模板那一行照样能显示完整 ID
+    expect(entry?.name).toBe('A1B2C3…8F90')
+    // userId 本身不动，调用点还能拿它做别的
     expect(entry?.userId).toBe(openid)
   })
 
-  it('纯数字 QQ 号给头像直链，openid 不给', () => {
+  it('纯数字 QQ 号给头像直链，openid 现场生成一张，绝不留空', () => {
     const e = eventWithMembers(new Map())
 
     expect(buildGroupUserRanking(e, '10086', [row('114514')])[0]?.avatar)
       .toBe('https://q1.qlogo.cn/g?b=qq&nk=114514&s=640')
-    expect(buildGroupUserRanking(e, '10086', [row('A1B2C3D4E5F6')])[0]?.avatar).toBeUndefined()
+    // 模板契约要求 avatar 必有值，拿不到直链就得是一张能直接喂给 <img> 的 PNG
+    expect(buildGroupUserRanking(e, '10086', [row('A1B2C3D4E5F6')])[0]?.avatar)
+      .toMatch(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
   })
 
-  it('平台分布原样带过去，次数与顺序都不改', () => {
+  it('平台构成原样带过去，次数与顺序都不改', () => {
     const e = eventWithMembers(new Map())
+    const segments = [
+      { platform: 'douyin' as const, count: 3 },
+      { platform: 'bilibili' as const, count: 2 },
+      { platform: 'kuaishou' as const, count: 1 },
+      { platform: 'xiaohongshu' as const, count: 1 }
+    ]
 
-    expect(buildGroupUserRanking(e, '10086', [
-      row('1', { totalParses: 7, douyin: 3, bilibili: 2, kuaishou: 1, xiaohongshu: 1 })
-    ])).toEqual([
-      {
-        userId: '1',
-        nickname: '1',
-        totalParses: 7,
-        avatar: undefined,
-        platforms: { douyin: 3, bilibili: 2, kuaishou: 1, xiaohongshu: 1 }
-      }
-    ])
+    const entry = buildGroupUserRanking(e, '10086', [row('1', 7, segments)])[0]
+    expect(entry?.count).toBe(7)
+    expect(entry?.segments).toEqual(segments)
   })
 
   it('宿主完全没有 gml 时不炸，全部回落成 userId', () => {
     const e = {} as MessageEvent
 
-    expect(buildGroupUserRanking(e, '10086', [row('114514')])[0]?.nickname).toBe('114514')
+    expect(buildGroupUserRanking(e, '10086', [row('114514')])[0]?.name).toBe('114514')
   })
 
   it('空输入返回空数组', () => {
@@ -110,7 +105,7 @@ describe('buildGroupUserRanking', () => {
  */
 const templateSource = (path: string): string => readFileSync(resolve(import.meta.dirname, '..', '..', path), 'utf8')
 
-const GROUP_STATISTICS = 'ktr/template/statistics/group/components/GroupStatistics.tsx'
+const RANK_LIST = 'ktr/template/statistics/components/RankList.tsx'
 const GLOBAL_STATISTICS = 'ktr/template/statistics/global/components/GlobalStatistics.tsx'
 
 /**
@@ -145,13 +140,8 @@ const classNameRendering = (source: string, expr: string): string => {
 }
 
 describe('排行区块的名字不能被裁', () => {
-  it.each([
-    ['用户排行 · 昵称', GROUP_STATISTICS, 'user.nickname'],
-    ['用户排行 · userId', GROUP_STATISTICS, 'user.userId'],
-    ['群组排行 · 群名', GLOBAL_STATISTICS, 'group.groupName'],
-    ['群组排行 · 群号', GLOBAL_STATISTICS, 'group.groupId']
-  ])('%s 用 break-all 换行，不带任何裁切类名', (_name, template, expr) => {
-    const className = classNameRendering(templateSource(template), expr)
+  it('榜单的名字用 break-all 换行，不带任何裁切类名', () => {
+    const className = classNameRendering(templateSource(RANK_LIST), 'row.name')
 
     // 必须是 break-all 而不是 break-words：只有它会压低 min-content 宽度，
     // 长昵称 / openid 才缩得进被 flex 压窄的那一列，理由详见模板里的注释
@@ -159,5 +149,13 @@ describe('排行区块的名字不能被裁', () => {
     for (const clipping of CLIPPING_CLASSES) {
       expect(className).not.toContain(clipping)
     }
+  })
+
+  /**
+   * 上一条只守住 RankList 自己。全局海报的群组排行曾经是自己排的版，
+   * 改回去的话上面那条照样全绿、裁切却回来了，所以这里钉死它走的是同一个组件。
+   */
+  it('全局海报的群组排行走 RankList，不自己排版', () => {
+    expect(templateSource(GLOBAL_STATISTICS)).toContain('<RankList rows={groupRows}')
   })
 })

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { highlightStack, stackPalette } from '../../ktr/template/other/handlerError/components/stackHighlight'
 
@@ -57,12 +57,34 @@ describe('highlightStack', () => {
     expect(lineOf(html, 'Render.js')).toContain(dark.fn)
   })
 
-  it('行号-only 定位：行号进行列号色，不算进文件名', () => {
+  it('只带行号的定位不拆出行列号色，整串按文件名上色', () => {
     const html = highlightStack('    at foo (E:\\a\\b.ts:12)', true)
 
-    expect(html).toContain(span(dark.file, 'b.ts'))
-    expect(html).toContain(span(dark.num, ':12'))
-    expect(html).not.toContain(span(dark.file, 'b.ts:12'))
+    expect(html).toContain(span(dark.file, 'b.ts:12'))
+    expect(html).not.toContain(dark.num)
+  })
+
+  it('匿名帧：带行列号照常高亮，裸文件名无从判归属、整行压暗', () => {
+    const withPos = highlightStack('    at E:\\a\\b.ts:3:4', true)
+    expect(withPos).toContain(span(dark.file, 'b.ts'))
+    expect(withPos).toContain(span(dark.num, ':3:4'))
+
+    const bare = highlightStack('    at <anonymous>', true)
+    expect(bare).toContain(span(dark.dim, '&lt;anonymous&gt;'))
+    for (const bright of [dark.fn, dark.file, dark.num]) expect(bare).not.toContain(bright)
+  })
+
+  it('isOwnFrame 覆盖默认判定：装在 node_modules 里的本插件帧照样高亮', () => {
+    const frame = '    at Render (/srv/node_modules/karin-plugin-kkk/lib/main.js:84860:65)'
+
+    expect(highlightStack(frame, true)).not.toContain(dark.fn)
+
+    const isOwnFrame = vi.fn(() => true)
+    const html = highlightStack(frame, true, { isOwnFrame })
+    expect(isOwnFrame).toHaveBeenCalledWith('/srv/node_modules/karin-plugin-kkk/lib/main.js:84860:65')
+    expect(html).toContain(span(dark.fn, 'Render'))
+    expect(html).toContain(span(dark.file, 'main.js'))
+    expect(html).toContain(span(dark.num, ':84860:65'))
   })
 
   it('HTML 全程转义 —— 结果进 dangerouslySetInnerHTML', () => {
@@ -73,10 +95,10 @@ describe('highlightStack', () => {
     expect(html).not.toContain('onerror="')
   })
 
-  it('CJK 段落套上 HarmonyOSHans 字体', () => {
+  it('CJK 段落套上正文字体', () => {
     const html = highlightStack('Error: 平台返回了反爬页面', true)
 
-    expect(html).toContain('<span class="font-[HarmonyOSHans-Regular]">平台返回了反爬页面</span>')
+    expect(html).toContain('<span class="font-sans">平台返回了反爬页面</span>')
   })
 })
 
@@ -86,6 +108,24 @@ describe('stackPalette', () => {
 
     for (const key of Object.keys(dark) as Array<keyof typeof dark>) {
       expect(dark[key], key).not.toBe(light[key])
+    }
+  })
+
+  it('十六进制色全落在暖红底的邻近色相（玫瑰到琥珀），不混入蓝紫', () => {
+    const hueOf = (hex: string): number => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      const max = Math.max(r, g, b)
+      const d = max - Math.min(r, g, b)
+      const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4
+      return (h * 60 + 360) % 360
+    }
+
+    for (const palette of [dark, stackPalette(false)]) {
+      for (const [key, color] of Object.entries(palette)) {
+        if (!color.startsWith('#')) continue
+        const hue = hueOf(color)
+        expect(hue >= 330 || hue <= 60, `${key} ${color} hue=${hue.toFixed(0)}`).toBe(true)
+      }
     }
   })
 })

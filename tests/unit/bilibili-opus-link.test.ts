@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import type { RichTextDocument } from '@kkk/richtext'
-import { createOpusLinkNode, extractRichTextPlainText } from '../../src/module/utils/richtext/parse/index'
+import { createOpusLinkNode, extractRichTextPlainText } from '../../src/richtext/parse/index'
 import { renderRichTextToReact } from '../../ktr/richtext/react/index'
 import * as dynamicTextModule from '../../src/module/platform/bilibili/dynamicText'
 

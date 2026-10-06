@@ -22,7 +22,7 @@ import type { CommandEvent } from '../../src/types/message'
  * `utils/ParseCoordinator.ts`（截断上限从它的预算推导，用替身就等于自己跟自己对答案）。
  */
 
-/** `buildAmagiRequestConfig()` 的替身返回值，只用来认第三个实参真的到位 */
+/** `buildAmagiRequestConfig()` 的替身返回值，只用来认请求配置真的到位 */
 const requestConfig = vi.hoisted(() => ({ timeout: 15_000 }))
 
 const doubles = vi.hoisted(() => ({
@@ -42,7 +42,6 @@ const doubles = vi.hoisted(() => ({
 }))
 
 const config = vi.hoisted(() => ({
-  cookies: {} as { douyin?: string },
   douyin: {} as { live?: { maxDuration?: number, quality?: string } },
   bilibili: {} as { live?: { maxDuration?: number, qn?: number } },
   upload: {} as { usefilelimit?: boolean, filelimit?: number }
@@ -80,7 +79,6 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
     fetchLiveRoomInfo: doubles.fetchLiveRoomInfo,
     fetchUserProfile: doubles.fetchUserProfile
   },
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
@@ -140,7 +138,6 @@ const livingRoom = (overrides: Record<string, unknown> = {}): unknown => ({
 beforeEach(() => {
   vi.clearAllMocks()
 
-  config.cookies = { douyin: 'douyin-ck' }
   config.douyin = {}
   config.bilibili = {}
   config.upload = {}
@@ -213,7 +210,7 @@ describe('recordLiveRoom 抖音取流', () => {
     expect(event.reply.mock.calls[0]?.[0]).toContain('画质：蓝光')
   })
 
-  it('直播间那一跳落在 fetchLiveRoomInfo 上，参数、Cookie、请求配置依次到位', async () => {
+  it('直播间那一跳落在 fetchLiveRoomInfo 上，参数与请求配置依次到位', async () => {
     doubles.resolveDouyinLiveRoom.mockImplementation(async (
       _id: unknown,
       fetch: DouyinLiveApiFetcher
@@ -224,11 +221,9 @@ describe('recordLiveRoom 抖音取流', () => {
 
     await recordLiveRoom(createEvent(), 'douyin', DOUYIN_URL)
 
-    // amagi 收的是 `(options, cookie, requestConfig)`。cookie 排在第二位，
-    // 和 options 换了位置不会崩、只会让请求变成未登录态，回来一份空数据。
+    // 实例方法只收 (options, requestConfig)，两位换了不崩，只会带着空 options 发出去拿回空数据
     expect(doubles.fetchLiveRoomInfo).toHaveBeenCalledWith(
       { room_id: '7300', web_rid: '26139686' },
-      'douyin-ck',
       requestConfig
     )
     // 分支写死方法名，串台了就是拿房间参数去打主页接口
@@ -248,7 +243,6 @@ describe('recordLiveRoom 抖音取流', () => {
 
     expect(doubles.fetchUserProfile).toHaveBeenCalledWith(
       { sec_uid: 'MS4wLjABAAAA' },
-      'douyin-ck',
       requestConfig
     )
     expect(doubles.fetchLiveRoomInfo).not.toHaveBeenCalled()

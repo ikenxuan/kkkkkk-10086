@@ -149,7 +149,8 @@ describe('登录态方法绝不缓存', () => {
   /**
    * 上面那条对**拼错的名字**是空洞满足的：不存在的方法名天然不在白名单里，
    * 断言照样通过。而这张表在运行时不参与判定，拼错了没有任何东西会响——
-   * 正是它要防的那种静默失效。所以这里再钉一层：名字必须真的是某个调用点在调的方法。
+   * 正是它要防的那种静默失效。所以这里再钉一层：插件侧自己在调的那几个名字，
+   * 必须真的是某个调用点在调的方法。
    */
   it('绝不缓存清单里的名字都能在 B站 调用点里找到', async () => {
     const { readFileSync, readdirSync } = await import('node:fs')
@@ -159,7 +160,14 @@ describe('登录态方法绝不缓存', () => {
       .map(name => readFileSync(`src/module/platform/bilibili/${name}`, 'utf8'))
       .join('\n')
 
-    for (const method of NEVER_CACHE_METHODS.bilibili) {
+    // requestLoginQrcode 和 checkQrcodeStatus 由 amagi v7 的会话引擎（bilibili.login.qrcode().watch()）在包内部调用，插件侧没有调用点，这条守卫管不到它们；它们仍在 NEVER_CACHE_METHODS 里，由下面那条行为测试兜着
+    const methodsWithCallSites = [
+      'fetchLoginStatus',
+      'requestCaptchaFromVoucher',
+      'validateCaptchaResult'
+    ]
+
+    for (const method of methodsWithCallSites) {
       expect(
         sources.includes(`.${method}(`),
         `${method} 在 platform/bilibili 下没有任何调用点——要么拼错了，要么 amagi 改了名`

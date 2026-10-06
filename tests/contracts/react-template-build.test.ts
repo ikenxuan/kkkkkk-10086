@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { createTemplateRegistrySource } from '../../src/module/tooling/react-template/registry-generator'
+import { createTemplateRegistrySource } from '../../scripts/react-template/registry-generator'
 
 interface PackageJson {
   files?: string[]
@@ -16,7 +16,7 @@ const root = resolve(import.meta.dirname, '..', '..')
 const packageJson = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as PackageJson
 const karinTemplateConfig = readFileSync(resolve(root, 'karin.template.ts'), 'utf8')
 const templateBuildSource = readFileSync(
-  resolve(root, 'src', 'module', 'tooling', 'template-build.ts'),
+  resolve(root, 'scripts', 'template-build.ts'),
   'utf8'
 )
 const defaultLayoutSource = readFileSync(resolve(root, 'ktr', 'template', 'components', 'DefaultLayout.tsx'), 'utf8')
@@ -27,11 +27,7 @@ const isIgnoredByGit = (path: string): boolean => spawnSync(
   { cwd: root }
 ).status === 0
 
-// scripts 里的可执行文件一律按路径直调（node node_modules/<包>/...），不写裸命令。
-// 原因：宿主 Yunzai 是 pnpm workspace 根，本插件的 node_modules/.bin 一旦缺失，
-// 裸命令就会向上穿透到宿主根 .bin，拿到被 public-hoist 提升上去的另一个版本
-// （eslint 就这样从 9.11.1 变成 10.8.1，然后崩在 scopeManager.addGlobals）。
-// 所以下面断言「哪一步在做什么」，不断言字面拼写。
+// 调用拼写按宿主根 .bin 有无同名副本分级（归 migration-tooling.test.mjs 管），这里只断言「哪一步在做什么」
 const stepsOf = (script: string): string[] => script
   .split('&&')
   .map((step) => step.trim())
@@ -71,7 +67,7 @@ describe('React template distribution contract', () => {
 
   it('drives the standalone template build through the tsconfig-shimming wrapper', () => {
     expect(packageJson.scripts?.['build:template']).toBe('pnpm template:build')
-    expect(packageJson.scripts?.['template:build']).toContain('src/module/tooling/template-build.ts')
+    expect(packageJson.scripts?.['template:build']).toContain('scripts/template-build.ts')
 
     // 真正的构建器是 ktr。包一层脚本只为在构建期间临时摘掉两个只描述 src/ 产出边界的
     // 选项——ktr 会用根 tsconfig 去类型检查它自己生成的入口文件，带着 rootDir 会失败。
@@ -115,7 +111,7 @@ describe('React template distribution contract', () => {
   })
 
   it('cleans stale template-owned outputs without touching unrelated lib output', () => {
-    const cleanerCli = resolve(root, 'src', 'module', 'tooling', 'react-template', 'build-cleaner-cli.ts')
+    const cleanerCli = resolve(root, 'scripts', 'react-template', 'build-cleaner-cli.ts')
     expect(existsSync(cleanerCli)).toBe(true)
     expect(packageJson.scripts?.['clean:template']).toContain('build-cleaner-cli.ts')
 
@@ -256,7 +252,7 @@ describe('React template distribution contract', () => {
     ]))
     expect(existsSync(resolve(root, 'karin.template.ts'))).toBe(true)
     expect(existsSync(resolve(root, 'tsconfig.template.json'))).toBe(true)
-    expect(existsSync(resolve(root, 'src', 'module', 'tooling', 'react-template', 'registry-cli.ts'))).toBe(true)
+    expect(existsSync(resolve(root, 'scripts', 'react-template', 'registry-cli.ts'))).toBe(true)
     expect(existsSync(resolve(root, 'ktr', 'template', 'other', 'help', 'index.tsx'))).toBe(true)
   })
 })

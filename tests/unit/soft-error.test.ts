@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import type { AmagiError as AmagiErrorContract } from '@ikenxuan/amagi'
 import {
   AmagiError,
   SOFT_ERROR_CODES,
@@ -7,6 +8,7 @@ import {
   readAmagiFailureCode,
   softFetch
 } from '../../src/module/platform/common/softError'
+import type { AmagiFailureEnvelope } from '../../src/module/platform/common/softError'
 import { RequestTimeoutError } from '../../src/module/utils/RequestGuard'
 
 /** amagi 抛出来的失败对象形状：`Object.assign(new Error(...), { code, data, amagiError })` */
@@ -25,15 +27,40 @@ const amagiFailureResult = (code: number) => ({
   data: { code, message: 'UP主已关闭评论区', data: null }
 })
 
+/**
+ * amagi v7 的失败信封：平台业务码挪进了 `error.platform.code`，顶层只剩 success / error / message / meta。
+ * @param code 平台业务码
+ * @param message 平台原文
+ * @param classification amagi 自己判出来的大类与字符串码
+ * @param raw 原始响应体。v7 只在 `createClient({ debug: true })` 且确实收到响应时才填它
+ */
+const amagiEnvelope = (
+  code: number,
+  message: string,
+  classification: { kind: AmagiErrorContract['kind'], code: AmagiErrorContract['code'] },
+  raw?: unknown
+): AmagiFailureEnvelope => ({
+  success: false,
+  error: {
+    kind: classification.kind,
+    code: classification.code,
+    message,
+    retryable: false,
+    platform: { code },
+    raw
+  },
+  message,
+  meta: { platform: 'bilibili', endpoint: 'comments', requestId: 'req-soft', attempts: 1 }
+})
+
 describe('SOFT_ERROR_CODES', () => {
   it('only whitelists the two provable bilibili comment-refusal codes', () => {
     expect(SOFT_ERROR_CODES.bilibili).toEqual([12061, 12002])
   })
 
-  it('keeps the other three platforms empty because amagi drops their business codes', () => {
-    // amagi 6.5.0 的抖音 / 快手 / 小红书失败 Result 的 code 恒为 500
-    // （dist/default/index.cjs:4169 / :6860 / :7246 都没传 code 参数），
-    // 500 不携带业务语义，放进白名单等于把所有失败都当正常拒绝。
+  it('keeps the other three platforms empty because no first-hand code table exists', () => {
+    // v7 的 `error.platform.code` 四个平台都透传了，但抖音 / 快手 / 小红书没有能划出
+    // 「哪些码属于正常业务拒绝」的一手依据，猜一个放进白名单等于把真故障吞成静默无反应。
     expect(SOFT_ERROR_CODES.douyin).toEqual([])
     expect(SOFT_ERROR_CODES.kuaishou).toEqual([])
     expect(SOFT_ERROR_CODES.xiaohongshu).toEqual([])
@@ -49,6 +76,11 @@ describe('SOFT_ERROR_CODES', () => {
 describe('readAmagiFailureCode', () => {
   it('reads the top level code first', () => {
     expect(readAmagiFailureCode(amagiFailureResult(12061))).toBe(12061)
+  })
+
+  it('reads the v7 error.platform.code when the envelope never went through the wrapper', () => {
+    // 没经过 `wrapAmagiClient` 的裸 v7 信封顶层没有 code，业务码只在这里
+    expect(readAmagiFailureCode({ error: { kind: 'risk', code: 'RISK_CONTROL', platform: { code: -352 } } })).toBe(-352)
   })
 
   it('falls back to error.code then rawError.code', () => {
@@ -100,19 +132,24 @@ describe('softFetch', () => {
   })
 
   it('rethrows an AmagiError whose code is not whitelisted, unchanged', async () => {
-    const error = new AmagiError(-352, '风控校验失败', { v_voucher: 'v' }, { errorDescription: '风控' })
+    const error = new AmagiError(
+      amagiEnvelope(-352, '风控校验失败', { kind: 'risk', code: 'RISK_CONTROL' }, { v_voucher: 'v' })
+    )
 
     await expect(softFetch(async () => { throw error }, SOFT_ERROR_CODES.bilibili)).rejects.toBe(error)
   })
 
   it('softens an AmagiError whose code is whitelisted', async () => {
-    const error = new AmagiError(12061, 'UP主已关闭评论区', { replies: null }, { errorDescription: '关了' })
+    const error = new AmagiError(
+      amagiEnvelope(12061, 'UP主已关闭评论区', { kind: 'unavailable', code: 'PLATFORM_ERROR' }, { replies: null })
+    )
 
     const result = await softFetch(async () => { throw error }, SOFT_ERROR_CODES.bilibili)
 
     expect(result).toMatchObject({
       success: false,
       code: 12061,
+      // 对齐 amagi 信封的 `message`（也就是平台原文），不是 `Error.message` 上那串带端点与 requestId 的描述
       message: 'UP主已关闭评论区',
       data: { replies: null },
       soft: true

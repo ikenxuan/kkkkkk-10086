@@ -104,7 +104,6 @@ vi.mock('../../src/module/platform/douyin/getid', () => ({
 
 vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: douyinFetcherStub,
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
@@ -124,7 +123,7 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 

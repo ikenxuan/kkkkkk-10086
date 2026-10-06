@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/live-room'
+import type { DouyinLiveApiFetcher, DouyinLiveApiMethod } from '../../src/module/platform/douyin/live-room'
 
 /**
  * `douyin/live-room.ts` 的两步解析护栏。
@@ -27,11 +27,10 @@ globalThis.logger = {
 const { resolveDouyinLiveRoom } = await import('../../src/module/platform/douyin/live-room')
 
 /**
- * 方法名从被测模块的入参类型上取，下面的期望序列都用 `satisfies` 钉在它上面。
+ * 方法名直接从被测模块导入，下面的期望序列都用 `satisfies` 钉在它上面。
  * `toEqual` 的形参是无约束泛型，光写字面量的话方法名再改一次这里会静默变成
  * 「断言一串谁也不会调用的名字」—— 是 satisfies 那一句让它在类型检查时就报出来。
  */
-type DouyinLiveApiMethod = Parameters<DouyinLiveApiFetcher>[0]
 
 /** 一次被拦下来的取数调用 */
 interface FetchCall {
@@ -115,8 +114,7 @@ describe('resolveDouyinLiveRoom 的两步补号', () => {
     // 两者都必须非空，否则 amagi 的 zod 直接 invalid_type。
     expect(calls[1]?.options).toEqual({
       room_id: '7300000000000000000',
-      web_rid: '26139686',
-      typeMode: 'strict'
+      web_rid: '26139686'
     })
   })
 

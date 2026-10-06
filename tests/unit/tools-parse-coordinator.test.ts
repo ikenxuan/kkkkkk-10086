@@ -79,7 +79,6 @@ vi.mock('../../src/module/db/index', () => ({
 // 任何方法都返回 undefined，与旧的 `getDouyinData: vi.fn()` 同义：这些用例不该走到取数
 vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
@@ -554,10 +553,11 @@ describe('kkkTools douyin work selection coordination', () => {
 
     await expect(Promise.all([first, second])).resolves.toEqual([true, true])
     // 表情回应是走协调器之后新拿到的能力；解析统计是原来就有、不能丢的。
+    // 第 4 个参数只判「有」：本文件跑真实时钟，durationMs 不可复现，形态与耗时的口径由 tools.test.ts 钉住。
     expect(reactionStates.get('dy-pick-a')).toEqual(['queued', 'processing', 'succeeded'])
     expect(reactionStates.get('dy-pick-b')).toEqual(['queued', 'processing', 'succeeded'])
-    expect(recordParseMock).toHaveBeenCalledWith('20001', '1', 'douyin')
-    expect(recordParseMock).toHaveBeenCalledWith('20001', '2', 'douyin')
+    expect(recordParseMock).toHaveBeenCalledWith('20001', '1', 'douyin', expect.any(Object))
+    expect(recordParseMock).toHaveBeenCalledWith('20001', '2', 'douyin', expect.any(Object))
   })
 
   it('同一个作品的重复提交只跑一遍 handler', async () => {

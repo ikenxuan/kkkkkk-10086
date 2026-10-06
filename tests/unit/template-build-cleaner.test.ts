@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   cleanTemplateBuild,
   resolveTemplateBuildTargets
-} from '../../src/module/tooling/react-template/build-cleaner'
+} from '../../scripts/react-template/build-cleaner'
 
 const temporaryRoots: string[] = []
 

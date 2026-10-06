@@ -105,7 +105,7 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -118,7 +118,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { Bilibili } = await import('../../src/module/platform/bilibili/bilibili')
-const { dedupeBilibiliVideoStreams } = await import('../../src/module/platform/bilibili/stream')
+const { dedupeBilibiliVideoStreams, pickFirstBilibiliStreamUrl } = await import('../../src/module/platform/bilibili/stream')
 const {
   bilibiliProcessVideos,
   getvideosize
@@ -403,6 +403,18 @@ describe('dedupeBilibiliVideoStreams', () => {
   })
 })
 
+describe('pickFirstBilibiliStreamUrl', () => {
+  it('跳过没有地址的条目，取第一条挑得出地址的', () => {
+    expect(pickFirstBilibiliStreamUrl([{ base_url: '' }, {}, { base_url: 'https://example.com/a.m4s' }]))
+      .toBe('https://example.com/a.m4s')
+  })
+
+  it('列表缺失或为空时返回空串', () => {
+    expect(pickFirstBilibiliStreamUrl(undefined)).toBe('')
+    expect(pickFirstBilibiliStreamUrl([])).toBe('')
+  })
+})
+
 describe('Bilibili adapter lookup', () => {
   it('does not require an event object when the caller only inspects the adapter', () => {
     const instance = new Bilibili(undefined, {})
@@ -598,6 +610,81 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
 })
 
 /**
+ * 无音轨稿件原来被 `dash.audio.length` 挡在画质选择之外，掉进兜底分支拿 `dash.video[0]`：
+ * 那条只有 bandwidth 没有 size，videoSize 恒为 '0.00'。于是画质偏好对它失效、
+ * 体积上限也永远判不到它（0 > 上限恒假）。这批用例钉住已登录 + 非视频优先时它也走画质选择。
+ */
+describe('parseOneVideo 无音轨稿件的画质选择', () => {
+  const VIDEO_120 = 'https://example.com/v120.m4s'
+  const VIDEO_80 = 'https://example.com/v80.m4s'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    configMock.app = { parseTip: false }
+    configMock.bilibili = { bilibiliTip: ['视频'], videopriority: false, videoQuality: 80 }
+    vi.mocked(checkCk).mockResolvedValue({ Status: 'isLogin', isVIP: false } as never)
+    vi.mocked(downloadVideo).mockResolvedValue(true as never)
+    headersByUrl.set(VIDEO_80, contentRange(30))
+  })
+
+  /** 两档视频流、4K 排在前面；audio 不传就是没有音轨的稿件，dash 条目刻意只带 bandwidth 不带 size */
+  const audiolessSubject = (reply: ReturnType<typeof vi.fn>, audio?: unknown[]) => {
+    const instance = new Bilibili({ reply } as never, { type: 'one_video' })
+    Object.assign(instance, {
+      amagi: {
+        bilibili: {
+          fetchVideoInfo: vi.fn(async () => oneVideoInfoFixture),
+          fetchVideoStreamUrl: vi.fn(async () => ({
+            data: {
+              accept_description: ['超清 4K', '高清 1080P'],
+              dash: {
+                video: [
+                  { id: 120, base_url: VIDEO_120, backup_url: [], bandwidth: 1 },
+                  { id: 80, base_url: VIDEO_80, backup_url: [], bandwidth: 1 }
+                ],
+                ...(audio ? { audio } : {})
+              }
+            }
+          }))
+        }
+      }
+    })
+    return instance
+  }
+
+  it.each([
+    ['缺失', undefined],
+    ['为空数组', []]
+  ])('dash.audio %s 时仍按配置的画质挑流，且不对空音频地址发 HEAD', async (_label, audio) => {
+    const { mergeFile } = await import('../../src/module/utils/index')
+    const reply = vi.fn(async () => ({ message_id: 1 }))
+    const instance = audiolessSubject(reply, audio)
+
+    await expect(instance.parse({ type: 'one_video', bvid: 'BV1test' }))
+      .resolves.toMatchObject({ outcome: 'succeeded' })
+
+    // 只对选中的 1080P 视频流探测过一次体积：没走兜底分支（那条不发 HEAD），也没把空串当音频地址发出去
+    expect(headerRequests).toEqual([VIDEO_80])
+    // 下载的是画质选择后的那条，而不是 dash.video[0] 的 4K
+    expect(vi.mocked(downloadVideo).mock.calls[0]?.[1]).toMatchObject({ video_url: VIDEO_80 })
+    expect(mergeFile).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalledWith(expect.stringContaining('视频太大了'), expect.anything())
+  })
+
+  // 体积从 '0.00' 变成真实值后，`upload.filelimit` 对这类稿件开始生效：30MB 超过 10MB 上限就改推链接
+  it('体积超过 upload.filelimit 时改推链接，不再因为体积恒为 0 而免检', async () => {
+    configMock.upload = { usefilelimit: true, filelimit: 10 }
+    const reply = vi.fn(async () => ({ message_id: 1 }))
+    const instance = audiolessSubject(reply)
+
+    await instance.parse({ type: 'one_video', bvid: 'BV1test' })
+
+    expect(reply).toHaveBeenCalledWith(expect.stringContaining('当前解析到的视频大小为 30MB'), expect.anything())
+    expect(downloadVideo).not.toHaveBeenCalled()
+  })
+})
+
+/**
  * `bilibiliCdnMode` 的改写次序在 bilibili-cdn.test.ts 里逐条钉过了，那批用例测的是纯函数。
  * 这里钉的是另一件事：面板上那两个开关到底有没有走到下载层。
  *
@@ -634,7 +721,7 @@ describe('CDN 选路配置到下载层的交接', () => {
     } as never)
   }
 
-  it('开着测速时只有视频流带 probeCdn，音频流不带', async () => {
+  it('开着测速时视频流和音频流都带 probeCdn', async () => {
     configMock.bilibili = { bilibiliCdnProbe: true }
     const { downloadFile } = await import('../../src/module/utils/index')
 
@@ -642,12 +729,13 @@ describe('CDN 选路配置到下载层的交接', () => {
 
     const [video, audio] = vi.mocked(downloadFile).mock.calls
     expect(video?.[1]).toMatchObject({ probeCdn: true })
-    // 音频那一路刻意不测速：它只有几兆，为它多等一次握手不值得，而且两路流的主机名
-    // 基本相同，视频那次的结果已经进了按主机缓存的表，音频直接命中。
-    expect(audio?.[1]).not.toMatchObject({ probeCdn: true })
+    // 音频那一路曾被刻意排除在测速外，理由是「主机名相同，能命中视频那次的缓存」。
+    // 实测推翻了它：两条流是并发下的，音频开始时视频那次的探测还没回来，缓存是空的 ——
+    // 而用户遇到的那次限速恰恰只掐了音频（同时视频跑在 10MB/s）。
+    expect(audio?.[1]).toMatchObject({ probeCdn: true })
   })
 
-  it('默认（配置里没有这一项）不测速，不给新主机的首次下载加等待', async () => {
+  it('键缺失时不测速 —— 默认值写在 yaml 里，读取侧只认布尔真值', async () => {
     configMock.bilibili = {}
     const { downloadFile } = await import('../../src/module/utils/index')
 
@@ -1123,6 +1211,24 @@ describe('bilibiliProcessVideos automatic size strategy', () => {
     expect(result.videoList).toEqual([stream(80, 'u80')])
     expect(result.accept_description).toEqual([])
     expect(result.selectedQuality).toBe('')
+  })
+
+  // 无音轨稿件传进来的是空串：逐条探测时不能把空地址当音频发 HEAD，画质只按视频流体积挑
+  it('audioUrl 为空时只探测视频流，按视频体积挑画质', async () => {
+    configMock.bilibili = { videoQuality: 0 }
+    configMock.upload = { usefilelimit: true, filelimit: 50 }
+    headersByUrl.set('u120', contentRange(60))
+    headersByUrl.set('u80', contentRange(45))
+
+    const result = await bilibiliProcessVideos(
+      { accept_description: ['超清 4K', '高清 1080P'], bvid: 'BV1', qn: 0 },
+      [stream(120, 'u120'), stream(80, 'u80')],
+      ''
+    )
+
+    expect(headerRequests).toEqual(['u120', 'u80'])
+    expect(result.videoList).toEqual([stream(80, 'u80')])
+    expect(result.selectedQuality).toBe('高清 1080P')
   })
 })
 

@@ -22,13 +22,19 @@ const MASTER_ID = '2000000001'
 /** QQBot，故意不登记在 master 表里 —— 老 bug 就是给它配了 MASTER_ID */
 const BOT_UNREGISTERED = '3000000001'
 
-const cfgMock = vi.hoisted(() => ({ masterQQ: [] as unknown[], master: {} as unknown }))
-const appConfigMock = vi.hoisted(() => ({ app: { errorLogSendTo: [] as string[] } }))
+const cfgMock = vi.hoisted(() => ({
+  masterQQ: [] as unknown[],
+  master: {} as unknown
+}))
+const appConfigMock = vi.hoisted(() => ({
+  app: { errorLogSendTo: [] as string[] },
+  pushlist: { douyin: [] as unknown[], bilibili: [] as unknown[] }
+}))
 
-vi.mock('../../src/runtime/host/config', () => ({ default: cfgMock }))
+vi.mock('../../src/runtime/config', () => ({ default: cfgMock }))
 vi.mock('../../src/module/utils/Config', () => ({ default: appConfigMock }))
 
-const { hasErrorReportTarget } = await import('../../src/module/utils/ErrorHandler/sender')
+const { hasErrorReportTarget, sendErrorToAllMasters, sendErrorToMaster } = await import('../../src/module/utils/ErrorHandler/sender')
 
 /** 造一个带 self_id 的最小事件；`ctx.event` 只需要被 getBotId 认出来 */
 const ctxWith = (selfId?: string, reply?: () => Promise<void>) => ({
@@ -37,6 +43,16 @@ const ctxWith = (selfId?: string, reply?: () => Promise<void>) => ({
   logs: [],
   event: selfId === undefined && !reply ? undefined : { self_id: selfId, reply }
 }) as unknown as Parameters<typeof hasErrorReportTarget>[0]
+
+/** 定时推送的形状：没有事件，只有 businessName + platform */
+const pushCtx = (platform: 'douyin' | 'bilibili') => ({
+  error: new Error('boom'),
+  options: { businessName: '抖音更新推送', platform },
+  logs: []
+}) as unknown as Parameters<typeof hasErrorReportTarget>[0]
+
+/** pushlist 里的群号形如 `群号:botId`，冒号后半段才是 Bot */
+const pushItem = (botId: string) => [{ group_id: [`123456789:${botId}`] }]
 
 beforeEach(() => {
   // TRSS 的真实形状：对象而不是数组，键是 Bot 自己的 uin。
@@ -47,6 +63,8 @@ beforeEach(() => {
     stdin: ['stdin']
   }
   cfgMock.masterQQ = [MASTER_ID, 'stdin']
+  appConfigMock.pushlist.douyin = []
+  appConfigMock.pushlist.bilibili = []
   appConfigMock.app.errorLogSendTo = ['master']
 })
 
@@ -81,10 +99,33 @@ describe('hasErrorReportTarget', () => {
     expect(hasErrorReportTarget(ctxWith(BOT_UNREGISTERED))).toBe(false)
   })
 
-  it('定时推送没有事件（拿不到 botId）时没有收件人', () => {
-    // 这条是老 bug 的另一半：定时任务 ctx.event 为 undefined，
-    // 原来会静默 return 而不留任何日志
+  it('定时推送没有事件、也没有 platform 时没有收件人', () => {
+    // 推送路径的兜底要 platform 才走得通（它决定去 pushlist 的哪个平台取 botId）。
+    // 这条钉的是「连 platform 都没有」时不能瞎猜一个 Bot 出来
     expect(hasErrorReportTarget(ctxWith(undefined))).toBe(false)
+  })
+
+  it('定时推送从 pushlist 推出 botId 后算有收件人', () => {
+    // 推送任务的 ctx.event 是 undefined，只按事件取 botId 会一路返回 undefined，
+    // 于是「推送出错了」这件事在主人那边永远没有下文
+    appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED)
+    expect(hasErrorReportTarget(pushCtx('douyin'))).toBe(true)
+  })
+
+  it('pushlist 里那个 bot 没登记主人时仍旧没有收件人', () => {
+    appConfigMock.pushlist.douyin = pushItem(BOT_UNREGISTERED)
+    expect(hasErrorReportTarget(pushCtx('douyin'))).toBe(false)
+  })
+
+  it('pushlist 里没有对应平台时不猜另一个平台的 Bot', () => {
+    appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED)
+    expect(hasErrorReportTarget(pushCtx('bilibili'))).toBe(false)
+  })
+
+  it('有事件时不会去看 pushlist', () => {
+    // 事件自带 self_id，走它；pushlist 里配的是另一个 Bot，拿错就是发错人
+    appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED_2)
+    expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
   })
 
   it('只有 masterQQ 的宿主（Miao-Yunzai）行为不变', () => {
@@ -97,5 +138,69 @@ describe('hasErrorReportTarget', () => {
     cfgMock.master = [MASTER_ID]
     cfgMock.masterQQ = []
     expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
+  })
+})
+
+describe('master 与 allMasters 的投递', () => {
+  /** 第二个主人号，用来证明 allMasters 确实发给了整张表 */
+  const MASTER_ID_2 = '2000000002'
+  /** 记录每个 Bot 各发了哪些人，用来钉「这张卡是从哪个 Bot 出去的」 */
+  let delivered: string[] = []
+  let deliveredBy: Record<string, string[]> = {}
+
+  beforeEach(() => {
+    delivered = []
+    deliveredBy = {}
+    cfgMock.master = { [BOT_REGISTERED]: [MASTER_ID, MASTER_ID_2] }
+    globalThis.Bot = Object.fromEntries(
+      [BOT_REGISTERED, BOT_REGISTERED_2].map(botId => [
+        botId,
+        {
+          pickFriend: (userId: string) => ({
+            sendMsg: async () => {
+              delivered.push(userId)
+              ;(deliveredBy[botId] ??= []).push(userId)
+            }
+          })
+        }
+      ])
+    ) as unknown as typeof Bot
+  })
+
+  it('两项都勾时第一个主人只收到一张卡', async () => {
+    appConfigMock.app.errorLogSendTo = ['master', 'allMasters']
+    const ctx = ctxWith(BOT_REGISTERED)
+
+    expect(await sendErrorToMaster(ctx, 'card')).toBe(false)
+    expect(await sendErrorToAllMasters(ctx, 'card')).toBe(true)
+    expect(delivered).toEqual([MASTER_ID, MASTER_ID_2])
+  })
+
+  it('只勾 master 时照常发给第一个主人', async () => {
+    appConfigMock.app.errorLogSendTo = ['master']
+    const ctx = ctxWith(BOT_REGISTERED)
+
+    expect(await sendErrorToMaster(ctx, 'card')).toBe(true)
+    expect(await sendErrorToAllMasters(ctx, 'card')).toBe(false)
+    expect(delivered).toEqual([MASTER_ID])
+  })
+
+  it('定时推送把卡发给 pushlist 里那个 Bot', async () => {
+    appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED_2)
+    cfgMock.master = { [BOT_REGISTERED_2]: [MASTER_ID] }
+
+    expect(await sendErrorToMaster(pushCtx('douyin'), 'card')).toBe(true)
+    // 走的是 pushlist 里那个 Bot，不是碰巧排在前面的 BOT_REGISTERED
+    expect(deliveredBy[BOT_REGISTERED_2]).toEqual([MASTER_ID])
+    expect(deliveredBy[BOT_REGISTERED]).toBeUndefined()
+  })
+
+  it('有事件时仍旧按事件的 self_id 投递', async () => {
+    appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED_2)
+    cfgMock.master = { [BOT_REGISTERED]: [MASTER_ID] }
+
+    expect(await sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(true)
+    expect(deliveredBy[BOT_REGISTERED]).toEqual([MASTER_ID])
+    expect(deliveredBy[BOT_REGISTERED_2]).toBeUndefined()
   })
 })

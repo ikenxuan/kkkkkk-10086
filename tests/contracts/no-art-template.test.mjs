@@ -35,7 +35,7 @@ test('image rendering has no legacy HTML fallback or bridge template', () => {
 test('the React renderer owns the static HTML handoff to Yunzai Puppeteer', () => {
   const renderSource = read('src/module/utils/Render.ts')
   const registrySource = read('src/module/utils/react-template/registry.ts')
-  const hostSource = read('src/runtime/host/puppeteer.ts')
+  const hostSource = read('src/runtime/puppeteer.ts')
 
   // standalone 运行时自己 SSR、自己把文档写进一次性目录，交回来的是路径 + cleanup，
   // 不再是 HTML 字符串。Render 只负责截图和善后。

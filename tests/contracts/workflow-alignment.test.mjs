@@ -370,7 +370,7 @@ test('release configuration and package file contract are present', () => {
   // workspace root，所以改成同一个说明符按 tsconfig 分别解析，见下一个断言。
   assert.deepEqual(tsconfig.compilerOptions.paths, {
     '@/*': ['./src/*'],
-    '@kkk/richtext': ['./src/module/utils/richtext/index.ts']
+    '@kkk/richtext': ['./src/richtext/index.ts']
   })
   assert.equal(tsconfig.compilerOptions.moduleDetection, 'force')
   assert.equal(tsconfig['tsc-alias'].resolveFullPaths, true)
@@ -389,7 +389,7 @@ test('@kkk/richtext resolves to the react-free core on the src side and to the k
   // 本仓库不能开自己的 workspace root（宿主 Yunzai 工作区里的单包插件，bare `pnpm install`
   // 会动到正在运行的 bot 的 node_modules），于是改成：核心留在 rootDir(./src) 内，同一个
   // 说明符按 tsconfig / bundler 分别解析。两边的 import 写法因此和上游完全一致。
-  const corePath = './src/module/utils/richtext/index.ts'
+  const corePath = './src/richtext/index.ts'
   const barrelPath = './ktr/richtext/index.ts'
 
   // 编译期：src 侧（会 emit，受 rootDir 约束）指核心，模板侧指 barrel。
@@ -402,7 +402,7 @@ test('@kkk/richtext resolves to the react-free core on the src side and to the k
   // 运行期：vitest 解析到核心，ktr 的 vite 构建解析到 barrel。
   assert.match(
     readFileSync('vitest.config.ts', 'utf8'),
-    /find:\s*'@kkk\/richtext',\s*replacement:\s*`\$\{srcDir\}\/module\/utils\/richtext\/index\.ts`/
+    /find:\s*'@kkk\/richtext',\s*replacement:\s*`\$\{srcDir\}\/richtext\/index\.ts`/
   )
   assert.match(
     readFileSync('karin.template.ts', 'utf8'),
@@ -412,23 +412,23 @@ test('@kkk/richtext resolves to the react-free core on the src side and to the k
   // barrel 必须真的建立在核心之上，否则两条解析路径会各自漂移出两套类型。
   assert.match(
     readFileSync('ktr/richtext/index.ts', 'utf8'),
-    /export \* from '\.\.\/\.\.\/src\/module\/utils\/richtext'/
+    /export \* from '\.\.\/\.\.\/src\/richtext'/
   )
   // ktr/richtext/react 只允许留 React 渲染器；types/parse 已经搬到 src 侧。
-  assert.equal(existsSync('src/module/utils/richtext/types.ts'), true)
-  assert.equal(existsSync('src/module/utils/richtext/parse/index.ts'), true)
+  assert.equal(existsSync('src/richtext/types.ts'), true)
+  assert.equal(existsSync('src/richtext/parse/index.ts'), true)
   assert.equal(existsSync('ktr/richtext/types.ts'), false)
   assert.equal(existsSync('ktr/richtext/parse/index.ts'), false)
 })
 
 test('tsconfig.json stays comment-free because the template build JSON.parses it', () => {
-  // src/module/tooling/template-build.ts 会 JSON.parse tsconfig.json、删掉 rootDir 再写回，
+  // scripts/template-build.ts 会 JSON.parse tsconfig.json、删掉 rootDir 再写回，
   // 用的是原生 JSON.parse，不吃 JSONC。往 tsconfig.json 里加 // 注释会直接把
   // `pnpm template:build`（以及 build / check）打挂，所以这里守住。
   const source = readFileSync('tsconfig.json', 'utf8')
   assert.doesNotThrow(() => JSON.parse(source), 'tsconfig.json 必须是严格 JSON（不能有注释）')
   assert.match(
-    readFileSync('src/module/tooling/template-build.ts', 'utf8'),
+    readFileSync('scripts/template-build.ts', 'utf8'),
     /JSON\.parse\(original\)/
   )
 })

@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest'
 
-import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl } from '../../src/module/platform/douyin/workType'
+import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl, isDouyinImage, isDouyinVideo } from '../../src/module/platform/douyin/workType'
+
+describe('isDouyinVideo 按 aweme_type 判定', () => {
+  it('0 / 4 / 55 都算视频，4 是剧集合集', () => {
+    // 剧集合集只给 aweme_type=4，没有 video 节点时结构兜底判不出来
+    expect(isDouyinVideo({ aweme_type: 0 })).toBe(true)
+    expect(isDouyinVideo({ aweme_type: 4 })).toBe(true)
+    expect(isDouyinVideo({ aweme_type: 55 })).toBe(true)
+  })
+
+  it('68 图集与 163 文章仍然不是视频', () => {
+    expect(isDouyinVideo({ aweme_type: 68, images: [{ url_list: ['https://p9.douyinpic.com/a.jpeg'] }] })).toBe(false)
+    expect(isDouyinVideo({ aweme_type: 163, article_info: {} })).toBe(false)
+  })
+
+  it('剧集不会被图集分支抢走', () => {
+    expect(isDouyinImage({ aweme_type: 4 })).toBe(false)
+  })
+})
 
 /**
  * 抖音图床会把封面套上 `~tplv-dy-360p` 这类降质模板，签名绑在路径上，改 URL 换不回原图。

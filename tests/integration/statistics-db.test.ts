@@ -19,13 +19,20 @@ globalThis.logger = {
   yellow: (message: string) => message
 } as unknown as typeof logger
 
-const { StatisticsDBBase } = await import('../../src/module/db/statistics')
+const { PRIVATE_GROUP_ID, StatisticsDBBase } = await import('../../src/module/db/statistics')
 type StatisticsDB = InstanceType<typeof StatisticsDBBase>
 
 const repoDataPath = join(process.cwd(), 'data')
 const temporaryDirectories: string[] = []
 const openDatabases: StatisticsDB[] = []
 let repoDataSnapshot = ''
+
+/*
+  时区钉死在 Asia/Shanghai（无夏令时）：`hour` 取本地时区、`date` 取 UTC，两条口径只有
+  在 offset ≠ 0 时才区分得开，而 CI runner 是 UTC —— 不钉的话「本地时区」这条钉子在 CI 上恒真空转。
+*/
+const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+process.env.TZ = 'Asia/Shanghai'
 
 /** 关闭连接，Windows 下未关闭的 SQLite 句柄会阻止删除临时目录 */
 const closeDatabase = async (instance: StatisticsDB): Promise<void> => {
@@ -55,6 +62,21 @@ const createStatisticsDB = async () => {
   return { db, dataPath }
 }
 
+/**
+ * 把时钟钉在「当天 UTC 正午」，让写库和断言读到同一个瞬间。
+ *
+ * 只假 Date 不假定时器：这个文件跑真 sqlite，假定时器会让真实 IO 的回调永远等不到。
+ * 取真实当天而不是固定日期：`getGroupRecentHistory` 的 `date('now')` 走 sqlite 自己的
+ * 时钟，钉到历史日期会被那个窗口整片过滤掉。正午离 UTC 午夜和整点都最远。
+ * @returns 冻结到的那个瞬间
+ */
+const freezeClockAtUtcNoon = (): Date => {
+  const frozen = new Date(`${new Date().toISOString().split('T')[0]}T12:00:00.000Z`)
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(frozen)
+  return frozen
+}
+
 const reopenStatisticsDB = async (dataPath: string) => {
   const db = await new StatisticsDBBase(dataPath).init()
   openDatabases.push(db)
@@ -66,6 +88,8 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
+  // 先摘假时钟：下面的清理是真实 IO，且 vitest 会复用 worker 进程，钉住的时钟会泄漏到同 worker 的别的文件
+  vi.useRealTimers()
   await Promise.all(openDatabases.splice(0).map(closeDatabase))
   await Promise.all(temporaryDirectories.splice(0).map(async directory => {
     await rm(directory, { recursive: true, force: true })
@@ -73,6 +97,7 @@ afterEach(async () => {
 })
 
 afterAll(async () => {
+  process.env.TZ = systemTimeZone
   expect(await snapshotRepoData()).toBe(repoDataSnapshot)
 })
 
@@ -370,6 +395,207 @@ describe('StatisticsDBBase', () => {
       expect(summary).toMatchObject({ mediaCount: 0, totalDurationMs: 0, durationSamples: 0 })
       expect(summary.averageDurationMs).toBeUndefined()
       expect(summary.successRate).toBeUndefined()
+    })
+  })
+
+  describe('新增统计维度', () => {
+    it('群维度日粒度：同一天同平台落同一行并累加', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'douyin')
+      await db.recordParse('group-1', 'user-2', 'douyin')
+      await db.recordParse('group-1', 'user-1', 'bilibili')
+
+      // 主键 (groupId, date, platform) 让第二次走 ON CONFLICT 分支，而不是插第二行
+      const rows = await db.getGroupRecentHistory('group-1')
+      expect(rows).toHaveLength(2)
+      expect(rows.find(row => row.platform === 'douyin')?.parseCount).toBe(2)
+      expect(rows.find(row => row.platform === 'bilibili')?.parseCount).toBe(1)
+      // 群维度只装自己的数据
+      expect(await db.getGroupRecentHistory('group-2')).toHaveLength(0)
+    })
+
+    it('群维度日粒度的 date 是 UTC 日，与 ParseHistory 同口径', async () => {
+      const { db } = await createStatisticsDB()
+      const frozen = freezeClockAtUtcNoon()
+
+      await db.recordParse('group-1', 'user-1', 'douyin')
+
+      // 聚合层要拿 ParseHistory 的日均值当基准线画进同一张趋势图，两张表错一天基准线就对不上格
+      const today = frozen.toISOString().split('T')[0]
+      expect((await db.getGroupRecentHistory('group-1'))[0]?.date).toBe(today)
+      expect((await db.getRecentHistory(1))[0]?.date).toBe(today)
+      expect(await db.getGroupActiveDays('group-1')).toBe(1)
+    })
+
+    it('活跃时段：落在本地时区的当前小时，第二次在同一行上累加', async () => {
+      const { db } = await createStatisticsDB()
+      const frozen = freezeClockAtUtcNoon()
+
+      await db.recordParse('group-1', 'user-1', 'douyin')
+      await db.recordParse('group-1', 'user-2', 'douyin')
+
+      const rows = await db.getGroupHourStats('group-1')
+      expect(rows).toHaveLength(1)
+      // 本地时区而不是 UTC，「几点最活跃」是给中文用户看的
+      expect(rows[0]?.hour).toBe(frozen.getHours())
+      // Asia/Shanghai 下 UTC 正午是本地 20 点，这条断言才真的区分得开两种口径
+      expect(rows[0]?.hour).not.toBe(frozen.getUTCHours())
+      expect(rows[0]?.parseCount).toBe(2)
+    })
+
+    it('内容形态：按平台 × 形态分别累计，同一形态第二次累加', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'douyin', { workType: 'video' })
+      await db.recordParse('group-1', 'user-2', 'douyin', { workType: 'gallery' })
+      await db.recordParse('group-1', 'user-3', 'douyin', { workType: 'gallery' })
+      await db.recordParse('group-1', 'user-4', 'bilibili', { workType: 'video' })
+
+      const rows = await db.getGroupWorkTypeStats('group-1')
+      expect(rows).toHaveLength(3)
+      expect(rows.find(row => row.platform === 'douyin' && row.workType === 'gallery')?.parseCount).toBe(2)
+      expect(rows.find(row => row.platform === 'douyin' && row.workType === 'video')?.parseCount).toBe(1)
+      expect(rows.find(row => row.platform === 'bilibili' && row.workType === 'video')?.parseCount).toBe(1)
+    })
+
+    it('内容形态跨群聚合到全局时折叠 groupId，且不投影它', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'douyin', { workType: 'video' })
+      await db.recordParse('group-2', 'user-2', 'douyin', { workType: 'video' })
+      await db.recordParse('group-2', 'user-3', 'douyin', { workType: 'article' })
+
+      const rows = await db.getGlobalWorkTypeStats()
+      expect(rows).toHaveLength(2)
+      expect(rows.find(row => row.workType === 'video')?.parseCount).toBe(2)
+      expect(rows.find(row => row.workType === 'article')?.parseCount).toBe(1)
+      // 投影被 GROUP BY 折叠掉的 groupId 只会拿到 SQLite 的 bare column（组内任意一行）
+      expect(rows.every(row => !('groupId' in row))).toBe(true)
+    })
+
+    it('解析耗时：按桶累计，同一桶第二次落同一行', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'douyin', { durationMs: 800 })
+      await db.recordParse('group-1', 'user-2', 'douyin', { durationMs: 900 })
+      await db.recordParse('group-1', 'user-3', 'douyin', { durationMs: 2_500 })
+
+      const rows = await db.getGroupMetricStats('group-1')
+      expect(rows).toHaveLength(2)
+      expect(rows.find(row => row.bucket === '0.5-1s')?.count).toBe(2)
+      expect(rows.find(row => row.bucket === '2-3s')?.count).toBe(1)
+      expect(rows.every(row => row.metric === 'duration')).toBe(true)
+    })
+
+    it('解析耗时跨群求和，单群只看自己那一份', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'douyin', { durationMs: 800 })
+      await db.recordParse('group-2', 'user-2', 'bilibili', { durationMs: 900 })
+
+      // 主键带 groupId，所以底表是两行，全局读法才把它们加起来
+      expect(await db.getGlobalMetricStats()).toMatchObject([{ metric: 'duration', bucket: '0.5-1s', count: 2 }])
+      expect(await db.getGroupMetricStats('group-1')).toMatchObject([{ bucket: '0.5-1s', count: 1 }])
+    })
+
+    it('不传 options 时日粒度与时段照记，形态和耗时一行都不落', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'kuaishou')
+
+      expect(await db.getTotalParses()).toBe(1)
+      // 这两张表不依赖 options
+      expect(await db.getGroupRecentHistory('group-1')).toHaveLength(1)
+      expect(await db.getGroupHourStats('group-1')).toHaveLength(1)
+      // 这两个维度取不到值就不计数，不能凭空写一行 unknown / 0ms 进去
+      expect(await db.getGroupWorkTypeStats('group-1')).toHaveLength(0)
+      expect(await db.getGroupMetricStats('group-1')).toHaveLength(0)
+    })
+
+    it('传了 options 才写形态与耗时这两张表', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'kuaishou', { workType: 'video', durationMs: 800 })
+
+      expect(await db.getGroupWorkTypeStats('group-1')).toMatchObject([{ workType: 'video', parseCount: 1 }])
+      expect(await db.getGroupMetricStats('group-1')).toMatchObject([{ bucket: '0.5-1s', count: 1 }])
+    })
+
+    it('平台守卫挡住非法平台，四张新表一行都不写', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'unknown', { workType: 'video', durationMs: 800 })
+
+      expect(await db.getAllStatistics()).toEqual([])
+      expect(await db.getGroupRecentHistory('group-1')).toEqual([])
+      expect(await db.getGroupHourStats('group-1')).toEqual([])
+      expect(await db.getGroupWorkTypeStats('group-1')).toEqual([])
+      expect(await db.getGroupMetricStats('group-1')).toEqual([])
+    })
+
+    it('单张表写失败被 safeIncrement 吞掉，另外三张照常写入', async () => {
+      const { db } = await createStatisticsDB()
+      const realRunQuery = db.runQuery.bind(db)
+      const runQuery = vi.spyOn(db, 'runQuery').mockImplementation(async (sql, params) => {
+        if (sql.includes('ParseWorkTypeStats')) throw new Error('注入的写库失败：ParseWorkTypeStats')
+        return await realRunQuery(sql, params)
+      })
+
+      const recorded = db.recordParse('group-1', 'user-1', 'douyin', { workType: 'video', durationMs: 800 })
+      // 四个维度都是锦上添花，任何一张表写失败都不该把 recordParse 或其余维度带崩
+      await expect(recorded).resolves.toBeUndefined()
+
+      expect(await db.getGroupWorkTypeStats('group-1')).toEqual([])
+      expect(await db.getGroupRecentHistory('group-1')).toHaveLength(1)
+      expect(await db.getGroupHourStats('group-1')).toHaveLength(1)
+      expect(await db.getGroupMetricStats('group-1')).toHaveLength(1)
+      // 主流程的计数同样不受影响
+      expect(await db.getTotalParses()).toBe(1)
+
+      runQuery.mockRestore()
+    })
+
+    it('群首次出现时间可用于增长曲线，私聊占位群原样返回', async () => {
+      const { db } = await createStatisticsDB()
+
+      await db.recordParse('group-1', 'user-1', 'douyin')
+      await db.recordParse(PRIVATE_GROUP_ID, 'user-2', 'douyin')
+
+      const seen = await db.getGroupFirstSeen()
+      // db 层不排除 PRIVATE_GROUP_ID，按群过滤统一交给 app 层
+      expect(seen.map(row => row.groupId).sort()).toEqual(['group-1', PRIVATE_GROUP_ID])
+      expect(seen[0]?.firstSeen).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    })
+
+    it('可信起始日跳过老库回填的那批行', async () => {
+      const { db } = await createStatisticsDB()
+      const frozen = freezeClockAtUtcNoon()
+
+      // 回填行的特征：date 是历史日期、createdAt 是回填当天，两者不同天
+      await db.runQuery(
+        'INSERT INTO ParseHistory (date, totalParses, douyin, bilibili, kuaishou, xiaohongshu, createdAt) VALUES (?, 99, 99, 0, 0, 0, ?)',
+        ['2020-01-01', frozen.toISOString()]
+      )
+      expect(await db.getHistoryCompleteFrom()).toBeUndefined()
+
+      await db.recordParse('group-1', 'user-1', 'douyin')
+      expect(await db.getHistoryCompleteFrom()).toBe(frozen.toISOString().split('T')[0])
+    })
+
+    it('重开同一个库，四张新表建在老库上且已有数据还在', async () => {
+      const { db, dataPath } = await createStatisticsDB()
+      await db.recordParse('group-1', 'user-1', 'douyin', { workType: 'video', durationMs: 800 })
+
+      const reopened = await reopenStatisticsDB(dataPath)
+
+      expect(await reopened.getGroupRecentHistory('group-1')).toHaveLength(1)
+      expect(await reopened.getGroupHourStats('group-1')).toHaveLength(1)
+      expect(await reopened.getGroupWorkTypeStats('group-1')).toHaveLength(1)
+      expect(await reopened.getGroupMetricStats('group-1')).toHaveLength(1)
+      // CREATE TABLE IF NOT EXISTS 不该把已有行清掉
+      await reopened.recordParse('group-1', 'user-2', 'douyin', { workType: 'video', durationMs: 800 })
+      expect((await reopened.getGroupWorkTypeStats('group-1'))[0]?.parseCount).toBe(2)
     })
   })
 })

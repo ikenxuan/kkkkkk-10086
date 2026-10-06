@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
-import type { AmagiProxyClient } from '../../src/module/utils/types'
+import type { AmagiFetchers } from '../../src/module/utils/types'
 
 /**
  * 方法名取自生产代码用的同一份 fetcher 声明。下面的假 handle 与期望数组都靠 `satisfies` 钉在它上面，
  * 上游改名或塞回中文旧名会在 typecheck 报错 —— 而不是留下一个谁也不会调用的替身让断言假绿。
  */
-type BilibiliApiMethod = keyof AmagiProxyClient['bilibili']
+type BilibiliApiMethod = keyof AmagiFetchers['bilibili']
 
 const mocks = vi.hoisted(() => ({
   render: vi.fn(),
@@ -100,7 +100,7 @@ vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
@@ -230,9 +230,9 @@ describe('Bilibili article dynamic integration', () => {
 
     await subject.parse({ type: 'dynamic_info', dynamic_id: '999' })
 
-    expect(mocks.bilibiliApi.fetchDynamicDetail).toHaveBeenCalledWith({ dynamic_id: '999', typeMode: 'strict' }, 'SESSDATA=test', {})
-    expect(mocks.bilibiliApi.fetchArticleInfo).toHaveBeenCalledWith({ id: '42', typeMode: 'strict' }, 'SESSDATA=test', {})
-    expect(mocks.bilibiliApi.fetchArticleContent).toHaveBeenCalledWith({ id: '42', typeMode: 'strict' }, 'SESSDATA=test', {})
+    expect(mocks.bilibiliApi.fetchDynamicDetail).toHaveBeenCalledWith({ dynamic_id: '999' }, {})
+    expect(mocks.bilibiliApi.fetchArticleInfo).toHaveBeenCalledWith({ id: '42' }, {})
+    expect(mocks.bilibiliApi.fetchArticleContent).toHaveBeenCalledWith({ id: '42' }, {})
     // bilibilinumcomments: 0 ⇒ 不该取评论；这里顺带盯住「专栏链路只碰这几个方法」
     const invokedMethods = (Object.keys(mocks.bilibiliApi) as Array<keyof typeof mocks.bilibiliApi>)
       .filter(method => mocks.bilibiliApi[method].mock.calls.length > 0)

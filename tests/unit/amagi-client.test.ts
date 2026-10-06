@@ -1,15 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ProxyConfig, ResolvedProxy } from '../../src/types/config'
+
 /**
  * Config 是唯一的替身。amagi 本体不 mock —— 那四个 fetcher 走 `createRequire`，
  * `vi.mock` 拦不到 CommonJS 加载，写了只会给出「已隔离」的假象。
+ *
+ * `resolveProxy` 手抄一份而不走 `importOriginal`：加载真 Config 会触发 `initCfg`，
+ * 静默改写用户真实的 `config/config/*.yaml`（含 `cookies.yaml` 里的凭据）。
  */
 const configMock = vi.hoisted(() => ({
   request: {} as Record<string, unknown> | undefined
 }))
 
 vi.mock('../../src/module/utils/Config', () => ({
-  default: configMock
+  default: configMock,
+  resolveProxy: (proxy: ProxyConfig | undefined): ResolvedProxy =>
+    proxy?.switch
+      ? { host: proxy.host, port: Number(proxy.port), protocol: proxy.protocol, auth: proxy.auth }
+      : false
 }))
 
 const {
@@ -22,11 +31,7 @@ const {
 } = await import('../../src/module/utils/amagiClient')
 
 const softErrorModule = await import('../../src/module/platform/common/softError')
-
 const { listDisposers, runDisposers } = await import('../../src/module/hot-reload/index')
-
-/** 跨代运行时挂在 globalThis 上（`hot-reload/runtime.ts:22`），撤销用例靠这个键把每一代隔开 */
-const runtimeKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
 
 /** amagi 6.5.0 四平台内置 UA 的最高 Chrome 主版本号（bilibili 的 142） */
 const SHARED_UA_THRESHOLD = 142
@@ -41,6 +46,22 @@ const failureEnvelope = (code: number, message = '业务失败') => ({
   message,
   data: { rawData: { code } },
   error: { amagiError: 'BILIBILI_ERROR', code, amagiMessage: `amagi:${code}` }
+})
+
+/**
+ * 造一个 v7 失败信封：顶层没有 `code`，业务码沉到 `error.platform.code`，HTTP 状态在 `error.http.status`。
+ *
+ * 四个契约必填键给默认值、由 `error` 参数覆盖：生产里 amagi 一定带全，这样走的是 v7 真实的原样透传路径；
+ * 少一个键就不算契约、改走合成分支，那条路另有一条用例守着。
+ * @param error v7 的结构化错误对象
+ * @param message 顶层 message
+ */
+const v7FailureEnvelope = (error: Record<string, unknown>, message = '业务失败') => ({
+  success: false as const,
+  message,
+  data: undefined,
+  error: { kind: 'unknown', code: 'UNKNOWN_ERROR', message: '平台返回失败', retryable: false, ...error },
+  meta: { platform: 'bilibili', methodType: 'comments' }
 })
 
 /** 造一个成功信封 */
@@ -67,7 +88,7 @@ describe('AmagiError 是重导出而不是本地新定义', () => {
 })
 
 describe('wrapAmagiClient 把失败信封抛成 AmagiError', () => {
-  it('code / data / rawError 逐字段取自信封', async () => {
+  it('code / data 逐字段取自信封，v6 的 error 原样落在 rawError.cause', async () => {
     const envelope = failureEnvelope(12061)
     const client = wrapAmagiClient({ fetchComments: async () => envelope })
 
@@ -77,7 +98,8 @@ describe('wrapAmagiClient 把失败信封抛成 AmagiError', () => {
     const amagiError = error as InstanceType<typeof AmagiError>
     expect(amagiError.code).toBe(12061)
     expect(amagiError.data).toStrictEqual(envelope.data)
-    expect(amagiError.rawError).toStrictEqual(envelope.error)
+    // rawError 是归一后的 v7 契约，不成契约的 v6 对象只在 cause 上（v7 规定它只用于日志）
+    expect(amagiError.rawError.cause).toStrictEqual(envelope.error)
     expect(amagiError.name).toBe('AmagiError')
   })
 
@@ -93,7 +115,8 @@ describe('wrapAmagiClient 把失败信封抛成 AmagiError', () => {
 
     const error = await client.f().catch((err: unknown) => err) as Error
 
-    expect(error.message).toBe('amagi:500')
+    // 不能判等：describeFailure 还要在外面套 [大类/码] 前缀与括号里的端点 / 平台码，那串是纯文本兜底唯一的来源
+    expect(error.message).toContain('amagi:500')
   })
 
   it('message 和 amagiMessage 都没有时退到「请求失败」', async () => {
@@ -103,7 +126,7 @@ describe('wrapAmagiClient 把失败信封抛成 AmagiError', () => {
 
     const error = await client.f().catch((err: unknown) => err) as Error
 
-    expect(error.message).toBe('请求失败')
+    expect(error.message).toContain('请求失败')
   })
 
   it('success 是 false 之外的非 true 值同样抛（判据是 !== true）', async () => {
@@ -112,6 +135,83 @@ describe('wrapAmagiClient 把失败信封抛成 AmagiError', () => {
     })
 
     await expect(client.f()).rejects.toBeInstanceOf(AmagiError)
+  })
+})
+
+describe('失败信封的业务码分层回退', () => {
+  const codeOf = async (envelope: unknown): Promise<number> => {
+    const client = wrapAmagiClient({ f: async () => envelope })
+    const error = await client.f().catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(AmagiError)
+    return (error as InstanceType<typeof AmagiError>).code
+  }
+
+  it('v6 信封取顶层 code', async () => {
+    await expect(codeOf(failureEnvelope(12061))).resolves.toBe(12061)
+  })
+
+  it('v7 信封顶层没有 code，取 error.platform.code', async () => {
+    // 判别一旦要求顶层有 code，这条信封就会被当成功值原样透传，上层 try/catch 全部失效
+    await expect(codeOf(v7FailureEnvelope({
+      code: 'PLATFORM_ERROR',
+      platform: { code: 12061, message: 'UP主已关闭评论区' },
+      http: { status: 200 }
+    }))).resolves.toBe(12061)
+  })
+
+  it('platform.code 是字符串数字时归一成数字', async () => {
+    await expect(codeOf(v7FailureEnvelope({ platform: { code: '-352' } }))).resolves.toBe(-352)
+  })
+
+  it('platform.code 缺席时退到 error.http.status', async () => {
+    await expect(codeOf(v7FailureEnvelope({ code: 'HTTP_ERROR', http: { status: 403 } }))).resolves.toBe(403)
+  })
+
+  it('platform.code 不是数字时跳过它、继续退到 http.status', async () => {
+    await expect(codeOf(v7FailureEnvelope({
+      platform: { code: 'NOT_A_NUMBER' },
+      http: { status: 503 }
+    }))).resolves.toBe(503)
+  })
+
+  it('一个都取不到时是 0', async () => {
+    await expect(codeOf(v7FailureEnvelope({ code: 'NETWORK_ERROR' }))).resolves.toBe(0)
+  })
+
+  it('error 残缺到不成契约时，platform.code / http.status 照样捞得出来', async () => {
+    // 少一个契约必填键就改走合成分支，那条路漏掉这两处捞取会让业务码变成 0，软错误白名单与 -352 风控判定同时静默失配
+    await expect(codeOf({
+      success: false as const,
+      message: '风控校验失败',
+      error: { platform: { code: 12061 } }
+    })).resolves.toBe(12061)
+
+    await expect(codeOf({
+      success: false as const,
+      message: '',
+      error: { http: { status: 403 } }
+    })).resolves.toBe(403)
+  })
+
+  it('v7 信封的失败文案取自 error.message，顶层 message 盖不住它', async () => {
+    // describeFailure 只读 error.message，别照 v6 的 message / amagiMessage 链去想
+    const client = wrapAmagiClient({
+      f: async () => v7FailureEnvelope({ platform: { code: 12002 }, message: '评论区已关闭' }, '顶层文案')
+    })
+
+    const error = await client.f().catch((err: unknown) => err) as Error
+
+    expect(error.message).toContain('评论区已关闭')
+    expect(error.message).not.toContain('顶层文案')
+  })
+
+  it('v7 的 -352 同样记得下风控信封形状', async () => {
+    globalThis.logger = { warn: vi.fn() } as unknown as typeof logger
+
+    await expect(codeOf(v7FailureEnvelope({ platform: { code: -352 } }))).resolves.toBe(-352)
+
+    expect(vi.mocked(globalThis.logger.warn).mock.calls[0]?.[0]).toContain('-352')
   })
 })
 
@@ -124,7 +224,7 @@ describe('wrapAmagiClient 的放行路径', () => {
   })
 
   it('不是信封的返回值原样透传', async () => {
-    // 三键缺一就不算信封：只有 success、或只有 code+message，都不该被当成失败
+    // `success`(boolean) 和 `message` 缺一就不算信封：顶层 code 不参与判别，v7 信封上没有它
     const shapes = [
       { ok: true },
       { success: false },
@@ -164,14 +264,13 @@ describe('wrapAmagiClient 的放行路径', () => {
   it('参数原样转交底层方法', async () => {
     const inner = vi.fn(async (
       _options: Record<string, unknown>,
-      _cookie: string,
       _config: Record<string, unknown>
     ) => successEnvelope(null))
     const client = wrapAmagiClient({ f: inner })
 
-    await client.f({ bvid: 'BV1' }, 'cookie', { timeout: 1 })
+    await client.f({ bvid: 'BV1' }, { timeout: 1 })
 
-    expect(inner).toHaveBeenCalledWith({ bvid: 'BV1' }, 'cookie', { timeout: 1 })
+    expect(inner).toHaveBeenCalledWith({ bvid: 'BV1' }, { timeout: 1 })
   })
 })
 
@@ -327,14 +426,20 @@ describe('buildAmagiRequestConfig 每次调用现算', () => {
     expect(buildAmagiRequestConfig()).toStrictEqual({ timeout: 15000, headers: {}, proxy: false })
   })
 
-  it('配置改动立刻反映到下一次调用 —— 所以不需要 reloadConfig 那套', () => {
-    // 上游的 reloadConfig / configSignature / registerAmagiReloadListener 是为
-    // 「模块级单例 + 构造时读一次配置」服务的。这里没有陈旧快照，那套没有对应的问题可解。
+  it('配置改动立刻反映到下一次调用，实例的重建签名靠它察觉配置变了', () => {
+    // 实例在构造期把请求配置快照进去，currentClient 把这一步的结果算进签名才知道该换实例，所以它必须每次现算
     configMock.request = { timeout: 1000 }
     expect(buildAmagiRequestConfig().timeout).toBe(1000)
 
     configMock.request = { timeout: 2000 }
     expect(buildAmagiRequestConfig().timeout).toBe(2000)
+  })
+
+  it('传了 cookie 就单次写进 Cookie 头，空串也照写；不传则不碰 Cookie', () => {
+    // amagi 取 headers.get('cookie') ?? 实例 cookie，空串不是 nullish —— 三处匿名调用点正是靠它顶掉实例那份
+    expect(buildAmagiRequestConfig('').headers).toStrictEqual({ Cookie: '' })
+    expect(buildAmagiRequestConfig('SESSDATA=x').headers).toStrictEqual({ Cookie: 'SESSDATA=x' })
+    expect('Cookie' in buildAmagiRequestConfig().headers).toBe(false)
   })
 
   it('proxy 关闭时是 false', () => {
@@ -362,19 +467,108 @@ describe('buildAmagiRequestConfig 每次调用现算', () => {
 /**
  * 这四个导出在 vitest 里**不能**被解引用。
  *
- * `createRequire` 用的是 Node 的条件解析，而 vitest 会带上 `development` 条件；
+ * 它们是每次属性访问才去当前实例上现取的代理，一解引用就会 `createRequire` 加载 amagi 并建实例；
+ * `createRequire` 用的是 Node 的条件解析，而 vitest 会带上 `development` 条件，
  * amagi 的 exports map 里 `development` 指向 `./src/index.ts`，那个路径不在发布产物里
  * （package.json 的 `files` 只有 `dist/*`），于是必然 ERR_MODULE_NOT_FOUND。
- * 纯 Node 下（也就是线上）同一句 require 解析到 `dist/default/index.cjs`，四个导出齐全 ——
- * 已用独立脚本核对过：27 / 19 / 6 / 7 个方法。
+ * 纯 Node 下（也就是线上）同一句 require 解析到 `dist/default/index.cjs`，四个实例 fetcher 齐全 ——
+ * 已用独立脚本对 `createClient()` 建出的实例核对过：27 / 23 / 8 / 7 个方法。
  *
  * 所以这里只断言「导入这个模块没有加载期副作用」，真实 fetcher 的形状不在 vitest 覆盖范围内。
  */
 describe('四平台 fetcher 导出是惰性的', () => {
   it('import 本模块不触发 amagi 加载', () => {
-    // 上面 40 条用例全部通过本身就是证据：如果模块级就 require 了 amagi，
-    // 这个文件在 import 阶段就会整体炸掉。这条把它固化成显式断言。
+    // 模块级若 require 了 amagi，本文件在 import 阶段就整体炸掉；这条把它固化成显式断言
     expect(typeof bilibiliFetcher).toBe('object')
+  })
+})
+
+describe('ensureAmagiEventBridge 把实例总线接到插件日志上', () => {
+  const BRIDGED_EVENTS = ['api:error', 'log:debug', 'log:info', 'log:mark', 'log:warn', 'log:error']
+
+  /** 假总线：只记账，装上的 handler 靠 `on.mock.calls` 按事件名取回来手动触发 */
+  const createFakeClient = () => ({ events: { on: vi.fn(), off: vi.fn() } })
+
+  /**
+   * 取装在某个事件上的那个 handler。
+   * @param client 假客户端
+   * @param event 事件名
+   * @returns 桥装上去的监听器
+   */
+  const handlerOf = (client: ReturnType<typeof createFakeClient>, event: string): ((payload: unknown) => void) => {
+    const call = client.events.on.mock.calls.find(([name]) => name === event)
+    if (!call) throw new Error(`没装 ${event} 的监听器`)
+    return call[1] as (payload: unknown) => void
+  }
+
+  beforeEach(() => {
+    // Bot 在场时 kkkLogger 改走 Bot.makeLog，这里断言的是回落到全局 logger 的那一份
+    vi.stubGlobal('Bot', undefined)
+    globalThis.logger = {
+      debug: vi.fn(), info: vi.fn(), mark: vi.fn(), warn: vi.fn(), error: vi.fn()
+    } as unknown as typeof logger
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('api:error 与五个 log:* 各装一个监听器', () => {
+    const client = createFakeClient()
+
+    ensureAmagiEventBridge(client)
+
+    expect(client.events.on.mock.calls.map(([name]) => name)).toEqual(BRIDGED_EVENTS)
+  })
+
+  it('同一个实例装两次只装一遍，否则每条 amagi 日志记两行', () => {
+    const client = createFakeClient()
+
+    ensureAmagiEventBridge(client)
+    ensureAmagiEventBridge(client)
+
+    expect(client.events.on).toHaveBeenCalledTimes(BRIDGED_EVENTS.length)
+  })
+
+  it('api:error 落成一条带 [amagi] 前缀的 warn，error.raw 与 meta.trace 不进日志', () => {
+    const client = createFakeClient()
+    ensureAmagiEventBridge(client)
+
+    handlerOf(client, 'api:error')({
+      meta: { endpoint: 'bilibili.comments', requestId: 'req-1', attempts: 2, trace: [{ url: 'https://x/?w_rid=SECRET-TRACE' }] },
+      error: { kind: 'platform', code: 'PLATFORM_ERROR', message: '风控校验失败', retryable: false, platform: { code: -352 }, raw: '<html>SECRET-RAW</html>' }
+    })
+
+    const line = vi.mocked(globalThis.logger.warn).mock.calls[0]?.[0] as string
+    expect(line).toBe('[amagi] api:error bilibili.comments requestId=req-1 attempts=2 kind=platform code=-352 风控校验失败')
+    expect(line).not.toContain('SECRET')
+  })
+
+  it('log:* 按订阅的事件名定级别，附加参数压成一行并截断', () => {
+    const client = createFakeClient()
+    ensureAmagiEventBridge(client)
+
+    // payload.level 故意填错：级别只看事件名
+    handlerOf(client, 'log:error')({ level: 'debug', message: '请求失败', args: ['x'.repeat(600), { a: 1 }] })
+
+    expect(globalThis.logger.debug).not.toHaveBeenCalled()
+    const line = vi.mocked(globalThis.logger.error).mock.calls[0]?.[0] as string
+    expect(line.startsWith('[amagi] 请求失败 ')).toBe(true)
+    expect(line).toContain('…(已截断)')
+    expect(line).toContain('{ a: 1 }')
+  })
+
+  it('换代撤销时按装上去的那个函数对象逐个 off，撤完同一实例能重新装', async () => {
+    const client = createFakeClient()
+    ensureAmagiEventBridge(client)
+    expect(listDisposers()).toContain('amagi:eventBridge')
+
+    await runDisposers()
+
+    // toEqual 对函数比的是引用：重写一遍同样的箭头函数 off 不掉
+    expect(client.events.off.mock.calls).toEqual(client.events.on.mock.calls)
+    ensureAmagiEventBridge(client)
+    expect(client.events.on).toHaveBeenCalledTimes(BRIDGED_EVENTS.length * 2)
   })
 })
 
@@ -398,8 +592,8 @@ describe('-352 记下风控信封的形状', () => {
     })
 
     const line = vi.mocked(globalThis.logger.warn).mock.calls[0]?.[0] as string
-    expect(line).toContain('data={rawData}')
-    expect(line).toContain('amagiError,cookieFingerprint')
+    expect(line).toContain('error.raw={rawData}')
+    expect(line).toContain('error={kind,code,message,retryable,platform,raw,cause}')
     // 值里可能带 cookie 指纹一类东西，只能出现键名
     expect(line).not.toContain('a1b2c3')
   })
@@ -408,7 +602,7 @@ describe('-352 记下风控信封的形状', () => {
     // 真机探针拿到的响应体就是 `{code, message, ttl}`，data 是 undefined
     await callWith({ success: false as const, code: -352, message: '风控校验失败', ttl: 1 })
 
-    expect(vi.mocked(globalThis.logger.warn).mock.calls[0]?.[0]).toContain('data={undefined}')
+    expect(vi.mocked(globalThis.logger.warn).mock.calls[0]?.[0]).toContain('error.raw={(无)}')
   })
 
   it('别的错误码不记', async () => {
@@ -425,256 +619,5 @@ describe('-352 记下风控信封的形状', () => {
 
     expect(error).toBeInstanceOf(AmagiError)
     expect((error as InstanceType<typeof AmagiError>).code).toBe(-352)
-  })
-})
-
-describe('amagi 事件旁路日志', () => {
-  type Listener = (data: unknown) => void
-
-  /**
-   * 假 emitter：按事件名存监听器，好手动触发并数装了几次。
-   * @param listeners 监听器表，原地被改
-   * @param withOff 传 false 复现老版本 amagi —— emitter 上只有 `on`
-   */
-  const fakeModule = (listeners: Map<string, Listener[]>, withOff = true) => {
-    const on = (event: string, listener: Listener): void => {
-      const bucket = listeners.get(event) ?? []
-      bucket.push(listener)
-      listeners.set(event, bucket)
-    }
-    const off = (event: string, listener: Listener): void => {
-      const bucket = listeners.get(event) ?? []
-      const at = bucket.indexOf(listener)
-      // 按函数对象身份删：摘错了这里就找不到，等于把「重新构造箭头函数」那种写法钉住
-      if (at >= 0) bucket.splice(at, 1)
-      listeners.set(event, bucket)
-    }
-
-    return (withOff ? { amagiEvents: { on, off } } : { amagiEvents: { on } }) as never
-  }
-
-  /** 装好桥并返回监听器表 */
-  const bridge = (): Map<string, Listener[]> => {
-    const listeners = new Map<string, Listener[]>()
-    ensureAmagiEventBridge(fakeModule(listeners))
-    return listeners
-  }
-
-  const fire = (listeners: Map<string, Listener[]>, event: string, data: unknown): void => {
-    for (const listener of listeners.get(event) ?? []) listener(data)
-  }
-
-  beforeEach(() => {
-    globalThis.logger = {
-      trace: vi.fn(), debug: vi.fn(), mark: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn()
-    } as unknown as typeof logger
-  })
-
-  /*
-    这里只能验「拿到事件之后怎么记」和「装几次」。「订阅对了哪一个 emitter」在 vitest 下
-    验不了：`require('@ikenxuan/amagi')` 会命中 exports 的 `development` 条件、去找未发布的
-    `src/index.ts` 而直接抛。生产上那条约束靠 amagiClient 里的注释和 `loadAmagiModule`
-    这唯一取值口守着 —— 静态 import 会拿到 index.mjs 里另一个空 emitter。
-  */
-  it('把真实业务码记成一行，而不是打成对象', () => {
-    const listeners = bridge()
-
-    fire(listeners, 'api:error', {
-      platform: 'douyin',
-      methodType: 'videoWork',
-      // 抖音失败信封的 code 恒为 500，真码只在这个字段上出现过一次
-      errorCode: 2154,
-      errorMessage: '抖音数据获取失败'
-    })
-
-    const line = vi.mocked(globalThis.logger.warn).mock.calls.at(-1)?.[0] as string
-    expect(line).toContain('douyin/videoWork')
-    expect(line).toContain('errorCode=2154')
-    expect(line).not.toContain('[object Object]')
-  })
-
-  it('errorCode 缺席时写「无」而不是 undefined', () => {
-    // 网络错误 / ck 失效 / 内容过滤三条路的 payload 上没有 status_code
-    const listeners = bridge()
-
-    fire(listeners, 'api:error', { platform: 'douyin', methodType: 'videoWork', errorMessage: '抖音数据获取失败' })
-
-    expect(vi.mocked(globalThis.logger.warn).mock.calls.at(-1)?.[0]).toContain('errorCode=无')
-  })
-
-  it('装一次就够：同一个 emitter 不会让失败记两行', () => {
-    const listeners = new Map<string, Listener[]>()
-    const module = fakeModule(listeners)
-
-    ensureAmagiEventBridge(module)
-    ensureAmagiEventBridge(module)
-
-    // 每个事件都只能有一个监听器，否则同一条 amagi 日志会被记成两行
-    for (const [event, bucket] of listeners) {
-      expect(bucket, `${event} 装了不止一次`).toHaveLength(1)
-    }
-  })
-
-  it('这个 amagi 版本没有 emitter 时静默跳过', () => {
-    expect(() => ensureAmagiEventBridge({} as never)).not.toThrow()
-  })
-
-  describe('log:* 五条转发', () => {
-    // amagi 内部的日志全走事件总线，不订阅等于插件侧完全看不见它在干什么
-    it.each([
-      ['log:debug', 'debug'],
-      ['log:info', 'info'],
-      ['log:mark', 'mark'],
-      ['log:warn', 'warn'],
-      ['log:error', 'error']
-    ] as const)('%s 转发到 kkkLogger.%s', (event, level) => {
-      const listeners = bridge()
-
-      fire(listeners, event, { level: level === 'error' ? 'error' : 'info', message: '请求已发出', timestamp: new Date() })
-
-      const line = vi.mocked(globalThis.logger[level]).mock.calls.at(-1)?.[0] as string
-      expect(line).toContain('请求已发出')
-      // 上下文进消息体：LOG_ID 是定宽的，塞进去会被宿主 makeLogID 截断
-      expect(line).toContain('[amagi]')
-    })
-
-    it('级别按事件名定，不看 data.level', () => {
-      // 事件名才是订阅时就确定的事实；payload 里的 level 是上游另写的一份，可能对不上
-      const listeners = bridge()
-
-      fire(listeners, 'log:error', { level: 'info', message: '上游写岔了', timestamp: new Date() })
-
-      expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalled()
-      expect(vi.mocked(globalThis.logger.info)).not.toHaveBeenCalled()
-    })
-
-    it('老版本只有 api:error、从不 emit log:* 时照样能用', async () => {
-      // amagiEvents 是真 EventEmitter：订阅一个没人 emit 的事件名不会抛，
-      // 那些监听器只是永不触发。所以「老版本没有 log:*」不需要额外的兼容分支
-      const { EventEmitter } = await import('node:events')
-      const events = new EventEmitter()
-
-      expect(() => ensureAmagiEventBridge({ amagiEvents: events } as never)).not.toThrow()
-
-      events.emit('api:error', { platform: 'douyin', methodType: 'videoWork', errorMessage: '还能记' })
-
-      expect(vi.mocked(globalThis.logger.warn).mock.calls.at(-1)?.[0]).toContain('douyin/videoWork')
-    })
-
-    it('args 超大时被节流，不把采集窗口冲垮', () => {
-      // log-context 的环形缓冲丢最旧的，一条整响应体会把离故障最近的几行全挤掉
-      const listeners = bridge()
-      const huge = 'x'.repeat(50_000)
-
-      fire(listeners, 'log:info', { level: 'info', message: '响应体', args: [huge], timestamp: new Date() })
-
-      const line = vi.mocked(globalThis.logger.info).mock.calls.at(-1)?.[0] as string
-      expect(line.length).toBeLessThan(2000)
-      expect(line).toContain('已截断')
-    })
-
-    it('args 项数超限时记成条数', () => {
-      const listeners = bridge()
-
-      fire(listeners, 'log:info', { level: 'info', message: '多参数', args: [1, 2, 3, 4, 5], timestamp: new Date() })
-
-      expect(vi.mocked(globalThis.logger.info).mock.calls.at(-1)?.[0]).toContain('另有 2 项')
-    })
-
-    it('没有 args 时不拖个空尾巴', () => {
-      const listeners = bridge()
-
-      fire(listeners, 'log:info', { level: 'info', message: '干净一行', timestamp: new Date() })
-
-      expect(vi.mocked(globalThis.logger.info).mock.calls.at(-1)?.[0]).toBe('[amagi] 干净一行')
-    })
-
-    it('循环引用的 args 不把日志本身炸掉', () => {
-      const listeners = bridge()
-      const circular: Record<string, unknown> = { name: '自引用' }
-      circular.self = circular
-
-      expect(() => fire(listeners, 'log:warn', { level: 'warn', message: '带环', args: [circular], timestamp: new Date() })).not.toThrow()
-      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalled()
-    })
-
-    it('listener 内部抛错不外溢给业务', () => {
-      // 日志失败不能替换业务错误：emit 触发点在 amagi 的请求链路里
-      const listeners = bridge()
-      globalThis.logger = {
-        info: () => { throw new Error('logger 自己炸了') }
-      } as unknown as typeof logger
-
-      expect(() => fire(listeners, 'log:info', { level: 'info', message: '随便', timestamp: new Date() })).not.toThrow()
-    })
-  })
-
-  describe('跨代撤销', () => {
-    /**
-     * 换代等于换一张模块缓存表，`resetModules` 是最接近的替身：amagiClient 重新求值后拿到空的
-     * `bridgedEmitters` / `activeBridges`，并把 disposer 重新登记进当代 runtime。
-     * 每个用例各自换代是必须的 —— `runDisposers()` 会清空整张登记表，共用一份的话第二个用例就没得跑。
-     * @returns 重新求值后的 amagiClient 导出
-     */
-    const reloadAmagiClient = async (): Promise<typeof import('../../src/module/utils/amagiClient')> => {
-      vi.resetModules()
-      return await import('../../src/module/utils/amagiClient')
-    }
-
-    const apiError = { platform: 'douyin', methodType: 'videoWork', errorMessage: '抖音数据获取失败' }
-
-    afterEach(() => {
-      // 跨代状态挂 globalThis，不清会把这里登记 / 清空的那张表串给别的用例
-      delete (globalThis as Record<PropertyKey, unknown>)[runtimeKey]
-    })
-
-    it('模块级登记了 amagi:eventBridge', async () => {
-      await reloadAmagiClient()
-
-      expect(listDisposers()).toContain('amagi:eventBridge')
-    })
-
-    it('跑 disposer 真把监听摘了，重载后不会同一条记两行', async () => {
-      const listeners = new Map<string, Listener[]>()
-      const events = fakeModule(listeners)
-      const { ensureAmagiEventBridge: install } = await reloadAmagiClient()
-      install(events)
-
-      fire(listeners, 'api:error', apiError)
-      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledTimes(1)
-
-      expect((await runDisposers()).failed).toBe(0)
-      fire(listeners, 'api:error', apiError)
-
-      // 摘的必须是装上去的那个函数对象：改成重新构造一遍同样的箭头函数，这里就是两行
-      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledTimes(1)
-      expect(listeners.get('api:error')).toHaveLength(0)
-    })
-
-    it('撤销之后同一个 emitter 还能重新装上', async () => {
-      const listeners = new Map<string, Listener[]>()
-      const events = fakeModule(listeners)
-      const { ensureAmagiEventBridge: install } = await reloadAmagiClient()
-
-      install(events)
-      expect((await runDisposers()).failed).toBe(0)
-
-      // 少掉 bridgedEmitters.delete 的话守卫还记着这个 emitter，重装变成空操作、事件从此全丢
-      install(events)
-      fire(listeners, 'api:error', apiError)
-
-      expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledTimes(1)
-    })
-
-    it('emitter 上没有 off 时撤销不算失败，只是摘不掉', async () => {
-      const listeners = new Map<string, Listener[]>()
-      const { ensureAmagiEventBridge: install } = await reloadAmagiClient()
-      install(fakeModule(listeners, false))
-
-      // runDisposers 自己 try/catch，抛错只体现在 failed 上，不会真扔出来
-      expect((await runDisposers()).failed).toBe(0)
-      // 老版本 amagi 没有 off：退化成摘不掉，重载后仍会重复记行，插件侧无解
-      expect(listeners.get('api:error')).toHaveLength(1)
-    })
   })
 })

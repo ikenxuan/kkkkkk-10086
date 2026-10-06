@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from 'node:util'
+
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { ErrorHandlerContext } from '../../src/module/utils/ErrorHandler/types'
@@ -10,7 +12,7 @@ vi.mock('../../src/module/utils/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/runtime/host/config', () => ({
+vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [], master: [] }
 }))
 
@@ -231,7 +233,7 @@ describe('业务错误卡片带上接口诊断', () => {
 
     expect(renderMock).toHaveBeenCalledTimes(1)
     return renderMock.mock.calls[0][1] as {
-      error: { stack: string, diagnostics?: Array<{ label: string, value: string }> }
+      error: { stack: string, diagnostics?: Array<{ label: string, value: string }>, dump?: string }
     }
   }
 
@@ -286,5 +288,71 @@ describe('业务错误卡片带上接口诊断', () => {
 
     expect(card.error.stack).not.toContain(pluginRoot)
     expect(card.error.stack).toContain('./lib/x.js')
+  })
+
+  describe('对象转储', () => {
+    /** 转储带 ANSI 上色，断言前剥掉，免得子串被转义序列切开 */
+    const plainDump = async (error: unknown): Promise<string | undefined> => {
+      const dump = (await cardOf(error, 'douyin')).error.dump
+      return dump === undefined ? undefined : stripVTControlCharacters(dump)
+    }
+
+    it('axios 的 config / headers 按键名整值脱敏，status 与响应体照常印出', async () => {
+      const dump = await plainDump(Object.assign(new Error('Request failed with status code 412'), {
+        code: 'ERR_BAD_REQUEST',
+        config: { headers: { Cookie: 'SESSDATA=leaked-sessdata' } },
+        response: { status: 412, headers: { 'set-cookie': ['bili_jct=leaked-jct'] }, data: { code: -412 } }
+      }))
+
+      expect(dump).toContain('[已脱敏]')
+      expect(dump).not.toContain('leaked')
+      expect(dump).toContain('status: 412')
+      expect(dump).toContain('code: -412')
+    })
+
+    it('值里的绝对路径被压掉，没有路径的反斜杠原样保留', async () => {
+      const dump = await plainDump(Object.assign(new Error('ENOENT'), {
+        path: `${process.cwd()}\\lib\\x.js`,
+        body: 'a\\b'
+      }))
+
+      expect(dump).toContain('./lib/x.js')
+      expect(dump).not.toContain(process.cwd())
+      expect(dump).not.toContain(process.cwd().replace(/\\/g, '/'))
+      expect(dump).not.toContain('a/b')
+    })
+
+    it('cause 上的 retcode / wording 进转储', async () => {
+      const dump = await plainDump(Object.assign(new Error('发送消息失败'), {
+        cause: Object.assign(new Error('send failed'), { retcode: 1200, wording: '消息被拦截' })
+      }))
+
+      expect(dump).toContain('retcode: 1200')
+      expect(dump).toContain('消息被拦截')
+    })
+
+    it('自引用不会让拷贝无限递归', async () => {
+      const error = new Error('loop')
+      Object.assign(error, { self: error })
+
+      expect(await plainDump(error)).toContain('[Circular]')
+    })
+
+    it('没有首行之外自有属性的异常不出转储', async () => {
+      expect(await plainDump(new Error('boom'))).toBeUndefined()
+      expect(await plainDump('request failed')).toBeUndefined()
+    })
+
+    it('AmagiError 不转储，它的字段由诊断区块呈现', async () => {
+      const { AmagiError } = await import('../../src/module/platform/common/softError')
+      const error = new AmagiError({
+        success: false,
+        error: { kind: 'unavailable', code: 'PLATFORM_ERROR', message: '风控', retryable: false, platform: { code: -352 } },
+        message: '风控',
+        meta: { platform: 'bilibili', endpoint: 'fetchVideoWork', requestId: 'req-dump', attempts: 1, durationMs: 1 }
+      })
+
+      expect(await plainDump(error)).toBeUndefined()
+    })
   })
 })

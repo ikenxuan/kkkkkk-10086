@@ -44,7 +44,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
 vi.mock('../../src/module/utils/Render', () => ({ Render: renderMock }))
 vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: removeFileMock } }))
 vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: processImageUrlMock }))
-vi.mock('../../src/runtime/host/common', () => ({ default: { makeForwardMsg: makeForwardMsgMock } }))
+vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: makeForwardMsgMock } }))
 
 vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),

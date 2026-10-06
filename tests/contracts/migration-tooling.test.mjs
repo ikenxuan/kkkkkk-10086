@@ -21,6 +21,24 @@ const scriptSteps = (name) => String(packageJson.scripts?.[name] || '')
   .map((step) => step.trim())
   .filter(Boolean)
 
+/**
+ * 摘出一条 lint 脚本真正受检的路径：跳过 `pnpm exec <bin>`、选项，以及 `-c` 后面那个配置文件。
+ * @param step 单条 `pnpm exec eslint|oxlint …` 命令
+ * @returns 受检路径，按命令行里的顺序
+ */
+const lintTargets = (step) => {
+  const tokens = step.split(/\s+/).slice(3)
+  const targets = []
+  for (let index = 0; index < tokens.length; index++) {
+    if (tokens[index].startsWith('-')) {
+      if (tokens[index] === '-c') index++
+      continue
+    }
+    targets.push(tokens[index])
+  }
+  return targets
+}
+
 test('default checks run the committed test tree', () => {
   // tsc 按路径直调，不走裸命令：宿主 Yunzai 是 pnpm workspace 根，本插件的
   // node_modules/.bin 一旦缺失，裸命令会穿透到宿主根 .bin 拿到别的版本。
@@ -60,29 +78,31 @@ test('project verification runs standard checks without generated output enforce
 /**
  * 二进制的调用方式按「拿错版本」还是「找不到命令」分级，不是一律路径直调。
  *
- * 宿主 Yunzai 是 pnpm workspace 根，`pnpm exec` 与裸命令都沿目录链向上找
- * node_modules/.bin，所以本地 .bin 一缺就会落到宿主根那一份上。区别在落空之后：
+ * 宿主 Yunzai 是 pnpm workspace 根，`pnpm exec` 把本地 .bin 和宿主根 .bin 依次接到
+ * PATH 头部，本地 .bin 一缺就会落到宿主根那一份上。判据是宿主根 .bin 此刻有没有
+ * 同名 shim；名单随宿主的依赖变化，宿主动过 install 就要重核。
  *
- * - 宿主根**有**同名副本 -> 静默拿到别的版本，报错指向谁都没碰过的文件。
- *   eslint 是这一类：邻居插件 shareMusic 声明 `eslint: latest`，store 里因此
- *   同时躺着 9.39.5 与 10.9.1；eslint 又恰好是 pnpm publicHoistPattern 默认值
- *   之一，只要哪次 install 没带上本插件 .npmrc 的覆盖，10.x 就会被提到宿主根。
- *   这类必须路径直调：node 对入口路径参数只做 path.resolve(cwd, arg)，不做
+ * 裸命令不是「同一条查找链上的简写」：`pnpm run` 压根不往 PATH 上接任何
+ * node_modules/.bin（实测 PATH 头部全是开发机自己的目录），eslint 会静默落到全局
+ * 安装、oxlint 直接找不到，所以一律禁止。
+ *
+ * - 有同名副本 -> 静默拿到别的版本，报错指向谁都没碰过的文件。prettier 是这一类，
+ *   必须路径直调：node 对入口路径参数只做 path.resolve(cwd, arg)，不做
  *   node_modules 向上查找，宿主根装着同名包也不会命中。
- * - 宿主根**没有**同名副本 -> 回落只会是「命令不存在」，响亮失败，不会把错版本
- *   混进来。tsc / tsc-alias / vitest / rimraf / concurrently / ktr 都是这一类，
- *   放行 `pnpm exec`。
+ * - 没有同名副本 -> 回落拿不到宿主那一份，放行 `pnpm exec`。本地 .bin 缺失时会继续
+ *   落到开发机自己 PATH 上的全局安装，那不在本测试管辖内。
  *
  * npx 和 pnpm dlx 另算：它们会自己去下载解析，版本完全脱离 lockfile，一律禁止。
  */
 test('工具链脚本按风险分级调用本地二进制，不穿透到宿主根', () => {
   // 宿主根 .bin 里有同名副本，穿透后是静默换版本
   const hostShadowedBinaries = [
-    'eslint',
     'prettier'
   ]
   // 宿主根没有同名副本，穿透后是「命令不存在」
   const locallyResolvedBinaries = [
+    'eslint',
+    'oxlint',
     'tsc',
     'tsc-alias',
     'vitest',
@@ -129,16 +149,23 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
     }
   }
 
-  // lint 在 check 链的最前面，拿到错版本会让后面所有步骤的失败都指向错误的方向
-  assert.match(
-    packageJson.scripts?.lint ?? '',
-    /^node node_modules\/eslint\/bin\/eslint\.js\s/,
-    'lint 必须按路径直调本地 eslint'
+  // lint 在 check 链的最前面，拿到错版本会让后面所有步骤的失败都指向错误的方向。
+  // ox 排在 eslint 前面：导入护栏在它那边几百毫秒就报出来，不用等 eslint 跑完全量
+  assert.deepStrictEqual(
+    scriptSteps('lint').map(step => step.split(/\s+/).slice(0, 3).join(' ')),
+    ['pnpm lint:ox', 'pnpm exec eslint'],
+    'lint 必须先跑 oxlint 再跑本地 eslint'
   )
   assert.match(
     packageJson.scripts?.fix ?? '',
-    /^node node_modules\/eslint\/bin\/eslint\.js\s/,
+    /^pnpm exec eslint\s/,
     'fix 必须和 lint 用同一个 eslint'
+  )
+  // 两条 lint 的受检路径必须逐字一致：给 eslint 加了目录却忘了 oxlint，那批文件会静默漏掉三条导入护栏
+  assert.deepStrictEqual(
+    lintTargets(scriptSteps('lint').find(step => step.includes(' eslint ')) ?? ''),
+    lintTargets(packageJson.scripts?.['lint:ox'] ?? ''),
+    'lint 与 lint:ox 必须检查同一批路径'
   )
   // tsc 的拼写不锁，钉住查的是哪份 tsconfig 就够了
   assert.match(
@@ -189,6 +216,8 @@ test('test TypeScript project covers source, tests, and Vitest configuration', (
     'src/**/*.ts',
     'tests/**/*.ts',
     'vitest.config.ts',
+    // strip-types 构建脚本在根 tsconfig 的 include 之外，这里不纳进来就没有任何 tsc 看着它们
+    'scripts/**/*.ts',
     // 仓库根的 karin.template.ts 没有别的 tsconfig 覆盖，编辑器打开它会报假错
     'karin.template.ts'
   ])

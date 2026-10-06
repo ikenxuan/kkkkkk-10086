@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ProxyConfig, ResolvedProxy } from '../../src/types/config'
+
 /**
  * 定时推送那条路上的接口错误卡片。
  *
@@ -26,7 +28,11 @@ vi.mock('../../src/module/utils/Render', () => ({
 }))
 
 vi.mock('../../src/module/utils/Config', () => ({
-  default: configMock
+  default: configMock,
+  resolveProxy: (proxy: ProxyConfig | undefined): ResolvedProxy =>
+    proxy?.switch
+      ? { host: proxy.host, port: Number(proxy.port), protocol: proxy.protocol, auth: proxy.auth }
+      : false
 }))
 
 vi.mock('../../src/module/utils/Network/index', () => ({
@@ -40,7 +46,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/runtime/host/config', () => ({
+vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [], master: [] }
 }))
 
@@ -66,8 +72,9 @@ vi.mock('../../src/module/utils/Common', () => ({
   }
 }))
 
-import type { BilibiliFetcher, DouyinFetcher } from '@ikenxuan/amagi'
+import type { AmagiError as AmagiErrorContract, Platform } from '@ikenxuan/amagi'
 import { Base } from '../../src/module/utils/Base'
+import type { AmagiFetchers } from '../../src/module/utils/types'
 import { AmagiError } from '../../src/module/platform/common/softError'
 
 /** `Bot` / `logger` / `segment` 在全局声明里都是必填，塞部分实现得先过一层 unknown */
@@ -80,7 +87,6 @@ const globalWithHost = globalThis as unknown as {
 const originalBot = globalWithHost.Bot
 
 const amagiDependencies = {
-  default: vi.fn(() => ({})),
   bilibiliErrorCodeMap: {}
 }
 
@@ -96,8 +102,40 @@ const throwingFetcher = <T> (error: unknown): T =>
     get: () => vi.fn().mockRejectedValue(error)
   }) as T
 
-const failingFetcher = <T> (code: number, message: string, data?: unknown): T =>
-  throwingFetcher<T>(new AmagiError(code, message, data))
+/**
+ * 一个 amagi v7 失败信封抛出来的 `AmagiError`。
+ *
+ * 业务码写在 `error.platform.code`（v7 顶层已经没有 `code`），原始响应体写在 `error.raw`
+ * —— 后者只有 `createClient({ debug: true })` 才会填，而 `-352` 的 `v_voucher` 只可能在那里。
+ * @param platform 平台名，进 `meta.platform`，卡片的平台一格靠它
+ * @param code 平台业务码
+ * @param message 平台原文
+ * @param raw 原始响应体
+ * @param classification amagi 判出来的大类与字符串码，默认按「平台侧报错」填
+ */
+const amagiError = (
+  platform: Platform,
+  code: number,
+  message: string,
+  raw?: unknown,
+  classification: { kind: AmagiErrorContract['kind'], code: AmagiErrorContract['code'] } =
+  { kind: 'unavailable', code: 'PLATFORM_ERROR' }
+): AmagiError => new AmagiError({
+  success: false,
+  error: {
+    kind: classification.kind,
+    code: classification.code,
+    message,
+    retryable: false,
+    platform: { code },
+    raw
+  },
+  message,
+  meta: { platform, endpoint: 'fetchVideoWork', requestId: 'req-card', attempts: 2, durationMs: 123 }
+})
+
+const failingFetcher = <T> (platform: Platform, code: number, message: string, raw?: unknown): T =>
+  throwingFetcher<T>(amagiError(platform, code, message, raw))
 
 /**
  * 宿主 plugins/adapter/OneBotv11.js 的字段形状：适配器实例上只有 id / name，
@@ -159,7 +197,7 @@ const errorCard = async (options: {
 
   const base = new Base(options.event as never, {
     ...amagiDependencies,
-    douyinFetcher: failingFetcher<DouyinFetcher>(500, '抖音接口炸了')
+    douyinFetcher: failingFetcher<AmagiFetchers['douyin']>('douyin', 500, '抖音接口炸了')
   })
   base.pushContext = options.pushContext
 
@@ -194,7 +232,7 @@ const bilibiliErrorCard = async (
   const base = new Base(undefined, {
     ...amagiDependencies,
     bilibiliErrorCodeMap: { [-352]: true },
-    bilibiliFetcher: failingFetcher<BilibiliFetcher>(-352, 'B站接口炸了')
+    bilibiliFetcher: failingFetcher<AmagiFetchers['bilibili']>('bilibili', -352, 'B站接口炸了')
   })
   base.pushContext = pushContext
 
@@ -292,7 +330,7 @@ describe('push error card target rows', () => {
 
     const base = new Base(undefined, {
       ...amagiDependencies,
-      douyinFetcher: failingFetcher<DouyinFetcher>(500, '抖音接口炸了')
+      douyinFetcher: failingFetcher<AmagiFetchers['douyin']>('douyin', 500, '抖音接口炸了')
     })
     base.pushContext = { groupWithBot: ['114514:2854196310', '1919810:2854196310'] }
 
@@ -368,7 +406,7 @@ const eventPathGate = async (error: unknown): Promise<{ rendered: number, replie
   const base = new Base({ group_id: 114514, user_id: 1919810, bot: napCatBot(), reply } as never, {
     ...amagiDependencies,
     bilibiliErrorCodeMap: { [-352]: true, [-412]: true },
-    bilibiliFetcher: throwingFetcher<BilibiliFetcher>(error)
+    bilibiliFetcher: throwingFetcher<AmagiFetchers['bilibili']>(error)
   })
 
   await expect(base.amagi.bilibili.fetchVideoInfo({ bvid: 'BV1' })).rejects.toBe(error)
@@ -378,14 +416,14 @@ const eventPathGate = async (error: unknown): Promise<{ rendered: number, replie
 
 describe('有事件时一律原样抛、不出卡', () => {
   it.each([
-    // -352 带 voucher：riskControl 策略要拿它去走验证码流程
-    ['-352 带 voucher', new AmagiError(-352, '风控', { data: { v_voucher: 'v' } })],
+    // -352 带 voucher：riskControl 策略要拿它去走验证码流程。v7 下 `error.raw` 只有 debug 模式才有，这是 voucher 唯一还可能出现的位置
+    ['-352 带 voucher', amagiError('bilibili', -352, '风控', { data: { v_voucher: 'v' } }, { kind: 'risk', code: 'RISK_CONTROL' })],
     // -352 不带 voucher 才是实测常态（信封只有 {code, message, ttl}）
-    ['-352 不带 voucher', new AmagiError(-352, '风控', { ttl: 1 }, { errorDescription: '风控校验失败' })],
+    ['-352 不带 voucher', amagiError('bilibili', -352, '风控', { ttl: 1 }, { kind: 'risk', code: 'RISK_CONTROL' })],
     // -412 是 IP 级限流，没有 voucher 也没有验证码可过，riskControl 不认它
-    ['-412 IP 风控', new AmagiError(-412, 'B站数据获取失败', { ttl: 1 }, { errorDescription: '请求被拦截 (客户端 ip 被服务端风控)', responseCode: -412 })],
+    ['-412 IP 风控', amagiError('bilibili', -412, '请求被拦截 (客户端 ip 被服务端风控)', { ttl: 1 }, { kind: 'rate_limit', code: 'RATE_LIMITED' })],
     // 在登记表里但不是风控类的码，同样不再由 Base 出卡
-    ['登记表外的码', new AmagiError(-500, '服务器错误')]
+    ['登记表外的码', amagiError('bilibili', -500, '服务器错误')]
   ])('%s', async (_name, error) => {
     expect(await eventPathGate(error)).toEqual({ rendered: 0, replied: 0 })
   })
@@ -400,7 +438,7 @@ describe('有事件时连抖音那条也不出卡', () => {
     const reply = vi.fn(async () => undefined)
     const base = new Base({ group_id: 114514, user_id: 1919810, bot: napCatBot(), reply } as never, {
       ...amagiDependencies,
-      douyinFetcher: failingFetcher<DouyinFetcher>(500, '抖音接口炸了')
+      douyinFetcher: failingFetcher<AmagiFetchers['douyin']>('douyin', 500, '抖音接口炸了')
     })
     base.pushContext = { groupWithBot: ['999999:2854196310'] }
 

@@ -35,7 +35,7 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 

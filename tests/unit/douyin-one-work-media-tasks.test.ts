@@ -108,7 +108,6 @@ vi.mock('../../src/module/utils/index', async () => {
 // douyin.ts 只从这里取 buildAmagiRequestConfig，fetcher 走的是 Base 上的 amagi
 vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
@@ -147,7 +146,7 @@ vi.mock('../../src/module/platform/douyin/workType', () => ({
   parseJsonSafely: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -156,7 +155,7 @@ vi.mock('@karinjs/md-html', () => ({
 }))
 
 import { DouYin } from '../../src/module/platform/douyin/douyin'
-import hostCommon from '../../src/runtime/host/common'
+import hostCommon from '../../src/runtime/common'
 
 /**
  * 适配器汇报发送成功的形状（见 tests/unit/upload-send-result.test.ts）。

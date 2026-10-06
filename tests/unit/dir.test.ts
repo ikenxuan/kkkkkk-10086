@@ -54,7 +54,7 @@ describe('plugin runtime paths', () => {
     try {
       process.chdir(clientRoot)
       vi.resetModules()
-      const { importHost } = await import('../../src/runtime/host/import-host')
+      const { importHost } = await import('../../src/runtime/import-host')
       const fixture = await importHost<{ loadedFrom: string }>('lib', 'fixture', 'host.js')
 
       expect(fixture.loadedFrom).toBe('client-lib')

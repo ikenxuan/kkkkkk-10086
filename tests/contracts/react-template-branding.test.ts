@@ -27,7 +27,7 @@ const RETIRED_LOGOS = ['kkkkkk-logo.svg', 'yunzai-logo.svg']
  * kkk 矢量品牌图的路径数据（照搬上游 DefaultLayout）。
  *
  * 整个 ktr/ 里只允许出现在 components/KkkLogo.tsx 这一个文件：需要它的模板一律 import
- * 那个共享组件（现在是 DefaultLayout 的共享页脚和 live-photo-tip 的自绘页脚两处）。
+ * 那个共享组件（现在只有 DefaultLayout 的共享页脚一处）。
  * 路径数据一旦散落到多个文件，以后换 logo 就得改多处，必然漏一处、图上出现两个版本的品牌。
  */
 const INLINE_PLUGIN_LOGO_PATH_DATA = 'M132.75,87.37l-53.72-53.37'
@@ -107,8 +107,10 @@ describe('React template branding contract', () => {
     expect(countOf(defaultLayout, FRAMEWORK_LOGO)).toBe(1)
     // 框架名走 version.poweredBy（本仓库填 Yunzai），不写死在模板里，
     // 所以照搬上游也不会把 Karin 的字样带进来。
+    // 剥注释再扫：讲「这里为什么偏离上游」的注释绕不开指名上游框架，而注释不进渲染产物；
+    // 不剥的话这条就从「渲染不出 Karin」退化成「连提都不许提」，逼着注释说不清话。
     expect(defaultLayout).toContain('{version.poweredBy}')
-    expect(defaultLayout).not.toMatch(/Karin/)
+    expect(stripComments(defaultLayout)).not.toMatch(/Karin/)
 
     // 框架图的第二处在 handlerError 正文的版本网格：那份是出错环境信息，与页脚的品牌带用途不同
     expect(filesReferencing(FRAMEWORK_LOGO)).toEqual([DEFAULT_LAYOUT, HANDLER_ERROR])
@@ -164,17 +166,26 @@ describe('React template branding contract', () => {
       expect(source).toContain(PLUGIN_LOGO)
     }
 
-    // live-photo-tip 的页脚换成了共享的矢量组件：既不引 PNG，也不自己内联一份路径数据
-    expect(livePhotoTip).not.toContain(PLUGIN_LOGO)
-    expect(livePhotoTip).not.toContain(INLINE_PLUGIN_LOGO_PATH_DATA)
-    expect(livePhotoTip).toContain("from '../../../components/KkkLogo'")
-    expect(livePhotoTip).toContain(KKK_LOGO_TAG)
-
     // 自绘页脚的模板必须同时用 ctx 覆写关掉 DefaultLayout 的页脚，否则同一张图上出现两组品牌
-    for (const source of [versionWarning, qrLogin, livePhotoTip]) {
+    for (const source of [versionWarning, qrLogin]) {
       expect(source).toMatch(FOOTER_SUPPRESSION)
       expect(source).not.toContain(FRAMEWORK_LOGO)
     }
+  })
+
+  it('keeps live-photo-tip on the shared footer instead of drawing its own plugin mark', () => {
+    // 照搬上游重写版之后这张海报不再自绘页脚，而是把品牌整段交还 DefaultLayout。
+    // 「一张图上只出现一组品牌」这条不变量还在，只是换了满足方式：原先靠自绘 + ctx 覆写，
+    // 现在靠「自己一个品牌元素都不画」，所以三条断言全部翻面，而不是删掉或改成永真。
+    expect(livePhotoTip).not.toContain(PLUGIN_LOGO)
+    expect(livePhotoTip).not.toContain(INLINE_PLUGIN_LOGO_PATH_DATA)
+    expect(livePhotoTip).not.toContain(KKK_LOGO_TAG)
+    expect(livePhotoTip).not.toContain('components/KkkLogo')
+    expect(livePhotoTip).not.toContain(FRAMEWORK_LOGO)
+
+    // 关键的一条：既然自己不画品牌，就绝不能再关掉共享页脚，否则这张图上一个品牌都不剩
+    expect(livePhotoTip).not.toMatch(FOOTER_SUPPRESSION)
+    expect(livePhotoTip).toMatch(/<DefaultLayout\s+\{\.\.\.props\}/)
   })
 
   it('leaves no template on the retired svg brand artwork', () => {
@@ -218,8 +229,11 @@ describe('React template branding contract', () => {
     expect(changelog).toContain('git pull')
     expect(changelog).not.toMatch(/Karin WebUI|Karin 根目录|karin-plugin-kkk/)
 
+    // 正面断言只剩 qrlogin：live-photo-tip 照搬上游重写版后整张图不再写框架名，页脚那一份由
+    // DefaultLayout 出（已被上面 version.poweredBy 那条守着）。反面断言两张都留着 —— 「不许把
+    // Karin 的字样带进来」与自绘不自绘无关，是照搬上游时最容易漏的一条。
+    expect(qrLogin).toContain('YUNZAI-PLUGIN')
     for (const source of [qrLogin, livePhotoTip]) {
-      expect(source).toContain('YUNZAI-PLUGIN')
       expect(source).not.toContain('KARIN-PLUGIN')
       expect(source).not.toContain('karin-plugin-kkk')
     }

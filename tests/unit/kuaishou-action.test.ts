@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
 
+import type { KuaishouActionPayload } from '../../src/module/platform/kuaishou/kuaishou'
+
 const renderMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 const commentsMock = vi.hoisted(() => vi.fn())
@@ -62,22 +64,45 @@ globalThis.logger = {
 
 const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou')
 
-const buildVideoData = () => ({
+/** 作品主体，`KuaishouPhoto` 没导出，从 payload 上反推 */
+type KuaishouPhoto = NonNullable<KuaishouActionPayload['VideoData']>['photo']
+
+/**
+ * H5 `photo/info` 的响应：`result` 与 `photo` 都在顶层，没有 PC GraphQL 那两层
+ * `data.visionVideoDetail`，视频直链也不再有现成的 `photo.photoUrl`。
+ *
+ * 默认 fixture 同时带 `manifest` 与 `mainMvUrls`，取到的是前者里标了 `defaultSelect`
+ * 的那一档 —— 两处都给才钉得住优先级。
+ *
+ * @param photo 覆盖作品主体里的键，不传则是一条普通视频作品
+ * @returns `KuaishouData.GetData` 在 `one_work` 那支产出的 payload
+ */
+const buildVideoData = (photo: Partial<KuaishouPhoto> = {}) => ({
   VideoData: {
-    data: {
-      visionVideoDetail: {
-        status: 1,
-        photo: {
-          photoUrl: 'https://example.com/video.mp4',
-          caption: '测试作品',
-          viewCount: 100,
-          likeCount: 20
-        }
-      }
+    result: 1,
+    photo: {
+      photoType: 'VIDEO',
+      caption: '测试作品',
+      viewCount: 100,
+      likeCount: 20,
+      headUrl: 'https://example.com/avatar.png',
+      manifest: {
+        adaptationSet: [{
+          representation: [
+            { url: 'https://example.com/video-540.mp4' },
+            { url: 'https://example.com/video.mp4', defaultSelect: true }
+          ]
+        }]
+      },
+      mainMvUrls: [{ url: 'https://example.com/single-stream.mp4' }],
+      ...photo
     }
   },
   photoId: '3x1'
 })
+
+/** H5 `photo/comment/list` 的响应：条目就在顶层 */
+const emptyComments = () => ({ result: 1, rootComments: [] })
 
 const createEvent = () => ({ reply: vi.fn().mockResolvedValue({ message_id: 1 }) })
 
@@ -102,11 +127,11 @@ beforeEach(() => {
   downloadVideoMock.mockReset()
   downloadVideoMock.mockResolvedValue(true)
   commentsMock.mockReset()
-  commentsMock.mockResolvedValue([])
+  commentsMock.mockReturnValue([])
   getHeadersMock.mockReset()
   getHeadersMock.mockResolvedValue({ 'content-length': '2097152' })
   fetchCommentsMock.mockReset()
-  fetchCommentsMock.mockResolvedValue({ data: { visionCommentList: { rootComments: [] } } })
+  fetchCommentsMock.mockResolvedValue(emptyComments())
   fetchEmojiMock.mockReset()
   fetchEmojiMock.mockResolvedValue({ data: { visionBaseEmoticons: { iconUrls: {} } } })
 })
@@ -123,8 +148,10 @@ describe('KuaiShou.parse', () => {
       Type: '视频',
       viewCount: 100,
       likeCount: 20,
+      // `defaultSelect` 那一档，不是 manifest 里的第一档也不是 mainMvUrls
       share_url: 'https://example.com/video.mp4',
-      VideoSize: '2.00'
+      VideoSize: '2.00',
+      AuthorAvatar: 'https://example.com/avatar.png'
     }))
     expect(event.reply).toHaveBeenCalledWith(['rendered-comment-image'])
   })
@@ -143,7 +170,7 @@ describe('KuaiShou.parse', () => {
   it('returns unresolved for an unsupported video even after replying with the reason', async () => {
     const event = createEvent()
     const payload = buildVideoData()
-    payload.VideoData.data.visionVideoDetail.status = 0
+    payload.VideoData.result = 0
 
     expect(await new KuaiShou(event).parse(payload)).toEqual(parseUnresolved('快手作品状态不支持解析: 0'))
 
@@ -153,6 +180,67 @@ describe('KuaiShou.parse', () => {
     // 早退在 fan-out 之前：评论与表情两跳一个都不该发出去
     expect(fetchCommentsMock).not.toHaveBeenCalled()
     expect(fetchEmojiMock).not.toHaveBeenCalled()
+  })
+
+  /*
+    图集 / 单图走的是 `ext_params.atlas` / `single` 那套图片字段，本插件还没解析它们。
+    判据是 `photoType`：amagi 的 `KsPhoto` 注明 `photo.type` 五份样本恒为 1，拿它分类会全错。
+  */
+  it.each([
+    ['VERTICAL_ATLAS', '快手图集作品暂不支持解析: VERTICAL_ATLAS'],
+    ['HORIZONTAL_ATLAS', '快手图集作品暂不支持解析: HORIZONTAL_ATLAS'],
+    ['SINGLE_PICTURE', '快手单图作品暂不支持解析: SINGLE_PICTURE']
+  ])('photoType 为 %s 时早退，一条支线都不启动', async (photoType, reason) => {
+    const event = createEvent()
+
+    expect(await new KuaiShou(event).parse(buildVideoData({ photoType })))
+      .toEqual(parseUnresolved(reason))
+
+    expect(event.reply).toHaveBeenCalledWith('不支持解析的视频')
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(downloadVideoMock).not.toHaveBeenCalled()
+    expect(fetchCommentsMock).not.toHaveBeenCalled()
+    expect(fetchEmojiMock).not.toHaveBeenCalled()
+  })
+
+  // 平台再加一种视频类型（SPHERICAL_VIDEO / PAY_COURSE_VIDEO）不该被误判成图片
+  it('treats unknown photoType values as video instead of bailing out', async () => {
+    expect(await new KuaiShou(createEvent()).parse(buildVideoData({ photoType: 'SPHERICAL_VIDEO' })))
+      .toEqual(parseSucceeded())
+
+    expect(downloadVideoMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to the first representation when no quality tier is flagged default', async () => {
+    await new KuaiShou(createEvent()).parse(buildVideoData({
+      manifest: { adaptationSet: [{ representation: [{ url: 'https://example.com/only-tier.mp4' }] }] }
+    }))
+
+    const [, options] = downloadVideoMock.mock.calls[0] as [unknown, { video_url: string }]
+    expect(options.video_url).toBe('https://example.com/only-tier.mp4')
+  })
+
+  // 图集 / 单图没有 manifest，视频作品偶尔也只给单档，这时直链只剩 mainMvUrls
+  it('falls back to mainMvUrls when the work carries no manifest', async () => {
+    await new KuaiShou(createEvent()).parse(buildVideoData({ manifest: undefined }))
+
+    const [, options] = downloadVideoMock.mock.calls[0] as [unknown, { video_url: string }]
+    expect(options.video_url).toBe('https://example.com/single-stream.mp4')
+  })
+
+  /*
+    `result === 1` 但两处直链都空：拿空串去发 HEAD 请求和下载只会在更深的地方炸，
+    所以这道早退也要在 fan-out 之前。
+  */
+  it('returns unresolved when neither the manifest nor mainMvUrls yields a url', async () => {
+    const event = createEvent()
+
+    expect(await new KuaiShou(event).parse(buildVideoData({ manifest: undefined, mainMvUrls: [] })))
+      .toEqual(parseUnresolved('快手作品取不到视频直链: VIDEO'))
+
+    expect(event.reply).toHaveBeenCalledWith('不支持解析的视频')
+    expect(getHeadersMock).not.toHaveBeenCalled()
+    expect(downloadVideoMock).not.toHaveBeenCalled()
   })
 
   it('returns unresolved when enabled branches complete without replying or sending media', async () => {
@@ -230,7 +318,7 @@ describe('KuaiShou.parse', () => {
 
     expect(fetchCommentsMock).toHaveBeenCalledWith('3x1')
     expect(commentsMock).toHaveBeenCalledWith(
-      { data: { visionCommentList: { rootComments: [] } } },
+      emptyComments(),
       [],
       DEFAULT_LIMIT
     )

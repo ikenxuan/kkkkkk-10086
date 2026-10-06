@@ -456,9 +456,19 @@ describe('classifyCdnFailure', () => {
   })
 
   it.each([
+    ['对端掐断', 'ECONNRESET'],
+    ['写端已关', 'EPIPE'],
+    ['连接被中止', 'ECONNABORTED']
+  ])('%s（%s）→ reset', (_label, code) => {
+    // 这三个曾经算「不换」，代价是用户实测那次：音频流被掐到 0.07MB/s 后 reset，
+    // 三次重试全打在同一个死主机上。对端掐断是主机级症状，必须换地址。
+    expect(classifyCdnFailure({ code })).toBe('reset')
+    expect(classifyCdnFailure(Object.assign(new Error('aborted'), { code }))).toBe('reset')
+  })
+
+  it.each([
     ['本地超时', 'ETIMEDOUT'],
     ['取消', 'ERR_CANCELED'],
-    ['断流', 'ECONNRESET'],
     ['低速中断', 'KKK_SLOW_DOWNLOAD_ABORT'],
     ['不认识的码', 'EWHATEVER'],
     ['空码', '']

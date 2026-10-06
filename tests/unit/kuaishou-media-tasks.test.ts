@@ -91,22 +91,27 @@ const loggerMock = {
   warn: vi.fn()
 }
 
+/** H5 `photo/info` 的响应：`result` 与 `photo` 都在顶层，直链在 `manifest` 的档位里 */
 const buildVideoData = () => ({
   VideoData: {
-    data: {
-      visionVideoDetail: {
-        status: 1,
-        photo: {
-          photoUrl: 'https://example.com/video.mp4',
-          caption: '测试作品',
-          viewCount: 100,
-          likeCount: 20
-        }
-      }
+    result: 1,
+    photo: {
+      photoType: 'VIDEO',
+      caption: '测试作品',
+      viewCount: 100,
+      likeCount: 20,
+      headUrl: 'https://example.com/avatar.png',
+      manifest: {
+        adaptationSet: [{ representation: [{ url: 'https://example.com/video.mp4', defaultSelect: true }] }]
+      },
+      mainMvUrls: [{ url: 'https://example.com/single-stream.mp4' }]
     }
   },
   photoId: '3x1'
 })
+
+/** H5 `photo/comment/list` 的响应：条目就在顶层 */
+const emptyComments = () => ({ result: 1, rootComments: [] })
 
 const createEvent = () => ({ reply: vi.fn().mockResolvedValue({ message_id: 1 }) })
 
@@ -118,9 +123,9 @@ beforeEach(() => {
   configMock.cookies = {}
   renderMock.mockResolvedValue(['rendered-comment-image'])
   downloadVideoMock.mockResolvedValue(true)
-  commentsMock.mockResolvedValue([])
+  commentsMock.mockReturnValue([])
   getHeadersMock.mockResolvedValue({ 'content-length': '2097152' })
-  fetchCommentsMock.mockResolvedValue({ data: { visionCommentList: { rootComments: [] } } })
+  fetchCommentsMock.mockResolvedValue(emptyComments())
   fetchEmojiMock.mockResolvedValue({ data: { visionBaseEmoticons: { iconUrls: {} } } })
 })
 
@@ -139,10 +144,10 @@ describe('KuaiShou.parse media tasks', () => {
       if (started.length === 2) release()
     }
 
-    commentsMock.mockImplementation(async () => {
+    fetchCommentsMock.mockImplementation(async () => {
       enter('comment')
       await gate
-      return []
+      return emptyComments()
     })
     downloadVideoMock.mockImplementation(async () => {
       enter('video')
@@ -255,7 +260,7 @@ describe('KuaiShou.parse media tasks', () => {
   it('starts neither branch when the video is not parseable', async () => {
     const event = createEvent()
     const payload = buildVideoData()
-    payload.VideoData.data.visionVideoDetail.status = 0
+    payload.VideoData.result = 0
 
     expect(await new KuaiShou(event).parse(payload)).toEqual(parseUnresolved('快手作品状态不支持解析: 0'))
 
@@ -274,7 +279,7 @@ describe('KuaiShou.parse media tasks', () => {
     configMock.app.parseTip = true
     const order: string[] = []
     const event = { reply: vi.fn().mockImplementation(async (message: unknown) => { order.push(String(message)) }) }
-    commentsMock.mockImplementation(async () => { order.push('comment:fetch'); return [] })
+    commentsMock.mockImplementation(() => { order.push('comment:fetch'); return [] })
     downloadVideoMock.mockImplementation(async () => { order.push('video:download'); return true })
 
     await new KuaiShou(event).parse(buildVideoData())

@@ -118,7 +118,8 @@ const context = {
   theme: { mode: 'light' as const },
   version: {
     plugin: 'yunzai-plugin',
-    pluginName: 'kkkkkk-10086',
+    // 照抄 Render.ts 真正注入的那份：页脚显示名是写死的 `kkk`，不是安装目录名
+    pluginName: 'kkk',
     pluginVersion: '2.36.0',
     releaseType: 'Stable' as const,
     poweredBy: 'Yunzai',

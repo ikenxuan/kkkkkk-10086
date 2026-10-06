@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { syncTemplateRegistry } from '../../src/module/tooling/react-template/registry-generator'
+import { syncTemplateRegistry } from '../../scripts/react-template/registry-generator'
 
 interface PackageJson {
   scripts?: Record<string, string>
@@ -11,8 +11,8 @@ interface PackageJson {
 }
 
 const repositoryRoot = resolve(import.meta.dirname, '..', '..')
-const registryCli = join(repositoryRoot, 'src', 'module', 'tooling', 'react-template', 'registry-cli.ts')
-const cleanerCli = join(repositoryRoot, 'src', 'module', 'tooling', 'react-template', 'build-cleaner-cli.ts')
+const registryCli = join(repositoryRoot, 'scripts', 'react-template', 'registry-cli.ts')
+const cleanerCli = join(repositoryRoot, 'scripts', 'react-template', 'build-cleaner-cli.ts')
 const packageJson = JSON.parse(
   readFileSync(join(repositoryRoot, 'package.json'), 'utf8')
 ) as PackageJson
@@ -45,16 +45,17 @@ afterEach(() => {
 describe('template tooling CLI contract', () => {
   it('runs every TypeScript-backed template tool through Node 22 type stripping', () => {
     expect(packageJson.scripts?.['template:sync']).toBe(
-      'node --experimental-strip-types src/module/tooling/react-template/registry-cli.ts'
+      'node --experimental-strip-types scripts/react-template/registry-cli.ts'
     )
     expect(packageJson.scripts?.['template:check']).toBe(
-      'node --experimental-strip-types src/module/tooling/react-template/registry-cli.ts --check'
+      'node --experimental-strip-types scripts/react-template/registry-cli.ts --check'
     )
     expect(packageJson.scripts?.['clean:template']).toBe(
-      'node --experimental-strip-types src/module/tooling/react-template/build-cleaner-cli.ts'
+      'node --experimental-strip-types scripts/react-template/build-cleaner-cli.ts'
     )
-    expect(packageJson.scripts?.lint).not.toContain('scripts')
-    expect(packageJson.scripts?.fix).not.toContain('scripts')
+    // scripts/ 必须留在 lint / fix 的路径列表里：本仓判门禁覆盖面只认这份列表，漏了就是静默脱靶。
+    expect(packageJson.scripts?.lint).toContain(' scripts ')
+    expect(packageJson.scripts?.fix).toContain(' scripts ')
     expect(existsSync(join(repositoryRoot, 'scripts', 'generate-template-registry.mjs'))).toBe(false)
     expect(existsSync(join(repositoryRoot, 'scripts', 'clean-template-build.mjs'))).toBe(false)
   })

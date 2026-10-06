@@ -91,7 +91,7 @@ vi.mock('../../src/module/utils/index', () => ({
   uploadFile: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: makeForwardMsgMock }
 }))
 
@@ -145,7 +145,6 @@ vi.mock('../../src/module/platform/douyin/getid', () => ({
 }))
 vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: bareDouyinFetcherStub,
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
@@ -559,8 +558,7 @@ describe('Douyin migration regressions', () => {
     expect(result).toEqual([{ aweme_id: `${pushType}-1` }])
     expect(guardedDouyinDataMock).toHaveBeenCalledWith(method, {
       sec_uid: 'sec-1',
-      number: 15,
-      typeMode: 'strict'
+      number: 15
     })
   })
 
@@ -613,19 +611,16 @@ describe('Douyin migration regressions', () => {
     // 用 web_rid 探一次直播间，拿到 sec_uid
     expect(douyinDataMock).toHaveBeenNthCalledWith(1, 'fetchLiveRoomInfo', {
       room_id: '26139686',
-      web_rid: '26139686',
-      typeMode: 'strict'
+      web_rid: '26139686'
     })
     // 用探到的 sec_uid 反查主播主页
     expect(douyinDataMock).toHaveBeenNthCalledWith(2, 'fetchUserProfile', {
-      sec_uid: 'sec-live-1',
-      typeMode: 'strict'
+      sec_uid: 'sec-live-1'
     })
     // 正式取直播间信息时 room_id 换成主页给的内部房间号，web_rid 仍是展示号
     expect(douyinDataMock).toHaveBeenNthCalledWith(3, 'fetchLiveRoomInfo', {
       room_id: '7632061670499617555',
-      web_rid: '26139686',
-      typeMode: 'strict'
+      web_rid: '26139686'
     })
     expect(renderMock).toHaveBeenCalledWith('douyin/live', expect.objectContaining({
       image_url: 'cover',
@@ -663,13 +658,11 @@ describe('Douyin migration regressions', () => {
     expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
 
     expect(douyinDataMock).toHaveBeenNthCalledWith(1, 'fetchUserProfile', {
-      sec_uid: 'sec-webcast',
-      typeMode: 'strict'
+      sec_uid: 'sec-webcast'
     })
     expect(douyinDataMock).toHaveBeenNthCalledWith(2, 'fetchLiveRoomInfo', {
       room_id: '7632061670499617555',
-      web_rid: '26139686',
-      typeMode: 'strict'
+      web_rid: '26139686'
     })
   })
 
@@ -708,8 +701,7 @@ describe('Douyin migration regressions', () => {
     expect(result?.Detail_Data.live_data).toBe(liveData)
     expect(guardedDouyinDataMock).toHaveBeenCalledWith('fetchLiveRoomInfo', {
       room_id: 'room-1',
-      web_rid: 'web-1',
-      typeMode: 'strict'
+      web_rid: 'web-1'
     })
   })
 
@@ -724,8 +716,7 @@ describe('Douyin migration regressions', () => {
     expect(result).toEqual({ ok: true, image: 'image' })
     expect(guardedDouyinDataMock).toHaveBeenCalledWith('fetchUserFavoriteList', {
       sec_uid: 'sec-1',
-      number: 1,
-      typeMode: 'strict'
+      number: 1
     })
   })
 
@@ -750,8 +741,7 @@ describe('Douyin migration regressions', () => {
     expect(result).toEqual({ ok: true, image: 'image' })
     expect(guardedDouyinDataMock).toHaveBeenCalledWith('fetchLiveRoomInfo', {
       room_id: 'room-1',
-      web_rid: 'web-1',
-      typeMode: 'strict'
+      web_rid: 'web-1'
     })
   })
 

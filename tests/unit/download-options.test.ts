@@ -79,7 +79,7 @@ describe('normalizeDownloadOptions', () => {
       },
       slowGuard: {
         enabled: true,
-        floorBytesPerSecond: 256 * 1024,
+        floorBytesPerSecond: DEFAULT_SLOW_FLOOR_BYTES,
         sustainMs: 20000
       }
     })
@@ -105,12 +105,12 @@ describe('normalizeDownloadOptions', () => {
         minSpeed: 2 * 1024 * 1024,
         autoReduce: false
       },
-      // 主动限速开着、限速值 8MB/s，地板速取 min(默认 256KB/s, 8MB/s ÷ 2) = 256KB/s。
-      // 这里没被压到是因为默认地板速本来就远低于一半限速值；把限速调到 256KB/s 以下
+      // 主动限速开着、限速值 8MB/s，地板速取 min(默认 1MB/s, 8MB/s ÷ 2) = 1MB/s。
+      // 这里没被压到是因为默认地板速本来就低于一半限速值；把限速调到 2MB/s 以下
       // 才会看到压制生效，那条在下面「低速看守的参数归一化」里单独钉。
       slowGuard: {
         enabled: true,
-        floorBytesPerSecond: 256 * 1024,
+        floorBytesPerSecond: DEFAULT_SLOW_FLOOR_BYTES,
         sustainMs: 20000
       }
     })
@@ -193,7 +193,7 @@ describe('低速看守的参数归一化', () => {
 
   it('主动限速开着时地板速被压到限速值的一半', () => {
     // 这正是 normalizes-multipart 那条用例里注释说「单独钉」的分支：把限速调到
-    // 256KB/s 以下，默认地板速就高于一半限速值了。不压的话我们会把**自己**限出来的
+    // 2MB/s 以下，默认地板速就高于一半限速值了。不压的话我们会把**自己**限出来的
     // 速度当成对端在限速，一路重启到重试次数用完。
     const { slowGuard } = normalizeDownloadOptions({}, {
       downloadThrottle: true,

@@ -85,7 +85,7 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -179,8 +179,8 @@ describe('Bilibili live push identity', () => {
       dynamic_type: 'DYNAMIC_TYPE_LIVE_RCMD',
       targets: [{ groupId: '999', botId: 'bot-1' }]
     })
-    expect(getBilibiliDataMock).toHaveBeenNthCalledWith(1, 'fetchUserLiveStatus', { host_mid: 123, typeMode: 'strict' })
-    expect(getBilibiliDataMock).toHaveBeenNthCalledWith(2, 'fetchLiveRoomInfo', { room_id: '456', typeMode: 'strict' })
+    expect(getBilibiliDataMock).toHaveBeenNthCalledWith(1, 'fetchUserLiveStatus', { host_mid: 123 })
+    expect(getBilibiliDataMock).toHaveBeenNthCalledWith(2, 'fetchLiveRoomInfo', { room_id: '456' })
     expect(getBilibiliDataMock).not.toHaveBeenCalledWith('fetchUserDynamicList', expect.anything())
   })
 

@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 /**
- * 宿主的 `lib/common/common.js` 在测试环境里不存在，`runtime/host/common` 会在 import
+ * 宿主的 `lib/common/common.js` 在测试环境里不存在，`runtime/common` 会在 import
  * 期就 `importHost` 失败。这个替身同时是断言对象：转发的节点数组原样落在它的调用参数里。
  */
 const makeForwardMsg = vi.fn((_event: unknown, messages: unknown[], title: string) => ({ messages, title }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg }
 }))
 

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const screenshotMock = vi.hoisted(() => vi.fn())
 const screenshotFileMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/runtime/host/puppeteer', () => ({
+vi.mock('../../src/runtime/puppeteer', () => ({
   default: {
     screenshot: screenshotMock,
     screenshots: vi.fn(),

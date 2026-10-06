@@ -10,13 +10,14 @@ import type { KuaishouDataType } from '../../src/module/platform/kuaishou/getdat
  * `kuaishou/getdata.ts` 的取数与剥壳，外加它产出的 payload 被 `KuaiShou.parse`
  * 原样消费这段接缝。五件事：
  *
- * 1. **字段路径不能变深**。amagi v6 在响应外面多包了一层 `Result`，而 `comments.ts`
- *    只认 `data.visionCommentList` 与 `visionCommentList` 两级 —— 带壳进去评论会静默
- *    变成空数组，一句报错都没有。
- * 2. **cookie 排在第二位**。amagi fetcher 收的是 `(options, cookie, requestConfig)`，
- *    和 options 换位不会崩，只会让请求变成未登录态、回一份空数据。
- * 3. **没配 ck 要落到内置游客 ck**。amagi 的 `getKuaishouDefaultConfig` 只做
- *    `cookie?.trim() ?? ''`，没有自己的游客兜底，空 Cookie 会被快手归一成 INVALID_COOKIE。
+ * 1. **信封必须剥在这里**。amagi 在响应外面包了一层 `{ success, data, message, meta }`，
+ *    而换成 H5 之后作品与评论的字段就在裸响应体的**顶层**（`result` / `photo` /
+ *    `rootComments`）—— 带壳进去那几个键一个都读不到，评论会静默变成空数组，
+ *    一句报错都没有。
+ * 2. **ck 走单次请求配置的 Cookie 头**。实例方法只收 `(options, requestConfig)`，实例绑的是
+ *    `Config.cookies.kuaishou` 本身（没配时是空串），游客 ck 只能经 `buildAmagiRequestConfig(cookie)` 进来。
+ * 3. **没配 ck 要落到内置游客 ck**。amagi v7 只在评论那条的 `prepare` 里自造 did，主路径
+ *    `videoWork` 与表情表没有，不兜底就一个 Cookie 头都不发。
  * 4. **防盗链头在调用点补**。体积探测那一跳不走 amagi，它原本是靠 getdata.ts 污染
  *    共享 baseHeaders 才拿到 Referer 的。
  * 5. **评论与表情两跳不在 `GetData` 里**。它们只有评论卡要用，留在 `GetData` 的
@@ -26,14 +27,17 @@ import type { KuaishouDataType } from '../../src/module/platform/kuaishou/getdat
  * `development` 条件指向未发布的 `src/index.ts`，在 vitest 下加载即 MODULE_NOT_FOUND。
  */
 
-/** `buildAmagiRequestConfig()` 的替身返回值，只用来认第三个实参真的到位 */
-const requestConfig = vi.hoisted(() => ({ timeout: 15_000 }))
+/** `buildAmagiRequestConfig` 的替身实现：照真实现把 cookie 放进单次请求的 Cookie 头，断言靠它认出带的是哪份 ck */
+const requestConfigFor = vi.hoisted(() => (cookie?: string) => ({
+  timeout: 15_000,
+  headers: cookie === undefined ? {} : { Cookie: cookie }
+}))
 
 const doubles = vi.hoisted(() => ({
   fetchVideoWork: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   fetchWorkComments: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   fetchEmojiList: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
-  buildAmagiRequestConfig: vi.fn(() => requestConfig),
+  buildAmagiRequestConfig: vi.fn(requestConfigFor),
   Render: vi.fn(),
   downloadVideo: vi.fn(),
   getHeaders: vi.fn()
@@ -98,7 +102,7 @@ globalThis.logger = {
   debug: vi.fn(), error: vi.fn(), info: vi.fn(), mark: vi.fn(), warn: vi.fn()
 } as unknown as typeof logger
 
-const { default: KuaishouData } = await import('../../src/module/platform/kuaishou/getdata')
+const { default: KuaishouData, fetchKuaishouEmojiList } = await import('../../src/module/platform/kuaishou/getdata')
 const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou')
 
 /**
@@ -119,48 +123,61 @@ const PHOTO_ID = '3x1'
 const KUAISHOU_CK = 'did=web_test; kpn=KUAISHOU_VISION'
 
 /**
- * amagi v6 的成功响应形状：`createSuccessResponse(rawData, '获取成功', 200)`
- * （`@ikenxuan/amagi@6.5.0` `dist/default/index.cjs:1405`）。
- * `rawData` 就是快手 GraphQL 的响应体，也正是迁移前 `Networks.getData()` 的返回值。
+ * amagi v7 的成功信封：`createSuccessResponse(data, meta, message?)`
+ * （`@ikenxuan/amagi@7.0.0-beta.4` 的 `AmagiSuccess`）。没有 v6 那个 `code`，
+ * 多了一个 `meta`；`rawBody` 就是接口的裸响应体。
  */
 const amagiResult = (rawBody: unknown): unknown => ({
   success: true,
-  code: 200,
+  data: rawBody,
   message: '获取成功',
-  error: undefined,
-  data: rawBody
+  meta: {
+    requestId: 'req-test',
+    clientId: 'static',
+    platform: 'kuaishou',
+    endpoint: 'kuaishou.videoWork',
+    durationMs: 12,
+    attempts: 1
+  }
 })
 
+/** H5 `photo/info`：字段全在顶层，直链在 `manifest` 的档位里 */
 const VIDEO_BODY = {
-  data: {
-    visionVideoDetail: {
-      status: 1,
-      photo: {
-        photoUrl: 'https://example.com/video.mp4',
-        caption: '测试作品',
-        viewCount: 100,
-        likeCount: 20
-      }
-    }
+  result: 1,
+  photo: {
+    photoType: 'VIDEO',
+    caption: '测试作品',
+    viewCount: 100,
+    likeCount: 20,
+    headUrl: 'https://example.com/avatar.png',
+    manifest: {
+      adaptationSet: [{ representation: [{ url: 'https://example.com/video.mp4', defaultSelect: true }] }]
+    },
+    mainMvUrls: [{ url: 'https://example.com/single-stream.mp4' }]
   }
 }
 
+/** H5 `photo/comment/list`：条目在顶层、字段名是 snake_case、子评论另按根评论 ID 分组 */
 const COMMENT_BODY = {
-  data: {
-    visionCommentList: {
-      commentCount: 1,
-      rootComments: [
-        {
-          commentId: 'c1',
-          authorName: '甲',
-          headurl: 'https://example.com/a.png',
-          content: '好看[大笑]',
-          timestamp: 1_700_000_000_000,
-          likedCount: 7,
-          realLikedCount: 7,
-          subCommentCount: 2
-        }
-      ]
+  result: 1,
+  commentCount: 2,
+  rootComments: [
+    {
+      comment_id: 'c1',
+      author_name: '甲',
+      headurl: 'https://example.com/a.png',
+      content: '好看[大笑]',
+      timestamp: 1_700_000_000_000,
+      likedCount: 7,
+      subCommentCount: 1
+    }
+  ],
+  subCommentsMap: {
+    c1: {
+      subComments: [
+        { comment_id: 'c1-1', author_name: '乙', content: '同感', timestamp: 1_700_000_001_000, likedCount: 3 }
+      ],
+      pcursor: 'no_more'
     }
   }
 }
@@ -183,7 +200,6 @@ const BODY_OF: Record<UsedMethod, unknown> = {
 interface FetchCall {
   method: UsedMethod
   options: unknown
-  cookie: unknown
   requestConfig: unknown
 }
 
@@ -193,7 +209,7 @@ const calls: FetchCall[] = []
 const installFetchers = (respond: (method: UsedMethod) => Promise<unknown>): void => {
   for (const method of USED_METHODS) {
     doubles[method].mockImplementation(async (...args: unknown[]) => {
-      calls.push({ method, options: args[0], cookie: args[1], requestConfig: args[2] })
+      calls.push({ method, options: args[0], requestConfig: args[1] })
       return await respond(method)
     })
   }
@@ -225,7 +241,7 @@ beforeEach(() => {
 
 describe('KuaishouData.GetData 的取数与剥壳', () => {
   it.each(['one_work', '单个作品信息'] satisfies KuaishouDataType[])(
-    '「%s」只打作品那一跳，参数、ck、请求配置依次到位',
+    '「%s」只打作品那一跳，参数与带 ck 的请求配置依次到位',
     async (type) => {
       respondByMethod()
 
@@ -235,7 +251,7 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
       // 拥有掐死整条解析的权力（`Promise.all` 一条挂全挂，`parse` 根本不会被调用）
       expect(calls.map(call => call.method))
         .toEqual(['fetchVideoWork'] satisfies KuaishouApiMethod[])
-      expect(doubles.fetchVideoWork).toHaveBeenCalledWith({ photoId: PHOTO_ID }, KUAISHOU_CK, requestConfig)
+      expect(doubles.fetchVideoWork).toHaveBeenCalledWith({ photoId: PHOTO_ID }, requestConfigFor(KUAISHOU_CK))
       expect(doubles.fetchWorkComments).not.toHaveBeenCalled()
       expect(doubles.fetchEmojiList).not.toHaveBeenCalled()
     }
@@ -249,12 +265,12 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
 
     expect(calls.map(call => call.method))
       .toEqual(['fetchVideoWork', 'fetchWorkComments', 'fetchEmojiList'] satisfies KuaishouApiMethod[])
-    expect(doubles.fetchWorkComments).toHaveBeenCalledWith({ photoId: PHOTO_ID }, KUAISHOU_CK, requestConfig)
-    // 表情列表无参，但 ck 与请求配置一样得给：它们在 amagi 的签名里不可省
-    expect(doubles.fetchEmojiList).toHaveBeenCalledWith({}, KUAISHOU_CK, requestConfig)
+    expect(doubles.fetchWorkComments).toHaveBeenCalledWith({ photoId: PHOTO_ID }, requestConfigFor(KUAISHOU_CK))
+    // 表情列表无参，但请求配置一样得给：ck 只能从它的 Cookie 头进
+    expect(doubles.fetchEmojiList).toHaveBeenCalledWith({}, requestConfigFor(KUAISHOU_CK))
   })
 
-  it('剥掉 amagi 的 Result 外壳，payload 的字段路径和迁移前逐字相同', async () => {
+  it('剥掉 amagi 的信封外壳，payload 里是裸响应体', async () => {
     respondByMethod()
 
     const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
@@ -262,13 +278,11 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
     expect(payload).toEqual({ VideoData: VIDEO_BODY, photoId: PHOTO_ID })
   })
 
-  it('裸响应原样透传，不会再剥掉一层 data', async () => {
-    // 防御：amagi 换形状或调用方直接塞裸响应时不能把 data 再剥一层
-    respondByMethod(body => body)
+  it('表情表只剥一层信封，graphql 自带的 data 层留给调用点', async () => {
+    // 剥两层就把 visionBaseEmoticons 直接交出去了，评论卡那边读的是 `data.visionBaseEmoticons`，表情会全丢
+    respondByMethod()
 
-    const payload = await new KuaishouData('one_work').GetData({ photoId: PHOTO_ID })
-
-    expect(payload).toEqual({ VideoData: VIDEO_BODY, photoId: PHOTO_ID })
+    expect(await fetchKuaishouEmojiList()).toEqual(EMOJI_BODY)
   })
 
   it('评论与表情两跳在评论支线里并发在飞，而不是串成两个往返', async () => {
@@ -328,7 +342,7 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
 
   it('amagi 抛错时 GetData 不吞掉它', async () => {
     // 生产里 `success: false` 的信封在 amagiClient 的 wrapAmagiClient 就抛成 AmagiError 了，
-    // 根本走不到 unwrapAmagiResult —— 所以「取数失败」的形态是 reject 而不是一个失败信封
+    // 取数这一跳根本见不到失败信封 —— 所以「取数失败」的形态是 reject 而不是一个失败信封
     respondByMethod()
     doubles.fetchVideoWork.mockRejectedValue(new Error('快手数据获取失败'))
 
@@ -355,8 +369,7 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
   })
 
   it.each([[undefined], ['']])('快手 ck 为 %p 时落到内置游客 ck', async (cookie) => {
-    // amagi 的 getKuaishouDefaultConfig 没有自己的游客兜底，空 Cookie 会被快手
-    // 归一成 INVALID_COOKIE —— 没配 ck 的用户会整条坏掉
+    // 主路径 videoWork 在 amagi v7 里没有自造 did 的 prepare，不兜底就一个 Cookie 头都不发
     config.cookies = { kuaishou: cookie }
     respondByMethod()
 
@@ -366,7 +379,8 @@ describe('KuaishouData.GetData 的取数与剥壳', () => {
 
     expect(calls).toHaveLength(3)
     for (const call of calls) {
-      expect(String(call.cookie)).toContain('kpn=KUAISHOU_VISION')
+      const cookieHeader = (call.requestConfig as { headers?: { Cookie?: string } }).headers?.Cookie
+      expect(String(cookieHeader)).toContain('kpn=KUAISHOU_VISION')
     }
   })
 })
@@ -390,12 +404,12 @@ describe('KuaishouWorkPayload 原样喂给 KuaiShou.parse', () => {
     }]
 
     expect(template).toBe('kuaishou/comment')
-    // VideoData 走到了 `data.visionVideoDetail`
+    // VideoData 的字段都在顶层，直链取的是 manifest 里标了 defaultSelect 的那一档
     expect(props.viewCount).toBe(100)
     expect(props.likeCount).toBe(20)
     expect(props.share_url).toBe('https://example.com/video.mp4')
     expect(props.VideoSize).toBe('2.00')
-    // CommentData 走到了 `data.visionCommentList.rootComments`
+    // CommentsData 走到了顶层 `rootComments`；subCommentsMap 里那条子评论不出卡
     expect(props.CommentLength).toBe(1)
     expect(props.CommentsData[0]?.nickname).toBe('甲')
     expect(props.CommentsData[0]?.digg_count).toBe(7)

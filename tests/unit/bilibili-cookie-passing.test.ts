@@ -1,13 +1,12 @@
 /**
- * B站 每个取数调用点**实际传出去的 cookie 实参**。
+ * B站 每个取数调用点**单次请求配置里的 Cookie 头**。
  *
- * 钉的是一处与上游的已知语义分叉，不是在主张空 cookie 是对的。本仓的
- * `bilibiliFetcher` 是 `@ikenxuan/amagi` 的模块级裸导出，cookie 只能由调用点显式传；
- * 上游那份取自 `Client({ cookies })` 建出来的实例，cookie 在实例上。于是上游
- * 「少传两个参数」的写法照样带着 cookie，而本仓抄成 `''` 的三处是真的不带。
- * 这三处从最初的云崽移植就在，谁都不敢动，因为没有任何测试说得清「带不带 ck」的现状。
+ * 钉的是一处与上游的已知语义分叉，不是在主张匿名是对的。cookie 绑在 amagi client 实例上，
+ * 调用点不传它就沿用实例那份，和上游一样；但有三处从最初的云崽移植起就不带 ck，
+ * 现在靠 `buildAmagiRequestConfig('')` 单次把实例绑的 cookie 顶成匿名。
+ * 谁都不敢动它们，因为没有任何测试说得清「带不带 ck」的现状。
  *
- * 所以这个文件只做一件事：把现状写死。任何一处调用点的 cookie 实参被改动，
+ * 所以这个文件只做一件事：把现状写死。任何一处调用点的单次 Cookie 头被改动，
  * 这里立刻变红，让它变成一次显式决定。真要改的时候，连同
  * `docs/upstream-sync.md` 的「待查：推送路径的空 cookie」一节一起更新。
  */
@@ -15,7 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const configMock = vi.hoisted(() => ({
-  // 必须非空：空串会让「传了配置 cookie」和「传了 ''」两组断言同时为真，测试恒真
+  // 必须非空：空串会让「单次带上配置 cookie」与「顶成匿名」的 Cookie 头一模一样，匿名断言恒真
   cookies: { bilibili: 'SESSDATA=fixture-cookie' },
   app: { parseTip: false },
   bilibili: {
@@ -37,8 +36,6 @@ const configMock = vi.hoisted(() => ({
   upload: {},
   getConfig: (key: string) => (key === 'bilibili' ? { sendContent: ['comment'] } : {})
 }))
-
-const BILIBILI_COOKIE = configMock.cookies.bilibili
 
 /**
  * 每个调用点一个具名替身。
@@ -64,8 +61,11 @@ const handles = vi.hoisted(() => ({
   processImageUrl: vi.fn()
 }))
 
-/** `buildAmagiRequestConfig()` 的替身返回值，只用来认第三个实参真的到位 */
+/** 不传 cookie 时 `buildAmagiRequestConfig()` 替身的返回值，即「沿用实例绑的 cookie」 */
 const requestConfig = vi.hoisted(() => ({ timeout: 15_000 }))
+
+/** 三处匿名调用点该拿到的单次请求配置：空串 Cookie 头把实例那份顶掉 */
+const anonymousRequestConfig = { ...requestConfig, headers: { Cookie: '' } }
 
 vi.mock('../../src/module/utils/index', async () => {
   const { sanitizeFilename, sanitizeFilenameSegment } =
@@ -115,7 +115,8 @@ vi.mock('../../src/module/utils/index', async () => {
 vi.mock('../../src/module/utils/amagiClient', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: { fetchVideoInfo: handles.moduleFetchVideoInfo },
-  buildAmagiRequestConfig: vi.fn(() => requestConfig)
+  buildAmagiRequestConfig: vi.fn((cookie?: string) =>
+    cookie === undefined ? requestConfig : { ...requestConfig, headers: { Cookie: cookie } })
 }))
 
 vi.mock('../../src/module/db/index', () => ({
@@ -138,12 +139,12 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-// 挡住 FFmpeg → runtime/host/config 那条链：宿主的 lib/config/config.js 在测试里不存在
+// 挡住 FFmpeg → runtime/config 那条链：宿主的 lib/config/config.js 在测试里不存在
 vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn(() => 'forward') }
 }))
 
@@ -293,7 +294,7 @@ const newParser = (type: string): InstanceType<typeof Bilibili> => {
   return subject
 }
 
-describe('推送路径的 cookie 实参（Bilibilipush.getdata）', () => {
+describe('推送路径的单次 Cookie 头（Bilibilipush.getdata）', () => {
   beforeEach(() => {
     globalThis.Bot = {
       'bot-1': { pickGroup: vi.fn(() => ({ sendMsg: vi.fn(async () => ({ message_id: 'msg-1' })) })) },
@@ -301,81 +302,57 @@ describe('推送路径的 cookie 实参（Bilibilipush.getdata）', () => {
     } as unknown as typeof Bot
   })
 
-  it('fetchVideoInfo 不带 cookie（与上游分叉的那一处）', async () => {
+  it('fetchVideoInfo 顶成匿名（与上游分叉的那一处）', async () => {
     await newPush().getdata(videoDynamicPushList())
 
-    expect(handles.moduleFetchVideoInfo).toHaveBeenCalledWith(
-      expect.anything(),
-      '',
-      expect.anything()
-    )
+    expect(handles.moduleFetchVideoInfo).toHaveBeenCalledWith(expect.anything(), anonymousRequestConfig)
   })
 
-  it('fetchUserCard 带配置里的 cookie', async () => {
+  it('fetchUserCard 沿用实例绑的 cookie', async () => {
     await newPush().getdata(videoDynamicPushList())
 
-    expect(handles.fetchUserCard).toHaveBeenCalledWith(
-      expect.anything(),
-      BILIBILI_COOKIE,
-      expect.anything()
-    )
+    expect(handles.fetchUserCard).toHaveBeenCalledWith(expect.anything(), requestConfig)
   })
 
-  it('fetchEmojiList 带配置里的 cookie', async () => {
+  it('fetchEmojiList 沿用实例绑的 cookie', async () => {
     await newPush().getdata(videoDynamicPushList())
 
-    expect(handles.fetchEmojiList).toHaveBeenCalledWith(
-      expect.anything(),
-      BILIBILI_COOKIE,
-      expect.anything()
-    )
+    expect(handles.fetchEmojiList).toHaveBeenCalledWith(expect.anything(), requestConfig)
   })
 
-  it('同一条动态里两类调用点的 cookie 实参确实不同', async () => {
+  it('同一条动态里两类调用点的单次请求配置确实不同', async () => {
     await newPush().getdata(videoDynamicPushList())
 
-    expect(handles.moduleFetchVideoInfo.mock.calls[0]?.[1]).toBe('')
-    expect(handles.fetchUserCard.mock.calls[0]?.[1]).toBe(BILIBILI_COOKIE)
+    expect(handles.moduleFetchVideoInfo.mock.calls[0]?.[1]).toEqual(anonymousRequestConfig)
+    expect(handles.fetchUserCard.mock.calls[0]?.[1]).not.toHaveProperty('headers')
   })
 })
 
-describe('视频解析路径的 cookie 实参（Bilibili.parse one_video）', () => {
+describe('视频解析路径的单次 Cookie 头（Bilibili.parse one_video）', () => {
   const parse = async (): Promise<void> => {
     await newParser('one_video').parse({ type: 'one_video', bvid: 'BV1test', p: 1 } as never)
   }
 
-  it('fetchComments 不带 cookie（与上游分叉的那一处）', async () => {
+  it('fetchComments 顶成匿名（与上游分叉的那一处）', async () => {
     await parse()
 
-    expect(handles.fetchComments).toHaveBeenCalledWith(
-      expect.anything(),
-      '',
-      expect.anything()
-    )
+    expect(handles.fetchComments).toHaveBeenCalledWith(expect.anything(), anonymousRequestConfig)
   })
 
-  it('fetchVideoInfo 带配置里的 cookie', async () => {
+  it('fetchVideoInfo 沿用实例绑的 cookie', async () => {
     await parse()
 
-    expect(handles.fetchVideoInfo).toHaveBeenCalledWith(
-      expect.anything(),
-      BILIBILI_COOKIE,
-      expect.anything()
-    )
+    expect(handles.fetchVideoInfo).toHaveBeenCalledWith(expect.anything(), requestConfig)
   })
 
-  it('fetchVideoStreamUrl 带配置里的 cookie', async () => {
+  it('fetchVideoStreamUrl 沿用实例绑的 cookie', async () => {
     await parse()
 
-    expect(handles.fetchVideoStreamUrl).toHaveBeenCalledWith(
-      expect.anything(),
-      BILIBILI_COOKIE,
-      expect.anything()
-    )
+    expect(handles.fetchVideoStreamUrl).toHaveBeenCalledWith(expect.anything(), requestConfig)
   })
 })
 
-describe('动态解析路径的 cookie 实参（Bilibili.parse dynamic_info）', () => {
+describe('动态解析路径的单次 Cookie 头（Bilibili.parse dynamic_info）', () => {
   /*
     走纯文动态而不是 `DYNAMIC_TYPE_UNSUPPORTED`：`fetchUserCard` 现在是懒取的
     （挪进了正文支线，见 bilibili.ts 的 getUserCard），落进 switch 的 default
@@ -404,33 +381,21 @@ describe('动态解析路径的 cookie 实参（Bilibili.parse dynamic_info）',
     await newParser('dynamic_info').parse({ type: 'dynamic_info', dynamic_id: 'dyn-1' } as never)
   }
 
-  it('fetchComments 不带 cookie（与上游分叉的那一处）', async () => {
+  it('fetchComments 顶成匿名（与上游分叉的那一处）', async () => {
     await parse()
 
-    expect(handles.fetchComments).toHaveBeenCalledWith(
-      expect.anything(),
-      '',
-      expect.anything()
-    )
+    expect(handles.fetchComments).toHaveBeenCalledWith(expect.anything(), anonymousRequestConfig)
   })
 
-  it('fetchDynamicDetail 带配置里的 cookie', async () => {
+  it('fetchDynamicDetail 沿用实例绑的 cookie', async () => {
     await parse()
 
-    expect(handles.fetchDynamicDetail).toHaveBeenCalledWith(
-      expect.anything(),
-      BILIBILI_COOKIE,
-      expect.anything()
-    )
+    expect(handles.fetchDynamicDetail).toHaveBeenCalledWith(expect.anything(), requestConfig)
   })
 
-  it('fetchUserCard 带配置里的 cookie', async () => {
+  it('fetchUserCard 沿用实例绑的 cookie', async () => {
     await parse()
 
-    expect(handles.fetchUserCard).toHaveBeenCalledWith(
-      expect.anything(),
-      BILIBILI_COOKIE,
-      expect.anything()
-    )
+    expect(handles.fetchUserCard).toHaveBeenCalledWith(expect.anything(), requestConfig)
   })
 })

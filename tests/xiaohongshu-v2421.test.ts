@@ -2,7 +2,7 @@ import axios from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getXiaohongshuID, resolveEffectiveLink } from '../src/module/platform/xiaohongshu/getid'
-import { buildXiaohongshuShareUrl, isXiaohongshuLink } from '../src/module/platform/xiaohongshu/link'
+import { buildXiaohongshuShareUrl, XIAOHONGSHU_LINK_PATTERN } from '../src/module/platform/xiaohongshu/link'
 
 const mockRedirect = (responseUrl: string) => {
   vi.spyOn(axios, 'get').mockResolvedValue({
@@ -20,7 +20,7 @@ describe('小红书 v2.42.1 链接兼容', () => {
     'https://xhslink.com/abc123',
     'https://xhslink.cn/o/abc123'
   ])('识别支持的域名: %s', (value) => {
-    expect(isXiaohongshuLink(value)).toBe(true)
+    expect(XIAOHONGSHU_LINK_PATTERN.test(value)).toBe(true)
   })
 
   it('对二维码分享链接中的 xsec_token 进行 URL 编码', () => {

@@ -7,6 +7,9 @@ import { pathToFileURL } from 'node:url'
 const root = path.resolve(import.meta.dirname, '..', '..')
 const importBuilt = async relative => await import(pathToFileURL(path.join(root, relative)).href)
 
+// 字体超过 ktr 的 assetsInlineLimit 必然被转成绝对 file://，这是上游既定设计。
+const FONT_URL_EXTENSIONS = ['.woff2', '.woff', '.otf', '.ttf']
+
 test('the standalone bundle ships the two artifacts the runtime and typechecker load', () => {
   // registry.ts 用 import() 直接加载这一个文件；index.d.mts 是 tsc 唯一能看到的类型面。
   assert.equal(existsSync(path.join(root, 'lib/react-template/index.mjs')), true)
@@ -32,7 +35,7 @@ test('the bundle exposes createTemplateRenderer as its only required entry point
   assert.equal(typeof standalone.createTemplateRenderer, 'function')
 })
 
-test('the built renderer writes one self-contained document into a disposable directory', async () => {
+test('构建后的渲染器只往一次性目录写一个 HTML：除字体外的资源全部内联，字体走绝对 file://', async () => {
   const runtime = await importBuilt('lib/module/utils/react-template/registry.js')
   const rendered = await runtime.renderReactTemplate(
     'other/help',
@@ -56,8 +59,7 @@ test('the built renderer writes one self-contained document into a disposable di
     )
     assert.match(path.basename(outputDir), /^kkkkkk-10086-ktr-/)
 
-    // 这条断言是下面所有「必须内联」断言的依据：目录里除了 HTML 什么都没有，
-    // 所以任何相对路径或 file:// 引用在 Puppeteer 里都是 404。
+    // 这条断言是下面所有「必须内联」断言的依据：目录里除了 HTML 什么都没有，相对路径在 Puppeteer 里必然 404（绝对 file:// 不是，已实测能加载，所以只放行字体）。
     assert.deepEqual(readdirSync(outputDir), [path.basename(rendered.htmlPath)])
 
     const html = readFileSync(rendered.htmlPath, 'utf8')
@@ -72,7 +74,16 @@ test('the built renderer writes one self-contained document into a disposable di
 
     assert.match(html, /@font-face/)
     assert.match(html, /data:font\/woff2/)
-    assert.equal(html.match(/file:\/\//gi), null, '不能出现 file:// 引用')
+
+    const fileUrls = html.match(/file:\/\/[^"')\s]+/gi) ?? []
+    // 字体链整体断掉时这里会变成 0 条，而下面「每条都是字体」在空集上恒真，护栏会静默放行。
+    assert.ok(fileUrls.length > 0, `文档里只有 ${fileUrls.length} 条 file:// 引用，字体样式表根本没被注入`)
+    for (const url of fileUrls) {
+      assert.ok(
+        FONT_URL_EXTENSIONS.some(extension => url.toLowerCase().endsWith(extension)),
+        `只有字体允许走绝对 file://，这一条不是字体：${url}`
+      )
+    }
     assert.doesNotMatch(html, /\/template-assets\//i)
     assert.equal(
       html.match(/(?:src|href)="(?!data:|https?:|#)[^"]*"/gi),

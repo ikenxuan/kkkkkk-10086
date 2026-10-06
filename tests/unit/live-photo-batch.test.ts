@@ -34,10 +34,14 @@ const downloads = vi.hoisted(() => ({
 const loop = vi.hoisted(() => ({
   inputs: [] as string[],
   contexts: [] as unknown[],
+  /** 每次转码收到的 signal，用来确认超时守卫的 abort 真能传到子进程 */
+  signals: [] as unknown[],
   concurrent: 0,
   maxConcurrent: 0,
   /** 是否让每次调用都产出一个新的 context（模拟 continuous 模式的链） */
-  chainContext: false
+  chainContext: false,
+  /** 每次转码开始时的钩子，用来在批次中途 abort */
+  onCall: null as null | ((index: number) => void)
 }))
 
 vi.mock('../../src/module/utils/Network/index', () => ({
@@ -81,9 +85,11 @@ vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
 
 vi.mock('../../src/module/utils/FFmpeg', () => ({
   ffmpeg: vi.fn(),
-  loopVideoWithTransition: async (options: { inputPath: string, context?: unknown }) => {
+  loopVideoWithTransition: async (options: { inputPath: string, context?: unknown, signal?: unknown }) => {
     loop.inputs.push(options.inputPath)
     loop.contexts.push(options.context)
+    loop.signals.push(options.signal)
+    loop.onCall?.(loop.inputs.length - 1)
     loop.concurrent += 1
     loop.maxConcurrent = Math.max(loop.maxConcurrent, loop.concurrent)
     // 让出一个 tick：并发跑的话这里就会互相重叠，maxConcurrent 会大于 1
@@ -157,9 +163,11 @@ beforeEach(() => {
   downloads.before = null
   loop.inputs = []
   loop.contexts = []
+  loop.signals = []
   loop.concurrent = 0
   loop.maxConcurrent = 0
   loop.chainContext = false
+  loop.onCall = null
 })
 
 afterAll(() => {
@@ -338,5 +346,68 @@ describe('buildLivePhotoMessagesBatch 连续 BGM 模式', () => {
       undefined,
       { bgmPath: 'bgm.mp3', bgmDuration: 30, usedDuration: 1 }
     ])
+  })
+})
+
+/**
+ * 超时守卫 abort 之后的收尾。
+ *
+ * 不接 signal 的那版在用户那边是这样炸的：守卫 3 分钟超时、外层 Promise 先返回，
+ * 可 ffmpeg 子进程又编了 70 分钟，还要和紧接着排进来的下一批抢 CPU。
+ * 所以 abort 必须做到三件事：传到子进程、停下还没开始的转码、已落盘的临时文件照样交出去。
+ */
+describe('buildLivePhotoMessagesBatch 超时 abort', () => {
+  it('signal 原样传给 ffmpeg：换成新对象就 abort 不到正在跑的子进程', async () => {
+    const controller = new AbortController()
+
+    await buildLivePhotoMessagesBatch(liveItems(2), {
+      platform: 'test',
+      windowSize: 2,
+      signal: controller.signal
+    })
+
+    expect(loop.signals).toEqual([controller.signal, controller.signal])
+  })
+
+  it('第一张转码时 abort：剩下的不再转码，结果仍与 items 逐位对齐', async () => {
+    const controller = new AbortController()
+    loop.onCall = () => { controller.abort(new Error('timeout')) }
+
+    const batch = await buildLivePhotoMessagesBatch(liveItems(4), {
+      platform: 'test',
+      windowSize: 4,
+      signal: controller.signal
+    })
+
+    // 只有第 0 张真的编了，后三张在循环开头就被拦住
+    expect(loop.inputs.map(indexOfSourcePath)).toEqual([0])
+    // 长度必须补齐：短一截的话调用方按下标取图会把后面的图整段丢掉
+    expect(batch.results).toHaveLength(4)
+    expect(batch.results.map(result => result.messages.length > 0)).toEqual([true, false, false, false])
+    expect(batch.results.slice(1).every(result => result.generatedLivePhoto === false)).toBe(true)
+
+    const paths = batch.tempFiles.map(file => file.filepath)
+    // 第 0 张 4 个文件 + 窗口里已经下完的三张各 2 个 = 10，一个都不能漏，否则每次超时泄漏一批临时文件
+    expect(paths).toHaveLength(10)
+    expect(new Set(paths).size).toBe(paths.length)
+    expect(paths.some(filepath => /test_static_.*_3\.jpg$/.test(filepath))).toBe(true)
+  })
+
+  it('进来就已经 abort：一次下载都不发，结果全空但长度对齐', async () => {
+    const controller = new AbortController()
+    controller.abort(new Error('timeout'))
+
+    const batch = await buildLivePhotoMessagesBatch(liveItems(3), {
+      platform: 'test',
+      windowSize: 3,
+      signal: controller.signal
+    })
+
+    expect(downloads.started).toEqual([])
+    expect(loop.inputs).toEqual([])
+    expect(batch.results).toHaveLength(3)
+    expect(batch.results.every(result => result.messages.length === 0)).toBe(true)
+    expect(batch.generatedLivePhoto).toBe(false)
+    expect(batch.tempFiles).toEqual([])
   })
 })

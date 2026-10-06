@@ -10,7 +10,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
 vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
 vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: vi.fn() } }))
 vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: vi.fn() }))
-vi.mock('../../src/runtime/host/common', () => ({ default: { makeForwardMsg: vi.fn() } }))
+vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: vi.fn() } }))
 vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。

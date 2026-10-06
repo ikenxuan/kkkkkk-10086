@@ -111,6 +111,7 @@ describe('guoba plugin info', () => {
 
 describe('guoba config schemas', () => {
   const configInfo = supportGuoba().configInfo
+  const schemas = configInfo?.schemas ?? []
   const schemaByField = (field: string) =>
     configInfo?.schemas?.find(schema => schema.field === field)
 
@@ -259,10 +260,90 @@ describe('guoba config schemas', () => {
     for (const field of fields) {
       expect(schemaByField(field)).toMatchObject({
         field,
-        component: 'InputNumber',
-        componentProps: { min: 0, max: 1 }
+        component: 'Slider',
+        componentProps: { min: 0, max: 1, step: 0.01 }
       })
     }
+  })
+
+  // schema 以 JSON 送到浏览器（锅巴的依赖只有 express / jsonwebtoken / multer，没有任何函数感知的序列化器），函数会整个消失、RegExp 会塌成 {}
+  it('keeps every schema value JSON-serialisable', () => {
+    const offenders: string[] = []
+
+    const walk = (value: unknown, path: string) => {
+      if (typeof value === 'function') {
+        offenders.push(`${path} 是函数`)
+        return
+      }
+      if (value instanceof RegExp) {
+        offenders.push(`${path} 是 RegExp`)
+        return
+      }
+      if (Array.isArray(value)) {
+        value.forEach((item, index) => walk(item, `${path}[${index}]`))
+        return
+      }
+      if (isRecord(value)) {
+        for (const [key, item] of Object.entries(value)) walk(item, `${path}.${key}`)
+      }
+    }
+
+    walk(schemas, 'schemas')
+
+    expect(offenders).toEqual([])
+  })
+
+  // 宿主声明里单数的 `rule` 是死键：前端 handleRules 只解构复数 `rules`，而声明末尾的 [k: string]: any 让单数写法照样编译通过
+  it('never spells the validation key in the singular', () => {
+    const offenders: string[] = []
+
+    const walk = (value: unknown, path: string) => {
+      if (Array.isArray(value)) {
+        value.forEach((item, index) => walk(item, `${path}[${index}]`))
+        return
+      }
+      if (!isRecord(value)) return
+      for (const [key, item] of Object.entries(value)) {
+        if (key === 'rule') offenders.push(`${path}.rule`)
+        walk(item, `${path}.${key}`)
+      }
+    }
+
+    walk(schemas, 'schemas')
+
+    expect(offenders).toEqual([])
+  })
+
+  // 推送侧按 split(':') 拆群号与机器人账号，规则放过全角冒号或缺半边的值，配置要到推送时才炸
+  it('validates every push target as group:bot with a half-width colon', () => {
+    const elementPattern = (target: unknown): string => {
+      const rule = isRecord(target) && Array.isArray(target.rules) ? target.rules[0] : undefined
+      const element = isRecord(rule) ? rule.defaultField : undefined
+      return isRecord(element) && typeof element.pattern === 'string' ? element.pattern : ''
+    }
+
+    const targets = subFormSchemas(schemas)
+      .map(level => (Array.isArray(level) ? level : []).find(child => isRecord(child) && child.field === 'group_id'))
+    expect(targets).toHaveLength(2)
+
+    for (const target of targets) {
+      expect(target).toMatchObject({ rules: [{ type: 'array', defaultField: { type: 'string' } }] })
+
+      const pattern = new RegExp(elementPattern(target))
+      expect(pattern.test('123456789:987654321')).toBe(true)
+      for (const invalid of ['123456789', '123456789：987654321', ':987654321', '123456789:']) {
+        expect(pattern.test(invalid), invalid).toBe(false)
+      }
+    }
+  })
+
+  // 填 0 不是关闭：comments.ts 的 `numcomment || 5` 会把它静默换成 5
+  it('rejects a zero xiaohongshu comment count', () => {
+    expect(schemaByField('xiaohongshu.numcomment')).toMatchObject({
+      component: 'InputNumber',
+      componentProps: { min: 1 },
+      rules: [{ type: 'number', min: 1 }]
+    })
   })
 })
 

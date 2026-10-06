@@ -127,6 +127,48 @@ describe('runMediaTasks', () => {
     }
   })
 
+  /**
+   * 超时守卫 abort 的那个 signal 必须真的落到支线手里。
+   * 不往下传的话超时只是「外层不等了」，ffmpeg 这类子进程照旧编完
+   * —— 用户那条合辑日志里子进程在超时后又跑了 70 分钟，就是这么来的。
+   */
+  it('hands each branch an AbortSignal that aborts with the timeout error', async () => {
+    vi.useFakeTimers()
+    const posterGate = createDeferred<void>()
+    const signals: AbortSignal[] = []
+    let abortReason: unknown
+
+    const execution = runMediaTasks({
+      poster: async signal => {
+        signals.push(signal)
+        signal.addEventListener('abort', () => { abortReason = signal.reason })
+        await posterGate.promise
+      }
+    }, { timeoutMs: 50 })
+    const settleObserver = execution.then(() => undefined, () => undefined)
+
+    try {
+      await flushMicrotasks()
+      expect(signals).toHaveLength(1)
+      expect(signals[0]?.aborted).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(50)
+      await flushMicrotasks()
+
+      expect(signals[0]?.aborted).toBe(true)
+      // reason 是守卫那个 RequestTimeoutError，子进程被杀后的错误里才看得出超时
+      expect(abortReason).toMatchObject({
+        name: 'RequestTimeoutError',
+        code: 'ERR_REQUEST_TIMEOUT',
+        timeoutMs: 50
+      })
+    } finally {
+      posterGate.resolve()
+      await Promise.allSettled([execution, settleObserver])
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     ['poster', 'video'],
     ['video', 'poster']

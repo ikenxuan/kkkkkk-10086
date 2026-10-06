@@ -21,7 +21,7 @@ const configMock = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/runtime/host/puppeteer', () => ({
+vi.mock('../../src/runtime/puppeteer', () => ({
   default: {
     screenshotFile: screenshotFileMock,
     screenshotsFile: screenshotsFileMock
@@ -104,8 +104,10 @@ describe('Render React template routing', () => {
       expect.objectContaining({
         scale: 1,
         theme: { mode: 'dark' },
-        // 页脚版本信息一律注入，没有开关能关掉它（上游 ac96199）
-        version: expect.objectContaining({ pluginName: 'kkkkkk-10086' })
+        // 页脚版本信息一律注入，没有开关能关掉它（上游 ac96199）。
+        // pluginName 是写死的显示名 `kkk`，与下面截图路由里的目录名 `kkkkkk-10086` 故意不同：
+        // 一个是印在图上的品牌，一个是真实安装目录，用户改了目录名不该改掉每张图的页脚。
+        version: expect.objectContaining({ pluginName: 'kkk' })
       })
     )
     const rendererData = renderReactTemplateMock.mock.calls[0]?.[1]
@@ -256,7 +258,7 @@ describe('Render React template routing', () => {
       {},
       expect.objectContaining({
         version: expect.objectContaining({
-          pluginName: 'kkkkkk-10086',
+          pluginName: 'kkk',
           poweredBy: 'TRSS-Yunzai',
           frameworkVersion: '3.1.0'
         })

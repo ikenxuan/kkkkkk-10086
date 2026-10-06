@@ -20,8 +20,8 @@ const configMock = vi.hoisted(() => ({
  * 写成 `new Proxy({}, { get: () => vi.fn() })` 的话每次属性访问都是一个新 `vi.fn()`，
  * 调用断言永远拿不到收到调用的那一份。
  *
- * `requestConfig` 是个哨兵值，用来认第三个实参真的到位 —— 小红书不在 `Base.amagi`
- * 的错误卡片包装里（那层只包 bilibili / douyin），cookie 和请求配置都得由调用点自己带。
+ * `requestConfig` 是个哨兵值，用来认第二个实参真的到位 —— 小红书不在 `Base.amagi`
+ * 的错误卡片包装里（那层只包 bilibili / douyin），请求配置得由调用点自己带；cookie 绑在 client 实例上。
  */
 const api = vi.hoisted(() => {
   const requestConfig = { timeout: 15_000 }
@@ -65,7 +65,7 @@ vi.mock('../../src/module/utils/ImageHelper', () => ({
   processImageUrl: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
@@ -117,6 +117,7 @@ const failedSend = () => ({ message_id: [], data: [], error: [new Error('发送�
 const sentOk = () => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
 
 const { Xiaohongshu, fetchConfiguredNoteComments } = await import('../../src/module/platform/xiaohongshu/xiaohongshu')
+const { getCommentLimit } = await import('../../src/module/platform/xiaohongshu/comments')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */
 const touchedApiMethods = (): XiaohongshuApiMethod[] => {
@@ -148,7 +149,7 @@ beforeEach(() => {
 })
 
 describe('Xiaohongshu guarded Amagi integration', () => {
-  it('loads note data through the shared fetcher with an explicit cookie, not a bound client', async () => {
+  it('loads note data through the shared fetcher, leaving the cookie to the bound client', async () => {
     const reply = vi.fn()
     const handler = new Xiaohongshu({ reply } as never)
 
@@ -156,8 +157,7 @@ describe('Xiaohongshu guarded Amagi integration', () => {
       .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-1；sendContent=[]'))
 
     expect(api.fetcher.fetchNoteDetail).toHaveBeenCalledWith(
-      { typeMode: 'strict', note_id: 'note-1', xsec_token: 'token-1' },
-      'xhs-cookie',
+      { note_id: 'note-1', xsec_token: 'token-1' },
       api.requestConfig
     )
     // sendContent 为空时除了笔记详情一个接口都不该碰
@@ -368,58 +368,43 @@ describe('Xiaohongshu 只把真发出去的 reply 算作产出', () => {
   })
 })
 
-describe('Xiaohongshu paginated comments', () => {
-  it('fetches additional pages until the configured comment count is reached', async () => {
+describe('Xiaohongshu declarative comment pagination', () => {
+  /**
+   * 取数只准发一次：翻页在 amagi 端点的 `paginate` 声明里做完，`number` 就是目标条数。
+   * 断言调用次数和 `number` 的实参，而不是结果条数 —— 后者在自己翻页的旧写法下也是绿的。
+   */
+  it('asks the endpoint for the configured count in one request', async () => {
     configMock.xiaohongshu.numcomment = 3
-    const fetchComments = vi.fn()
-      .mockResolvedValueOnce({
-        success: true,
+    const merged = {
+      success: true,
+      data: {
         data: {
-          data: {
-            comments: [{ id: 'comment-1' }],
-            cursor: 'cursor-1',
-            has_more: true
-          }
+          comments: [{ id: 'comment-1' }, { id: 'comment-2' }, { id: 'comment-3' }],
+          cursor: 'cursor-2',
+          has_more: true
         }
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        data: {
-          data: {
-            comments: [{ id: 'comment-2' }, { id: 'comment-3' }],
-            cursor: 'cursor-2',
-            has_more: true
-          }
-        }
-      })
+      }
+    }
+    const fetchComments = vi.fn().mockResolvedValue(merged)
 
     const result = await fetchConfiguredNoteComments(
       { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
       fetchComments
     )
 
-    expect(fetchComments).toHaveBeenCalledTimes(2)
-    expect(fetchComments).toHaveBeenNthCalledWith(1, {
-      typeMode: 'strict',
+    expect(fetchComments).toHaveBeenCalledTimes(1)
+    expect(fetchComments).toHaveBeenCalledWith({
       note_id: 'note-1',
-      xsec_token: 'token-1'
+      xsec_token: 'token-1',
+      number: getCommentLimit()
     })
-    expect(fetchComments).toHaveBeenNthCalledWith(2, {
-      typeMode: 'strict',
-      note_id: 'note-1',
-      cursor: 'cursor-1',
-      xsec_token: 'token-1'
-    })
-    expect(result.data?.data?.comments).toEqual([
-      { id: 'comment-1' },
-      { id: 'comment-2' },
-      { id: 'comment-3' }
-    ])
+    // 端点的 normalize 已经把各页并成一个信封，这里原样返回，不再二次拼装
+    expect(result).toBe(merged)
   })
 
   /**
-   * 不传 fetchComments 时的默认取数：走模块级 fetcher，cookie 与请求配置由调用点自己带。
-   * 这条链路上没有绑定 cookie 的 client，漏掉第二个实参就是一次未登录请求。
+   * 不传 fetchComments 时的默认取数：走模块级 fetcher，请求配置由调用点自己带。
+   * cookie 绑在 client 实例上，实例方法只收两个实参，调用点再塞 cookie 会被当成请求配置。
    */
   it('falls back to the shared fetcher when no comment fetcher is injected', async () => {
     configMock.xiaohongshu.numcomment = 1
@@ -431,45 +416,17 @@ describe('Xiaohongshu paginated comments', () => {
     const result = await fetchConfiguredNoteComments({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
 
     expect(api.fetcher.fetchNoteComments).toHaveBeenCalledWith(
-      { typeMode: 'strict', note_id: 'note-1', xsec_token: 'token-1' },
-      'xhs-cookie',
+      { note_id: 'note-1', xsec_token: 'token-1', number: 1 },
       api.requestConfig
     )
     expect(result.data?.data?.comments).toEqual([{ id: 'comment-1' }])
   })
-})
-describe('Xiaohongshu comment pagination stop conditions', () => {
-  it('does not request another page when the first page already reaches numcomment', async () => {
-    configMock.xiaohongshu.numcomment = 2
+
+  /** has_more / cursor 还在信封里，但那是端点内部翻页的输入，调用方不准拿它再发一次 */
+  it('never pages on its own when the envelope still reports has_more', async () => {
+    configMock.xiaohongshu.numcomment = 5
     const fetchComments = vi.fn().mockResolvedValue({
-      data: {
-        data: {
-          comments: [{ id: 'comment-1' }, { id: 'comment-2' }],
-          cursor: 'cursor-1',
-          has_more: true
-        }
-      }
-    })
-
-    const result = await fetchConfiguredNoteComments(
-      { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
-      fetchComments
-    )
-
-    expect(fetchComments).toHaveBeenCalledTimes(1)
-    expect(result.data?.data?.comments).toHaveLength(2)
-  })
-
-  it('stops when the response says there are no more pages', async () => {
-    configMock.xiaohongshu.numcomment = 4
-    const fetchComments = vi.fn().mockResolvedValue({
-      data: {
-        data: {
-          comments: [{ id: 'comment-1' }],
-          cursor: 'cursor-1',
-          has_more: false
-        }
-      }
+      data: { data: { comments: [{ id: 'comment-1' }], cursor: 'cursor-1', has_more: true } }
     })
 
     const result = await fetchConfiguredNoteComments(
@@ -481,95 +438,75 @@ describe('Xiaohongshu comment pagination stop conditions', () => {
     expect(result.data?.data?.comments).toEqual([{ id: 'comment-1' }])
   })
 
-  it('stops when a cursor repeats instead of requesting the same page forever', async () => {
-    configMock.xiaohongshu.numcomment = 5
-    const fetchComments = vi.fn()
-      .mockResolvedValueOnce({
-        data: {
-          data: {
-            comments: [{ id: 'comment-1' }],
-            cursor: 'cursor-1',
-            has_more: true
-          }
-        }
-      })
-      .mockResolvedValueOnce({
-        data: {
-          data: {
-            comments: [{ id: 'comment-2' }],
-            cursor: 'cursor-1',
-            has_more: true
-          }
-        }
-      })
+  /**
+   * numcomment 超过端点单页上限 50 时的回归：外部 `cursor` 不在端点的 zod 参数表里，会被静默丢掉，
+   * 「下一页」请求与首页逐字相同，所以自己翻页的旧写法会把同一批 50 条再追加一次。
+   */
+  it('does not duplicate the first page when numcomment exceeds the 50-item page cap', async () => {
+    configMock.xiaohongshu.numcomment = 80
+    const firstFifty = Array.from({ length: 50 }, (_, index) => ({ id: `comment-${index}` }))
+    const fetchComments = vi.fn().mockResolvedValue({
+      data: { data: { comments: firstFifty, cursor: 'cursor-1', has_more: true } }
+    })
 
     const result = await fetchConfiguredNoteComments(
       { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
       fetchComments
     )
 
-    expect(fetchComments).toHaveBeenCalledTimes(2)
-    expect(result.data?.data?.comments).toEqual([
-      { id: 'comment-1' },
-      { id: 'comment-2' }
-    ])
+    expect(fetchComments).toHaveBeenCalledTimes(1)
+    expect(fetchComments).toHaveBeenCalledWith({
+      note_id: 'note-1',
+      xsec_token: 'token-1',
+      number: getCommentLimit()
+    })
+    const ids = (result.data?.data?.comments ?? []).map(comment => comment.id)
+    expect(ids).toHaveLength(50)
+    expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('does not request a page when has_more is true but the cursor is empty', async () => {
-    configMock.xiaohongshu.numcomment = 5
-    const fetchComments = vi.fn().mockResolvedValue({
-      data: {
-        data: {
-          comments: [{ id: 'comment-1' }],
-          cursor: '',
-          has_more: true
-        }
-      }
-    })
+  /** 端点的 zod 把 number 卡在 500，不截的话配大了整条评论支线会被 PARAM_INVALID 打掉 */
+  it('clamps the target count to the endpoint maximum', async () => {
+    configMock.xiaohongshu.numcomment = 900
+    const fetchComments = vi.fn().mockResolvedValue({ data: { data: { comments: [] } } })
 
     await fetchConfiguredNoteComments(
       { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
       fetchComments
     )
 
-    expect(fetchComments).toHaveBeenCalledTimes(1)
+    expect(fetchComments).toHaveBeenCalledWith({
+      note_id: 'note-1',
+      xsec_token: 'token-1',
+      number: 500
+    })
   })
 })
 
 describe('Xiaohongshu comment rendering after pagination', () => {
-  it('keeps pinned comments ahead of later pages and retains the configured render limit', async () => {
+  /** 端点的 normalize 把各页并进一个信封，置顶排序要在这批并好的评论上生效，不能只看首页 */
+  it('keeps pinned comments ahead of the rest and retains the configured render limit', async () => {
     configMock.xiaohongshu.sendContent = ['comment']
     configMock.xiaohongshu.numcomment = 2
-    api.fetcher.fetchNoteComments
-      .mockResolvedValueOnce({
-        success: true,
+    api.fetcher.fetchNoteComments.mockResolvedValue({
+      success: true,
+      data: {
         data: {
-          data: {
-            comments: [
-              { id: 'regular', user_info: { nickname: 'regular' }, show_tags: [] }
-            ],
-            cursor: 'cursor-1',
-            has_more: true
-          }
+          comments: [
+            { id: 'regular', user_info: { nickname: 'regular' }, show_tags: [] },
+            { id: 'pinned', user_info: { nickname: 'pinned' }, show_tags: ['user_top'] }
+          ],
+          cursor: 'cursor-2',
+          has_more: false
         }
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        data: {
-          data: {
-            comments: [
-              { id: 'pinned', user_info: { nickname: 'pinned' }, show_tags: ['user_top'] }
-            ],
-            cursor: 'cursor-2',
-            has_more: false
-          }
-        }
-      })
+      }
+    })
     renderMock.mockResolvedValue('rendered-comment-image')
 
     const handler = new Xiaohongshu({ reply: vi.fn() } as never)
     await handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
 
+    expect(api.fetcher.fetchNoteComments).toHaveBeenCalledTimes(1)
     expect(renderMock).toHaveBeenCalledWith('xiaohongshu/comment', expect.objectContaining({
       CommentLength: 2,
       CommentsData: [
@@ -580,7 +517,7 @@ describe('Xiaohongshu comment rendering after pagination', () => {
   })
 
   /**
-   * 分页取数为了凑够 numcomment 条会把整页拿回来，comments 往往比真正渲染的多。
+   * 端点凑够 `number` 条时会把最后一页整页拿回来，comments 往往比真正渲染的多。
    * CommentLength 是模板头部那句「评论数量：N条」，跟卡片数对不上就是明摆着的错数：
    * 限 2 条却写「评论数量：5条」。
    */

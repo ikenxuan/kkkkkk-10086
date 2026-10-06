@@ -103,3 +103,41 @@ describe('getXiaohongshuID', () => {
     expect(loggerDebug).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('getXiaohongshuID host guard', () => {
+  // axios 跟随重定向，主机不对就不能发这一跳（SSRF）
+  it.each([
+    'http://127.0.0.1:8080/explore/abc123',
+    'http://169.254.169.254/latest/meta-data',
+    'https://evil-xiaohongshu.com/explore/abc123',
+    'https://xhslink.com.evil.example/share',
+    'https://example.com/?target_note_id=abc123',
+    'not a url'
+  ])('does not request %s', async url => {
+    const result = await getXiaohongshuID(url)
+
+    expect(axiosGet).not.toHaveBeenCalled()
+    expect(isParseUnresolved(result)).toBe(true)
+  })
+
+  it('keeps tokens out of the rejection reason', async () => {
+    const result = await getXiaohongshuID('http://127.0.0.1/explore/abc?xsec_token=GUARD_SECRET')
+
+    if (!isParseUnresolved(result)) throw new Error('expected unresolved result')
+    expect(result.reason).toContain('http://127.0.0.1/explore/abc')
+    expect(result.reason).not.toContain('GUARD_SECRET')
+  })
+
+  it.each([
+    'https://xhslink.com/share',
+    'https://xhslink.cn/o/abc',
+    'https://www.xiaohongshu.com/explore/abc123',
+    'https://XHSLINK.COM/share'
+  ])('still expands %s', async url => {
+    respondWith('https://www.xiaohongshu.com/explore/stu901')
+
+    await getXiaohongshuID(url, false)
+
+    expect(axiosGet).toHaveBeenCalledTimes(1)
+  })
+})

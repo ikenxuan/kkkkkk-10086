@@ -156,3 +156,44 @@ describe('getDouyinID failure handling', () => {
     expect(loggerInfo).not.toHaveBeenCalled()
   })
 })
+
+describe('getDouyinID host guard', () => {
+  // 两跳请求都跟随重定向，主机不对就一跳都不能发（SSRF）
+  it.each([
+    'http://127.0.0.1:8080/video/7000000000000000003',
+    'http://169.254.169.254/latest/meta-data',
+    'https://evil-douyin.com/video/7000000000000000004',
+    'https://douyin.com.evil.example/video/7000000000000000005',
+    'not a url'
+  ])('does not request %s', async url => {
+    expect(await getDouyinID(url)).toEqual({ type: 'undefined' })
+    expect(getLongLink).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(loggerWarn).toHaveBeenCalledWith(`[抖音链接] 不是抖音域名，不展开: ${url}`)
+  })
+
+  it('does not lift a work id out of a foreign url', async () => {
+    // 不能拿原串去套模式：路径长得像 /video/<数字> 就会被当成作品号发给抖音接口
+    expect(await getDouyinID('https://example.com/video/7000000000000000006')).toEqual({ type: 'undefined' })
+  })
+
+  it.each([
+    'https://v.douyin.com/share',
+    'https://www.iesdouyin.com/share/video/1',
+    'https://webcast.amemv.com/webcast/reflow/1',
+    'https://aweme.snssdk.com/aweme/v1/play/?video_id=1',
+    'https://DOUYIN.COM/video/1'
+  ])('still expands %s', async url => {
+    getLongLink.mockResolvedValue('https://www.douyin.com/video/7000000000000000007')
+
+    await getDouyinID(url, false)
+
+    expect(getLongLink).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays silent about a foreign host when logging is disabled', async () => {
+    await getDouyinID('http://127.0.0.1/', false)
+
+    expect(loggerWarn).not.toHaveBeenCalled()
+  })
+})

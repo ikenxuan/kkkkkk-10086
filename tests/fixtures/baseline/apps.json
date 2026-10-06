@@ -2,6 +2,7 @@
   "admin": "kkkAdmin",
   "help": "kkkHelp",
   "push": "kkkPush",
+  "qrlogin": "kkkQrLogin",
   "statistics": "kkkStatistics",
   "testPush": "kkkTestPush",
   "tools": "kkkTools",

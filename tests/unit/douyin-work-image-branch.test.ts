@@ -105,7 +105,6 @@ vi.mock('../../src/module/utils/index', async () => {
 
 vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
@@ -144,7 +143,7 @@ vi.mock('../../src/module/platform/douyin/workType', () => ({
   parseJsonSafely: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/runtime/host/common', () => ({
+vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
@@ -500,22 +499,32 @@ describe('实况图批量入口的图片参数', () => {
       platform: 'douyin',
       headers: { Referer: 'https://www.douyin.com/', Cookie: '' },
       bgmPath: 'tmp/bgm.mp3',
-      mergeMode: 'continuous'
+      mergeMode: 'continuous',
+      // 超时守卫的 signal 必须一路传到实况图批量入口，否则 abort 停不下在跑的 ffmpeg
+      signal: expect.any(AbortSignal)
     })
   })
 
   // 图集与合辑原来各写一份逐字相同的映射，抽完就是同一条路径；参数漂移会让这条红
   it('合辑与图集共用同一入口，同一批图片得到逐字相同的参数', async () => {
+    // signal 每次解析都是守卫新建的实例，逐字比对只看其余参数
+    const withoutSignal = (call: unknown[]): unknown[] => {
+      const [items, options] = call as [unknown, Record<string, unknown>]
+      const rest = { ...options }
+      delete rest.signal
+      return [items, rest]
+    }
+
     mocks.parseWork.mockResolvedValue(workWithImages(mixedImages(), false))
     await parseImageWork()
-    const fromGallery = mocks.buildLivePhotoMessagesBatch.mock.calls[0]
+    const fromGallery = withoutSignal(mocks.buildLivePhotoMessagesBatch.mock.calls[0])
 
     mocks.buildLivePhotoMessagesBatch.mockClear()
 
     mocks.parseWork.mockResolvedValue(workWithImages(mixedImages(), true))
     await parseImageWork()
 
-    expect(mocks.buildLivePhotoMessagesBatch.mock.calls[0]).toEqual(fromGallery)
+    expect(withoutSignal(mocks.buildLivePhotoMessagesBatch.mock.calls[0])).toEqual(fromGallery)
   })
 })
 
@@ -617,5 +626,15 @@ describe('背景音乐支线覆盖图集、合辑与文章', () => {
     await parseImageWork({ is_mp4: true })
 
     expect(mocks.mkdir).toHaveBeenCalledWith('image title')
+  })
+
+  // 评论卡二维码也吃这条判据：按 is_mp4 走会去读图集没有的 video.play_addr，TypeError 冲进 comment 支线的 catch，整张卡不发
+  it('modal_id 链接标成 is_mp4: true 时评论卡二维码仍是图文短链', async () => {
+    await parseImageWork({ is_mp4: true })
+
+    expect(mocks.render).toHaveBeenCalledWith(
+      'douyin/comment',
+      expect.objectContaining({ share_url: 'https://www.douyin.com/note/work-img' })
+    )
   })
 })

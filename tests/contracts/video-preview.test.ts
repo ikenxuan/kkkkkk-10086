@@ -14,6 +14,7 @@ describe('React video preview page', () => {
       expireAt: 61_000,
       eventsUrl: '/kkk/v1/video/example.mp4/events',
       now: () => 1_000,
+      fontStylesheetUrls: ['/kkk/assets/fonts/webfont-harmony-sans-sc/css/index-full.css'],
       css: '.preview-test{display:block}'
     })
 
@@ -36,6 +37,7 @@ describe('React video preview page', () => {
       expireAt: 61_000,
       eventsUrl: '/kkk/v1/video/example.mp4/events',
       now: () => 1_000,
+      fontStylesheetUrls: [],
       css: ''
     })
     const script = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/)?.[1]

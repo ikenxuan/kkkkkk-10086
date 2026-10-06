@@ -31,6 +31,7 @@ import {
   SAMPLE_INTERVAL_MS
 } from '../../src/module/utils/Network/DownloadWatchdog'
 import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDownloader'
+import { parseBytesPerSecond } from '../../src/module/utils/Network/units'
 import { Cfg } from '../../src/module/utils/Config'
 import type { UploadConfig } from '../../src/types/config'
 
@@ -89,9 +90,7 @@ const TERSE_LEGACY_HELP: readonly string[] = [
   'videoSendMode',
   'usefilelimit',
   'compress',
-  'downloadMultiThread',
-  'downloadAutoReduce',
-  'downloadMinSpeed'
+  'downloadMultiThread'
 ]
 
 const MB = 1024 * 1024
@@ -231,10 +230,12 @@ describe('upload panel bounds match the runtime clamps', () => {
     })
   })
 
-  it('lets the slow-speed floor reach zero, which is how the guard is disabled', () => {
-    // normalizeSlowGuard 用 Math.max(0, ...) 收下界，而 0 是 yaml 写明的「关掉判定」。
-    // 下界开到 1 会把这个语义从面板上抹掉。
-    expect(componentPropsOf('downloadSlowFloor')).toMatchObject({ min: 0, addonAfter: 'KB/s' })
+  it('keeps the slow-speed floor a free-text field so units survive', () => {
+    // 换成 InputNumber 会把 `1mb/s` 的单位吞掉，用户填的值静默变成 1KB/s ——
+    // 那个值低到判定永远不会响，症状和「开关没生效」一模一样。
+    expect(panelRowByKey.get('downloadSlowFloor')?.component).toBe('Input')
+    // 0 是 yaml 写明的「关掉判定」，面板必须收得下
+    expect(parseBytesPerSecond('0')).toBe(0)
   })
 
   it('floors the sustain window at the sampling interval', () => {
@@ -273,7 +274,8 @@ describe('upload defaults agree across yaml, runtime constants, and panel copy',
     const config = await readDefaultUploadConfig()
 
     expect(config.downloadSlowRestart).toBe(true)
-    expect(config.downloadSlowFloor).toBe(DEFAULT_SLOW_FLOOR_BYTES / 1024)
+    // 比解析后的字节数而不是字面量：yaml 里写的是 `1mb/s`，等价写法（`1024`、`1MB`）都该算对
+    expect(parseBytesPerSecond(config.downloadSlowFloor)).toBe(DEFAULT_SLOW_FLOOR_BYTES)
     expect(config.downloadSlowSustain).toBe(DEFAULT_SUSTAIN_MS / 1000)
     expect(config.downloadExternalTool).toBe('off')
     expect(config.downloadExternalMinSize).toBe(64)
@@ -285,7 +287,7 @@ describe('upload defaults agree across yaml, runtime constants, and panel copy',
     // 面板文案和 yaml 注释各写一遍默认值，两边对不上时用户按面板填、按注释理解，
     // 排障时谁都不知道该信哪个。所以把数字本身也冻结起来。
     expect(panelRowByKey.get('downloadSlowFloor')?.bottomHelpMessage)
-      .toContain(`${String(config.downloadSlowFloor)}KB/s`)
+      .toContain(String(config.downloadSlowFloor))
     expect(panelRowByKey.get('downloadSlowSustain')?.bottomHelpMessage)
       .toContain(`${String(config.downloadSlowSustain)} 秒`)
     expect(panelRowByKey.get('downloadExternalMinSize')?.bottomHelpMessage)

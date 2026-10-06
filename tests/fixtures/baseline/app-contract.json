@@ -163,6 +163,22 @@
       }
     ]
   },
+  "qrlogin": {
+    "className": "kkkQrLogin",
+    "name": "kkkkkk-10086-APP扫码登录",
+    "dsc": "APP 扫码登录",
+    "event": "message",
+    "priority": "100",
+    "rule": [
+      {
+        "reg": "/^#?kkk\\s*登录$/i",
+        "regType": "RegExp",
+        "fnc": "appLogin",
+        "permission": "master"
+      }
+    ],
+    "task": []
+  },
   "statistics": {
     "className": "kkkStatistics",
     "name": "kkk解析统计",

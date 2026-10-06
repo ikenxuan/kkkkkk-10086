@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { parseSucceeded } from '../../src/module/utils/parse-outcome'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
+import type { ParseWorkType } from '../../src/types/database'
 
 const getKuaishouIDMock = vi.hoisted(() => vi.fn())
 const getKuaishouDataMock = vi.hoisted(() => vi.fn())
@@ -11,6 +12,24 @@ const bilibiliResourcesMock = vi.hoisted(() => vi.fn())
 const getStatisticsDBMock = vi.hoisted(() => vi.fn())
 const getDouyinIDMock = vi.hoisted(() => vi.fn())
 const douyinResourcesMock = vi.hoisted(() => vi.fn())
+const getXiaohongshuIDMock = vi.hoisted(() => vi.fn())
+const xiaohongshuResourcesMock = vi.hoisted(() => vi.fn())
+const recordParseMock = vi.hoisted(() => vi.fn())
+const recordMediaMetricsMock = vi.hoisted(() => vi.fn())
+const downloadVideoMock = vi.hoisted(() => vi.fn())
+
+/**
+ * 四个平台解析器实例暴露给统计埋点的 `workType`。
+ *
+ * 下面的工厂只在模块被首次替身化时求值一次，直接把值写进返回对象的话用例里再也改不动它，
+ * 所以统一走 getter 从这个容器实时读。
+ */
+const workTypeRefs = vi.hoisted(() => ({
+  douyin: undefined as ParseWorkType | undefined,
+  bilibili: undefined as ParseWorkType | undefined,
+  kuaishou: undefined as ParseWorkType | undefined,
+  xiaohongshu: undefined as ParseWorkType | undefined
+}))
 
 const config = vi.hoisted(() => ({
   app: { videoTool: true, defaulttool: false, priority: 500 },
@@ -37,7 +56,7 @@ vi.mock('../../src/module/utils/index', () => ({
   Common: { getReplyMessage: vi.fn() },
   UploadRecord: vi.fn(),
   wrapWithErrorHandler: (fn: () => unknown) => async () => await fn(),
-  downloadVideo: vi.fn(),
+  downloadVideo: downloadVideoMock,
   baseHeaders: {}
 }))
 
@@ -52,31 +71,38 @@ vi.mock('../../src/module/db/index', () => ({
 vi.mock('../../src/module/platform/kuaishou/index', () => ({
   // vitest 4 把 `new` 转发给 vi.fn 的实现，而箭头函数天生不可构造。
   // src 里这三个都是 `new Xxx(...)` 调用，所以实现必须写成普通函数。
-  KuaiShou: vi.fn(function () { return { parse: kuaishouActionMock } }),
+  KuaiShou: vi.fn(function () {
+    return { parse: kuaishouActionMock, get workType () { return workTypeRefs.kuaishou } }
+  }),
   GetKuaishouID: getKuaishouIDMock,
   KuaishouData: vi.fn(function () { return { GetData: getKuaishouDataMock } })
 }))
 
 vi.mock('../../src/module/platform/bilibili/index', () => ({
-  Bilibili: vi.fn(function () { return { parse: bilibiliResourcesMock } }),
+  Bilibili: vi.fn(function () {
+    return { parse: bilibiliResourcesMock, get workType () { return workTypeRefs.bilibili } }
+  }),
   getBilibiliID: getBilibiliIDMock
 }))
 
 vi.mock('../../src/module/platform/douyin/index', () => ({
-  DouYin: vi.fn(function () { return { parse: douyinResourcesMock } }),
+  DouYin: vi.fn(function () {
+    return { parse: douyinResourcesMock, get workType () { return workTypeRefs.douyin } }
+  }),
   getDouyinID: getDouyinIDMock
 }))
 
 // 任何方法都返回 undefined，与旧的 `getDouyinData: vi.fn()` 同义：这些用例不该走到取数
 vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
 vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
-  Xiaohongshu: vi.fn(),
-  getXiaohongshuID: vi.fn()
+  Xiaohongshu: vi.fn(function () {
+    return { parse: xiaohongshuResourcesMock, get workType () { return workTypeRefs.xiaohongshu } }
+  }),
+  getXiaohongshuID: getXiaohongshuIDMock
 }))
 
 Object.assign(globalThis, { plugin: PluginContextDouble as unknown as typeof plugin })
@@ -128,6 +154,17 @@ beforeEach(() => {
   douyinResourcesMock.mockReset()
   getDouyinIDMock.mockResolvedValue({ type: 'live_room_detail', room_id: '26139686' })
   douyinResourcesMock.mockResolvedValue(parseSucceeded())
+  getXiaohongshuIDMock.mockReset()
+  xiaohongshuResourcesMock.mockReset()
+  getXiaohongshuIDMock.mockResolvedValue(parseSucceeded({ type: 'one_work', note_id: 'note-1' }))
+  xiaohongshuResourcesMock.mockResolvedValue(parseSucceeded())
+  recordParseMock.mockReset()
+  recordMediaMetricsMock.mockReset()
+  downloadVideoMock.mockReset()
+  workTypeRefs.douyin = undefined
+  workTypeRefs.bilibili = undefined
+  workTypeRefs.kuaishou = undefined
+  workTypeRefs.xiaohongshu = undefined
   recordLiveRoomMock.mockReset()
   recordLiveRoomMock.mockResolvedValue(true)
 })
@@ -441,5 +478,153 @@ describe('kkkTools 录直播派发', () => {
 
     await expect(new ToolsApp().recordLive(event)).resolves.toBe(true)
     expect(recordLiveRoomMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+/**
+ * 解析统计埋点。
+ *
+ * 判据一律落在 `recordParse` 的调用次数与入参上：埋点整段包在 try/catch 里、statisticsDB
+ * 本身还是可选依赖，只断言「没抛错」连替身漏导出都发现不了。
+ */
+describe('kkkTools 解析统计埋点', () => {
+  const DOUYIN_WORK_LINK = 'https://www.douyin.com/video/7112233445566778899'
+  const DOUYIN_HOME_LINK = 'https://www.douyin.com/user/aaa'
+  const BILIBILI_LINK = 'https://www.bilibili.com/video/BV1234567890'
+  const XIAOHONGSHU_LINK = 'https://www.xiaohongshu.com/explore/abc123'
+  const RAW_PLAY_LINK = 'https://aweme.snssdk.com/aweme/v1/play/?video_id=raw-1'
+
+  // 冻住的假时钟上 `Date.now() - startedAt` 恒为 0，startedAt 挪到 parse 之后也照样是 0；
+  // 让 parse 替身自己推进时钟，durationMs 才真的钉住了计时起点。
+  const parseAfter = (elapsedMs: number, value?: unknown) => async () => {
+    vi.advanceTimersByTime(elapsedMs)
+    return parseSucceeded(value)
+  }
+
+  /** recordParse 的第 4 个参数就是 options，键在不在是「NaN 守卫」那条的判据 */
+  const recordedOptions = (index = 0): Record<string, unknown> => recordParseMock.mock.calls[index]?.[3]
+
+  beforeEach(() => {
+    getStatisticsDBMock.mockResolvedValue({
+      recordParse: recordParseMock,
+      recordMediaMetrics: recordMediaMetricsMock
+    })
+  })
+
+  it('抖音正常分支记一次，workType 取自解析器实例', async () => {
+    workTypeRefs.douyin = 'video'
+    getDouyinIDMock.mockResolvedValue({ type: 'one_work', aweme_id: '7112233445566778899' })
+    douyinResourcesMock.mockImplementation(parseAfter(1234))
+    const event = { ...createEvent('user-dy'), msg: DOUYIN_WORK_LINK }
+
+    await new ToolsApp()._douyin(event)
+
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordParseMock).toHaveBeenCalledWith(
+      'group-1', 'user-dy', 'douyin', { workType: 'video', durationMs: 1234 }
+    )
+  })
+
+  it('B站解析记一次', async () => {
+    workTypeRefs.bilibili = 'bangumi'
+    bilibiliResourcesMock.mockImplementation(parseAfter(2222))
+    const event = { ...createEvent('user-bili'), msg: BILIBILI_LINK }
+
+    await new ToolsApp()._bilibili(event)
+
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordParseMock).toHaveBeenCalledWith(
+      'group-1', 'user-bili', 'bilibili', { workType: 'bangumi', durationMs: 2222 }
+    )
+  })
+
+  it('快手解析记一次', async () => {
+    workTypeRefs.kuaishou = 'video'
+    kuaishouActionMock.mockImplementation(parseAfter(333))
+    const event = createEvent('user-ks')
+
+    await new ToolsApp()._kuaishou(event)
+
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordParseMock).toHaveBeenCalledWith(
+      'group-1', 'user-ks', 'kuaishou', { workType: 'video', durationMs: 333 }
+    )
+  })
+
+  it('小红书解析记一次', async () => {
+    workTypeRefs.xiaohongshu = 'gallery'
+    xiaohongshuResourcesMock.mockImplementation(parseAfter(444))
+    const event = { ...createEvent('user-xhs'), msg: XIAOHONGSHU_LINK }
+
+    await new ToolsApp()._xiaohongshu(event)
+
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordParseMock).toHaveBeenCalledWith(
+      'group-1', 'user-xhs', 'xiaohongshu', { workType: 'gallery', durationMs: 444 }
+    )
+  })
+
+  it('主页待选集分支也记一次：卡片已经发出去了，不能等用户选完才算解析', async () => {
+    workTypeRefs.douyin = 'dynamic'
+    getDouyinIDMock.mockResolvedValue({ type: 'user_home', sec_uid: 'aaa' })
+    douyinResourcesMock.mockImplementation(parseAfter(555, {
+      type: 'douyin_user_selection',
+      timeoutSeconds: 30,
+      videos: [{ aweme_id: '111' }, { aweme_id: '222' }]
+    }))
+    const owner = { ...createEvent('owner'), msg: DOUYIN_HOME_LINK }
+
+    await createApp(owner)._douyin(owner)
+
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordParseMock).toHaveBeenCalledWith(
+      'group-1', 'owner', 'douyin', { workType: 'dynamic', durationMs: 555 }
+    )
+  })
+
+  it('抖音直链没有解析器实例可读，workType 硬写成 video', async () => {
+    downloadVideoMock.mockImplementation(async () => { vi.advanceTimersByTime(4321) })
+    const event = { ...createEvent('user-raw'), msg: RAW_PLAY_LINK }
+
+    await expect(new ToolsApp().douyin(event)).resolves.toBe(true)
+
+    expect(downloadVideoMock).toHaveBeenCalledTimes(1)
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordParseMock).toHaveBeenCalledWith(
+      'group-1', 'user-raw', 'douyin', { workType: 'video', durationMs: 4321 }
+    )
+  })
+
+  it('算出来的耗时是 NaN 时整个键都不写，解析次数照记', async () => {
+    workTypeRefs.kuaishou = 'video'
+    // `_kuaishou` 的第一次 Date.now() 就是 startedAt，NaN 减出来还是 NaN
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValueOnce(NaN)
+    const event = createEvent('user-ks')
+
+    await new ToolsApp()._kuaishou(event)
+    nowSpy.mockRestore()
+
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordedOptions()).not.toHaveProperty('durationMs')
+    expect(recordedOptions()).toStrictEqual({ workType: 'video' })
+  })
+
+  it('取不到 workType 也照记一次：形态维度落空，但总次数要累计', async () => {
+    kuaishouActionMock.mockImplementation(parseAfter(900))
+    const event = createEvent('user-ks')
+
+    await new ToolsApp()._kuaishou(event)
+
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+    expect(recordedOptions()).toStrictEqual({ workType: undefined, durationMs: 900 })
+  })
+
+  it('没解析出内容就不记：那一条既没发卡片也不该进统计', async () => {
+    kuaishouActionMock.mockResolvedValue({ outcome: 'unresolved', reason: '快手作品状态不支持解析: 2' })
+    const event = createEvent('user-ks')
+
+    await new ToolsApp()._kuaishou(event)
+
+    expect(recordParseMock).not.toHaveBeenCalled()
   })
 })

@@ -92,7 +92,6 @@ vi.mock('../../src/module/platform/bilibili/index', () => ({
 vi.mock('../../src/module/utils/amagiClient', () => ({
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
-  douyinGuest: vi.fn(() => undefined),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 vi.mock('../../src/module/platform/bilibili/login', () => ({ bilibiliLogin: vi.fn() }))
@@ -120,7 +119,7 @@ vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   getXiaohongshuID: vi.fn()
 }))
 
-vi.mock('../../src/runtime/host/update', () => ({ update: class {} }))
+vi.mock('../../src/runtime/update', () => ({ update: class {} }))
 
 /** Yunzai `plugin` 基类的最小替身：把构造参数原样挂到实例上 */
 class PluginDouble {
@@ -141,6 +140,7 @@ const appModules = {
   admin: await import('../../src/apps/admin'),
   help: await import('../../src/apps/help'),
   push: await import('../../src/apps/push'),
+  qrlogin: await import('../../src/apps/qrlogin'),
   statistics: await import('../../src/apps/statistics'),
   testPush: await import('../../src/apps/testPush'),
   tools: await import('../../src/apps/tools'),
@@ -152,6 +152,7 @@ const apps = {
   admin: appModules.admin.kkkAdmin,
   help: appModules.help.kkkHelp,
   push: appModules.push.kkkPush,
+  qrlogin: appModules.qrlogin.kkkQrLogin,
   statistics: appModules.statistics.kkkStatistics,
   testPush: appModules.testPush.kkkTestPush,
   tools: appModules.tools.kkkTools,

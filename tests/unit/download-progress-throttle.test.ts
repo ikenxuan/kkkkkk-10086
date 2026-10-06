@@ -42,7 +42,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/runtime/host/config', () => ({ default: { masterQQ: [], master: [] } }))
+vi.mock('../../src/runtime/config', () => ({ default: { masterQQ: [], master: [] } }))
 
 vi.mock('../../src/module/utils/Version', () => ({
   default: {

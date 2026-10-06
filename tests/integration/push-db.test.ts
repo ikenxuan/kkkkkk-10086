@@ -121,7 +121,7 @@ describe('DouyinDBBase', () => {
     const group = await db.getOrCreateGroup('group-1', 'bot-2')
 
     expect(group.botId).toBe('bot-2')
-    expect(await db.getGroupById('group-1')).toMatchObject({ id: 'group-1', botId: 'bot-2' })
+    expect(await db.getUserSubscribedGroups('sec-1')).toMatchObject([{ id: 'group-1', botId: 'bot-2' }])
   })
 
   it('separates the pushed-work cache per push type', async () => {
