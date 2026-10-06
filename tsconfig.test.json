@@ -11,13 +11,15 @@
     "paths": {
       "@/*": ["./src/*"],
       "@karinjs/template-react": ["./src/template-sdk/index.ts"],
-      "@kkk/richtext": ["./src/module/utils/richtext/index.ts"]
+      "@kkk/richtext": ["./src/richtext/index.ts"]
     }
   },
   "include": [
     "src/**/*.ts",
     "tests/**/*.ts",
     "vitest.config.ts",
+    // strip-types 构建脚本在根 tsconfig 的 include（src/**/*）之外，不纳进来就没有任何 tsc 看着它们。
+    "scripts/**/*.ts",
     // 仓库根的构建/测试配置文件：根 tsconfig.json 只 include src/**/*，
     // 编辑器打开它们时没有覆盖的配置会报假错，纳进这套（本来就是 noEmit）即可。
     "karin.template.ts"

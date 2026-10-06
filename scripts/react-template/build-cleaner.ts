@@ -15,8 +15,7 @@ import {
  */
 export const TEMPLATE_BUILD_OUTPUTS = [
   'lib/react-template',
-  // 以下是迁移前（分片产物时代）的遗留文件。现在的构建不再生成它们，但从旧 checkout
-  // 升上来的工作区里还躺着，顺手一并清掉；force 对不存在的路径没有副作用。
+  // 分片产物时代的遗留文件，旧 checkout 升上来的工作区里还躺着；force 对不存在的路径无副作用。
   'lib/template-registry.js',
   'lib/template-registry.js.map',
   'lib/template-style.css',

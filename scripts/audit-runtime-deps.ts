@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
  * 这类问题在开发机上不可能自己暴露，只能靠这道检查在发布前拦住。
  */
 
-const repositoryRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../..')
+const repositoryRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const libRoot = join(repositoryRoot, 'lib')
 
 /**

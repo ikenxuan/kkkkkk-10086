@@ -7,7 +7,7 @@
     "rewriteRelativeImportExtensions": true,
     "paths": {
       "@/*": ["./src/*"],
-      "@kkk/richtext": ["./src/module/utils/richtext/index.ts"]
+      "@kkk/richtext": ["./src/richtext/index.ts"]
     },
     "rootDir": "./src",
     "outDir": "./lib",

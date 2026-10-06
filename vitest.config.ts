@@ -12,7 +12,7 @@ export default defineConfig({
     alias: [
       // 和 tsconfig.json 保持一致：src 侧的 @kkk/richtext 解析到 react-free 核心。
       // 必须排在 @/ 之前，否则 @kkk/... 不会被前者匹配但顺序仍以显式为准。
-      { find: '@kkk/richtext', replacement: `${srcDir}/module/utils/richtext/index.ts` },
+      { find: '@kkk/richtext', replacement: `${srcDir}/richtext/index.ts` },
       { find: /^@\/(.*)$/, replacement: `${srcDir}/$1` }
     ]
   },

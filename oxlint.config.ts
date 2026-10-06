@@ -8,7 +8,7 @@ import { defineConfig } from 'oxlint'
 //    —— 不报错、不生效、EXIT 照样 0。所以下面凡是 eslint 侧用前瞻表达「除了这几个都拦」
 //    的地方，都反过来写成「只拦这几个」的枚举。
 // 2. oxlint 没有 no-restricted-syntax，「相对动态 import() 一律禁」只能靠 alpha 阶段的
-//    jsPlugins（./oxlint-plugins/kkk.js）。
+//    jsPlugins（./scripts/oxlint-plugin.ts）。
 
 // 三条消息与 eslint.config.js 逐字相同：同一段代码在两个 linter 下必须给出同一句提示。
 const ALIAS_MESSAGE = '不要使用跳出当前目录的相对导入（"./../x.js" 这种等价写法也算）。请使用以 src/ 为根的 "@/" 别名，例如 "@/module/utils/index"，不带扩展名。'
@@ -23,19 +23,20 @@ const STRIP_TYPES_MESSAGE = '该文件由 `node --experimental-strip-types` 运�
  * 这份副本没有 —— oxlint 的配置求值环境不保证能读文件，漏改只会表现为 oxlint 侧门禁方向相反。
  */
 const STRIP_TYPES_ENTRYPOINTS = [
-  'src/module/tooling/audit-runtime-deps.ts',
-  'src/module/tooling/template-build.ts',
-  'src/module/tooling/react-template/registry-cli.ts',
-  'src/module/tooling/react-template/build-cleaner-cli.ts',
-  'src/module/tooling/react-template/cli-options.ts',
-  'src/module/tooling/react-template/build-cleaner.ts',
-  'src/module/tooling/react-template/registry-generator.ts',
-  'src/module/tooling/react-template/path-safety.ts'
+  'scripts/audit-runtime-deps.ts',
+  'scripts/gen-emoji-assets.ts',
+  'scripts/template-build.ts',
+  'scripts/react-template/registry-cli.ts',
+  'scripts/react-template/build-cleaner-cli.ts',
+  'scripts/react-template/cli-options.ts',
+  'scripts/react-template/build-cleaner.ts',
+  'scripts/react-template/registry-generator.ts',
+  'scripts/react-template/path-safety.ts'
 ]
 
 export default defineConfig({
   plugins: ['typescript', 'react'],
-  jsPlugins: ['./oxlint-plugins/kkk.js'],
+  jsPlugins: ['./scripts/oxlint-plugin.ts'],
   categories: {
     correctness: 'warn'
   },

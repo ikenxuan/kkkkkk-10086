@@ -7,7 +7,7 @@ import {
   syncTemplateRegistry
 } from './registry-generator.ts'
 
-const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const { root, check } = parseTemplateToolCliArguments(
   process.argv.slice(2),
   repositoryRoot,

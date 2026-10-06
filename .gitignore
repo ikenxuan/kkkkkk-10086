@@ -18,6 +18,7 @@ test/
 /.generated/
 /.artifacts/
 /.ktr/
+/.vitest/
 /temp/
 .claude/
 .truecourse/

@@ -39,7 +39,7 @@ export const getBuildMetadata = (): BuildMetadata | null => {
       }
     }
   } catch {
-    // A missing or partially written metadata file must not break error handling.
+    // 元数据文件缺失或只写了一半，不能拖垮错误处理链。
   }
 
   cachedMetadata = null
@@ -53,7 +53,7 @@ export const formatBuildTime = (isoString: string): string => {
   return `${date.getFullYear()}年${pad(date.getMonth() + 1)}月${pad(date.getDate())}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-/** Generate lib/build-metadata.json after the TypeScript output exists. */
+/** 生成 lib/build-metadata.json，必须在 TypeScript 产物落地之后调用。 */
 export const generateBuildMetadata = (): BuildMetadata => {
   const packagePath = resolve(PluginPath, 'package.json')
   const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8')) as Record<string, unknown>

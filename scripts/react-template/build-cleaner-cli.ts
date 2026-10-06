@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { cleanTemplateBuild } from './build-cleaner.ts'
 import { parseTemplateToolCliArguments } from './cli-options.ts'
 
-const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const { root } = parseTemplateToolCliArguments(process.argv.slice(2), repositoryRoot)
 
 const result = cleanTemplateBuild(root)

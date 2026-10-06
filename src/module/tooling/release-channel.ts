@@ -18,8 +18,7 @@ export type ReleaseChannel = 'Stable' | 'Preview' | 'Dev'
  * 分支 → 发布通道。
  *
  * - `master`：CI 在 dev 上合掉 release-please 的发布 PR 后，构建产物推到的成品分支，
- *   普通用户的稳定线（见 .github/workflows/release-and-push-build.yml）。
- *   重写前它是 JavaScript 源码线，源码提交停在 2026-07-28
+ *   普通用户的稳定线（见 .github/workflows/release-and-push-build.yml）
  * - `preview`：CI 在每次 dev 推送后构建产物推到的成品分支，愿意吃 bug 的用户
  *   （见 .github/workflows/build-push-preview.yml）
  * - `dev`：开发线源码
@@ -128,8 +127,7 @@ export const getInstallState = (): InstallState => {
   const bakedBranch = baked && baked !== 'unknown' ? baked : null
 
   if (!ownsGitRepo()) {
-    // 没有自己的仓库 = 压缩包或打包安装。这种安装不可能存在「未推送的提交」，
-    // 所以只认烘进去的分支，不去猜干净度——猜出来的也是宿主仓库的。
+    // 压缩包/打包安装没有自己的仓库，不可能有未推送的提交；只认烘进去的分支，猜出来的干净度是宿主仓库的。
     cachedState = { branch: bakedBranch, dirty: null, ahead: null, source: 'metadata' }
     return cachedState
   }
@@ -154,10 +152,7 @@ export const getInstallState = (): InstallState => {
 export const resolveChannel = (branch: string | null): ReleaseChannel => {
   if (!branch) return 'Dev'
   const key = branch.toLowerCase()
-  // 必须走 hasOwn：对象字面量继承 Object.prototype，直接索引时一个名叫
-  // `constructor` 的分支会命中 Object.prototype.constructor 返回一个函数，
-  // `?? 'Dev'` 拦不住它（不是 null/undefined），于是这个声明返回三个字符串之一的
-  // 函数会把一个函数交给模板。
+  // 必须走 hasOwn：名叫 `constructor` 的分支会索引到 Object.prototype.constructor 拿回一个函数，`?? 'Dev'` 拦不住它。
   return Object.hasOwn(CHANNEL_BY_BRANCH, key) ? CHANNEL_BY_BRANCH[key]! : 'Dev'
 }
 
@@ -170,8 +165,7 @@ export const resolveChannel = (branch: string | null): ReleaseChannel => {
 export const getReleaseChannel = (): ReleaseChannel => {
   const state = getInstallState()
 
-  // 只有插件自己的 git 仓库才能证明「没有本地改动」。探测失败（null）不等于干净，
-  // 证明不了就降级成 Dev：宁可少标一个 Stable，也不要把本地改动标成稳定版。
+  // 探测失败（null）不等于干净，证明不了就降级 Dev：宁可少标一个 Stable，也不要把本地改动标成稳定版。
   if (state.source === 'git' && (state.dirty !== false || state.ahead !== 0)) return 'Dev'
 
   return resolveChannel(state.branch)

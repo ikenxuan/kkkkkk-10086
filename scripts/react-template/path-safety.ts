@@ -11,10 +11,7 @@ export const resolveRequiredRoot = (root: string, label: string): string => {
   return resolve(root)
 }
 
-/**
- * Refuse paths outside the selected root and any existing descendant symlink.
- * The latter also covers Windows Junctions reported by Node as symbolic links.
- */
+/** 拒绝根目录之外的路径，以及路径上任何已存在的符号链接 —— Node 把 Windows Junction 也报成符号链接，一并挡掉。 */
 export const assertUnlinkedOwnedPath = (root: string, target: string): void => {
   const absoluteRoot = resolve(root)
   const absoluteTarget = resolve(target)

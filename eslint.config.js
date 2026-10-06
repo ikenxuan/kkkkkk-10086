@@ -151,14 +151,15 @@ const STRIP_TYPES_MESSAGE = '该文件由 `node --experimental-strip-types` 运�
  * 没有 "paths" 的 node 里，所以传染整条导入链。
  */
 const STRIP_TYPES_ENTRYPOINTS = [
-  'src/module/tooling/audit-runtime-deps.ts',
-  'src/module/tooling/template-build.ts',
-  'src/module/tooling/react-template/registry-cli.ts',
-  'src/module/tooling/react-template/build-cleaner-cli.ts',
-  'src/module/tooling/react-template/cli-options.ts',
-  'src/module/tooling/react-template/build-cleaner.ts',
-  'src/module/tooling/react-template/registry-generator.ts',
-  'src/module/tooling/react-template/path-safety.ts'
+  'scripts/audit-runtime-deps.ts',
+  'scripts/gen-emoji-assets.ts',
+  'scripts/template-build.ts',
+  'scripts/react-template/registry-cli.ts',
+  'scripts/react-template/build-cleaner-cli.ts',
+  'scripts/react-template/cli-options.ts',
+  'scripts/react-template/build-cleaner.ts',
+  'scripts/react-template/registry-generator.ts',
+  'scripts/react-template/path-safety.ts'
 ]
 
 /**
