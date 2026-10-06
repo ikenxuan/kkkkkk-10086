@@ -4,6 +4,7 @@ import { DouYin, getDouyinID } from '@/module/platform/douyin/index'
 import { Xiaohongshu, getXiaohongshuID } from '@/module/platform/xiaohongshu/index'
 import { Config, Common, UploadRecord, wrapWithErrorHandler, downloadVideo, baseHeaders } from '@/module/utils/index'
 import { getStatisticsDB, PRIVATE_GROUP_ID } from '@/module/db/index'
+import type { ParseWorkType } from '@/types/database'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import type { BilibiliIdData } from '@/module/platform/bilibili/getid'
 import type { ErrorHandlerPlugin } from '@/module/utils/ErrorHandler/types'
@@ -74,8 +75,8 @@ interface ParseOptions {
 }
 
 /**
- * 一次解析的执行体。刻意不收 boolean：平台层旧的 `return true` 同时兼着
- * 「我处理过了」和「解析成功」，业务失败因此一路走成 succeeded 表情。
+ * 一次解析的执行体。刻意不收 boolean：平台层的 `return true` 同时兼着
+ * 「我处理过了」和「解析成功」，业务失败会因此一路走成 succeeded 表情。
  */
 type ToolsHandler = (event: CommandEvent) => Promise<ParseAttempt<unknown>>
 
@@ -94,8 +95,7 @@ type PendingSelection =
   | { platform: 'bilibili', iddata: BilibiliIdData }
   | { platform: 'douyin', videos: DouyinSelectionVideo[] }
 
-// 键是 setContext 存进宿主 stateArr 的那个原事件对象，宿主超时清掉它之后这里跟着可回收，
-// 不用再自己计时。热重载后本表为空而 stateArr 还在，处理器里要把那种孤儿上下文 finish 掉。
+// 键用 setContext 存进宿主 stateArr 的那个原事件对象，蹭宿主超时回收、不用自己计时；热重载后本表为空而 stateArr 还在，处理器要 finish 掉那种孤儿上下文。
 const pendingSelections = new WeakMap<object, PendingSelection>()
 
 /**
@@ -121,20 +121,18 @@ const parseCoordinator = new ParseCoordinator({
     : 2
 })
 
-// 登记给诊断卡用。协调器实例的所有权在这里（并发数要读配置），而 runtime-report
-// 在 utils 层、引不到 apps，所以由这边主动登记一次。
+// 登记给诊断卡用：协调器实例的所有权在这里（并发数要读配置），而 runtime-report 在 utils 层、引不到 apps。
 setActiveParseCoordinator(parseCoordinator)
-// 换代时把登记撤掉：`activeCoordinator` 在 utils 层，新代重新求值时它已经是另一份模块，
-// 不撤的话诊断卡会一直读旧代那个再也收不到新任务的协调器。
+// 换代时撤掉登记：`activeCoordinator` 在 utils 层，新代重新求值后它已是另一份模块，不撤的话诊断卡会一直读旧代那个再也收不到新任务的协调器。
 registerDisposer('tools:activeParseCoordinator', () => setActiveParseCoordinator(undefined))
 
 /**
- * 各平台的路由开关，口径与 `PLATFORM_CONFIG` 一直以来的一致：读新键、缺了退旧键，
+ * 各平台的路由开关，口径与 `PLATFORM_CONFIG` 一致：读新键、缺了退旧键，
  * 两个都没配就是 undefined（`generateRules` 按 falsy 过滤掉）。
  *
  * 刻意不复用注册表的 `isEnabled()`：那边是 `!== false`（没配算开），
  * 这边是真值判断（没配算关），换过去会静默改掉哪些规则进 `rule[]`。
- * 写成 `Record<SupportedPlatform, …>` 是为了新增平台时这里直接编译报错，
+ * 写成 `Record<SupportedPlatform, …>` 是为了往后加平台时这里直接编译报错，
  * 而不是悄悄少注册一条规则。
  */
 const PLATFORM_ROUTE_SWITCH: Record<SupportedPlatform, boolean | undefined> = {
@@ -144,10 +142,7 @@ const PLATFORM_ROUTE_SWITCH: Record<SupportedPlatform, boolean | undefined> = {
   xiaohongshu: Config.xiaohongshu?.switch
 }
 
-// 路由正则从 SUPPORTED_PLATFORM_REGISTRY 生成，和 extractSupportedLinks 同一份 hosts。
-// 手写第二份的下场是口径分叉：`www.kuaishou.com/short-video/…`、`aweme.snssdk.com/…`
-// 这些抽取器认得的链接以前路由不放行，而 `rule[]` 是加载期快照，宿主连
-// dispatchLinks 都不会调——用户看到的是插件毫无反应。
+// 路由正则从 SUPPORTED_PLATFORM_REGISTRY 生成，和 extractSupportedLinks 共用同一份 hosts：手写第二份会口径分叉，而 `rule[]` 是加载期快照，路由不放行的链接连 dispatchLinks 都不会调，用户看到的是插件毫无反应。
 const PLATFORM_CONFIG: PlatformConfig[] = SUPPORTED_PLATFORM_REGISTRY.map(registration => ({
   reg: buildPlatformRoutePattern(registration),
   handler: registration.platform,
@@ -155,7 +150,7 @@ const PLATFORM_CONFIG: PlatformConfig[] = SUPPORTED_PLATFORM_REGISTRY.map(regist
 }))
 
 /**
- * @returns {Array} 返回启用的平台规则数组
+ * @returns 启用的平台规则数组
  */
 const generateRules = (): Array<{ reg: RegExp, fnc: PlatformConfig['handler'] }> => {
   if (!isVideoToolEnabled(Config.app)) return []
@@ -258,16 +253,30 @@ const isDouyinMusicData = (value: unknown): value is DouyinMusicData => {
   return typeof music.title === 'string' && isRecord(music.play_url) && typeof music.play_url.uri === 'string'
 }
 
-const recordParseStatistics = async (e: MessageEvent, platform: Platform): Promise<void> => {
-  // 私聊记录照常写库：总解析次数、平台分布、用户数算它是有意义的，
-  // 只有「按群聚合」的读取端要把 PRIVATE_GROUP_ID 排除掉（见 apps/statistics.ts）。
-  // 这里原来把 getEventGroupId / getEventUserId 的表达式各抄了一遍，
-  // 改成直接复用，免得占位值在两处漂移。
+/**
+ * 把一次成功的解析记进统计库。
+ *
+ * @param e 事件对象
+ * @param platform 解析的平台
+ * @param stats 作品形态与耗时。`durationMs` 的口径是「链接解析开始」到「handler 返回」的
+ *   整段墙钟时间，含接口请求、下载、渲染、发送，不是接口延迟；且只统计成功的解析
+ *   （handler 抛错走不到这里）。
+ */
+const recordParseStatistics = async (
+  e: MessageEvent,
+  platform: Platform,
+  stats: { workType?: ParseWorkType, durationMs?: number } = {}
+): Promise<void> => {
+  // 私聊记录照常写库：总解析次数、平台分布、用户数算它是有意义的，只有「按群聚合」的读取端要排除 PRIVATE_GROUP_ID（见 apps/statistics.ts）。
   const groupId = getEventGroupId(e)
   const userId = getEventUserId(e)
   try {
     const statisticsDB = await getStatisticsDB()
-    await statisticsDB?.recordParse(groupId, userId, platform)
+    // 脏耗时在这一处堵住：resolveMetricBucket 与上游逐字一致，NaN 会落进最快那一档。
+    await statisticsDB?.recordParse(groupId, userId, platform, {
+      workType: stats.workType,
+      ...(Number.isFinite(stats.durationMs) ? { durationMs: stats.durationMs } : {})
+    })
   } catch (error) {
     kkkLogger.error('[统计] 记录解析统计失败', error)
   }
@@ -276,8 +285,8 @@ const recordParseStatistics = async (e: MessageEvent, platform: Platform): Promi
 /**
  * 把一次解析收集到的媒体度量写库。
  *
- * 和 recordParseStatistics 分开两个函数、各自 try/catch：解析次数是老口径，
- * 媒体度量是新加的，后者写库失败不该让前者也丢。群号口径两边一致（私聊照常写，
+ * 和 recordParseStatistics 分开两个函数、各自 try/catch：解析次数和媒体度量互不牵连，
+ * 一边写库失败不该让另一边也丢。群号口径两边一致（私聊照常写，
  * 按群聚合的读取端自己排除 PRIVATE_GROUP_ID）。
  */
 const recordMediaMetrics = async (
@@ -301,6 +310,7 @@ const rawDouyinPlayParser = (link: string): PlatformParser => {
   return {
     businessName: '抖音直链解析',
     run: async event => {
+      const startedAt = Date.now()
       await downloadVideo(event, {
         video_url: event.msg,
         title: {
@@ -312,7 +322,8 @@ const rawDouyinPlayParser = (link: string): PlatformParser => {
           Referer: 'https://www.douyin.com'
         }
       })
-      await recordParseStatistics(event, 'douyin')
+      // 没有解析器实例可读，但下的就是 mp4 直链、形态无歧义，所以 workType 硬写。
+      await recordParseStatistics(event, 'douyin', { workType: 'video', durationMs: Date.now() - startedAt })
       return parseSucceeded()
     }
   }
@@ -326,47 +337,30 @@ export class kkkTools extends plugin<'message'> {
       event: 'message',
       priority: isDefaultTool(Config.app) ? -Infinity : Config.app.priority,
       rule: [
-        // 必须排在 `generateRules()` **前面**。宿主是按 `i.plugin.rule` 的数组顺序
-        // 逐条试的（lib/plugins/loader.js:283），本 app 在「默认解析」开启时是
-        // -Infinity，没有任何数值优先级能救 —— 放到后面的话，`#kkk录直播 <直播间链接>`
-        // 会先被上面那条平台链接规则吃掉，用户拿到的是一张普通直播卡片而不是录像。
-        //
-        // `^` 和 `(?![一-龥])` 两个锚都是必需的：没有 `^` 时正文里带这几个字的
-        // 任何消息（含别的插件的命令）都会被这条截走，没有那个否定断言时
-        // `#kkk录直播列表` 这种更长的中文命令会被当成本命令 —— 同一形状的 bug
-        // 在下面 `prefix` 那条上已经真实发生过一次。
+        // 必须排在 `generateRules()` 前面：宿主按 `i.plugin.rule` 的数组顺序逐条试（lib/plugins/loader.js:283），本 app 在「默认解析」开启时是 -Infinity，没有数值优先级能救，放后面的话 `#kkk录直播 <直播间链接>` 会先被平台链接规则吃掉、用户拿到普通直播卡片而不是录像；`^` 和 `(?![一-龥])` 两个锚也不能少，否则正文里带这几个字的任何消息、以及 `#kkk录直播列表` 这种更长的中文命令都会被截走。
         { reg: /^#?kkk录直播(?![一-龥])/, fnc: 'recordLive' },
         ...generateRules(),
         ...(isVideoToolEnabled(Config.app) ? [{ reg: /^(\[图片\])?$/, fnc: 'imageQrCode' }] : []),
-        // 关键字后面不能紧跟汉字：这条规则没有结尾锚点，原来 `^#?kkk解析` 会把
-        // `#kkk解析统计` 一起吃掉，而本 app 优先级 500 比 statistics 的 2000 靠前，
-        // 且下面的 prefix() 无论有没有匹配到平台都返回 true，
-        // 于是 `#kkk解析统计` 被静默截走、统计卡片从来没出过。
+        // 关键字后面不能紧跟汉字：这条规则没有结尾锚点，少了否定断言 `#kkk解析统计` 会被一起吃掉 —— 本 app 比 statistics 先派发，而 prefix() 无论有没有匹配到平台都返回 true，统计卡片就永远出不来。
         { reg: /^#?(解析|kkk解析|弹幕解析)(?![一-龥])/, fnc: 'prefix' },
-        // 必须有 `^`：本 app 在「默认解析」开启时是 -Infinity，比任何插件都先派发，
-        // 而 uploadRecord 不像 imageQrCode 那样不认就 `return false`
-        // 交还派发权——它直接去请求音乐数据并回「获取音乐数据失败」。没有锚点时
-        // 任何一条正文里带 `BGM123` 的消息（含别的插件的命令）都会被截走并收到这句报错。
+        // 必须有 `^`：本 app 在「默认解析」开启时是 -Infinity，比任何插件都先派发，而 uploadRecord 不像 imageQrCode 那样不认就 `return false` 交还派发权——它直接去请求音乐数据并回「获取音乐数据失败」，没有锚点时任何一条正文里带 `BGM123` 的消息都会被截走并收到这句报错。
         { reg: /^#?BGM(\d+)/, fnc: 'uploadRecord' }
-        // 选集（「1」「第3集」）不在这里：常驻 rule 会让群里每个纯数字消息都先进本插件。
-        // 改走宿主 setContext，只在真有待选集时才截消息，见 kkkSelection。
+        // 选集（「1」「第3集」）走宿主 setContext 而不是常驻 rule：后者会让群里每个纯数字消息都先进本插件，见 kkkSelection。
       ]
     })
   }
 
   /**
    * 引用/命令入口：把引用正文里的每条支持链接交给派发器
-   * @param {any} e 事件对象
-   * @returns {Promise<boolean>} 处理结果
+   * @param e 事件对象
+   * @returns 处理结果
    */
   async prefix (e: CommandEvent): Promise<boolean> {
     const originalMsg = e.msg || ''
-    // getReplyMessage 会把引用正文写回它收到的事件，所以给它一个视图：
-    // 原事件的 msg 必须原样留着，命令文本本身还要参与下面的「弹幕解析」判定。
+    // getReplyMessage 会把引用正文写回它收到的事件，所以给它一个视图：原事件的 msg 必须原样留着，命令文本本身还要参与下面的「弹幕解析」判定。
     const replyText = await Common.getReplyMessage(createMessageEventView(e, originalMsg))
 
-    // 派发器返回 false 就是「没认出可解析的链接」。这里原来无条件 return true，
-    // 于是 QQBot 上引用解析失效了很久，表现成「机器人没反应」而不是报错。
+    // 派发器返回 false 就是「没认出可解析的链接」，必须回一句：无条件 return true 会让 QQBot 上的引用解析表现成「机器人没反应」而不是报错。
     const dispatched = await this.dispatchLinks(e, replyText, {
       forceBurnDanmaku: /^#?弹幕解析/.test(originalMsg)
     })
@@ -378,8 +372,8 @@ export class kkkTools extends plugin<'message'> {
 
   /**
    * 处理直接发送的平台二维码图片
-   * @param {any} e 事件对象
-   * @returns {Promise<boolean>}
+   * @param e 事件对象
+   * @returns 认出链接并派发时 true；不是引用消息时 false，交还宿主继续派发
    */
   async imageQrCode (e: CommandEvent): Promise<boolean> {
     const originalMsg = e.msg || ''
@@ -396,14 +390,13 @@ export class kkkTools extends plugin<'message'> {
    * 平台处理器拿到的是 `createMessageEventView` 出来的视图，原事件的 msg 不会被改写；
    * 一条链接都没抽到时返回 false，把这条消息交还宿主继续派发。
    *
-   * @param {any} e 事件对象
-   * @param {string} text 要扫描链接的文本（可能来自引用、二维码或正文）
-   * @param {object} options 透传给平台处理器的开关
-   * @returns {Promise<boolean>}
+   * @param e 事件对象
+   * @param text 要扫描链接的文本（可能来自引用、二维码或正文）
+   * @param options 透传给平台处理器的开关
+   * @returns 抽到链接时 true；一条都没抽到时 false
    */
   async dispatchLinks (e: CommandEvent, text: string, options: ParseOptions = {}): Promise<boolean> {
-    // 平台开关是在这里实时读的：规则集是加载期快照，运行时关掉平台后
-    // 规则照样命中，必须在这一层静默放行——不亮表情、不 warn、不回复。
+    // 平台开关在这里实时读：规则集是加载期快照，运行时关掉平台后规则照样命中，必须在这一层静默放行——不亮表情、不 warn、不回复。
     const links = extractSupportedLinks(text)
     if (links.length === 0) return false
 
@@ -446,7 +439,7 @@ export class kkkTools extends plugin<'message'> {
    *   这种序号或自带链接的命令，从 e.msg 反推只能拿到垃圾值、不同作品还会互相撞车，
    *   所以真实作品标识一律由调用方传进来。这里只收目标、不收整个 identity：
    *   平台和作用域仍由本方法统一推导，免得调用点传进来的平台和 businessName 走的平台对不上。
-   * @returns {Promise<boolean>} 恒为 true：本插件已受理这条消息，不再往后派发
+   * @returns 恒为 true：本插件已受理这条消息，不再往后派发
    */
   async runCoordinatedParse (
     e: CommandEvent,
@@ -500,8 +493,7 @@ export class kkkTools extends plugin<'message'> {
     })
     const reaction = createEmojiParseReactionPort(new EmojiReactionManager(e))
 
-    // 指纹构造要在进队列**之前**单独兜住：下面那个 catch 是给「已经弹过错误卡」的业务异常
-    // 准备的，吞掉是对的；而空目标之类的 TypeError 谁都没处理过，混在一起会静默跳过解析。
+    // 指纹构造要在进队列**之前**单独兜住：下面那个 catch 是给「已经弹过错误卡」的业务异常准备的，而空目标之类的 TypeError 谁都没处理过，混在一起会静默跳过解析。
     let identity: ParseJobIdentity
     try {
       identity = createParseIdentity(platform, e, target)
@@ -516,12 +508,10 @@ export class kkkTools extends plugin<'message'> {
     try {
       parsed = await parseCoordinator.submit(
         identity,
-        // 媒体度量的作用域包在协调器**里面**：submit 会对重复请求去重，被去重掉的那一方
-        // 在外面开作用域会写一条全 0 的耗时记录，把成功率和平均耗时都掺水。
+        // 媒体度量的作用域包在协调器**里面**：submit 会对重复请求去重，被去重掉的那一方在外面开作用域会写一条全 0 的耗时记录，把成功率和平均耗时都掺水。
         async () => {
           const startedAt = Date.now()
-          // 成败要在这里自己记：handler 配了 rethrowAfterHandle，失败时异常穿过
-          // runWithMediaMetrics 一路抛出去，onSettled 里看不到成败。
+          // 成败要在这里自己记：handler 配了 rethrowAfterHandle，失败时异常穿过 runWithMediaMetrics 一路抛出去，onSettled 里看不到成败。
           let outcome: 'success' | 'failure' = 'failure'
           return await runWithMediaMetrics(
             platform,
@@ -529,8 +519,7 @@ export class kkkTools extends plugin<'message'> {
               const attempt = await handler(e)
               // wrapWithErrorHandler 处理过异常后会返回 true，那不是解析结论。
               if (attempt === true) throw new TypeError('parse task must return an explicit parse outcome')
-              // 「没解析出东西」在这里转成异常：协调器只认异常，而且转换点必须在
-              // wrapWithErrorHandler **外面** —— 包在里面会再弹一张错误卡、还会通知主人。
+              // 「没解析出东西」在这里转成异常：协调器只认异常，而且转换点必须在 wrapWithErrorHandler **外面** —— 包在里面会再弹一张错误卡、还会通知主人。
               if (isParseUnresolved(attempt)) throw new ParseUnresolvedSignal(attempt)
               outcome = 'success'
               return attempt
@@ -542,25 +531,21 @@ export class kkkTools extends plugin<'message'> {
       )
     } catch (error) {
       if (error instanceof ParseQueueCapacityError) return error
-      // 只吞业务异常：走到这里的异常已经过统一错误处理、错误卡也弹过了。
-      // ParseUnresolvedSignal 是例外，它不经过错误处理层，这行日志是唯一线索；
-      // 平台处理器因此不再自己 warn 一遍。
+      // 只吞业务异常：走到这里的异常已经过统一错误处理、错误卡也弹过了；ParseUnresolvedSignal 是例外，它不经过错误处理层，这行日志是唯一线索。
       if (error instanceof ParseUnresolvedSignal) {
         kkkLogger.warn(`[${platform}] ${businessName}没有解析出内容（输入：${inputSummary}）：${error.unresolved.reason}`)
       }
       return undefined
     }
 
-    // 登记必须在 submit **外面**：被去重的那一方拿到的是首发者那个共享 promise，
-    // 任务体一次都不跑，在里面登记等于只有首发者有上下文。首发者会在这里再登记一次，
-    // 存的是同一个 `this.e`、只是把 60s 窗口挪到解析真正结束的那一刻，无害。
+    // 登记必须在 submit **外面**：被去重的那一方拿到的是首发者那个共享 promise，任务体一次都不跑，在里面登记等于只有首发者有上下文（首发者在这里重登一次存的是同一个 `this.e`，只把 60s 窗口挪到解析真正结束的那一刻，无害）。
     if (parsed instanceof PendingSelectionOffer) this.registerPendingSelection(parsed)
     return undefined
   }
 
   /**
-   * @param {any} e 事件对象
-   * @returns {Promise<boolean>} 处理结果
+   * @param e 事件对象
+   * @returns 处理结果
    */
   async douyin (e: CommandEvent): Promise<boolean> {
     return await this.dispatchLinks(e, e.msg || '')
@@ -570,8 +555,11 @@ export class kkkTools extends plugin<'message'> {
     const link = firstPlatformLink('douyin', e.msg)
     if (!link) return parseUnresolved(`消息里抽不出抖音链接: ${e.msg}`)
 
+    // 计时从短链还原之前开始：getDouyinID 自己要走一趟网络，放它后面会把这段漏掉。
+    const startedAt = Date.now()
     const iddata = await getDouyinID(link)
-    const result = await new DouYin(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false }).parse(iddata)
+    const douyin = new DouYin(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false })
+    const result = await douyin.parse(iddata)
     if (isParseUnresolved(result)) return result
     if (isDouyinSelectionResult(result.value)) {
       const offer = new PendingSelectionOffer(
@@ -579,10 +567,10 @@ export class kkkTools extends plugin<'message'> {
         { platform: 'douyin', videos: result.value.videos }
       )
       this.registerPendingSelection(offer)
-      await recordParseStatistics(e, 'douyin')
+      await recordParseStatistics(e, 'douyin', { workType: douyin.workType, durationMs: Date.now() - startedAt })
       return parseSucceeded(offer)
     }
-    await recordParseStatistics(e, 'douyin')
+    await recordParseStatistics(e, 'douyin', { workType: douyin.workType, durationMs: Date.now() - startedAt })
     return result
   }
 
@@ -593,8 +581,8 @@ export class kkkTools extends plugin<'message'> {
    * 只有返回字符串 `'continue'` 宿主才会把消息继续派给别的插件，其它返回值整条消息被吞，
    * 所以「不是选集」的消息一律 `'continue'` 且不 finish——用户中途聊两句不该把待选集取消掉。
    *
-   * @param {any} original 设置上下文时的原事件
-   * @returns {Promise<boolean | 'continue'>} 选集命中时 true；不认这条消息时 'continue'
+   * @param original 设置上下文时的原事件
+   * @returns 选集命中时 true；不认这条消息时 'continue'
    */
   async kkkSelection (original: MessageEvent): Promise<boolean | 'continue'> {
     // 宿主声明的 MessageEvent 与本仓的 CommandEvent 在 message 元素形状上不可比，运行时是同一个对象。
@@ -611,8 +599,7 @@ export class kkkTools extends plugin<'message'> {
     if (pending.platform === 'bilibili') {
       const episode = msg.match(BILIBILI_EPISODE_PATTERN)?.[1]
       if (!episode) return 'continue'
-      // 番剧命中不 finish：卡片承诺「60 秒内」可以连续选好几集，交给宿主超时自然清掉。
-      // 同一集连点两次由 runCoordinatedParse 的指纹去重兜着。
+      // 番剧命中不 finish：卡片承诺「60 秒内」可以连续选好几集，交给宿主超时自然清掉；同一集连点两次由 runCoordinatedParse 的指纹去重兜着。
       return await this.selectBilibiliEpisode(e, pending.iddata, episode)
     }
 
@@ -633,30 +620,28 @@ export class kkkTools extends plugin<'message'> {
       type: 'one_work',
       aweme_id: target.aweme_id
     }
-    // 走协调器而不是裸 runWithErrorHandler：这个入口以前不进并发队列（一次完整解析
-    // 会插到 parseConcurrency 的限流外面），也没有表情回应。
-    // 「连点两次」在 kkkSelection 里已经 finish 掉上下文、第二次根本进不来，
-    // 所以去重在这里主要防的是同群多人并发选到同一个作品。
-    // 指纹目标必须显式给：用户发的是「1」「2」这种序号，从 e.msg 反推会拿到垃圾值，
-    // 而且不同用户选的不同作品会算出相同指纹、被错误地去重成同一个任务。
+    // 走协调器而不是裸 runWithErrorHandler：这个入口也要进 parseConcurrency 限流和表情回应，去重在这里主要防同群多人并发选到同一个作品（连点两次已被 kkkSelection 的 finish 挡在外面）。
     await this.runCoordinatedParse(
       e,
       'douyin',
       '抖音主页作品选择解析',
       async event => {
-        const result = await new DouYin(event, iddata, {}).parse(iddata)
+        const startedAt = Date.now()
+        const douyin = new DouYin(event, iddata, {})
+        const result = await douyin.parse(iddata)
         if (isParseUnresolved(result)) return result
-        await recordParseStatistics(event, 'douyin')
+        await recordParseStatistics(event, 'douyin', { workType: douyin.workType, durationMs: Date.now() - startedAt })
         return parseSucceeded()
       },
+      // 指纹目标必须显式给：用户发的是「1」「2」这种序号，从 e.msg 反推会拿到垃圾值，不同用户选的不同作品还会算出相同指纹、被错误地去重成同一个任务
       { type: 'work-id', value: target.aweme_id }
     )
     return true
   }
 
   /**
-   * @param {any} e 事件对象
-   * @returns {Promise<boolean>} 处理结果
+   * @param e 事件对象
+   * @returns 处理结果
    */
   async bilibili (e: CommandEvent): Promise<boolean> {
     return await this.dispatchLinks(e, e.msg || '')
@@ -672,13 +657,16 @@ export class kkkTools extends plugin<'message'> {
     // 裸 BV/av 号补成长链再交给 getBilibiliID，它只认 URL。
     const url = /^https?:\/\//i.test(link) ? link : `https://www.bilibili.com/video/${link}`
 
+    // 计时从 getBilibiliID 之前开始：短链还原的网络往返也是用户等的那段时间。
+    const startedAt = Date.now()
     const iddata = await getBilibiliID(url)
-    const result = await new Bilibili(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false }).parse(iddata)
+    const bilibili = new Bilibili(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false })
+    const result = await bilibili.parse(iddata)
     // 没解析出内容就不记统计、也不留选集：那两件事都是「这次真解析出了一个作品」的后果
     if (isParseUnresolved(result)) return result
-    await recordParseStatistics(e, 'bilibili')
+    await recordParseStatistics(e, 'bilibili', { workType: bilibili.workType, durationMs: Date.now() - startedAt })
 
-    // 只有番剧才有集可选；以前任何B站解析都留 60s 状态，普通视频那份从来没人读。
+    // 只有番剧才有集可选，普通视频留 60s 状态没人读
     if (iddata.type === 'bangumi_video_info') {
       const offer = new PendingSelectionOffer(60, { platform: 'bilibili', iddata })
       this.registerPendingSelection(offer)
@@ -688,8 +676,8 @@ export class kkkTools extends plugin<'message'> {
   }
 
   /**
-   * @param {any} e 事件对象
-   * @returns {Promise<boolean>} 处理结果
+   * @param e 事件对象
+   * @returns 处理结果
    */
   async kuaishou (e: CommandEvent): Promise<boolean> {
     return await this.dispatchLinks(e, e.msg || '')
@@ -698,19 +686,22 @@ export class kkkTools extends plugin<'message'> {
   async _kuaishou (e: CommandEvent): Promise<ParseAttempt<unknown>> {
     const url = firstPlatformLink('kuaishou', e.msg)
     if (!url) return parseUnresolved(`消息里抽不出快手链接: ${e.msg}`)
+    // 计时从 GetKuaishouID 之前开始：短链还原的网络往返也是用户等的那段时间。
+    const startedAt = Date.now()
     const Iddata = await GetKuaishouID(url)
     if (!Iddata) return parseUnresolved(`快手链接里取不到作品ID: ${url}`)
     const WorkData = await new KuaishouData(Iddata.type).GetData({ photoId: Iddata.photoId || Iddata.id })
+    const kuaishou = new KuaiShou(e, Iddata)
     // GetData 的公共签名保守返回 unknown，parse 内部本就按可选字段读取该响应。
-    const result = await new KuaiShou(e, Iddata).parse(WorkData as Parameters<InstanceType<typeof KuaiShou>['parse']>[0])
+    const result = await kuaishou.parse(WorkData as Parameters<InstanceType<typeof KuaiShou>['parse']>[0])
     if (isParseUnresolved(result)) return result
-    await recordParseStatistics(e, 'kuaishou')
+    await recordParseStatistics(e, 'kuaishou', { workType: kuaishou.workType, durationMs: Date.now() - startedAt })
     return parseSucceeded()
   }
 
   /**
-   * @param {any} e 事件对象
-   * @returns {Promise<boolean>} 处理结果
+   * @param e 事件对象
+   * @returns 处理结果
    */
   async xiaohongshu (e: CommandEvent): Promise<boolean> {
     return await this.dispatchLinks(e, e.msg || '')
@@ -720,18 +711,21 @@ export class kkkTools extends plugin<'message'> {
     const url = firstPlatformLink('xiaohongshu', e.msg)
     if (!url) return parseUnresolved(`消息里抽不出小红书链接: ${e.msg}`)
 
+    // 计时从 getXiaohongshuID 之前开始：短链还原的网络往返也是用户等的那段时间。
+    const startedAt = Date.now()
     const iddata = await getXiaohongshuID(url)
     if (isParseUnresolved(iddata)) return iddata
-    const result = await new Xiaohongshu(e, iddata.value).parse(iddata.value)
+    const xiaohongshu = new Xiaohongshu(e, iddata.value)
+    const result = await xiaohongshu.parse(iddata.value)
     if (isParseUnresolved(result)) return result
-    await recordParseStatistics(e, 'xiaohongshu')
+    await recordParseStatistics(e, 'xiaohongshu', { workType: xiaohongshu.workType, durationMs: Date.now() - startedAt })
     return parseSucceeded()
   }
 
   /**
    * 处理BGM音频上传功能
-   * @param {any} e 事件对象
-   * @returns {Promise<boolean>} 处理结果
+   * @param e 事件对象
+   * @returns 处理结果
    */
   async uploadRecord (e: CommandEvent): Promise<boolean> {
     try {
@@ -742,9 +736,8 @@ export class kkkTools extends plugin<'message'> {
       }
 
       const data = await douyinFetcher.fetchMusicInfo({
-        music_id: musicId,
-        typeMode: 'strict'
-      }, Config.cookies.douyin, buildAmagiRequestConfig())
+        music_id: musicId
+      }, buildAmagiRequestConfig())
 
       if (!isDouyinMusicData(data)) {
         await e.reply!('获取音乐数据失败，可能是音乐ID错误或网络问题')
@@ -769,25 +762,20 @@ export class kkkTools extends plugin<'message'> {
 
   /**
    * 处理B站番剧选集功能
-   * @param {any} e 用户发「第N集」的那条事件
-   * @param {BilibiliIdData} stored 解析番剧时存下的完整 ID 数据
-   * @param {string} episode 用户选的集号
-   * @returns {Promise<boolean>} 处理结果
+   * @param e 用户发「第N集」的那条事件
+   * @param stored 解析番剧时存下的完整 ID 数据
+   * @param episode 用户选的集号
+   * @returns 处理结果
    */
   private async selectBilibiliEpisode (e: CommandEvent, stored: BilibiliIdData, episode: string): Promise<boolean> {
     const iddata: BilibiliIdData = { ...stored, Episode: episode }
-    // 这个入口曾经裸调 parse：parse 改成向上抛之后异常会直接漏进 Yunzai 的
-    // 插件派发层——既拿不到错误卡片，也绕过了本插件的日志上下文采集。后来补了
-    // runWithErrorHandler 兜住异常，但仍然不进并发队列、不去重、没有表情回应，
-    // 同一集连点两次会真的跑两遍完整解析。现在和主入口一样走 runCoordinatedParse。
-    //
-    // 指纹目标必须显式给：用户发的是「第3集」，从 e.msg 反推只能拿到集号，
-    // 不同番剧的同一集号会撞成同一个任务，其中一个会拿到另一个的结果。
+    // parse 向上抛，这里必须兜住，否则异常漏进宿主派发层——既拿不到错误卡片，也绕过本插件的日志上下文采集；走协调器还顺带拿到并发队列、去重和表情回应。
     return await this.runCoordinatedParse(
       e,
       'bilibili',
       'B站番剧选集解析',
       async event => await new Bilibili(event, iddata).parse(iddata),
+      // 指纹目标必须显式给：用户发的是「第3集」，从 e.msg 反推只能拿到集号，不同番剧的同一集号会撞成同一个任务、其中一个会拿到另一个的结果
       createBilibiliEpisodeTarget(stored, episode)
     )
   }
@@ -817,18 +805,13 @@ export class kkkTools extends plugin<'message'> {
     const platform: LiveRecordPlatform = link.platform
     const url = link.link
 
-    // 指纹目标必须显式给：默认那条会从 e.msg 里抽出这条 URL，于是「录直播」和
-    // 「普通解析同一个直播间」算出完全一样的指纹 —— 后发的那个被去重掉、直接拿走
-    // 前一个的结果，用户发了录制命令却收到一张直播卡片。
+    // 指纹目标必须显式给：默认那条会从 e.msg 里抽出这条 URL，于是「录直播」和「普通解析同一个直播间」算出完全一样的指纹 —— 后发的那个被去重掉、直接拿走前一个的结果，用户发了录制命令却收到一张直播卡片。
     return await this.runCoordinatedParse(
       e,
       platform,
       platform === 'douyin' ? '抖音直播录制' : 'B站直播录制',
       async event => {
-        // 录制成败不能当派发返回值：这里已经回过话了，而返回 false 在宿主那边是
-        // 「本插件不认这条消息、继续往后派」（`imageQrCode` 的 return false 就是
-        // 这个语义），于是同一条命令还会被后面的插件再答一次。
-        // 但它得进表情：`recordLiveRoom` 返回 false 就是「一个字节都没发出去」。
+        // 录制成败不能当派发返回值：这里已经回过话了，而返回 false 在宿主那边是「本插件不认这条消息、继续往后派」，同一条命令会被后面的插件再答一次；但它得进表情，`recordLiveRoom` 返回 false 就是「一个字节都没发出去」。
         const recorded = await recordLiveRoom(event, platform, url)
         if (!recorded) return parseUnresolved(`直播录制没有产出文件: ${url}`)
         return parseSucceeded()

@@ -12,6 +12,10 @@ export const sendNotFound = (res: Response, message = 'Not Found'): void => {
   res.status(404).json({ success: false, code: 404, message, error: message })
 }
 
+export const sendUnauthorized = (res: Response, message = 'Unauthorized'): void => {
+  res.status(401).json({ success: false, code: 401, message, error: message })
+}
+
 export const sendServerError = (res: Response, message = 'Server Error'): void => {
   res.status(500).json({ success: false, code: 500, message, error: message })
 }

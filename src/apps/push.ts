@@ -136,7 +136,7 @@ export class kkkPush extends plugin<'message'> {
       return true
     }
 
-    const data = await douyinFetcher.searchContent({ query, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig())
+    const data = await douyinFetcher.searchContent({ query }, buildAmagiRequestConfig())
     await new DouYinpush(e).setting(
       requireData(data, '抖音搜索数据') as Parameters<DouYinpush['setting']>[0]
     )
@@ -168,7 +168,7 @@ export class kkkPush extends plugin<'message'> {
     }
     const match = /^(\d+)$/.exec(query)
     if (match && match[1]) {
-      const data = await bilibiliFetcher.fetchUserCard({ host_mid: Number(match[1]), typeMode: 'strict' }, cookie, buildAmagiRequestConfig())
+      const data = await bilibiliFetcher.fetchUserCard({ host_mid: Number(match[1]) }, buildAmagiRequestConfig())
       // 按 setting() 的形参类型收窄，避免在业务层重复声明 amagi 的响应结构
       const profile = requireData(data, 'B站用户主页数据') as Parameters<Bilibilipush['setting']>[0]
       await new Bilibilipush(e).setting(profile)
@@ -242,7 +242,7 @@ export class kkkPush extends plugin<'message'> {
       return true
     }
 
-    const workInfo = await douyinFetcher.parseWork({ aweme_id: idData.aweme_id, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig())
+    const workInfo = await douyinFetcher.parseWork({ aweme_id: idData.aweme_id }, buildAmagiRequestConfig())
     const aweme = readPath(workInfo, ['data', 'aweme_detail']) || readPath(workInfo, ['data', 'data', 'aweme_detail'])
     const secUid = readString(aweme, ['author', 'sec_uid'])
     if (!secUid) {
@@ -272,7 +272,7 @@ export class kkkPush extends plugin<'message'> {
       return true
     }
 
-    const dynamicInfo = await bilibiliFetcher.fetchDynamicDetail({ dynamic_id: idData.dynamic_id, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig())
+    const dynamicInfo = await bilibiliFetcher.fetchDynamicDetail({ dynamic_id: idData.dynamic_id }, buildAmagiRequestConfig())
     const item = readPath(dynamicInfo, ['data', 'data', 'item']) || readPath(dynamicInfo, ['data', 'item'])
     const hostMid = Number(readPath(item, ['modules', 'module_author', 'mid']))
     if (!hostMid) {

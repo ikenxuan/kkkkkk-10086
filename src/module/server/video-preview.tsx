@@ -9,9 +9,11 @@ export interface VideoPreviewRenderOptions {
   createdAt: number
   expireAt?: number
   eventsUrl?: string
-  /** Deterministic clock hook for tests. */
+  /** 模板字体样式表地址（同源），由调用方按运行时环境给出 */
+  fontStylesheetUrls: string[]
+  /** 可注入的时钟，给测试拿确定性的「现在」 */
   now?: () => number
-  /** Optional precompiled template stylesheet override for tests/tools. */
+  /** 预编译好的模板样式表，测试与工具用来覆盖 */
   css?: string
 }
 
@@ -28,9 +30,7 @@ interface VideoPreviewState {
   removed: boolean
 }
 
-// This page is served independently from the React template bundle. Keep its
-// small layout stylesheet inline so the SSR endpoint does not depend on a
-// generated Tailwind file that is only available to template rendering.
+// 布局样式内联在这里：这页不走模板 bundle，依赖生成的 Tailwind 文件会让 SSR 端点在模板渲染之外拿不到样式
 const PREVIEW_LAYOUT_CSS = `
 .preview-page {
   position: relative;
@@ -267,7 +267,7 @@ const serializeState = (state: VideoPreviewState): string =>
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029')
 
-/** Render the temporary video page with React, without an HTML template engine. */
+/** 用 React 渲染临时预览页，不经过 HTML 模板引擎 */
 export const renderVideoPreviewPage = (options: VideoPreviewRenderOptions): string => {
   const serverNow = (options.now ?? Date.now)()
   const remainingMs = options.removeCache && options.expireAt
@@ -295,13 +295,15 @@ export const renderVideoPreviewPage = (options: VideoPreviewRenderOptions): stri
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>临时预览</title>
+${options.fontStylesheetUrls.map((url) => `
+  <link rel="stylesheet" href="${url}" />`).join('')}
   <style>
     * { box-sizing: border-box; }
     :root { --preview-bg: #ffffff; --preview-fg: #0f172a; --preview-muted: #64748b; }
     @media (prefers-color-scheme: dark) {
       :root { --preview-bg: #050505; --preview-fg: #e2e8f0; --preview-muted: #94a3b8; }
     }
-    body { margin: 0; font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--preview-bg); color: var(--preview-fg); }
+    body { margin: 0; font-family: "HarmonyOS Sans SC", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--preview-bg); color: var(--preview-fg); }
     @media (max-width: 720px) { .max-w-6xl { padding-left: 16px; padding-right: 16px; } }
   </style>
   <style>${cssContent}</style>

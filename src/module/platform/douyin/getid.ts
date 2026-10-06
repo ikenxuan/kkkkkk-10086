@@ -30,12 +30,34 @@ export interface DouyinIdData {
 /** 链接模式匹配表项：[类型名称, 匹配函数, 提取函数] */
 type UrlPattern = [string, (url: string) => boolean, (url: string) => DouyinIdData]
 
+/** 与 supported-links 注册表的抖音 hosts 一致；不直接引注册表是因为它静态带着 Config */
+const DOUYIN_HOST_SUFFIXES = ['douyin.com', 'iesdouyin.com', 'webcast.amemv.com', 'aweme.snssdk.com']
+
+/**
+ * 短链展开前的主机校验：下面两跳请求都会跟随重定向，不拦的话消息里伪装成抖音链接的内网地址也会被请求（SSRF）。
+ * @param url 待展开的链接
+ * @returns 主机是抖音自家域名或其子域时为 true；解析不了的串为 false
+ */
+const isDouyinHost = (url: string): boolean => {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase()
+    return DOUYIN_HOST_SUFFIXES.some(suffix => hostname === suffix || hostname.endsWith(`.${suffix}`))
+  } catch {
+    return false
+  }
+}
+
 /**
  * 解析抖音分享链接，返回作品ID对象
  * @param url 分享链接
  * @param log 是否记录日志
  */
 export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData> => {
+  // 直接返回而不是拿原串去套下面的模式：`https://任意站/video/123` 也会被认成作品号
+  if (!isDouyinHost(url)) {
+    if (log) kkkLogger.warn(`[抖音链接] 不是抖音域名，不展开: ${url}`)
+    return { type: 'undefined' }
+  }
   let result: DouyinIdData = { type: 'undefined' }
   let longLink = ''
   try {
@@ -70,8 +92,7 @@ export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData
         'live_direct',
         url => url.includes('live.douyin.com'),
         url => {
-          // 用正则取路径首段而不是 `split('/').pop()`：分享链接普遍带 query、有时带尾斜杠，pop() 会把脏值或空串当房间号发出去。
-          // 取到的是 web_rid（live.douyin.com/{web_rid} 的展示号）而非接口要的 room_id_str；字段名沿用 `room_id` 是兼容既有消费方（pushPreview.ts 当 webRid 用），真正的 room_id 由消费方反查。
+          // 用正则取路径首段而不是 `split('/').pop()`（分享链接普遍带 query、有时带尾斜杠，pop() 会把脏值或空串当房间号发出去）；取到的是 web_rid 而非接口要的 room_id_str，字段名沿用 `room_id` 是兼容既有消费方（pushPreview.ts 当 webRid 用），真正的 room_id 由消费方反查
           const match = /live\.douyin\.com\/([A-Za-z\d_-]+)/.exec(url)
           return {
             type: 'live_room_detail',

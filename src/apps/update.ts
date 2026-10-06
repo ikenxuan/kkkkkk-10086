@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process'
 
 import { PluginPath } from '@/dir'
+import { getInstallState, resolveChannel } from '@/module/tooling/release-channel'
 import { Config, Render } from '@/module/utils/index'
 import { kkkLogger } from '@/module/utils/logger'
 import { checkRemoteVersion, type UpdateCheckResult } from '@/module/utils/update-check'
 import Version from '@/module/utils/Version'
 // 宿主导出的类名是小写的 update，这里改名以便与本文件的 update 方法区分
-import { update as HostUpdate } from '@/runtime/host/update'
+import { update as HostUpdate } from '@/runtime/update'
 import type { CommandEvent } from '@/types/message'
 import type { PluginTask } from 'trss-yunzai'
 
@@ -127,15 +128,16 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
     markdown: commitsToMarkdown(commits),
     Tip: true,
     localVersion: result.localVersion,
-    remoteVersion
+    remoteVersion,
+    // 不用 getReleaseChannel()：它见本地改动就降成 Dev，而「更新频道」说的是要拉的那条远端分支
+    channel: resolveChannel(getInstallState().branch)
   })
   if (!img) {
     kkkLogger.warn('[更新检测] 更新日志卡片渲染失败，只发送文字提醒')
     return [text]
   }
 
-  // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉
-  // （实测现场记在 `utils/masterMessage.ts:88-102`）
+  // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉（实测现场记在 `utils/masterMessage.ts:88-102`）
   return [text, ...img]
 }
 
@@ -166,15 +168,12 @@ export class kkkUpdate extends plugin<'message'> {
       priority: 1000,
       rule: [
         {
-          // 不再收「日志」：`#kkk更新日志` 归 help.ts 出 other/changelog 卡片，
-          // 与上游一致。本文件优先级 1000 比 help 的 2000 靠前，两条规则重叠时
-          // 这边先返回 true，卡片就永远进不去。
+          // 结尾锚点不能少：宿主按 rule 数组顺序逐条试，没有 `$` 时 `#kkk更新日志` 会被这条先吃掉，下面那条出卡片的规则就永远进不去。
           reg: /^#kkk(插件)?(强制)?更新$/,
           fnc: 'update'
         },
         {
-          // 更新日志放在这里而不是 help.ts：它读的是本插件目录的 git 提交，
-          // 和「更新」是同一份数据来源，跟帮助页没有关系。
+          // 更新日志放在这里而不是 help.ts：它读的是本插件目录的 git 提交，和「更新」是同一份数据来源，跟帮助页没有关系。
           reg: /^#?kkk更新日志$/,
           fnc: 'updateLog'
         },
@@ -208,8 +207,7 @@ export class kkkUpdate extends plugin<'message'> {
     try {
       const result = await checkRemoteVersion()
       if (result.status !== 'update') {
-        // locked 是「这个版本已经提醒过」，latest / unknown 更没什么可说的。
-        // 定时任务路径上多发一条就是给主人刷屏，网络不通尤其会天天撞上。
+        // locked 是「这个版本已经提醒过」，latest / unknown 更没什么可说的：定时任务路径上多发一条就是给主人刷屏，网络不通尤其会天天撞上。
         kkkLogger.debug(`[更新检测] 本轮结论 ${result.status}${result.reason ? `：${result.reason}` : ''}`)
         return
       }
@@ -224,8 +222,7 @@ export class kkkUpdate extends plugin<'message'> {
     if (!e.isMaster) return false
 
     const result = await checkRemoteVersion()
-    // locked 只表示「定时任务已经提醒过这个版本」，主人主动问的时候那跟他无关，
-    // 所以和 update 一样出卡片
+    // locked 只表示「定时任务已经提醒过这个版本」，主人主动问的时候那跟他无关，所以和 update 一样出卡片
     if (result.status === 'update' || result.status === 'locked') {
       await e.reply!(await buildUpdateNotice(result))
       return true
@@ -246,7 +243,7 @@ export class kkkUpdate extends plugin<'message'> {
    * `checkRemoteVersion` 在本地版本追上锁定版本时会自己解锁（`update-check.ts:299`）。
    * 反过来在这里盲清锁，只会让更新失败的用户每 6 小时再收一次同一条提醒。
    */
-  async update (e: CommandEvent): Promise<boolean> {
+  update (e: CommandEvent): boolean {
     // 更新是主人专属；非主人直接放行，让后面的插件有机会处理
     if (!e.isMaster) return false
     let msg = e.msg
@@ -262,9 +259,9 @@ export class kkkUpdate extends plugin<'message'> {
   /**
    * `#kkk更新日志`：出插件目录 git 里的提交记录。
    *
-   * 原来在 help.ts，渲染的是随包 CHANGELOG.md 最近十个版本 —— 那是发布说明，
-   * 不是「这次更新拉到了什么」。用户装的是 `--depth=1` 的浅克隆，`git pull` 之后
-   * 新提交就落在本地历史里，直接读 git 才是真正拉到的东西。
+   * 读 git 而不是随包 CHANGELOG.md：后者是发布说明，不是「这次更新拉到了什么」。
+   * 用户装的是 `--depth=1` 的浅克隆，`git pull` 之后新提交就落在本地历史里，
+   * 直接读 git 才是真正拉到的东西。
    */
   async updateLog (e: CommandEvent): Promise<boolean> {
     const commits = readGitCommits()

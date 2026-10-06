@@ -20,7 +20,7 @@ const findRedirectPath = (link: string): string | undefined => {
     const redirectPath = url.searchParams.get('redirectPath')
     if (redirectPath) return normalizeRedirectPath(redirectPath)
   } catch {
-    // Fall through to the regex fallback for incomplete URLs.
+    // URL 不完整时落到下面的正则兜底
   }
 
   const redirectPath = /[?&]redirectPath=([^&#]+)/.exec(link)?.[1]
@@ -59,12 +59,32 @@ const pickToken = (link: string): string | undefined => {
   }
 }
 
+/** 与 supported-links 注册表的小红书 hosts 一致；不直接引注册表是因为它静态带着 Config */
+const XIAOHONGSHU_HOST_SUFFIXES = ['xiaohongshu.com', 'xhslink.com', 'xhslink.cn']
+
+/**
+ * 短链展开前的主机校验：axios 会跟随重定向，不拦的话消息里伪装成小红书链接的内网地址也会被请求（SSRF）。
+ * @param url 待展开的链接
+ * @returns 主机是小红书自家域名或其子域时为 true；解析不了的串为 false
+ */
+const isXiaohongshuHost = (url: string): boolean => {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase()
+    return XIAOHONGSHU_HOST_SUFFIXES.some(suffix => hostname === suffix || hostname.endsWith(`.${suffix}`))
+  } catch {
+    return false
+  }
+}
+
 /**
  * 解析小红书分享链接，提取笔记 ID 与 xsec_token。
  * @param url 小红书分享链接
  * @param log 是否打印解析结果
  */
 export const getXiaohongshuID = async (url: string, log = true): Promise<ParseAttempt<XiaohongshuNoteId>> => {
+  if (!isXiaohongshuHost(url)) {
+    return parseUnresolved(`链接不是小红书域名，不展开；input=${describeLink(url)}`)
+  }
   const response = await axios.get(url, {
     maxRedirects: 5,
     headers: {

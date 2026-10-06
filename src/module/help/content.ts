@@ -88,14 +88,9 @@ export const buildHelpGroups = (): HelpGroup[] => [
         roles: ['member', 'master']
       },
       {
-        // 紧跟在解析条目之后：录直播走的是解析那条路（`tools.ts` 的 recordLive 复用
-        // `findPlatformConfig` 判平台、再进 `runCoordinatedParse`），不是独立功能。
+        // 紧跟解析条目：录直播走的就是解析那条路（recordLive 复用 findPlatformConfig 判平台再进 runCoordinatedParse），不是独立功能
         title: '#kkk录直播 + 直播间链接',
-        // 三个数都得跟着代码走，别在这里写字面量的来源：
-        // - 平台取自 `LiveRecordPlatform`（common/types.ts），也是 recordLive 里
-        //   `handler !== 'douyin' && handler !== 'bilibili'` 那道闸放行的两家
-        // - 10 分钟是 `LIVE_RECORD_MAX_DURATION_MS`（= 协调器预算 720s - 上传余量 120s）
-        // - 「录完才上传」是实现的硬约束：ffmpeg 靠 `-t` 收口，收口前没有文件可发
+        // 描述里三个数各有出处，别在这里写死：平台看 LiveRecordPlatform、10 分钟是 LIVE_RECORD_MAX_DURATION_MS、「录完才上传」是 ffmpeg 靠 -t 收口的硬约束
         description: '支持「抖音」「哔哩哔哩」的直播间链接；单次最长录 10 分钟，录完整段后作为文件上传，期间本群其它解析都在排队',
         icon: 'ph:record-fill',
         // 与 `tools.ts` 里这条规则的 `permission` 一致（没有设，即不限主人）
@@ -185,6 +180,12 @@ export const buildHelpGroups = (): HelpGroup[] => [
           name: 'streamline-ultimate:bilibili-logo-bold',
           color: '#7fe1fa'
         },
+        roles: ['master']
+      },
+      {
+        title: '#kkk登录',
+        description: '把 API 服务地址与密钥编成二维码私聊发出，供 APP 扫码连接',
+        icon: 'lucide:qr-code',
         roles: ['master']
       },
       {

@@ -1,6 +1,5 @@
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import path from 'node:path'
 import type { Server } from 'node:http'
 import cors from 'cors'
 import express, {
@@ -12,11 +11,16 @@ import express, {
 import Config from '@/module/utils/Config'
 import Common from '@/module/utils/Common'
 import Version from '@/module/utils/Version'
+import { KKK_PREFIX, templateFonts } from '@/module/utils/templateFonts'
+import type { CookiesConfig } from '@/types/config'
+import { createApiAuthGuard } from './auth'
+import { getLocalIP } from './address'
 import { sendNotFound } from './response'
 import { renderVideoPreviewPage } from './video-preview'
 import { kkkLogger } from '@/module/utils/logger'
 
 interface VideoPreview {
+  token: string
   filename: string
   filePath: string
   removeCache: boolean
@@ -25,10 +29,11 @@ interface VideoPreview {
   removedAt?: number
 }
 
+/** 三个方法的参数都是 `Common.registerVideoPreview` 签发的令牌，不是磁盘文件名 */
 interface VideoPreviewDependencies {
-  validateVideoRequest: (filename: string) => string | null
-  getVideoPreview: (filename: string) => VideoPreview | undefined
-  markVideoPreviewRemoved: (filename: string) => void
+  validateVideoRequest: (token: string) => string | null
+  getVideoPreview: (token: string) => VideoPreview | undefined
+  markVideoPreviewRemoved: (token: string) => void
 }
 
 interface AmagiRouteFactories {
@@ -55,28 +60,25 @@ const getDefaultAmagiRoutes = (): AmagiRouteFactories => {
   return defaultAmagiRoutes
 }
 
-const KKK_PREFIX = '/kkk'
 const API_PREFIX = `${KKK_PREFIX}/v1`
 const SSR_PREFIX = `${KKK_PREFIX}/ssr`
 
 const defaultDependencies: VideoPreviewDependencies = {
-  validateVideoRequest: filename => Common.validateVideoRequest(filename),
-  getVideoPreview: filename => Common.getVideoPreview(filename),
-  markVideoPreviewRemoved: filename => Common.markVideoPreviewRemoved(filename)
+  validateVideoRequest: token => Common.validateVideoRequest(token),
+  getVideoPreview: token => Common.getVideoPreview(token),
+  markVideoPreviewRemoved: token => Common.markVideoPreviewRemoved(token)
 }
 
-const getSafeFilename = (req: Request): string => {
-  const raw = req.params.filename
-  const filename = Array.isArray(raw) ? raw[0] : raw
-  return filename ? path.basename(filename) : ''
+const getToken = (req: Request): string => {
+  const raw = req.params.token
+  return (Array.isArray(raw) ? raw[0] : raw) ?? ''
 }
 
 const createStreamVideo = (dependencies: VideoPreviewDependencies) => (
   req: Request,
   res: Response
 ): void => {
-  const filename = getSafeFilename(req)
-  const videoPath = dependencies.validateVideoRequest(filename)
+  const videoPath = dependencies.validateVideoRequest(getToken(req))
   if (!videoPath) {
     sendNotFound(res, '视频文件不存在或文件名非法')
     return
@@ -114,27 +116,25 @@ const createRenderVideoPage = (dependencies: VideoPreviewDependencies) => (
   req: Request,
   res: Response
 ): void => {
-  const filename = getSafeFilename(req)
-  const videoPath = dependencies.validateVideoRequest(filename)
-  if (!videoPath) {
+  const token = getToken(req)
+  const videoPath = dependencies.validateVideoRequest(token)
+  const preview = dependencies.getVideoPreview(token)
+  if (!videoPath || !preview) {
     sendNotFound(res, '视频文件不存在或文件名非法')
     return
   }
 
   res.setHeader('Cache-Control', 'no-cache')
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
-  const preview = dependencies.getVideoPreview(filename)
-  const removeCache = preview?.removeCache ?? Boolean(Config.app.removeCache)
-  const createdAt = preview?.createdAt ?? Date.now()
-  const expireAt = preview?.expireAt ?? (removeCache ? createdAt + 10 * 60 * 1000 : undefined)
   res.send(renderVideoPreviewPage({
-    filename,
-    filePath: preview?.filePath ?? videoPath,
-    videoUrl: `${API_PREFIX}/stream/${encodeURIComponent(filename)}`,
-    removeCache,
-    createdAt,
-    expireAt,
-    eventsUrl: `${API_PREFIX}/video/${encodeURIComponent(filename)}/events`
+    filename: preview.filename,
+    filePath: preview.filePath,
+    videoUrl: `${API_PREFIX}/stream/${encodeURIComponent(token)}`,
+    removeCache: preview.removeCache,
+    createdAt: preview.createdAt,
+    expireAt: preview.expireAt ?? (preview.removeCache ? preview.createdAt + 10 * 60 * 1000 : undefined),
+    eventsUrl: `${API_PREFIX}/video/${encodeURIComponent(token)}/events`,
+    fontStylesheetUrls: templateFonts.map(font => font.stylesheetUrl)
   }))
 }
 
@@ -142,8 +142,8 @@ const createVideoEvents = (dependencies: VideoPreviewDependencies) => (
   req: Request,
   res: Response
 ): void => {
-  const filename = getSafeFilename(req)
-  const info = dependencies.getVideoPreview(filename)
+  const token = getToken(req)
+  const info = dependencies.getVideoPreview(token)
   if (!info) {
     sendNotFound(res, '预览信息不存在')
     return
@@ -155,12 +155,14 @@ const createVideoEvents = (dependencies: VideoPreviewDependencies) => (
   res.flushHeaders()
 
   const sendPayload = (): boolean => {
-    const current = dependencies.getVideoPreview(filename) || info
+    const current = dependencies.getVideoPreview(token) || info
     const now = Date.now()
     const remainingMs = current.expireAt ? Math.max(current.expireAt - now, 0) : null
     const removed = Boolean(current.removedAt) || !fs.existsSync(current.filePath)
-    if (removed && !current.removedAt) dependencies.markVideoPreviewRemoved(filename)
-    res.write(`data: ${JSON.stringify({ ...current, remainingMs, removed, serverNow: now })}\n\n`)
+    if (removed && !current.removedAt) dependencies.markVideoPreviewRemoved(token)
+    // 摘掉 filePath 与 token：SSE 每秒推一次，服务器本地路径不该跟着往外走
+    const { filePath: _filePath, token: _token, ...publicInfo } = current
+    res.write(`data: ${JSON.stringify({ ...publicInfo, remainingMs, removed, serverNow: now })}\n\n`)
     return removed
   }
 
@@ -179,20 +181,46 @@ const createVideoEvents = (dependencies: VideoPreviewDependencies) => (
   res.on('close', () => clearInterval(timer))
 }
 
+/**
+ * 把 amagi 的路由工厂包成逐请求读 cookie 的 handler。
+ *
+ * 工厂把 cookie 烤进 Router，挂载时读一次就等于用户改完 cookies.yaml 还得重启 bot；
+ * 而每次请求都 `createXxxRoutes` 又会逐请求新建一个 Express Router，所以按 cookie 字符串记一份，变了才重建。
+ * @param platform 取哪个平台的 cookie
+ * @param createRoutes 该平台的 amagi 路由工厂
+ * @returns 可直接 `app.use` 的 handler；同一平台的两个前缀挂同一个，记忆共用
+ */
+const createAmagiHandler = (
+  platform: keyof CookiesConfig,
+  createRoutes: (cookie?: string | null) => RequestHandler
+): RequestHandler => {
+  let current: { cookie: string | undefined, router: RequestHandler } | undefined
+  return (req, res, next) => {
+    const cookies = Config.amagi?.cookies || Config.cookies || {}
+    const cookie = cookies[platform]
+    if (!current || current.cookie !== cookie) current = { cookie, router: createRoutes(cookie) }
+    current.router(req, res, next)
+  }
+}
+
 const mountAmagiRoutes = (
   app: Express,
   routes: AmagiRouteFactories
 ): void => {
-  const cookies = Config.amagi?.cookies || Config.cookies || {}
-  app.use('/amagi/api/bilibili', routes.createBilibiliRoutes(cookies.bilibili))
-  app.use('/amagi/api/douyin', routes.createDouyinRoutes(cookies.douyin))
-  app.use('/amagi/api/kuaishou', routes.createKuaishouRoutes(cookies.kuaishou))
-  app.use('/amagi/api/xiaohongshu', routes.createXiaohongshuRoutes(cookies.xiaohongshu))
+  const bilibili = createAmagiHandler('bilibili', routes.createBilibiliRoutes)
+  const douyin = createAmagiHandler('douyin', routes.createDouyinRoutes)
+  const kuaishou = createAmagiHandler('kuaishou', routes.createKuaishouRoutes)
+  const xiaohongshu = createAmagiHandler('xiaohongshu', routes.createXiaohongshuRoutes)
 
-  app.use('/api/bilibili', routes.createBilibiliRoutes(cookies.bilibili))
-  app.use('/api/douyin', routes.createDouyinRoutes(cookies.douyin))
-  app.use('/api/kuaishou', routes.createKuaishouRoutes(cookies.kuaishou))
-  app.use('/api/xiaohongshu', routes.createXiaohongshuRoutes(cookies.xiaohongshu))
+  app.use('/amagi/api/bilibili', bilibili)
+  app.use('/amagi/api/douyin', douyin)
+  app.use('/amagi/api/kuaishou', kuaishou)
+  app.use('/amagi/api/xiaohongshu', xiaohongshu)
+
+  app.use('/api/bilibili', bilibili)
+  app.use('/api/douyin', douyin)
+  app.use('/api/kuaishou', kuaishou)
+  app.use('/api/xiaohongshu', xiaohongshu)
 }
 
 export const createPluginServer = (
@@ -208,11 +236,21 @@ export const createPluginServer = (
   app.use(express.json({ limit: '10mb' }))
   app.use(express.urlencoded({ extended: true }))
 
+  // 挂包根而不是 css 子目录：样式表里的 ../fonts/* 相对引用要靠包根才解析得出来
+  for (const font of templateFonts) {
+    app.use(font.mountPath, express.static(font.root, { maxAge: '1d' }))
+  }
+
+  // 守卫必须在路由之前：这两组会把用户的 cookie 带去上游平台，而预览页与字体静态资源是给人点开看的，不加
+  const authGuard = createApiAuthGuard()
+  app.use('/api', authGuard)
+  app.use('/amagi/api', authGuard)
+
   mountAmagiRoutes(app, amagiRoutes)
 
-  app.get(`${API_PREFIX}/stream/:filename`, createStreamVideo(dependencies))
-  app.get(`${API_PREFIX}/video/:filename/events`, createVideoEvents(dependencies))
-  app.get(`${SSR_PREFIX}/video/:filename`, createRenderVideoPage(dependencies))
+  app.get(`${API_PREFIX}/stream/:token`, createStreamVideo(dependencies))
+  app.get(`${API_PREFIX}/video/:token/events`, createVideoEvents(dependencies))
+  app.get(`${SSR_PREFIX}/video/:token`, createRenderVideoPage(dependencies))
 
   app.get(KKK_PREFIX, (_req, res) => {
     res.json({
@@ -241,8 +279,12 @@ export const startPluginServer = (
   } = options
   const app = createPluginServer(dependencies)
   serverInstance = app.listen(port, () => {
-    kkkLogger.info(`[${Version.pluginName}] API 服务已启动：http://127.0.0.1:${port}`)
-    kkkLogger.info(`[${Version.pluginName}] 视频预览：http://127.0.0.1:${port}${SSR_PREFIX}/video/<filename>`)
+    // 取实际绑定的端口而不是入参：传 0 让系统分配时，入参那个 0 印出来是错的
+    const bound = serverInstance?.address()
+    const boundPort = bound && typeof bound !== 'string' ? bound.port : port
+    // `listen` 不传 host 绑的是全部网卡，只印 127.0.0.1 会让人以为外面连不上，而扫码登录正是要从局域网连
+    kkkLogger.info(`[${Version.pluginName}] API 服务已启动：http://127.0.0.1:${boundPort}（局域网 http://${getLocalIP()}:${boundPort}）`)
+    kkkLogger.info(`[${Version.pluginName}] 视频预览：http://127.0.0.1:${boundPort}${SSR_PREFIX}/video/<令牌>（每次上传视频时日志里会给出完整路径）`)
   })
   serverInstance.on('error', error => {
     kkkLogger.error(`[${Version.pluginName}] API 服务启动失败`, error)
@@ -269,16 +311,11 @@ export const stopPluginServer = async (timeoutMs = 3_000): Promise<boolean> => {
   serverInstance = null
 
   const closed = new Promise<void>(resolve => { server.close(() => resolve()) })
-  // close 只停止接受新连接，回调要等既有连接全部断开才触发。空闲的 keep-alive
-  // 连接 Node 自己会收，没结束的响应不会 —— SSE 路由（createVideoEvents）只在预览
-  // 被移除或文件消失时才 res.end()，用户正看着的预览不满足这条件，换代撞在看预览
-  // 的中途，挂着的就是这条响应。不主动掐掉，上面那个 promise 永远不会 resolve；
-  // 切断在传的流是换代的必然代价。
+  // close 的回调要等既有连接全断开，而 SSE 预览（createVideoEvents）只在预览被移除或文件消失时才 res.end()：不主动掐掉就永远等不到 resolve
   server.closeAllConnections()
   await Promise.race([
     closed,
-    // 还有 socket 卡在半关闭时也得放手：runDisposers 串行 await 且无超时，
-    // 卡在这一条会让登记得更早的副作用全都撤不掉
+    // 半关闭的 socket 也得放手：runDisposers 串行 await 且无超时，卡在这一条会让登记得更早的副作用全撤不掉
     new Promise<void>(resolve => { setTimeout(resolve, timeoutMs).unref?.() })
   ])
   return true

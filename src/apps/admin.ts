@@ -127,7 +127,7 @@ const escapeRegex = (str: string): string => str.replace(/[.*+?^${}()|[\]\\]/g, 
 const SwitchCfgReg = new RegExp(`^#kkk设置(${Object.keys(SwitchCfgType).map(escapeRegex).join('|')})\\s*(开启|关闭)$`, 'i')
 const NumberCfgReg = new RegExp(`^#kkk设置(${Object.keys(NumberCfgType).map(escapeRegex).join('|')})\\s*(\\d+)$`, 'i')
 
-// 各表的中文键互不重复，直接读 values[key] 与旧的「先找文件再查并集」等价
+// 各表的中文键互不重复，所以直接读 values[key] 就能定位到唯一的配置文件
 const findSwitchTarget = (key: string): { file: ConfigName, field: string } | undefined => {
   for (const [file, values] of Object.entries(FileWitch) as Array<[ConfigName, CfgKeyMap]>) {
     const field = values[key]
@@ -218,7 +218,7 @@ export class kkkAdmin extends plugin<'message'> {
    *
    * 两步是分开成败的：模块代次换成功了、宿主那步没成，整体仍算成功，只是退回
    * 「命令表照旧」—— 所以回复要按 `result.host` 分情况写。只在宿主那步没成时才提
-   * 「新增或改名的命令需重启」，成了还这么说会让用户白重启一次。
+   * 「命令要重启才生效」，成了还这么说会让用户白重启一次。
    * @param e 触发命令的事件
    * @returns 重载成功时为 true
    */
@@ -316,53 +316,53 @@ export class kkkAdmin extends plugin<'message'> {
     return true
   }
 
-  async setdyck (): Promise<boolean> {
+  setdyck (): boolean {
     this.setContext('savedyck')
     this.reply('请在120秒内发送抖音ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies', true)
     return true
   }
 
-  async savedyck (): Promise<boolean> {
+  savedyck (): boolean {
     Config.modify('cookies', 'douyin', String(this.e.msg))
     this.reply('设置成功！')
     this.finish('savedyck')
     return true
   }
 
-  async setbilick (): Promise<boolean> {
+  setbilick (): boolean {
     this.setContext('savebilick')
     this.reply('请在120秒内发送B站ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies')
     return true
   }
 
-  async savebilick (): Promise<boolean> {
+  savebilick (): boolean {
     Config.modify('cookies', 'bilibili', String(this.e.msg))
     this.reply('设置成功！')
     this.finish('savebilick')
     return true
   }
 
-  async setksck (): Promise<boolean> {
+  setksck (): boolean {
     this.setContext('saveksck')
     const img = `${Version}/plugins/kkkkkk-10086/resources/image/pic1.png`
     this.reply(['请发送快手ck\n', '教程：https://docs.qq.com/doc/DRExRWUh1a3l4bnlI\n', segment.image(img)])
     return true
   }
 
-  async saveksck (): Promise<boolean> {
+  saveksck (): boolean {
     Config.modify('cookies', 'kuaishou', String(this.e.msg))
     this.reply('设置成功！')
     this.finish('saveksck')
     return true
   }
 
-  async setxhsck (): Promise<boolean> {
+  setxhsck (): boolean {
     this.setContext('savexhsck')
     this.reply('请在120秒内发送小红书ck')
     return true
   }
 
-  async savexhsck (): Promise<boolean> {
+  savexhsck (): boolean {
     Config.modify('cookies', 'xiaohongshu', String(this.e.msg))
     this.reply('设置成功！')
     this.finish('savexhsck')
