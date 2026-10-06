@@ -5,7 +5,7 @@ import { Render } from '@/module/utils/Render'
 import Config from '@/module/utils/Config'
 import Common from '@/module/utils/Common'
 import { processImageUrl } from '@/module/utils/ImageHelper'
-import common from '@/runtime/host/common'
+import common from '@/runtime/common'
 import {
   buildLivePhotoMessagesBatch,
   buildLivePhotoTipMessage,
@@ -20,6 +20,7 @@ import {
   getCommentLimit
 } from './comments'
 import type { FileInfo } from '@/types/platform'
+import type { ParseWorkType } from '@/types/database'
 import type {
   XiaohongshuComment,
   XiaohongshuEmoji,
@@ -61,8 +62,6 @@ interface XiaohongshuNoteCard {
 }
 
 interface NoteDetailResponse {
-  success?: boolean
-  message?: string
   data?: { data?: { items?: Array<{ note_card?: XiaohongshuNoteCard }> } }
 }
 
@@ -97,10 +96,10 @@ const normalizeSendContent = (): string[] =>
   Array.isArray(Config.xiaohongshu.sendContent) ? Config.xiaohongshu.sendContent : []
 
 export interface XiaohongshuCommentRequest {
-  typeMode: 'strict'
   note_id: string
-  cursor?: string
-  xsec_token?: string
+  xsec_token: string
+  /** 目标条数，端点按它自己翻页 */
+  number: number
 }
 
 export type XiaohongshuCommentFetcher = (
@@ -108,53 +107,27 @@ export type XiaohongshuCommentFetcher = (
 ) => Promise<NoteCommentsResponse>
 
 /**
- * 按配置数量分页获取小红书评论，避免只取首屏导致评论数量不足。
- * fetchComments 参数用于隔离 API wrapper，也便于在不触碰真实网络的情况下验证分页仲裁。
+ * 按配置数量获取小红书评论。
+ *
+ * 翻页由 amagi 端点的 `paginate` 声明自己做完：只要传 `number`，游标就由它携带。
+ * 这里不能自己接着 `cursor` 翻 —— 端点的 zod 参数表里没有 `cursor`，外部传进去会被静默丢掉，
+ * 「下一页」请求与首页逐字相同，拿回来的是同一批评论。
+ * fetchComments 参数用于隔离 API wrapper，也便于在不触碰真实网络的情况下验证取数参数。
  */
 export const fetchConfiguredNoteComments = async (
   data: XiaohongshuNoteId,
-  fetchComments: XiaohongshuCommentFetcher = async options =>
-    await xiaohongshuFetcher.fetchNoteComments(options as never, Config.cookies.xiaohongshu, buildAmagiRequestConfig()) as NoteCommentsResponse
-): Promise<NoteCommentsResponse> => {
-  const targetCount = getCommentLimit()
-  const firstPage = await fetchComments({
-    typeMode: 'strict',
+  fetchComments: XiaohongshuCommentFetcher = async options => {
+    // 必须先落到无标注 const：直接 return 到有返回类型的位置，fetcher 的 TData 泛型会按上下文推断，等于不校验 amagi 的真实返回类型
+    const result = await xiaohongshuFetcher.fetchNoteComments(options, buildAmagiRequestConfig())
+    return result
+  }
+): Promise<NoteCommentsResponse> =>
+  await fetchComments({
     note_id: data.note_id,
-    xsec_token: data.xsec_token || ''
+    xsec_token: data.xsec_token || '',
+    // 端点的 zod 把 number 卡在 500，超了整条评论支线会被 PARAM_INVALID 打掉，不如截到上限还能出图
+    number: Math.min(500, getCommentLimit())
   })
-  const firstPageData = firstPage.data?.data || {}
-  const comments = [...(firstPageData.comments || [])]
-  let cursor = firstPageData.cursor
-  let hasMore = firstPageData.has_more
-  const seenCursors = new Set<string>()
-
-  while (comments.length < targetCount && hasMore && cursor && !seenCursors.has(cursor)) {
-    seenCursors.add(cursor)
-    const nextPage = await fetchComments({
-      typeMode: 'strict',
-      note_id: data.note_id,
-      cursor,
-      xsec_token: data.xsec_token || ''
-    })
-    const nextPageData = nextPage.data?.data || {}
-    comments.push(...(nextPageData.comments || []))
-    cursor = nextPageData.cursor
-    hasMore = nextPageData.has_more
-  }
-
-  return {
-    ...firstPage,
-    data: {
-      ...firstPage.data,
-      data: {
-        ...firstPageData,
-        comments,
-        cursor,
-        has_more: hasMore
-      }
-    }
-  }
-}
 
 const collectVideoStreams = (streamData: XiaohongshuStreamData | undefined): XiaohongshuLiveVideo[] => {
   const codecPriority = ['h265', 'h264', 'av1', 'h266'] as const
@@ -185,10 +158,7 @@ export const selectVideoStream = (streamData: XiaohongshuStreamData | undefined)
 
   if (quality === 'adapt') {
     const limit = (Config.xiaohongshu.maxAutoVideoSize || 50) * 1024 * 1024
-    // adapt 的语义是「体积上限内挑最好的画质」，所以画质档是第一排序键、体积才是第二：
-    // 先按 4k→540p 找出「有流能塞进上限」的最高档，再在该档里取体积最大的（同分辨率下码率更高）。
-    // 只按体积降序找第一个不超限的会在「高清档反而更小」时选错 —— 跨编码很常见，
-    // 例如 4k h265 40MB 与 1080p h264 45MB 同在 50MB 限内，纯比体积会退回 1080p。
+    // adapt 的语义是「体积上限内挑最好的画质」，所以画质档是第一排序键、体积才是第二：只按体积降序找第一个不超限的会在「高清档反而更小」时选错（跨编码很常见，4k h265 40MB 与 1080p h264 45MB 同在 50MB 限内，纯比体积会退回 1080p）
     for (const item of qualityPriority) {
       const stream = sorted.find(stream => getQualityLevel(stream) === item && (stream.size || 0) <= limit)
       if (stream) return stream
@@ -213,6 +183,12 @@ export const selectVideoStream = (streamData: XiaohongshuStreamData | undefined)
 export class Xiaohongshu extends Base {
   type: string | undefined
 
+  /**
+   * 本次解析的内容形态，供统计埋点读取。
+   * 笔记详情拿到之前判不出来，所以留到 parse 里取到笔记卡片之后再赋值。
+   */
+  workType?: ParseWorkType
+
   constructor (e: ConstructorParameters<typeof Base>[0], iddata?: { type?: string }) {
     super(e)
     this.e = e
@@ -225,29 +201,28 @@ export class Xiaohongshu extends Base {
       return parseUnresolved(`未配置小红书 Cookies；note_id=${data.note_id}`)
     }
 
-    // 与本仓库其它平台（bilibili/douyin/kuaishou）保持一致：开了解析提示就先回一句，
-    // 别让用户以为没反应。小红书原来漏了这句。
+    // 与本仓库其它平台（bilibili/douyin/kuaishou）保持一致：开了解析提示就先回一句，别让用户以为没反应
     if (Config.app.parseTip) {
       await this.e!.reply!('检测到小红书链接，开始解析')
     }
 
     const sendContent = normalizeSendContent()
-    const noteData = await xiaohongshuFetcher.fetchNoteDetail({
-      typeMode: 'strict',
+    const noteData = await xiaohongshuFetcher.fetchNoteDetail<NoteDetailResponse['data']>({
       note_id: data.note_id,
       xsec_token: data.xsec_token || ''
-    }, Config.cookies.xiaohongshu, buildAmagiRequestConfig()) as NoteDetailResponse
+    }, buildAmagiRequestConfig())
     const card = getNoteCard(noteData)
     if (!card) {
-      throw new Error(noteData?.success === false
-        ? `小红书笔记获取失败: ${noteData.message || '未知错误'}；note_id=${data.note_id}`
-        : `小红书笔记数据为空；note_id=${data.note_id}`)
+      // 失败信封在 wrapAmagiClient 已抛成 AmagiError，这里只剩「信封成功但 items 为空」
+      throw new Error(`小红书笔记数据为空；note_id=${data.note_id}`)
     }
+    // 统计口径与 noteInfo/comment 模板里的判定一致：有视频流算视频笔记，否则算图文
+    this.workType = card.video ? 'video' : 'gallery'
 
     let emojiData: XiaohongshuEmoji[] = []
     if (sendContent.includes('info') || sendContent.includes('comment')) {
       try {
-        const emojiList = await xiaohongshuFetcher.fetchEmojiList({ typeMode: 'strict' }, Config.cookies.xiaohongshu, buildAmagiRequestConfig())
+        const emojiList = await xiaohongshuFetcher.fetchEmojiList({}, buildAmagiRequestConfig())
         emojiData = buildXiaohongshuEmojiList(emojiList as Parameters<typeof buildXiaohongshuEmojiList>[0])
       } catch (error: unknown) {
         kkkLogger.debug(`[小红书] 获取表情列表失败，使用纯文本渲染；note_id=${data.note_id}: ${getErrorMessage(error)}`)
@@ -285,8 +260,7 @@ export class Xiaohongshu extends Base {
             : (card.image_list || []).map(item => pickXiaohongshuImageUrl(item)).filter((item): item is string => Boolean(item)),
           is_video: Boolean(card.video)
         })
-        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），
-        // 空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
+        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
         if (wasMessageSent(await this.e!.reply!(noteInfoImg))) emittedContent = true
       }
       : undefined
@@ -294,7 +268,7 @@ export class Xiaohongshu extends Base {
     /**
      * 评论图支线：自己分页取数、自己渲染、自己发送。
      *
-     * 原来它排在笔记信息卡之后，信息卡渲染多久评论图就得等多久 —— 而两者之间只有
+     * 不排在笔记信息卡之后：排在后面的话信息卡渲染多久评论图就得等多久，而两者之间只有
      * `emojiData` 这个已经在上面取好的共享输入，没有别的数据依赖。
      * 「这个笔记没有评论」那句用户可见的反馈留在支线内部，别跟着挪走。
      */
@@ -306,16 +280,15 @@ export class Xiaohongshu extends Base {
           await this.e!.reply!('这个笔记没有评论 ~')
           return
         }
-        // 分页取数为了凑够 numcomment 条会多抓一整页，comments 里往往比实际渲染的多。
-        // CommentLength 是模板头部那句「评论数量：N条」，要跟下面真正渲染出来的卡片数一致，
-        // 所以取切片后的长度，而不是 comments.length 这个取数过程的中间量。
+        // 分页取数为了凑够 numcomment 条会多抓一整页，comments 里往往比实际渲染的多；CommentLength 是模板头部那句「评论数量：N条」，要跟真正渲染出来的卡片数一致，所以取切片后的长度而不是 comments.length 这个取数过程的中间量
         const renderComments = buildRenderComments(comments, emojiData, card.note_id || data.note_id)
         const commentListImg = await Render('xiaohongshu/comment', {
           Type: card.video ? '视频' : '图文',
           CommentsData: renderComments,
           CommentLength: renderComments.length,
           ImageLength: card.image_list?.length || 0,
-          share_url: buildShareUrl(data)
+          share_url: buildShareUrl(data),
+          AuthorAvatar: card.user?.avatar || card.user?.image
         })
         if (wasMessageSent(await this.e!.reply!(commentListImg))) emittedContent = true
       }
@@ -328,15 +301,14 @@ export class Xiaohongshu extends Base {
      * `finally` 里的清理留在支线内部 —— 它只清这条支线自己生成的那批临时文件。
      */
     const sendImages = !noteVideo && sendContent.includes('image')
-      ? async (): Promise<void> => {
+      ? async (signal: AbortSignal): Promise<void> => {
         const imageMessages: unknown[] = []
         const tempFiles: FileInfo[] = []
         let hasGeneratedLivePhoto = false
 
         const images = card.image_list || []
-        // 先把整批的下载在窗口里滚起来（ffmpeg 仍然按序串行），再按下标消费。
-        // 逐位对齐是关键：imageMessages 的顺序就是转发消息里图片的顺序。
-        const livePhotoBatch = await buildLivePhotoMessagesBatch(images)
+        // 先把整批的下载在窗口里滚起来（ffmpeg 仍然按序串行），再按下标消费；逐位对齐是关键，imageMessages 的顺序就是转发消息里图片的顺序
+        const livePhotoBatch = await buildLivePhotoMessagesBatch(images, signal)
         tempFiles.push(...livePhotoBatch.tempFiles)
         hasGeneratedLivePhoto = livePhotoBatch.generatedLivePhoto
 
@@ -357,6 +329,8 @@ export class Xiaohongshu extends Base {
         if (hasGeneratedLivePhoto) imageMessages.push(await buildLivePhotoTipMessage())
 
         try {
+          // 超时后守卫已判失败，晚到的半截结果不再补发
+          if (signal.aborted) return
           if (imageMessages.length === 1) {
             if (wasMessageSent(await this.e!.reply!(imageMessages[0]))) emittedContent = true
           } else if (imageMessages.length > 1) {
@@ -374,9 +348,8 @@ export class Xiaohongshu extends Base {
     /**
      * 视频下载支线：只依赖 `noteVideo`，不等两张卡片渲染完。
      *
-     * 「未找到可用的视频地址」原来是 `return true` 提前结束整个 handler；挪进支线后
-     * 变成这条支线自己 return —— 那句用户可见的反馈照发，handler 仍然返回 true，
-     * 另外几条支线也不该被它掐断（它们跟视频地址没关系）。
+     * 「未找到可用的视频地址」只 return 这条支线，不提前结束整个 handler —— 那句用户可见的
+     * 反馈照发，另外几条支线跟视频地址没关系，不该被它掐断。
      */
     const sendNoteVideo = noteVideo && sendContent.includes('video')
       ? async (): Promise<void> => {
@@ -385,8 +358,8 @@ export class Xiaohongshu extends Base {
           两条地址都要带下去，而不是只把第二条当「第一条字段缺失时的替补」。
 
           `stream.master_url` 和 `url_default` 是同一个作品的两条**不同**的下载地址
-          （前者出自选中那一路码流，后者是笔记自带的默认播放地址），原来的 `||` 只在
-          前者**字段不存在**时才会用到后者 —— 可实际故障是字段拿得到、地址却回 403 / 404，
+          （前者出自选中那一路码流，后者是笔记自带的默认播放地址）。写成 `||` 只在前者
+          **字段不存在**时才会用到后者，而实际故障是字段拿得到、地址却回 403 / 404，
           那种情况下 `||` 一步也帮不上，整次解析就跟着那一条地址一起失败。
 
           交给下载层当候选清单，坏地址才会走到「换一条重试」那条路上。
@@ -401,8 +374,8 @@ export class Xiaohongshu extends Base {
         const noteId = card.note_id || data.note_id
 
         /*
-          媒体度量上报（和 douyin / bilibili 的视频分支同一位置：真要发视频了才记一条），
-          补齐小红书的统计口径 —— 在这之前它开着度量作用域却从不上报，媒体数恒为 0。
+          媒体度量上报（和 douyin / bilibili 的视频分支同一位置：真要发视频了才记一条）。
+          这一条不能省：度量作用域是开着的，不上报就让小红书的媒体数恒为 0。
 
           不带 `durationMs`：小红书当前的解析路径上没有时长字段（选流只看 width/height/size），
           media-metrics 对此的约定就是留 undefined，写库端只累加条数、不动时长分母。

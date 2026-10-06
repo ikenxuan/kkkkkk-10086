@@ -26,6 +26,7 @@ interface DynamicImageItem {
  * @param options.imageHeaders - 普通图 `processImageUrl` 用的请求头
  * @param options.title - 图片落盘的文件名前缀
  * @param options.tempFiles - 累加实况图临时文件的数组，由调用方在发送后清理
+ * @param [options.signal] - 超时守卫的 signal：abort 后停下剩余转码并杀掉在跑的 ffmpeg，推送路径没有守卫所以不传
  * @returns 可直接发送的消息段数组
  */
 export const buildDynamicImageMessages = async (
@@ -36,6 +37,7 @@ export const buildDynamicImageMessages = async (
     imageHeaders: AxiosRequestConfig['headers']
     title: string
     tempFiles: Array<{ filepath?: string }>
+    signal?: AbortSignal
   }
 ): Promise<unknown[]> => {
   const imgArray: unknown[] = []
@@ -49,7 +51,8 @@ export const buildDynamicImageMessages = async (
   })
   const livePhotoBatch = await buildLivePhotoMessagesBatch(livePhotoItems, {
     platform: 'bilibili',
-    headers: options.livePhotoHeaders
+    headers: options.livePhotoHeaders,
+    signal: options.signal
   })
   options.tempFiles.push(...livePhotoBatch.tempFiles)
 

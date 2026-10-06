@@ -88,9 +88,9 @@ export interface DouyinPlayAddrLike {
  * 因为它要先做一次抖音侧的负载均衡再 302 到真正的 CDN。
  * 谁想把它挪前面「省一次 url_list 解析」，先把那 5.7s 补回来。
  *
- * 顺带修掉上游的一个拼串 bug：上游写的是 `?video_id=${uri}&&file_id=${fileId}`，
- * 两个 `&` 会在 query 里夹出一个空参数。这里改用 `URLSearchParams`，
- * 分隔符和转义都交给它，`uri` 里出现特殊字符也不会拼坏。
+ * query 用 `URLSearchParams` 拼而不是手拼：上游那份写的是 `?video_id=${uri}&&file_id=${fileId}`，
+ * 两个 `&` 会在 query 里夹出一个空参数；交给它之后分隔符和转义都不用操心，
+ * `uri` 里出现特殊字符也不会拼坏。
  * @param playAddr - `bit_rate[]` 项或 `images[].video.play_addr_h264` 的 play_addr 对象
  * @returns 完整播放地址；`uri` 缺失时返回空串，由调用方决定怎么兜
  */
@@ -99,9 +99,7 @@ export const buildDouyinPlayUrl = (playAddr?: DouyinPlayAddrLike | null): string
   if (!uri) return ''
 
   const params = new URLSearchParams({ video_id: uri })
-  // url_list[2] 是 www.douyin.com 的包装地址，`file_id` 只在它的 query 里，
-  // 抖音靠这个参数把请求路由到与签名直链同一份文件。取不到就只带 video_id，
-  // 那样也能播，只是可能落到另一路转码结果。
+  // url_list[2] 是 www.douyin.com 的包装地址，`file_id` 只在它的 query 里，抖音靠这个参数把请求路由到与签名直链同一份文件；取不到就只带 video_id，那样也能播，只是可能落到另一路转码结果
   const fileId = extractFileId(playAddr?.url_list)
   if (fileId) params.set('file_id', fileId)
 
@@ -160,16 +158,13 @@ export const getDouyinQualityLevel = (video: DouyinBitRateItem): DouyinQualityLe
  * @returns 档位名，认不出时返回 undefined
  */
 const guessLevelFromGearName = (gearName: string): DouyinQualityLevel | undefined => {
-  // `_4_` 的语义是「该作品的最高档」。上游写的 `includes('lowest_4')` 会漏掉
-  // `ame_bvc1_vip_direct_vs_r1_adapt_lower_4_1` —— 实测样本里它恰好是码率最高的那条 4K，
-  // 漏判等于把最高清的源丢掉。`(?:^|_)4_` 不会误吃 `1440`：那两个 `4` 前面是 `1` 和 `4`。
+  // `_4_` 的语义是「该作品的最高档」。上游写的 `includes('lowest_4')` 会漏掉 `ame_bvc1_vip_direct_vs_r1_adapt_lower_4_1`（实测样本里它恰好是码率最高的那条 4K），漏判等于把最高清的源丢掉；`(?:^|_)4_` 不会误吃 `1440`：那两个 `4` 前面是 `1` 和 `4`
   if (/(?:^|_)4_\d+$/.test(gearName)) return '4k'
   if (gearName.includes('1440')) return '2k'
   if (gearName.includes('1080')) return '1080p'
   if (gearName.includes('720')) return '720p'
   if (gearName.includes('540')) return '540p'
-  // 480 排在 540 之后，跟着档位从高到低的顺序写。实测样本里 `normal_480_0` 与
-  // `comet_bvc1_r3_adapt_lowest_480_1` 走的都是 definition 主判据，这条只在 video_extra 消失时兜底。
+  // 480 排在 540 之后，跟着档位从高到低的顺序写；实测样本里 `normal_480_0` 与 `comet_bvc1_r3_adapt_lowest_480_1` 走的都是 definition 主判据，这条只在 video_extra 消失时兜底
   if (gearName.includes('480')) return '480p'
   return undefined
 }
@@ -209,11 +204,9 @@ export const buildDouyinResolutionInfo = (
   video: DouyinBitRateItem | undefined | null
 ): DouyinResolutionInfo | undefined => {
   const { width, height } = video?.play_addr ?? {}
-  // 宽高缺一个就整块不给：卡片第二行印的是「width × height px」，
-  // 少一半会印成「1080 × undefined px」，比不印更难看
+  // 宽高缺一个就整块不给：卡片第二行印的是「width × height px」，少一半会印成「1080 × undefined px」，比不印更难看
   if (!width || !height) return undefined
-  // 档位认不出时同样整块不给：第一行是档位名、第二行才是像素，
-  // 只留像素会印出一行空标签顶在上面，比不印更像渲染坏了
+  // 档位认不出时同样整块不给：第一行是档位名、第二行才是像素，只留像素会印出一行空标签顶在上面，比不印更像渲染坏了
   const name = formatDouyinQualityLabel(video)
   if (!name) return undefined
   return { width, height, name }
@@ -283,11 +276,11 @@ const buildFallbackOrder = (target: DouyinQualityLevel): DouyinQualityLevel[] =>
  * **档位是第一排序键、体积是第二。** 只按体积降序取「不超上限的最大那条」会跨档选错：
  * H.265 的高分辨率条目常比 H.264 的低分辨率条目更小，实测样本里 500MB 预算下 4K 只要
  * 491.9MB，却会被 497.6MB 的 2K 抢走。小红书那条路径（`xiaohongshu.ts` 的
- * `selectVideoStream`）早就是这么排的，抖音这边一直没跟上。
+ * `selectVideoStream`）同样是这么排的。
  *
- * HDR 档不再排除。QQ 现在认得 HDR，不会再把 HLG 片源渲染成偏灰发白，原先把它筛掉的
- * 理由已经不成立。它的体积恒为该作品的全局最大（四个真 HDR 样本 4/4），所以在自己档位里
- * 排第一，装得下就会被选中；装不下则顺着同档的 SDR 孪生往下走，不用降档。
+ * HDR 档不排除：QQ 认得 HDR，不会把 HLG 片源渲染成偏灰发白。它的体积恒为该作品的全局最大
+ * （四个真 HDR 样本 4/4），所以在自己档位里排第一，装得下就会被选中；装不下则顺着同档的
+ * SDR 孪生往下走，不用降档。
  * @param videos - `aweme_detail.video.bit_rate` 数组
  * @param options - 挑源参数
  * @returns 选中的视频源
@@ -300,8 +293,7 @@ export const douyinProcessVideos = <T extends DouyinBitRateItem>(
   // dash 是 App 端流媒体专用，下载和 Web 播放都只认 mp4
   const candidates = videos.filter(video => video.format !== 'dash')
   if (candidates.length === 0) {
-    // 只剩 dash（或压根没给源）时没得挑，回退第一条让调用方自己判。
-    // 旧实现在这里走 reduce 会抛「Reduce of empty array」，报错信息看不出是接口没给源。
+    // 只剩 dash（或压根没给源）时没得挑，回退第一条让调用方自己判；这里不能走 reduce，空数组会抛「Reduce of empty array」，报错信息看不出是接口没给源
     const fallback = videos[0]
     if (!fallback) throw new Error('接口没有返回任何视频源')
     return fallback
@@ -309,17 +301,7 @@ export const douyinProcessVideos = <T extends DouyinBitRateItem>(
 
   const quality = options.videoQuality || 'adapt'
   const filelimit = options.filelimit
-  /*
-    两个上限**同时**生效，谁更严谁说话：`filelimit` 是上传通道的硬闸门
-    （`Base.ts` 里超了就 `return false` 并回「已取消上传」），`maxAutoVideoSize`
-    只是画质偏好。所以不能像原来那样在 adapt 模式下用 `maxAutoVideoSize || filelimit`
-    ——面板上前者能填到 9999、后者最低能填 5，一旦用户把前者调得比后者大，
-    挑源会选中一条注定被上传环节拒掉的流，而同一作品里更小的档本来发得出去。
-    固定档位模式只受 filelimit 约束（`maxAutoVideoSize` 按设计仅 adapt 生效）。
-
-    0 / undefined 都表示「这一路不设限」，靠 filter 滤掉后再取 min，
-    两个都没给就是 Infinity。
-  */
+  // 两个上限同时生效、谁更严谁说话（`filelimit` 是上传通道的硬闸门，超了 `Base.ts` 直接 `return false` 并回「已取消上传」；`maxAutoVideoSize` 只是画质偏好，按设计仅 adapt 生效）：写成 `maxAutoVideoSize || filelimit` 会在用户把前者（能填到 9999）调得比后者（最低 5）大时选中一条注定被上传环节拒掉的流，而同一作品里更小的档本来发得出去。0 / undefined 都表示这一路不设限，filter 滤掉后再取 min，两个都没给就是 Infinity
   const limits = quality === 'adapt'
     ? [options.maxAutoVideoSize, filelimit]
     : [filelimit]

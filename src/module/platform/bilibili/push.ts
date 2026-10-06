@@ -19,7 +19,7 @@ import { withDownloadBucket } from '@/module/utils/Network/DownloadBudget'
 import { buildPushListGroupInfo, matchesGroup } from '@/module/platform/common/pushList'
 import { bilibiliDB, cleanOldDynamicCache } from '@/module/db/index'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
-import common from '@/runtime/host/common'
+import common from '@/runtime/common'
 import type { BilibiliPushItem as BilibiliPushConfigItem } from '@/types/config'
 import fs from 'node:fs'
 import { getErrorMessage } from '@/module/utils/error-message'
@@ -126,12 +126,12 @@ export class Bilibilipush extends Base {
   declare e: BilibiliPushEvent | undefined
   force = false
   /**
-   * @param {*} [e] - 事件对象，定时任务触发时没有事件
-   * @param {boolean} [force=false] - 是否强制推送
+   * @param e - 事件对象，定时任务触发时没有事件
+   * @param force - 是否强制推送
    */
   constructor (e?: BilibiliPushEvent, force = false) {
     super(e)
-    // 不拦 QQBot：开启全量消息后主动推送不受限（原先在构造函数里 return 还会漏掉下面的 force 赋值）
+    // 不拦 QQBot：开启全量消息后主动推送不受限；这里也不能提前 return，否则下面的 force 赋值会被跳过
     this.force = force
   }
 
@@ -172,13 +172,12 @@ export class Bilibilipush extends Base {
 
   /**
    * 补全新版推送字段，让旧配置可直接运行
-   * @param {bilibiliPushItem[]} pushList 推送配置列表
+   * @param pushList 推送配置列表
    */
   ensureConfigFields (pushList: BilibiliPushConfigItem[]): void {
     if (!pushList.length) return
 
-    // 改动直接算在磁盘上的最新值上，不用参数里那份快照落盘（那样会覆盖掉这期间别处的写入）。
-    // 参数只用来判断「值不值得开一次读写」，省掉每轮推送都读一遍 yaml。
+    // 落盘时重新读磁盘上的最新值，不写参数里那份快照，否则会覆盖这期间别处的写入；参数只用来判断值不值得开一次读写
     const needsFix = pushList.some(item =>
       item.switch === undefined ||
       !Array.isArray(item.pushTypes) ||
@@ -206,8 +205,8 @@ export class Bilibilipush extends Base {
 
   /**
    * 按动态类型渲染并发送；成功 true，失败 false
-   * @param {WillBePushList} data - 包含动态相关信息的对象
-   * @returns {Promise<boolean>} - 返回处理结果，成功返回true，失败返回false
+   * @param data - 包含动态相关信息的对象
+   * @returns 成功 true，失败 false
    */
   async getdata (data: WillBePushList): Promise<boolean> {
     try {
@@ -233,15 +232,14 @@ export class Bilibilipush extends Base {
           shareUrl: string
         } | null = null
 
-        // 放在 `if (!skip)` 之外：一旦有人加了不受 skip 保护的 amagi 调用，卡片会挂上上一条动态的群号。
-        // 拼回 `群号:机器人账号` 是为了和 pushContext 收配置原文的口径一致（Base.ts parsePushTargets）。
+        // 放在 `if (!skip)` 之外：一旦有人加了不受 skip 保护的 amagi 调用，卡片会挂上上一条动态的群号；拼回 `群号:机器人账号` 是为了和 pushContext 收配置原文的口径一致（Base.ts parsePushTargets）
         this.pushContext = {
           groupWithBot: dynamicItem.targets.map(target => `${target.groupId}:${target.botId}`)
         }
 
         if (!skip) {
-          const userINFO = asAmagiResponse<BiliUserProfile>(await this.amagi.bilibili.fetchUserCard({ host_mid: dynamicItem.host_mid, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()))
-          const emojiResponse = asAmagiResponse<{ data?: { packages?: unknown } }>(await this.amagi.bilibili.fetchEmojiList({}, Config.cookies.bilibili, buildAmagiRequestConfig()))
+          const userINFO = asAmagiResponse<BiliUserProfile>(await this.amagi.bilibili.fetchUserCard({ host_mid: dynamicItem.host_mid }, buildAmagiRequestConfig()))
+          const emojiResponse = asAmagiResponse<{ data?: { packages?: unknown } }>(await this.amagi.bilibili.fetchEmojiList({}, buildAmagiRequestConfig()))
           const emojiDATA = extractEmojisData(emojiResponse?.data?.data?.packages || [])
 
           switch (dynamicItem.dynamic_type) {
@@ -293,8 +291,7 @@ export class Bilibilipush extends Base {
             }
             /** 处理纯文动态 */
             case DynamicType.WORD: {
-              // 表情先交给富文本构建（B 站的 rich_text_nodes 一般已带 emoji 节点），
-              // 剩下的 `[表情名]` 字面量再用表情表补一遍
+              // 富文本构建一般已带 emoji 节点，剩下的 `[表情名]` 字面量再用表情表补一遍
               const text = applyBilibiliEmojiTable(
                 replacetext(
                   dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '',
@@ -331,7 +328,8 @@ export class Bilibilipush extends Base {
             case DynamicType.AV: {
               if (dynamicItem.Dynamic_Data.modules.module_dynamic.major?.type === 'MAJOR_TYPE_ARCHIVE') {
                 const bvid = dynamicItem.Dynamic_Data?.modules.module_dynamic.major?.archive?.bvid || ''
-                const INFODATA = asAmagiResponse<{ data: BilibiliVideoInfo }>(await bilibiliFetcher.fetchVideoInfo({ bvid, typeMode: 'strict' }, '', buildAmagiRequestConfig()))
+                // 这一跳迁移前就是匿名取（`''`），原样保留：推送量大，带登录态更容易把 ck 推上风控
+                const INFODATA = asAmagiResponse<{ data: BilibiliVideoInfo }>(await bilibiliFetcher.fetchVideoInfo({ bvid }, buildAmagiRequestConfig('')))
                 dycrad = INFODATA.data.data
 
                 if (INFODATA.data.data.redirect_url) {
@@ -488,8 +486,8 @@ export class Bilibilipush extends Base {
               let articleContent: BilibiliArticleContent | undefined
               try {
                 const [articleInfoBaseRaw, articleInfoRaw] = await Promise.all([
-                  this.amagi.bilibili.fetchArticleInfo({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()),
-                  this.amagi.bilibili.fetchArticleContent({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig())
+                  this.amagi.bilibili.fetchArticleInfo({ id: articleId }, buildAmagiRequestConfig()),
+                  this.amagi.bilibili.fetchArticleContent({ id: articleId }, buildAmagiRequestConfig())
                 ])
                 articleData = asAmagiResponse<{ data: BilibiliArticleInfo }>(articleInfoBaseRaw).data.data
                 articleContent = asAmagiResponse<{ data: BilibiliArticleContent }>(articleInfoRaw).data.data
@@ -552,8 +550,7 @@ export class Bilibilipush extends Base {
         }
 
         for (const target of dynamicItem.targets) {
-          // 这条卡片是否已经「不必再重发」：被过滤跳过、发送成功、或 bot/群不存在的兜底。
-          // 二次解析（视频/图集/专栏）失败不改变它 —— 卡片已经出去了，重发只会让群里看到两遍。
+          // 「不必再重发」：被过滤跳过、发送成功、或 bot/群不存在的兜底。二次解析失败不改它 —— 卡片已经出去了，重发只会让群里看到两遍
           let cardDelivered = skip
           try {
             let status
@@ -599,9 +596,8 @@ export class Bilibilipush extends Base {
                       let videoSize = ''
                       const playUrlData = await this.amagi.bilibili.fetchVideoStreamUrl({
                         avid: dycrad.aid,
-                        cid: dycrad.cid,
-                        typeMode: 'strict'
-                      }, Config.cookies.bilibili, buildAmagiRequestConfig())
+                        cid: dycrad.cid
+                      }, buildAmagiRequestConfig())
                       const playUrlPayload = getBilibiliPayload(playUrlData)
                       const playUrlDash = getBilibiliDash(playUrlData)
                       const simplify = dedupeBilibiliVideoStreams(playUrlDash.video)
@@ -633,7 +629,7 @@ export class Bilibilipush extends Base {
                         break
                       }
                       kkkLogger.mark(`当前处于自动推送状态，解析到的视频大小为 ${logger.yellow(Number(videoSize))} MB`)
-                      const infoData = asAmagiResponse<{ data: BilibiliVideoInfo }>(await this.amagi.bilibili.fetchVideoInfo({ bvid: dycrad.bvid, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()))
+                      const infoData = asAmagiResponse<{ data: BilibiliVideoInfo }>(await this.amagi.bilibili.fetchVideoInfo({ bvid: dycrad.bvid }, buildAmagiRequestConfig()))
                       const mp4File = await downloadFile(
                         playUrlDash.video?.[0]?.base_url || '',
                         {
@@ -711,8 +707,7 @@ export class Bilibilipush extends Base {
                         tempFiles
                       })
 
-                      // 发送必须留在 try 内、清理之前：非 base64 模式的实况图消息段只带 `file://` 路径（见 common/livePhoto.ts），文件删了路径就失效。
-                      // 一张都没解析出来只放弃本次二次解析，不能 return false：那会把同一轮后面所有 UP 的动态一起丢掉，而当前卡片已经发出去了。
+                      // 发送必须留在 try 内、清理之前：非 base64 模式的实况图消息段只带 `file://` 路径（见 common/livePhoto.ts）；一张都没解析出来也只放弃本次二次解析，return false 会丢掉同轮后面所有 UP 的动态
                       if (imgArray.length) {
                         const forwardMsg = Version.BotName === 'Miao-Yunzai'
                           ? Bot?.makeForwardMsg(imgArray.map(img => ({
@@ -757,8 +752,7 @@ export class Bilibilipush extends Base {
       kkkLogger.error('推送动态列表失败', e)
       return false
     } finally {
-      // 这个循环逐条覆盖 pushContext，出了循环就不该再有值 ——
-      // 留着会让后续任何走同一实例的接口错误挂上最后那条动态的群号
+      // 出了循环 pushContext 就不该再有值，留着会让后续任何走同一实例的接口错误挂上最后那条动态的群号
       this.pushContext = undefined
     }
     return true
@@ -774,8 +768,7 @@ export class Bilibilipush extends Base {
     ))
 
     for (const item of liveSubscriptions) {
-      // 这里早于 getDynamicList 里的 pushContext 赋值，直播直查出错也要拿得到群号。
-      // 用 try/finally 收口而不是在各 catch 里清：底下两个 try 都有 continue，漏一个就会把群号带给下一条订阅。
+      // 早于 getDynamicList 里的赋值，直播直查出错也要拿得到群号；用 try/finally 收口是因为底下两个 try 都有 continue，漏一个就会把群号带给下一条订阅
       this.pushContext = { groupWithBot: item.group_id }
       try {
         await this.collectDirectLivePushItem(item, handledUids, willBePushList)
@@ -796,9 +789,8 @@ export class Bilibilipush extends Base {
     let liveStatus: BilibiliUserLiveStatus['data']
     try {
       const response = asAmagiResponse<BilibiliUserLiveStatus>(await this.amagi.bilibili.fetchUserLiveStatus({
-        host_mid: item.host_mid,
-        typeMode: 'strict'
-      }, Config.cookies.bilibili, buildAmagiRequestConfig()))
+        host_mid: item.host_mid
+      }, buildAmagiRequestConfig()))
       liveStatus = response.data.data
     } catch (error) {
       const message = getErrorMessage(error)
@@ -813,9 +805,8 @@ export class Bilibilipush extends Base {
 
     try {
       const response = asAmagiResponse<BilibiliLiveRoomInfo>(await this.amagi.bilibili.fetchLiveRoomInfo({
-        room_id: String(liveStatus.roomid),
-        typeMode: 'strict'
-      }, Config.cookies.bilibili, buildAmagiRequestConfig()))
+        room_id: String(liveStatus.roomid)
+      }, buildAmagiRequestConfig()))
       const liveInfo = response.data.data
 
       /** 两个直播接口状态不一致时，以直播间详情为准。 */
@@ -860,9 +851,8 @@ export class Bilibilipush extends Base {
       if (!Number.isFinite(roomId) || roomId <= 0) return dynamic.id_str
 
       const response = asAmagiResponse<BilibiliLiveRoomInfo>(await this.amagi.bilibili.fetchLiveRoomInfo({
-        room_id: String(roomId),
-        typeMode: 'strict'
-      }, Config.cookies.bilibili, buildAmagiRequestConfig()))
+        room_id: String(roomId)
+      }, buildAmagiRequestConfig()))
       const liveInfo = response.data.data
       return buildBilibiliLiveSessionId(hostMid, liveInfo.room_id, liveInfo.live_time) || dynamic.id_str
     } catch (error) {
@@ -874,8 +864,8 @@ export class Bilibilipush extends Base {
 
   /**
    * 根据配置获取各 UP 当天的动态列表
-   * @param {bilibiliPushItem[]} userList - 用户列表
-   * @returns {Promise<{willbepushlist: WillBePushList}>}
+   * @param userList - 用户列表
+   * @returns 当天待推送的动态列表
    */
   async getDynamicList (userList: BilibiliPushConfigItem[]): Promise<{ willbepushlist: WillBePushList }> {
     const directLiveItems = await this.getDirectLivePushItems(userList)
@@ -892,10 +882,9 @@ export class Bilibilipush extends Base {
           }
           if (allowedDynamicTypes.size === 0) continue
           kkkLogger.debug(`[Bilibili 推送] 开始获取UP: ${item.remark}（${item.host_mid}） 的动态列表，推送类型：${pushTypes.join(', ')}`)
-          // 同 douyin/push.ts：错误卡片从 amagi 的 Proxy 里出，那里够不到 item，
-          // 先把订阅的 `群号:机器人账号` 记到实例上。
+          // 同 douyin/push.ts：错误卡片从 amagi 的 Proxy 里出，那里够不到 item，先把订阅的 `群号:机器人账号` 记到实例上
           this.pushContext = { groupWithBot: item.group_id }
-          const dynamic_list = asAmagiResponse<BiliUserDynamic>(await this.amagi.bilibili.fetchUserDynamicList({ host_mid: item.host_mid, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()))
+          const dynamic_list = asAmagiResponse<BiliUserDynamic>(await this.amagi.bilibili.fetchUserDynamicList({ host_mid: item.host_mid }, buildAmagiRequestConfig()))
           if (dynamic_list.data.data.items.length > 0) {
             for (const dynamic of dynamic_list.data.data.items) {
               const now = Date.now()
@@ -919,7 +908,7 @@ export class Bilibilipush extends Base {
                 是否在一天内：${timeDifference < 86400000 ? logger.green('true') : logger.red('false')}
                 `)
 
-              // 置顶不再单独开条件：`(is_top && 一天内) || 一天内` 恒等于「一天内」
+              // 置顶不单独开条件：`(is_top && 一天内) || 一天内` 恒等于「一天内」
               if (timeDifference < 86400000) {
                 kkkLogger.debug(logger.green(`根据以上判断，shoulPush 为 true，将对该动态纳入当天推送列表：https://t.bilibili.com/${dynamic.id_str}\n`))
                 if (!allowedDynamicTypes.has(dynamic.type)) {
@@ -973,8 +962,8 @@ export class Bilibilipush extends Base {
 
   /**
    * 剔除已推送过的群，目标为空的动态整条删掉
-   * @param {WillBePushList} willBePushList - 将要推送的列表
-   * @returns {Promise<WillBePushList>} 更新后的推送列表
+   * @param willBePushList - 将要推送的列表
+   * @returns 更新后的推送列表
    */
   async excludeAlreadyPushed (willBePushList: WillBePushList): Promise<WillBePushList> {
     for (const dynamicId in willBePushList) {
@@ -1002,8 +991,8 @@ export class Bilibilipush extends Base {
 
   /**
    * 设置或更新指定 host_mid 的群订阅
-   * @param {BiliUserProfile} data - 包含 card 对象
-   * @returns {Promise<void>}
+   * @param data - 包含 card 对象
+   * @returns 无返回值，订阅结果直接回复给用户
    */
   async setting (data: BiliUserProfile): Promise<void> {
     const event = this.e
@@ -1014,8 +1003,7 @@ export class Bilibilipush extends Base {
 
     const isSubscribed = await bilibiliDB?.isSubscribed(host_mid, groupId)
 
-    // 这条命令是开关式的：群里已经订阅了就取消，没订阅就添加。判断用快照就够 ——
-    // 真正落盘时会拿磁盘上的最新值重新定位一次，所以快照过期不影响写入的正确性。
+    // 开关式命令：群里已订阅就取消，没订阅就添加；判断用快照够了，落盘时会拿磁盘最新值重新定位一次
     const snapshotItem = (Config.pushlist.bilibili ?? []).find(item => item.host_mid === host_mid)
     const isRemove = Boolean(snapshotItem?.group_id.some(entry => matchesGroup(entry, groupId)))
 
@@ -1073,7 +1061,7 @@ export class Bilibilipush extends Base {
 
   /**
    * 手动触发推送；消息不含「全部」时只推本群订阅的 UP
-   * @param {WillBePushList} data - 处理完成的推送列表
+   * @param data - 处理完成的推送列表
    */
   async forcepush (data: WillBePushList): Promise<void> {
     const event = this.e
@@ -1121,7 +1109,7 @@ export class Bilibilipush extends Base {
 
     for (const subscription of subscriptions) {
       const host_mid = subscription.host_mid
-      const userInfo = asAmagiResponse<BiliUserProfile>(await this.amagi.bilibili.fetchUserCard({ host_mid, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()))
+      const userInfo = asAmagiResponse<BiliUserProfile>(await this.amagi.bilibili.fetchUserCard({ host_mid }, buildAmagiRequestConfig()))
       const configItem = Config.pushlist.bilibili?.find(item => item.host_mid === host_mid)
 
       renderOpt.push({
@@ -1132,7 +1120,7 @@ export class Bilibilipush extends Base {
         fans: Common.count(userInfo.data.data.follower),
         total_favorited: Common.count(userInfo.data.data.like_num),
         following_count: Common.count(userInfo.data.data.card.attention),
-        // 原来漏了这个字段，卡片右上角那颗 ON/OFF 灯永远是 OFF
+        // 必须传：缺了这个字段卡片右上角那颗 ON/OFF 灯永远是 OFF
         switch: configItem?.switch !== false,
         // 契约要原始类型键数组：模板按键取 label，传拼好的中文串会让六个类型图标全灰
         pushTypes: normalizeBilibiliPushTypes(configItem?.pushTypes)
@@ -1149,8 +1137,8 @@ export class Bilibilipush extends Base {
 
 /**
  * 从段落数据里抽出表情 {text, url} 列表
- * @param {unknown[]} data - 表情数据的数组，每个元素包含一个表情包的信息
- * @returns {Array<{text: string, url: string}>} 返回一个对象数组，每个对象包含text(表情名称)和url(表情图片地址)属性
+ * @param data - 表情数据的数组，每个元素是一个表情包
+ * @returns 表情名称与图片地址的列表
  */
 export const extractEmojisData = (data: unknown): Array<{ text: string, url: string }> => {
   if (!Array.isArray(data)) return []
@@ -1168,8 +1156,8 @@ export const extractEmojisData = (data: unknown): Array<{ text: string, url: str
 
 /**
  * 标题或话题标签命中屏蔽词 / 屏蔽标签时返回 true，表示跳过推送
- * @param {BilibiliPushItem} PushItem - 推送项
- * @returns {Promise<boolean>} 是否应该跳过推送
+ * @param PushItem - 推送项
+ * @returns 是否应该跳过推送
  */
 export const skipDynamic = async (PushItem: BilibiliFilterPushItem): Promise<boolean> => {
   const tags: string[] = []

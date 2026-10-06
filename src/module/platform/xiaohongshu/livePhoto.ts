@@ -64,12 +64,17 @@ export const buildLivePhotoMessages = async (
 /**
  * 整篇笔记的图片一次过：下载滑动窗口并发，ffmpeg 按序串行。
  * 结果和输入 `images` 逐位对齐，非实况图的位置是空 messages。
+ * @param images - 笔记的图片数组，顺序即结果顺序
+ * @param [signal] - 超时守卫的 signal：abort 后停下剩余转码并杀掉在跑的 ffmpeg
+ * @returns
  */
 export const buildLivePhotoMessagesBatch = async (
-  images: ReadonlyArray<XiaohongshuImageItem | undefined>
+  images: ReadonlyArray<XiaohongshuImageItem | undefined>,
+  signal?: AbortSignal
 ): Promise<BuildLivePhotoBatchResult> => {
   return await buildCommonLivePhotoMessagesBatch(images.map(toLivePhotoBatchItem), {
     platform: 'xiaohongshu',
-    headers: xiaohongshuLivePhotoHeaders()
+    headers: xiaohongshuLivePhotoHeaders(),
+    signal
   })
 }

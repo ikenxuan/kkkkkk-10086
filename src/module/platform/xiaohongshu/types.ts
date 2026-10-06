@@ -57,7 +57,7 @@ export interface XiaohongshuComment {
   liked?: boolean
   status?: number | string
   show_tags?: XiaohongshuTag[]
-  sub_comment_count?: number
+  sub_comment_count?: number | string
   pictures?: XiaohongshuPicture[]
   sub_comments?: XiaohongshuComment[]
 }

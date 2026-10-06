@@ -139,9 +139,8 @@ const resolveMentionTokens = async (userIds: string[] | null): Promise<DouyinMen
   const mentionTokens = await Promise.all(uniqueUserIds.map(async secUid => {
     try {
       const userInfo = await douyinFetcher.fetchUserProfile({
-        sec_uid: secUid,
-        typeMode: 'strict'
-      }, Config.cookies.douyin, buildAmagiRequestConfig()) as UserInfoResponse
+        sec_uid: secUid
+      }, buildAmagiRequestConfig()) as UserInfoResponse
       const nickname = userInfo.data.user.nickname?.trim()
       if (!nickname || userInfo.data.user.sec_uid !== secUid) return null
       return { text: `@${nickname}`, userId: secUid }
@@ -266,8 +265,7 @@ const processCommentImage = async (imageUrl: string | null | undefined): Promise
 
     return `data:image/jpeg;base64,${Buffer.from(jpegBuffer).toString('base64')}`
   } catch (error: unknown) {
-    // 只记一句话：这条路上的 AxiosError 直接交给 logger 会把 ClientRequest / Agent
-    // 整棵对象树打出来，几百行噪声盖掉真正要看的东西。
+    // 只记一句话：这条路上的 AxiosError 直接交给 logger 会把 ClientRequest / Agent 整棵对象树打出来，几百行噪声盖掉真正要看的东西
     kkkLogger.warn(`[抖音] 评论配图处理失败，按原图渲染：${getErrorMessage(error)}`)
     return imageUrl
   }
@@ -297,9 +295,8 @@ const fetchReplyComments = async (
     replyComment = await douyinFetcher.fetchCommentReplies({
       aweme_id: awemeId,
       comment_id: commentId,
-      number: Config.douyin.subCommentLimit,
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()) as CommentRepliesResponse
+      number: Config.douyin.subCommentLimit
+    }, buildAmagiRequestConfig()) as CommentRepliesResponse
   } catch (error) {
     kkkLogger.warn(`[抖音] 获取评论 ${commentId} 的子评论失败，该楼只渲染主评论`, error)
     return []
@@ -389,8 +386,7 @@ export async function douyinComments (
       text: richText,
       digg_count: comment.digg_count,
       ip_label: comment.ip_label ?? '未知',
-      // 时间戳原样透传（秒）。旧实现在这里就把它格式化成「3分钟前」，
-      // 模板拿到字符串再走 fromUnixTime 只会得到 Invalid Date。
+      // 时间戳原样透传（秒）：在这里格式化成「3分钟前」，模板拿到字符串再走 fromUnixTime 只会得到 Invalid Date
       create_time: comment.create_time,
       commentimage: processedImageUrl ?? undefined,
       label_type: comment.label_type ?? -1,

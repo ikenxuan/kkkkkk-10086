@@ -1,45 +1,121 @@
+import type { AmagiError as AmagiErrorContract, AmagiFailure, AmagiMeta } from '@ikenxuan/amagi'
+
 import { isRecord } from '@/module/utils/record'
 import type { AmagiPlatform } from './userAgent'
+
+/**
+ * amagi v7 的失败信封，`meta` 放宽成可选。
+ *
+ * 包里的 `AmagiFailure.meta` 是必填，但 {@link AmagiError} 还要接 `toAmagiError` 为残缺信封
+ * 合成出来的最小契约 —— 那条路上 `requestId` / `clientId` 压根不存在，编一个假的比缺着更糟。
+ */
+export type AmagiFailureEnvelope = Omit<AmagiFailure, 'meta'> & { meta?: Partial<AmagiMeta> }
+
+/**
+ * v6 时代的数字业务码：平台原始码优先，取不到退到 HTTP 状态。
+ *
+ * v7 把业务码挪进了 `error.platform.code` 且允许是字符串，而 `riskControl` 的风控码表与
+ * {@link SOFT_ERROR_CODES} 的白名单全是数字键 —— 少了这层归一，两张表会同时静默失配。
+ *
+ * @param error v7 的结构化错误对象
+ * @returns 数字业务码；平台码与 HTTP 状态都没有时为 0
+ */
+const legacyCode = (error: AmagiErrorContract): number => {
+  const platformCode = error.platform?.code
+  if (typeof platformCode === 'number') return platformCode
+  if (typeof platformCode === 'string' && platformCode.trim() !== '' && Number.isFinite(Number(platformCode))) {
+    return Number(platformCode)
+  }
+  return error.http?.status ?? 0
+}
+
+/**
+ * 人读的失败描述：`[大类/码] 平台原文 (端点 平台码 HTTP requestId attempts)`。
+ *
+ * 不直接拿 `error.message` 当 `Error.message`：平台原文只说「被拒了」，而排障要的「哪个端点、
+ * 打了几次、哪个 requestId」只在 `meta` 上。错误卡片渲染不出来时的纯文本兜底
+ * （`sendMasterMessage`）只有 message 这一个载体，括号里那串是它唯一的来源。
+ *
+ * @param envelope 失败信封
+ * @returns 带上下文的一行描述
+ */
+const describeFailure = (envelope: AmagiFailureEnvelope): string => {
+  const { error, meta } = envelope
+  const facts = [
+    meta?.endpoint,
+    error.platform?.code === undefined ? undefined : `平台码 ${error.platform.code}`,
+    error.http?.status === undefined ? undefined : `HTTP ${error.http.status}`,
+    meta?.requestId === undefined ? undefined : `requestId=${meta.requestId}`,
+    meta?.attempts === undefined ? undefined : `attempts=${meta.attempts}`
+  ].filter((part): part is string => typeof part === 'string' && part !== '')
+
+  return `[${error.kind}/${error.code}] ${error.message}${facts.length > 0 ? ` (${facts.join(' ')})` : ''}`
+}
 
 /**
  * 软错误路径专用：把「本该抛、但业务上属于正常拒绝」的 amagi 失败归一成可判定形状，方便调用点降级。
  * 硬失败不走这里，仍原样抛，见 {@link softFetch}。
  */
 export class AmagiError extends Error {
-  /** 平台业务码，例如 B站 的 12061 */
+  /** v6 时代的数字业务码，例如 B站 的 12061。风控码表与软错误白名单都按它查 */
   readonly code: number
-  /** 失败响应里的业务数据（通常是 amagi 归一化后的 rawData） */
+  /**
+   * 原始响应体。**只有 `createClient({ debug: true })` 且这次确实拿到了响应时才有**，
+   * 也是 B站 `-352` 的 `v_voucher` 唯一还可能出现的位置（见 `bilibili/riskVoucher.ts`）。
+   */
   readonly data: unknown
-  /** amagi 的结构化错误对象，透传给错误卡片 / riskControl 复核 */
-  readonly rawError: unknown
+  /** v7 的结构化错误对象，透传给错误卡片 / riskControl 复核 */
+  readonly rawError: AmagiErrorContract
+  /** 跨平台统一的错误大类，调用方唯一需要 `switch` 的判别键 */
+  readonly kind: AmagiErrorContract['kind']
+  /** amagi 自己的字符串错误码，稳定可埋点，与平台业务码无关 */
+  readonly amagiCode: AmagiErrorContract['code']
+  /** 面向人的失败原因，取平台原文优先；带端点与 requestId 的那句在 `message` 上 */
+  readonly reason: string
+  /** amagi 判这次失败值不值得重试 */
+  readonly retryable: boolean
+  /** 真实发生的 HTTP 状态；请求没发出去（DNS 失败、本地校验不过）时没有 */
+  readonly httpStatus?: number
+  /** `kind === 'validation'` 时的字段级错误 */
+  readonly issues?: AmagiErrorContract['issues']
+  /** 整份失败信封。`meta` 上的 requestId / endpoint / attempts 由错误卡片渲染 */
+  readonly envelope: AmagiFailureEnvelope
 
-  constructor (code: number, message: string, data?: unknown, rawError?: unknown) {
-    super(message)
+  constructor (envelope: AmagiFailureEnvelope) {
+    const error = envelope.error
+    super(describeFailure(envelope))
     this.name = 'AmagiError'
-    this.code = code
-    this.data = data
-    this.rawError = rawError
+    this.code = legacyCode(error)
+    this.data = error.raw
+    this.rawError = error
+    this.kind = error.kind
+    this.amagiCode = error.code
+    this.reason = error.message
+    this.retryable = error.retryable
+    this.httpStatus = error.http?.status
+    this.issues = error.issues
+    this.envelope = envelope
   }
 }
 
 /**
  * 「业务上的正常拒绝」白名单，按平台分。只收有一手依据（amagi 源码、上游 karin-plugin-kkk、官方文档）的码：错放行会把真故障吞成静默无反应。
- * 只有 B站 有码：amagi 6.5.0 仅在 B站 路径把业务码透传到 `Result.code`（dist/default/index.cjs:1465），其余三平台失败恒为 500，无法按码区分。
+ * 只有 B站 有码：v7 的 `error.platform.code` 四个平台都透传了，但另外三家的码表还没有一手依据能划出「哪些属于正常业务拒绝」，宁可空着也不猜。
  */
 export const SOFT_ERROR_CODES = {
   /**
    * 12061 UP 主已关闭评论区（依据：上游 amagiClient.ts:126/129、bilibili.ts:228）；12002 评论区已关闭（bilibili-API-collect docs/comment/list.md，wbi/main 正是 amagi 取评论的接口）。
-   * 故意不收：12009 是调用方参数错；-404 已在 amagi 错误码表且会吞掉「视频已删除」；12022/12035/12051/12052/12053/12078/12015 只见于写操作接口。
+   * 故意不收：12009 是调用方参数错；-404 在 amagi 错误码表里是笼统的「啥都木有」，放行它会把「稿件不存在」一并吞掉；12022/12035/12051/12052/12053/12078/12015 只见于写操作接口。
    */
   bilibili: [12061, 12002],
 
-  /** 空：amagi 6.5.0 不透传抖音 `status_code`（dist/default/index.cjs:4169，失败恒为 500），等透传后再加 */
+  /** 空：抖音的 `status_code` 没有公开码表，分不出哪些是正常拒绝 */
   douyin: [],
 
-  /** 空：amagi 6.5.0 不透传快手码（dist/default/index.cjs:6860，恒 500），且快手 GraphQL 本身无数字业务码，`kuaishouAPIErrorCode` 只有两个故障串 */
+  /** 空：快手 H5 接口本身无数字业务码，`kuaishouAPIErrorCode` 只有两个故障串 */
   kuaishou: [],
 
-  /** 空：amagi 6.5.0 不透传小红书码（dist/default/index.cjs:7246，恒 500），且 `xiaohongshuAPIErrorCode` 枚举五个全是故障 */
+  /** 空：`xiaohongshuAPIErrorCode` 枚举全是故障，没有「正常拒绝」这一类 */
   xiaohongshu: []
 } as const satisfies Record<AmagiPlatform, readonly number[]>
 
@@ -55,17 +131,22 @@ export interface SoftFailureResult {
 }
 
 /**
- * 从失败的返回值或抛出对象里取业务码：顶层 `code` > `error.code` > `rawError.code`（按 amagi `createErrorResponse` 核对）。
+ * 从失败的返回值或抛出对象里取数字业务码：顶层 `code` > `error.platform.code` > `error.code` > `rawError.code`。
+ *
+ * 前两级是活的：{@link AmagiError} 与 {@link SoftFailureResult} 都把码放顶层，而没经过
+ * 封装层的 v7 裸信封只有 `error.platform.code`。后两级只服务 v6 形状与鸭子类型入参 ——
+ * v7 的 `error.code` / `rawError.code` 是 `'RISK_CONTROL'` 这类字符串枚举，`Number()` 得 NaN 后被下面挡掉。
  * 与 `bilibili/riskControl.ts` 的 `getFailureCode` 有意平行：那边认风控枚举的字符串码，两者失败面不同，不合并。
- * @param value 失败的 `Result`、抛出的错误对象，或任意值
+ * @param value 失败的信封、抛出的错误对象，或任意值
  * @returns 归一成数字的业务码；取不到时 undefined
  */
 export const readAmagiFailureCode = (value: unknown): number | undefined => {
   if (!isRecord(value)) return undefined
 
-  const nested = isRecord(value.error) ? value.error.code : undefined
+  const inner = isRecord(value.error) ? value.error : undefined
+  const platform = isRecord(inner?.platform) ? inner.platform : undefined
   const raw = isRecord(value.rawError) ? value.rawError.code : undefined
-  const code = value.code ?? nested ?? raw
+  const code = value.code ?? platform?.code ?? inner?.code ?? raw
 
   // 枚举里的码是字符串字面量（例如 CSRF_ERROR = '-111'），响应里的是数字，两种都归一
   const numeric = typeof code === 'string' ? Number(code) : code
@@ -87,9 +168,12 @@ export const isSoftFailure = (value: unknown, allowedCodes: readonly number[]): 
 
 const toSoftFailureResult = (code: number, error: unknown): SoftFailureResult => {
   const record = isRecord(error) ? error : undefined
-  const message = error instanceof Error
-    ? error.message
-    : typeof record?.message === 'string' ? record.message : '业务拒绝'
+  // AmagiError 走 reason 而不是 message：后者带着端点与 requestId，而这里对齐的是 amagi 信封的 `message`（等价于 `error.message`）
+  const message = error instanceof AmagiError
+    ? error.reason
+    : error instanceof Error
+      ? error.message
+      : typeof record?.message === 'string' ? record.message : '业务拒绝'
 
   return {
     success: false,

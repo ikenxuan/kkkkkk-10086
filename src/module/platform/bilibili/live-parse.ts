@@ -1,17 +1,17 @@
-import { Common, Config, Render } from '@/module/utils/index'
+import { Common, Render } from '@/module/utils/index'
 import { buildAmagiRequestConfig } from '@/module/utils/amagiClient'
 import { getUsernameMetadata } from './dynamicText'
 import { replacetext } from './dynamic-card'
 import { listBilibiliLiveStreams } from './live-stream'
 import { buildLiveStreamForward } from '@/module/platform/common/liveStreamForward'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
-import type { AmagiProxyClient } from '@/module/utils/types'
+import type { AmagiFetchers } from '@/module/utils/types'
 import type { BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, LiveInfoResponse, RoomInitResponse, UserProfileResponse } from './types'
 
 /** `parse()` 搬出来的直播间分支要用到的那两个实例成员，`Bilibili` 靠结构兼容直接当参数传 */
 export interface LiveParseContext {
   e: BilibiliEvent
-  amagi: AmagiProxyClient
+  amagi: AmagiFetchers
 }
 
 /**
@@ -29,9 +29,9 @@ export const parseLiveRoomDetail = async (ctx: LiveParseContext, iddata: Bilibil
     await ctx.e.reply('该直播间链接缺少房间号，无法解析')
     return parseUnresolved(`live_room_detail 链接提不出房间号: ${JSON.stringify(iddata)}`)
   }
-  const liveInfo = await ctx.amagi.bilibili.fetchLiveRoomInfo({ room_id: iddata.room_id, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as LiveInfoResponse
-  const roomInitInfo = await ctx.amagi.bilibili.fetchLiveRoomInitInfo({ room_id: iddata.room_id, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as RoomInitResponse
-  const userProfileData = await ctx.amagi.bilibili.fetchUserCard({ host_mid: Number(roomInitInfo.data.data.uid), typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as UserProfileResponse
+  const liveInfo = await ctx.amagi.bilibili.fetchLiveRoomInfo({ room_id: iddata.room_id }, buildAmagiRequestConfig()) as LiveInfoResponse
+  const roomInitInfo = await ctx.amagi.bilibili.fetchLiveRoomInitInfo({ room_id: iddata.room_id }, buildAmagiRequestConfig()) as RoomInitResponse
+  const userProfileData = await ctx.amagi.bilibili.fetchUserCard({ host_mid: Number(roomInitInfo.data.data.uid) }, buildAmagiRequestConfig()) as UserProfileResponse
 
   if (roomInitInfo.data.data.live_status === 0) {
     await ctx.e.reply(`「${userProfileData.data.data.card.name}」\n未开播，正在休息中~`)

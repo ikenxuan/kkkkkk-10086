@@ -47,7 +47,7 @@ const parseUgcCounts = (descSecond: string | undefined) => ({
 
 /**
  * 动态的相关内容卡片 → 模板数据。只映射模板实现的四种，其余返回 undefined 让模板短路。
- * see: https://github.com/SocialSisterYi/bilibili-API-collect/blob/afc4349247ff7d59ac16dfe6eec8ff2b766a74f0/docs/dynamic/all.md（data.items[n].modules.module_dynamic.additional）
+ * 字段依据：https://github.com/SocialSisterYi/bilibili-API-collect/blob/afc4349247ff7d59ac16dfe6eec8ff2b766a74f0/docs/dynamic/all.md（data.items[n].modules.module_dynamic.additional）
  * @param additional 动态的 `module_dynamic.additional`
  */
 export const buildBilibiliAdditionalCard = (additional: DynamicAdditional | null | undefined) => {

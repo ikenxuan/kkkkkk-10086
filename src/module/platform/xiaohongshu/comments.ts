@@ -32,8 +32,6 @@ export interface CommentImageOptions {
   headers?: AxiosRequestConfig['headers']
 }
 
-const formatCount = (value: number | string | undefined): number | string => value ?? 0
-
 export const getCommentLimit = (): number =>
   Math.max(1, Number(Config.xiaohongshu.numcomment || 5))
 
@@ -166,9 +164,7 @@ const buildXiaohongshuPlainNodes = (text: string): RichTextNode[] => {
  * 拿到字符串当场在 `document.nodes.map()` 抛
  * `Cannot read properties of undefined (reading 'map')` —— 实测两条路由都必炸。
  *
- * 顺带把表情真正渲染出来：字符串版那个循环是
- * `output.replaceAll(emoji.name, emoji.name)`，把表情名换成它自己，
- * 是个彻底的空操作，所以线上一直是 `[微笑R]` 这样的字面量。
+ * 表情只有这一版真会渲染成图：纯文本版按 `[表情名]` 字面量原样留着。
  *
  * @param text 正文 / 评论内容
  * @param emojiData 表情表，来自 {@link buildXiaohongshuEmojiList}
@@ -202,9 +198,7 @@ export const buildXiaohongshuRichText = (
   for (const match of raw.matchAll(buildXiaohongshuTokenRegExp(mentions))) {
     const token = match[0]
     const node = (() => {
-      // 话题里的 `[话题]` 就地摘掉：话题正则吃的是整个 `#话题名[话题]#`，不摘就直接印在话题标签上。
-      // 上面那个 stripTopicMarker 只有笔记正文传，评论这条路没传过 —— 而评论里同样带这个标记。
-      // 只动话题 token 内部，正文里单独出现的 `[话题]` 字样不受影响。
+      // 话题 token 里的 `[话题]` 就地摘掉（话题正则吃的是整个 `#话题名[话题]#`，不摘就直接印在话题标签上）：stripTopicMarker 只有笔记正文传、评论这条路没传，而评论里同样带这个标记；只动 token 内部，正文里单独出现的 `[话题]` 字样不受影响
       if (token.startsWith('#')) return createTopicNode(token.replace(/\[话题\]/g, ''))
       if (token.startsWith('[')) {
         const url = emojiTable.get(token)
@@ -260,7 +254,7 @@ const normalizeUser = (user: XiaohongshuUserInfo = {}) => ({
  * 笔记互动数据 → `xiaohongshu/noteInfo` 契约的 `statistics`。
  *
  * `interact_info` 是接口原样透传的 `Record<string, unknown>`，而契约里 8 个字段全是必填。
- * 之前直接把原对象丢给模板，缺字段时 `formatNumber(undefined)` 会在页面上
+ * 不能把原对象直接丢给模板：缺字段时 `formatNumber(undefined)` 会在页面上
  * 印出 4 个字面量 `'undefined'`（实测不崩，但很丑）。
  */
 export const buildNoteStatistics = (interactInfo: Record<string, unknown> | undefined) => {
@@ -302,8 +296,8 @@ const sortAndLimitComments = (
 /**
  * 评论列表 → `xiaohongshu/comment` 契约的 `CommentsData`。
  *
- * 这里刻意不写返回类型标注：原来那个 `unknown[]` 把 `Render()` 的逐字段校验全关掉了，
- * 于是 `content` 传字符串、`create_time` 传 `'未知时间'` 这两个必炸的 bug 一直没人拦。
+ * 这里刻意不写返回类型标注：写成 `unknown[]` 会把 `Render()` 的逐字段校验全关掉，
+ * 于是 `content` 传字符串、`create_time` 传 `'未知时间'` 这两个必炸的 bug 没人拦。
  * 契约类型在 ktr/ 里，src/ 这个 program 的 rootDir 是 ./src，引进来就是 TS6059，
  * 所以让 TS 从字面量推断，漂移交给调用点的 `Render()` 抓。
  *
@@ -326,8 +320,7 @@ export const buildRenderComments = (
       // 模板是 renderRichTextToReact(content, ...)，拿到字符串会在 document.nodes.map() 上抛
       content: buildXiaohongshuRichText(comment.content, emojiData, comment.at_users),
       create_time: toMilliseconds(comment.create_time),
-      // 模板把 ip_location 原样渲染、没有空值分支，给空串就是一段突兀的留白。
-      // 同文件的纯文本分支也是用「未知」兜底，这里保持一致。
+      // 模板把 ip_location 原样渲染、没有空值分支，给空串就是一段突兀的留白；同文件的纯文本分支也用「未知」兜底，这里保持一致
       ip_location: comment.ip_location || '未知',
       // 模板里 formatXiaohongshuLikeCount(count: string) 先 Number(count) 再 `count || '0'`
       like_count: String(comment.like_count ?? 0),
@@ -369,7 +362,7 @@ const formatCommentLine = (
   const text = buildXiaohongshuText(comment.content, emojiData, comment.at_users)
   return [
     `${prefix}${user.nickname || '未知用户'}: ${text || '[图片评论]'}`,
-    `${formatTime(comment.create_time)} | IP: ${comment.ip_location || '未知'} | 赞: ${formatCount(comment.like_count)}`
+    `${formatTime(comment.create_time)} | IP: ${comment.ip_location || '未知'} | 赞: ${comment.like_count ?? 0}`
   ].join('\n')
 }
 

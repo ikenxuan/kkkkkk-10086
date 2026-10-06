@@ -2,8 +2,7 @@ import { Common } from '@/module/utils/index'
 
 /**
  * 直播间信息数据里的房间项，字段名与 amagi 的 `Datum` / `Room` 对齐。
- * 三个调用点（douyin.ts、push.ts、pushPreview.ts）原来各自抄了一份四字段的窄接口，
- * 把 `like_count`、`has_commerce_goods`、`stream_url` 这些卡片要用的字段全漏在了外面。
+ * 各调用点统一引这一份而不是各自抄一个窄接口：`like_count`、`has_commerce_goods`、`stream_url` 都是卡片要用的，抄窄了就会漏在外面。
  */
 export interface DouyinLiveItem {
   cover?: { url_list?: string[] }
@@ -100,8 +99,7 @@ export const pickDouyinLiveStream = (
     return typeof value === 'string' && value.trim() !== '' ? value : ''
   }
 
-  // 配置的档位排在内置优先级表前面。去重是必须的：用户填 `FULL_HD1`（内置表里本来就有）
-  // 时若不去重，下面的「兜底扫描跳过优先级表里的键」判据就要多考虑一次重复项。
+  // 配置的档位插到内置优先级表队首并去重：用户填的键本来就在表里时留着重复项，会让下面「兜底扫描跳过 priority」的判据多考虑一次
   const preferred = String(preferredQuality ?? '').trim()
   const priority = preferred
     ? [preferred, ...DOUYIN_FLV_QUALITY_PRIORITY.filter(key => key !== preferred)]
@@ -119,9 +117,7 @@ export const pickDouyinLiveStream = (
     }
   }
 
-  // 兜底：优先级表外的档位（没被配置指定的 HD1，以及上游将来新增的任何档位）
-  // 按响应自身的键序取第一个可用的。跳过 `priority` 而不是跳过
-  // `DOUYIN_FLV_QUALITY_PRIORITY`：配置值已经在上面试过了，再扫一遍纯属重复。
+  // 兜底扫优先级表外的档位（HD1，以及上游将来加的任何档位），按响应自身的键序取第一个可用的；跳过 `priority` 而不是内置表，配置值上面已经试过了
   if (!chosen) {
     for (const key of Object.keys(flv)) {
       if (priority.includes(key)) continue
@@ -219,10 +215,8 @@ export interface DouyinLiveAnchor {
 }
 
 /**
- * 抖音的 `*_str` 字段本身就是展示文本（"5.3万"、"1234"）。
- * 三个调用点原来一律 `Common.count(Number(v))`：带单位时 `Number('5.3万')` 得到 NaN，
- * 再走 Common.count 里的 `count?.toString()`，卡片上直接印出字面量 'NaN'。
- * 所以纯数字串才交给 Common.count 做万位换算，带单位的原样透传。
+ * 抖音的 `*_str` 字段本身就是展示文本（"5.3万"、"1234"），所以纯数字串才交给 Common.count 做万位换算，带单位的原样透传：
+ * `Common.count(Number('5.3万'))` 得到 NaN，再走它里面的 `count?.toString()`，卡片上就直接印出字面量 'NaN'。
  */
 const displayCount = (value: number | string | null | undefined): string => {
   if (typeof value === 'number') return Common.count(value)
@@ -257,15 +251,8 @@ const liveAnchorCity = (anchor: DouyinLiveAnchor | undefined): string =>
 /**
  * 组装 `douyin/live` 契约要的完整数据。
  *
- * 这里刻意不写返回类型标注：让 TS 推出字面量形状，三个 `Render('douyin/live', …)`
+ * 这里刻意不写返回类型标注：让 TS 推出字面量形状，每个 `Render('douyin/live', …)`
  * 调用点就都会拿契约来校验它，漏字段、类型不对当场报错。
- *
- * 之前三个调用点传的是 art-template 时代的老形状 —— `image_url` 是
- * `[{ image_src }]` 数组（模板要的是直接进 `<img src>` 的字符串，传数组等于
- * `src="[object Object]"`，封面必然裂图），外带 `liveinf`/`在线观众`/`总观看次数`/
- * `create_time`/`now_time` 五个契约里根本没有的字段，同时漏掉 13 个必填字段：
- * 分区、房间号、点赞、分辨率、签名、城市、作品数、关注、获赞、带货标记等等
- * 在卡片上全是 undefined。
  */
 export const buildDouyinLivePayload = (options: {
   anchor: DouyinLiveAnchor | undefined
@@ -323,7 +310,7 @@ export const buildDouyinReflowUrl = (roomId: string, secUid: string): string => 
  * 组装转发第一条节点要的房间信息。
  *
  * 刻意不标注返回类型，也刻意不 import `common/liveStreamForward` 的 `LiveRoomHeadline`：
- * 那个模块静态依赖 `runtime/host/common`（import 期就 `importHost`），引进来会把宿主依赖
+ * 那个模块静态依赖 `runtime/common`（import 期就 `importHost`），引进来会把宿主依赖
  * 拉进每一个 import 本文件的地方 —— `liveRecord.ts` 和几个只 mock 了 `utils/index`
  * 的测试都在那条链上。结构兼容就够，类型对齐由调用点的赋值检查兜。
  * @param options 主播、房间项与两个号

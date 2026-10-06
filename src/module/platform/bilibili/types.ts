@@ -224,13 +224,12 @@ export interface BangumiInfoResponse {
 export interface BangumiPlayResponse {
   result: {
     /**
-     * 复用 `BilibiliDash`，不再自己写一份。
+     * 复用 `BilibiliDash`，别在这里另写一份 audio 形状。
      *
-     * 这里曾经是 `audio: [{ base_url: string }, ...]` 这个非空元组，于是
-     * `dash.audio[0]` 在类型上完全合法（`noUncheckedIndexedAccess` 不给元组 0 号位
-     * 补 `undefined`），而番剧这条分支没有 fan-out，取不到音轨就是整条解析失败。
-     * 普通视频路径走的一直是 `BilibiliDash`（audio 可选），两条路对同一个接口
-     * 给出两种形状本身就是 bug 源。
+     * 写成 `audio: [{ base_url: string }, ...]` 这种非空元组会让 `dash.audio[0]` 在类型上完全合法
+     *（`noUncheckedIndexedAccess` 不给元组 0 号位补 `undefined`），而番剧这条分支没有 fan-out，
+     * 取不到音轨就是整条解析失败；普通视频路径走的是 audio 可选的 `BilibiliDash`，
+     * 两条路对同一个接口给出两种形状本身就是 bug 源。
      */
     dash: BilibiliDash
     accept_description?: string[]

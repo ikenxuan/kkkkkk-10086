@@ -39,7 +39,7 @@ export async function genParams (apiURL: string): Promise<string> {
   // 「没配置」只有空串这一种表示，归一化在 Config.cookies getter 里做（见那边的注释）
   if (Config.cookies.bilibili === '') return '&platform=html5'
   /** 保留原有的直接取值方式：响应结构异常时同样抛出错误交给调用方 */
-  const loginInfo = await bilibiliFetcher.fetchLoginStatus({}, Config.cookies.bilibili, buildAmagiRequestConfig()) as BilibiliLoginInfo
+  const loginInfo = await bilibiliFetcher.fetchLoginStatus({}, buildAmagiRequestConfig()) as BilibiliLoginInfo
   const genSign = await getWbiSign()(apiURL, Config.cookies.bilibili)
 
   const qn = [6, 16, 32, 64, 74, 80, 112, 116, 120, 125, 126, 127]
@@ -69,7 +69,7 @@ export async function checkCk (): Promise<BilibiliCkStatus> {
     return { Status: '!isLogin', isVIP: false }
   }
 
-  const loginInfo = await bilibiliFetcher.fetchLoginStatus({}, Config.cookies.bilibili, buildAmagiRequestConfig())
+  const loginInfo = await bilibiliFetcher.fetchLoginStatus({}, buildAmagiRequestConfig())
 
   // 判断VIP状态：vipStatus为1表示是VIP用户
   const isVIP = readVipStatus(loginInfo) === 1

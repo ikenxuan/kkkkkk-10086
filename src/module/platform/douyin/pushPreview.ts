@@ -1,4 +1,4 @@
-import { Base, Common, Config, Render } from '@/module/utils/index'
+import { Base, Common, Render } from '@/module/utils/index'
 import { getDouyinID } from './getid'
 import { buildDouyinLivePayload, type DouyinLiveItem, type DouyinRoomData } from './live'
 import { getDouyinWorkCoverUrl, type DouyinAweme } from './workType'
@@ -113,16 +113,14 @@ export class DouyinPushPreview extends Base {
     }
 
     const workData = await douyinFetcher.parseWork({
-      aweme_id: iddata.aweme_id,
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()) as WorkDataResponse
+      aweme_id: iddata.aweme_id
+    }, buildAmagiRequestConfig()) as WorkDataResponse
     const aweme = getAweme(workData)
     if (!aweme) return { ok: false, message: '获取作品详情失败，作品可能已被删除或设为私密' }
 
     const userInfo = await douyinFetcher.fetchUserProfile({
-      sec_uid: aweme.author?.sec_uid ?? '',
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()) as UserInfoResponse
+      sec_uid: aweme.author?.sec_uid ?? ''
+    }, buildAmagiRequestConfig()) as UserInfoResponse
     const user = getUser(userInfo)
 
     const image = await Render('douyin/dynamic', {
@@ -153,15 +151,13 @@ export class DouyinPushPreview extends Base {
     }
 
     const userInfo = await douyinFetcher.fetchUserProfile({
-      sec_uid: iddata.sec_uid,
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()) as UserInfoResponse
+      sec_uid: iddata.sec_uid
+    }, buildAmagiRequestConfig()) as UserInfoResponse
     const fetchList = pushType === 'favorite'
       ? douyinFetcher.fetchUserFavoriteList
       : douyinFetcher.fetchUserRecommendList
     const listData = await fetchList(
-      { sec_uid: iddata.sec_uid, number: 1, typeMode: 'strict' },
-      Config.cookies.douyin,
+      { sec_uid: iddata.sec_uid, number: 1 },
       buildAmagiRequestConfig()
     ) as ListDataResponse
 
@@ -171,9 +167,8 @@ export class DouyinPushPreview extends Base {
     let authorInfo = userInfo
     if (aweme.author?.sec_uid) {
       authorInfo = await douyinFetcher.fetchUserProfile({
-        sec_uid: aweme.author.sec_uid,
-        typeMode: 'strict'
-      }, Config.cookies.douyin, buildAmagiRequestConfig()) as UserInfoResponse
+        sec_uid: aweme.author.sec_uid
+      }, buildAmagiRequestConfig()) as UserInfoResponse
     }
     const author = getUser(authorInfo)
     const image = await Render('douyin/dynamic', {
@@ -208,19 +203,18 @@ export class DouyinPushPreview extends Base {
     }
 
     const userInfo = await douyinFetcher.fetchUserProfile({
-      sec_uid: iddata.sec_uid,
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()) as UserInfoResponse
+      sec_uid: iddata.sec_uid
+    }, buildAmagiRequestConfig()) as UserInfoResponse
     const user = getUser(userInfo)
     if (user.live_status !== 1) return { ok: false, message: `${user.nickname || '该用户'} 当前未在直播` }
     if (!user.room_data) return { ok: false, message: '未获取到直播间信息' }
 
     const roomData = JSON.parse(user.room_data) as DouyinRoomData
+    // 同 push.ts：amagi 把 room_id 标成内部参数却仍在运行时拼进 query，抖音网页端两个都带，故断言保留
     const liveData = await douyinFetcher.fetchLiveRoomInfo({
       room_id: user.room_id_str ?? '',
-      web_rid: roomData.owner?.web_rid ?? '',
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()) as LiveDataResponse
+      web_rid: roomData.owner?.web_rid ?? ''
+    } as Parameters<typeof douyinFetcher.fetchLiveRoomInfo>[0], buildAmagiRequestConfig()) as LiveDataResponse
     const liveItem = getLiveItem(liveData)
     const webRid = roomData?.owner?.web_rid || iddata.room_id || ''
 

@@ -20,7 +20,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { DataPath } from '@/dir'
-import { buildAmagiRequestConfig, douyinGuest } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { kkkLogger } from '@/module/utils/logger'
 import { at, isRecord } from '@/module/utils/record'
 import type { DyEmojiList } from '@ikenxuan/amagi'
@@ -123,11 +123,8 @@ const readMeta = (response: unknown): { md5: string; url: string } | null => {
 }
 
 /** 元信息走 amagi 的免鉴权接口；资源包本体是普通文件下载，不经 amagi */
-const requestEmojiResourceMeta = async (): Promise<unknown> => {
-  const call = douyinGuest('fetchEmojiResourceMeta')
-  if (!call) throw new Error('装的 amagi 没有 fetchEmojiResourceMeta')
-  return await call({}, '', buildAmagiRequestConfig())
-}
+const requestEmojiResourceMeta = async (): Promise<unknown> =>
+  await douyinFetcher.fetchEmojiResourceMeta({}, buildAmagiRequestConfig())
 
 export interface SyncEmojiResourceResult {
   md5: string
@@ -204,7 +201,7 @@ export const syncDouyinEmojiResourceOnce = (): Promise<SyncEmojiResourceResult |
 }
 
 /** 读缓存，产出 `known` 里没有的那批补充项 */
-export const loadDouyinEmojiSupplement = (known: ReadonlySet<string>): EmojiSupplementItem[] =>
+const loadDouyinEmojiSupplement = (known: ReadonlySet<string>): EmojiSupplementItem[] =>
   (readJson<SupplementCache>(cacheFile())?.items ?? []).filter(item => !known.has(item.name))
 
 /** 把补充项并进表情表。接口已有的一律不覆盖 —— 哪天 web 那张快照更新了，自动用官方的 */

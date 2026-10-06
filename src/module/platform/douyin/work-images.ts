@@ -48,6 +48,8 @@ export interface BuildDouyinWorkImageOptions {
    * 推送路径把清理写在 `finally` 里，靠它在本函数中途抛错时仍拿得到已落盘的文件。
    */
   tempFileSink?: FileInfo[]
+  /** 超时守卫的 signal：abort 后停下剩余转码并杀掉在跑的 ffmpeg，推送路径没有守卫所以不传 */
+  signal?: AbortSignal
 }
 
 export interface BuildDouyinWorkImageResult {
@@ -103,7 +105,8 @@ export const buildDouyinWorkImageMessages = async (
     platform: 'douyin',
     headers: options.headers,
     bgmPath: bgm?.filepath,
-    mergeMode: options.mergeMode
+    mergeMode: options.mergeMode,
+    signal: options.signal
   })
   tempFiles.push(...batch.tempFiles)
 

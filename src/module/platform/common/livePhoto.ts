@@ -34,6 +34,8 @@ export interface BuildLivePhotoBatchOptions {
   context?: LoopVideoContext
   /** 滑动窗口：同时「已开始下载但未被 ffmpeg 消费」的图片数上限，缺省取平台桶的下载额度。它决定磁盘峰值：临时文件要整批发完才删 */
   windowSize?: number
+  /** 超时守卫的 signal：abort 后不再开新下载与转码，正在跑的 ffmpeg 由 Node 杀掉 */
+  signal?: AbortSignal
 }
 
 /** 实况图消息构建选项（单张入口） */
@@ -46,6 +48,7 @@ interface LoopVideoLocalOptions {
   bgmPath?: string
   mergeMode?: LivePhotoMergeMode
   context?: LoopVideoContext
+  signal?: AbortSignal
 }
 
 interface MotionPhotoBuildOptions {
@@ -115,7 +118,8 @@ const loopVideo = async (
     transitionEnabled: options.transitionEnabled !== false && Boolean(options.staticImagePath),
     bgmPath: options.bgmPath,
     mergeMode: options.mergeMode,
-    context: options.context
+    context: options.context,
+    signal: options.signal
   })
   if (result?.success) return result
   kkkLogger.warn('[实况图] 循环视频生成失败', result)
@@ -358,8 +362,7 @@ const downloadLivePhotoSources = async (
   if (staticResult.status === 'fulfilled') tempFiles.push(staticResult.value)
   if (videoResult.status === 'fulfilled') tempFiles.push(videoResult.value)
 
-  // 两个分支分开写而不是三元：TS 只在各自的 if 里才把 PromiseSettledResult
-  // 收窄成 rejected，合成一条三元的话 else 侧读不到 .reason。
+  // 两个分支分开写而不是三元：TS 只在各自的 if 里才把 PromiseSettledResult 收窄成 rejected，合成三元的话 else 侧读不到 .reason
   if (staticResult.status === 'rejected') {
     return { kind: 'failed', tempFiles, error: staticResult.reason }
   }
@@ -400,7 +403,8 @@ const composeLivePhoto = async (
         bgmPath: shared.bgmPath,
         mergeMode: shared.mergeMode,
         context: nextContext,
-        loopCount: item.loopCount
+        loopCount: item.loopCount,
+        signal: shared.signal
       })
       if (loopResult.success) {
         tempFiles.push({ filepath: download.loopPath, totalBytes: 0 })
@@ -498,19 +502,18 @@ export const buildLivePhotoMessagesBatch = async (
     return task
   }
 
-  // pending 里装的正是「已开始下载、但还没被 ffmpeg 消费」的那些图，
-  // 所以 `pending.size <= windowSize` 这条不变式就等价于磁盘峰值受窗口约束。
+  // pending 装的正是「已开始下载、未被 ffmpeg 消费」的图，所以 `pending.size <= windowSize` 这条不变式就等价于磁盘峰值受窗口约束
   const fillWindow = (): void => {
-    while (nextToStart < items.length && pending.size < windowSize) ensureStarted(nextToStart)
+    while (!shared.signal?.aborted && nextToStart < items.length && pending.size < windowSize) ensureStarted(nextToStart)
   }
 
   fillWindow()
 
   for (let index = 0; index < items.length; index += 1) {
+    if (shared.signal?.aborted) break
     const download = await ensureStarted(index)
     pending.delete(index)
-    // 先补窗口再交给 ffmpeg：转码是串行的 CPU 活，下载要在它跑的时候继续推进，
-    // 否则窗口就退化成「下一张、转一张」的白等。
+    // 先补窗口再交给 ffmpeg：转码是串行的 CPU 活，下载要趁它跑的时候继续推进，否则窗口就退化成「下一张、转一张」的白等
     fillWindow()
 
     if (download.kind === 'skipped') {
@@ -535,6 +538,13 @@ export const buildLivePhotoMessagesBatch = async (
     // 按下标回填、不是按完成顺序 push —— 转发消息里图片的顺序就是这个数组的顺序。
     results[index] = { messages: composed.messages, generatedLivePhoto: composed.generatedLivePhoto }
   }
+
+  // 以下只在 abort 跳出时有活：已开始的下载照样落盘，等它们收尾再把临时文件交出去，否则每次超时漏一批
+  for (const download of await Promise.all(pending.values())) {
+    if (download.kind !== 'skipped') tempFiles.push(...download.tempFiles)
+  }
+  // 剩下的位置补空结果，保住「与 items 逐位对齐」，调用方据此回退普通图片
+  while (results.length < items.length) results.push({ messages: [], generatedLivePhoto: false })
 
   return { results, tempFiles, generatedLivePhoto, context }
 }

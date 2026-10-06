@@ -1,6 +1,6 @@
 import { Common, Config, Render, baseHeaders } from '@/module/utils/index'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
-import common from '@/runtime/host/common'
+import common from '@/runtime/common'
 import { formatBilibiliVideoDescRichText } from './dynamicText'
 import { extractBilibiliArticleImages } from './article'
 import { buildArticleCardPayload, loadBilibiliArticle } from './article-loader'
@@ -16,7 +16,7 @@ import { isSoftFailure, SOFT_ERROR_CODES, softFetch } from '@/module/platform/co
 import { livePhotoBatchTimeoutMs, type MediaTaskName, runMediaTasks } from '@/module/utils/MediaTasks'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
 import { kkkLogger } from '@/module/utils/logger'
-import type { AmagiProxyClient } from '@/module/utils/types'
+import type { AmagiFetchers } from '@/module/utils/types'
 import type { ArticleContentResponse, ArticleInfoResponse, BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, CommentsResponse, DynamicInfoResponse, LiveCardData, UserProfileResponse, VideoInfoResponse } from './types'
 
 const { DynamicType } = loadAmagiEnums()
@@ -32,7 +32,7 @@ const DYNAMIC_TASK_LABELS: Record<MediaTaskName, string> = {
 /** `parse()` 搬出来的动态分支要用到的那几个实例成员，`Bilibili` 靠结构兼容直接当参数传 */
 export interface DynamicParseContext {
   e: BilibiliEvent
-  amagi: AmagiProxyClient
+  amagi: AmagiFetchers
   readonly botadapter: string
 }
 
@@ -52,7 +52,7 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
     await ctx.e.reply('该动态链接缺少动态 ID，无法解析')
     return parseUnresolved(`dynamic_info 链接提不出动态 ID: ${JSON.stringify(iddata)}`)
   }
-  const dynamicInfo = await ctx.amagi.bilibili.fetchDynamicDetail({ dynamic_id: iddata.dynamic_id, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as DynamicInfoResponse
+  const dynamicInfo = await ctx.amagi.bilibili.fetchDynamicDetail({ dynamic_id: iddata.dynamic_id }, buildAmagiRequestConfig()) as DynamicInfoResponse
   // 评论图的唯一闸门，四种动态类型共用；commentsData 是各分支唯一要看的哨兵
   const commentLimit = bilibiliCommentLimit()
   let rawCommentsData: CommentsResponse | false = false
@@ -67,9 +67,9 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
         async () => await ctx.amagi.bilibili.fetchComments({
           type: mapping_table(dynamicInfo.data.data.item.type),
           oid: oid(dynamicInfo.data),
-          number: commentLimit,
-          typeMode: 'strict'
-        }, '', buildAmagiRequestConfig()),
+          number: commentLimit
+          // 评论匿名取，同 bilibili.ts：带登录态只会多一层风控交叉校验
+        }, buildAmagiRequestConfig('')),
         SOFT_ERROR_CODES.bilibili
       ) as CommentsResponse
     } catch (error) {
@@ -94,7 +94,8 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
       ImageLength: options.ImageLength,
       // 契约里 Resolution 必填，动态没有视频流，模板也只在 Type === '视频' 时显示这一格
       Resolution: null,
-      shareurl: '动态分享链接'
+      shareurl: '动态分享链接',
+      AuthorAvatar: dynamicInfo.data.data.item.modules.module_author.face
     }))
   }
 
@@ -102,16 +103,15 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
   let userCardPromise: Promise<UserProfileResponse> | undefined
   const getUserCard = async (): Promise<UserProfileResponse> => {
     userCardPromise ??= ctx.amagi.bilibili.fetchUserCard({
-      host_mid: Number(dynamicInfo.data.data.item.modules.module_author.mid),
-      typeMode: 'strict'
-    }, Config.cookies.bilibili, buildAmagiRequestConfig()) as Promise<UserProfileResponse>
+      host_mid: Number(dynamicInfo.data.data.item.modules.module_author.mid)
+    }, buildAmagiRequestConfig()) as Promise<UserProfileResponse>
     return await userCardPromise
   }
 
   /** 一种动态类型的收尾：正文 / 图片 / 评论卡并发，一条失败不影响其它 */
   const runDynamicTasks = async (tasks: {
     poster?: () => Promise<void>
-    image?: () => Promise<void>
+    image?: (signal: AbortSignal) => Promise<void>
     comment: { share_url: string, ImageLength: number }
     imageCount?: number
   }): Promise<void> => {
@@ -133,7 +133,7 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
     case DynamicType.DRAW: {
       const pics = dynamicInfo.data.data.item.modules.module_dynamic.major.opus.pics || []
 
-      const sendImages = async (): Promise<void> => {
+      const sendImages = async (signal: AbortSignal): Promise<void> => {
         const tempFiles: Array<{ filepath?: string }> = []
         const imgArray = await buildDynamicImageMessages(pics, {
           pickUrl: item => item?.url,
@@ -146,10 +146,13 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
             Cookie: Config.cookies.bilibili || ''
           },
           title: dynamicInfo.data.data.item.modules.module_author?.name || 'B站动态图片',
-          tempFiles
+          tempFiles,
+          signal
         })
 
         try {
+          // 超时后守卫已判失败，晚到的半截结果不再补发
+          if (signal.aborted) return
           if (imgArray.length === 1) await ctx.e.reply(imgArray[0])
           if (imgArray.length > 1) await ctx.e.reply(['QQBot', 'KOOKBot'].includes(ctx.botadapter) ? imgArray : await common.makeForwardMsg(ctx.e, imgArray, '动态图片'))
         } finally {
@@ -349,7 +352,7 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
         await runDynamicTasks({
           poster: async () => {
             const [INFODATA, userProfileData] = await Promise.all([
-              ctx.amagi.bilibili.fetchVideoInfo({ bvid, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as Promise<VideoInfoResponse>,
+              ctx.amagi.bilibili.fetchVideoInfo({ bvid }, buildAmagiRequestConfig()) as Promise<VideoInfoResponse>,
               getUserCard()
             ])
 
@@ -423,8 +426,8 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
       }
 
       const [articleInfoBase, articleInfo] = await Promise.all([
-        ctx.amagi.bilibili.fetchArticleInfo({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()),
-        ctx.amagi.bilibili.fetchArticleContent({ id: articleId, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig())
+        ctx.amagi.bilibili.fetchArticleInfo({ id: articleId }, buildAmagiRequestConfig()),
+        ctx.amagi.bilibili.fetchArticleContent({ id: articleId }, buildAmagiRequestConfig())
       ]) as [ArticleInfoResponse, ArticleContentResponse]
       const articleData = articleInfoBase.data.data
       const articleContent = articleInfo.data.data

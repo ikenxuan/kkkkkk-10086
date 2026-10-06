@@ -11,7 +11,7 @@
  * 两条都挂时不在这里发明失败提示，调用方退回带错误卡片的 `fetchMusicInfo`。
  */
 
-import { buildAmagiRequestConfig, douyinGuest } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { kkkLogger } from '@/module/utils/logger'
 import { isRecord } from '@/module/utils/record'
 
@@ -23,7 +23,7 @@ export interface GuestMusicFetchOptions {
 
 export interface ResolveDouyinMusicOptions extends GuestMusicFetchOptions {
   fetchGuestMusicAwemeList?: (musicId: string, number: number) => Promise<unknown>
-  /** 取源作品用，由调用方带上 cookie 与 requestConfig；不传就只拿原声本体 */
+  /** 取源作品用，由调用方自己带 requestConfig；不传就只拿原声本体 */
   parseWork?: (awemeId: string) => Promise<unknown>
   /** 最多试几个源作品，默认 3 —— 目的是拿到 mp3，不是遍历作品 */
   maxWorkAttempts?: number
@@ -31,7 +31,7 @@ export interface ResolveDouyinMusicOptions extends GuestMusicFetchOptions {
 }
 
 export interface FetchDouyinMusicDetailOptions {
-  /** 打 `music/detail`，由调用方带上 cookie 与 requestConfig；不传就直接返回 `null` */
+  /** 打 `music/detail`，由调用方自己带 requestConfig；不传就直接返回 `null` */
   fetchMusicInfo?: (musicId: string) => Promise<unknown>
 }
 
@@ -79,10 +79,8 @@ export const fetchGuestDouyinMusicInfo = async (
   const id = String(musicId ?? '').trim()
   if (!id) return null
 
-  const request = options.fetchGuestMusicInfo ?? (async (mid: string) => {
-    const call = douyinGuest('fetchGuestMusicInfo')
-    return await call?.({ music_id: mid }, '', buildAmagiRequestConfig())
-  })
+  const request = options.fetchGuestMusicInfo ?? (async (mid: string) =>
+    await douyinFetcher.fetchGuestMusicInfo({ music_id: mid }, buildAmagiRequestConfig()))
 
   try {
     const info = readEnvelope(await request(id), 'music_info')
@@ -107,10 +105,8 @@ export const fetchGuestDouyinMusicAwemeIds = async (
 
   const requested = options.count ?? 0
   const count = Number.isSafeInteger(requested) && requested > 0 ? requested : 10
-  const request = options.fetchGuestMusicAwemeList ?? (async (mid: string, number: number) => {
-    const call = douyinGuest('fetchGuestMusicAwemeList')
-    return await call?.({ music_id: mid, number }, '', buildAmagiRequestConfig())
-  })
+  const request = options.fetchGuestMusicAwemeList ?? (async (mid: string, number: number) =>
+    await douyinFetcher.fetchGuestMusicAwemeList({ music_id: mid, number }, buildAmagiRequestConfig()))
 
   try {
     const list = readEnvelope(await request(id, count), 'aweme_list')
@@ -133,7 +129,7 @@ const firstNonEmptyString = (...values: unknown[]): string => {
 
 /**
  * 原声的「作曲/作者」显示名：显示名 → owner_nickname → extra 里的 owner_nickname → author。
- * 原来写在 `douyin.ts` 的载荷里，`a || b === '' ? c : d` 的运算符优先级是错的。
+ * 回落必须走 firstNonEmptyString 这种显式逐个判空：在载荷里直接写 `a || b === '' ? c : d`，运算符优先级会让它先算 `b === ''`。
  */
 export const getDouyinMusicianName = (music: unknown): string => {
   if (!isRecord(music)) return ''

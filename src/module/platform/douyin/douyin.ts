@@ -9,7 +9,7 @@ import { resolveDouyinLiveRoom } from './live-room'
 import { getDouyinWorkCoverUrl, isDouyinVideo } from './workType'
 import { buildLiveStreamForward } from '@/module/platform/common/liveStreamForward'
 import type { DouyinDataType } from './getid'
-import type { DouyinLiveRoomOptions, DouyinUserOptions } from '@ikenxuan/amagi'
+import type { ParseWorkType } from '@/types/database'
 import type { DouyinConstructorData, DouyinEvent, DouyinResourceType, DouyinRuntimeEvent, UserInfoResponse, UserVideoListResponse } from './types'
 import { kkkLogger } from '@/module/utils/logger'
 
@@ -36,6 +36,11 @@ export class DouYin extends Base {
   type: DouyinResourceType
   is_mp4: boolean | undefined
   is_slides: boolean
+  /**
+   * 本次解析的内容形态，供统计埋点读取。
+   * 取不到时只是不记「内容形态」这个维度，解析总次数照常累计。
+   */
+  workType?: ParseWorkType
   forceBurnDanmaku: boolean
   hasProcessedLiveImage: boolean
 
@@ -63,8 +68,7 @@ export class DouYin extends Base {
       if (this.type === 'undefined') return parseUnresolved('无法识别的抖音链接，getid 判为 type: undefined（原始链接见 [抖音链接] 那条 warn）')
       let outputCount = 0
       const reply = this.e.reply.bind(this.e)
-      // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），
-      // 空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
+      // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
       const send = async (...args: Parameters<DouyinRuntimeEvent['reply']>): Promise<unknown> => {
         if (!hasReplyPayload(args[0])) return undefined
         const result = await reply(...args)
@@ -93,14 +97,13 @@ export class DouYin extends Base {
         }
 
         case 'user_dynamic': {
+          this.workType = 'dynamic'
           const UserVideoListData = narrowApiResponse<UserVideoListResponse>(await this.amagi.douyin.fetchUserVideoList({
-            sec_uid: data.sec_uid ?? '',
-            typeMode: 'strict'
-          }, Config.cookies.douyin, buildAmagiRequestConfig()), '用户主页视频列表数据')
+            sec_uid: data.sec_uid ?? ''
+          }, buildAmagiRequestConfig()), '用户主页视频列表数据')
           const UserInfoData = narrowApiResponse<UserInfoResponse>(await this.amagi.douyin.fetchUserProfile({
-            sec_uid: data.sec_uid ?? '',
-            typeMode: 'strict'
-          }, Config.cookies.douyin, buildAmagiRequestConfig()), '用户主页数据')
+            sec_uid: data.sec_uid ?? ''
+          }, buildAmagiRequestConfig()), '用户主页数据')
 
           const awemeList = UserVideoListData?.data?.aweme_list || UserVideoListData?.aweme_list || []
           const user = UserInfoData.data.user
@@ -159,6 +162,7 @@ export class DouYin extends Base {
           })
         }
         case 'music_work': {
+          this.workType = 'music'
           return await runDouyinMusicWork(data, {
             amagi: this.amagi,
             e: this.e,
@@ -168,18 +172,17 @@ export class DouYin extends Base {
           })
         }
         case 'live_room_detail': {
+          this.workType = 'live'
           // 补号 → 拉直播间的时序只在 live-room.ts 写一份（录制入口同用）；传 this.amagi 而非裸 fetcher，接口报错才出错误卡片
           const room = await resolveDouyinLiveRoom(
             { sec_uid: data.sec_uid, room_id: data.room_id },
             async (method, options) => method === 'fetchLiveRoomInfo'
               ? await this.amagi.douyin.fetchLiveRoomInfo(
-                options as unknown as DouyinLiveRoomOptions & { typeMode: 'strict' },
-                Config.cookies.douyin,
+                options as { web_rid: string, room_id?: string },
                 buildAmagiRequestConfig()
               )
               : await this.amagi.douyin.fetchUserProfile(
-                options as unknown as DouyinUserOptions & { typeMode: 'strict' },
-                Config.cookies.douyin,
+                options as { sec_uid: string },
                 buildAmagiRequestConfig()
               )
           )
@@ -211,8 +214,7 @@ export class DouYin extends Base {
           )
           if (streamForward) await send(streamForward)
 
-          // 15 秒预览排进独立队列即返回，链接按 share_url 形状重建供重启恢复；
-          // 必须动态 import：livePreview 静态依赖 db 层与 FFmpeg，静态引入会炸掉一批单测
+          // 15 秒预览排进独立队列即返回，链接按 share_url 形状重建供重启恢复；必须动态 import：livePreview 静态依赖 db 层与 FFmpeg，静态引入会炸掉一批单测
           if (room.webRid) {
             const { enqueueLivePreview } = await import('@/module/platform/common/livePreview')
             await enqueueLivePreview(this.e, 'douyin', room.webRid, `https://live.douyin.com/${room.webRid}`)
@@ -223,8 +225,7 @@ export class DouYin extends Base {
           return parseUnresolved(`未支持的抖音资源类型 ${String(this.type)}`)
       }
     } catch (error) {
-      // 异常必须继续抛，调用方靠 wrapWithErrorHandler 出错误卡片；
-      // 日志留在这里：外层 logger.error 已在 logContext.run() 之外，写不进错误卡片的日志区
+      // 异常必须继续抛，调用方靠 wrapWithErrorHandler 出错误卡片；日志留在这里：外层 logger.error 已在 logContext.run() 之外，写不进错误卡片的日志区
       kkkLogger.error(`[抖音] ${this.type} 解析失败`, error)
       throw error
     }

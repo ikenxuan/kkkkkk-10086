@@ -6,25 +6,15 @@
  * 也不用为了加这个功能往命令文件里再堆一套宿主对象的类型声明。
  */
 
-import type { GroupUserRankingRow } from '@/types/database'
 import type { MessageEvent } from '@/types/message'
 import { isRecord } from '@/module/utils/record'
-import { qqUserAvatarUrl } from '@/module/utils/avatar'
+import { hostMemberAvatarUrl, qqUserAvatarUrl } from '@/module/utils/avatar'
+import { buildDitherAvatar } from '@/module/utils/ditherAvatar'
+import type { aggregateGroup } from '@/module/utils/statisticsAggregate'
 import type { Client } from 'trss-yunzai'
 
-/** 契约 `GroupStatisticsData['userRanking']` 的元素类型 */
-export interface GroupUserRankingEntry {
-  userId: string
-  nickname: string
-  totalParses: number
-  avatar?: string
-  platforms?: {
-    douyin: number
-    bilibili: number
-    kuaishou: number
-    xiaohongshu: number
-  }
-}
+/** 聚合层给出的一行，从它的返回类型上取，免得两边手抄一份会漂 */
+type TopUserRow = ReturnType<typeof aggregateGroup>['topUserRows'][number]
 
 /** 宿主的群成员表：群号 -> （用户号 -> 成员信息）。两层键的类型各适配器不一 */
 type HostMemberMap = Map<string | number, Map<string | number, unknown> | undefined>
@@ -54,13 +44,6 @@ const shortenUserId = (userId: string): string =>
   userId.length > 14 ? `${userId.slice(0, 6)}…${userId.slice(-4)}` : userId
 
 /**
- * 判定方式与 `pushList.ts` 的 `groupAvatarUrl` 一致：只有纯数字的 ID 才是 QQ 号，
- * 其它（QQBot 的 openid 等）拿不到头像就返回 undefined，让契约里那个可选字段缺席，
- * 模板那格整个不渲染，而不是塞一个必然 404 的地址进去。
- */
-const userAvatarUrl = (userId: string): string | undefined => qqUserAvatarUrl(userId)
-
-/**
  * 造一个「用户号 -> 昵称」的同步查询函数。
  *
  * 为什么先快照 `gml` 再查，而不是逐个 `pickMember().getInfo()`：
@@ -80,15 +63,13 @@ const userAvatarUrl = (userId: string): string | undefined => qqUserAvatarUrl(us
  * @param groupId 要查的群号
  */
 const createMemberNameResolver = (e: MessageEvent, groupId: string): ((userId: string) => string) => {
-  // 先查收到命令的那个 Bot，再退回宿主聚合的全量表：多 Bot 场景下统计表里
-  // 可能有只在别的 Bot 才见过的成员。
+  // 先查收到命令的那个 Bot，再退回宿主聚合的全量表：多 Bot 场景下统计表里可能有只在别的 Bot 才见过的成员
   const candidates: Array<HostMemberMap | undefined> = [
     (e.bot as Client | undefined)?.gml,
     typeof Bot === 'undefined' ? undefined : Bot.gml
   ]
 
-  // 群号也要按宿主 `pickGroup()` 的方式归一化（`Number(id) || id`）：
-  // icqq 的 gml 键是 number，QQBot 的是 string，两种都得试。
+  // 群号也按宿主 `pickGroup()` 的方式归一化（`Number(id) || id`）：icqq 的 gml 键是 number，QQBot 的是 string，两种都得试
   const groupKeys: Array<string | number> = [groupId, Number(groupId) || groupId]
   const memberMaps = candidates
     .filter((map): map is HostMemberMap => map instanceof Map)
@@ -109,32 +90,29 @@ const createMemberNameResolver = (e: MessageEvent, groupId: string): ((userId: s
 }
 
 /**
- * 把 `getGroupUserRanking()` 的聚合结果补上昵称 / 头像，装成契约要的形状。
+ * 把聚合层算好的活跃用户行补上昵称 / 头像，装成契约要的形状。
  *
+ * 不写返回类型：靠推断让 `Render()` 那个调用点真拿模板契约校验这几个字段。
  * 全程同步、不发请求，所以不存在「某个用户查失败拖累其他人」的情况——
  * 昵称查不到只是这一行回落成截断的 userId，次数照常显示。
  *
  * @param e 收到命令的事件
  * @param groupId 群号
- * @param rows `StatisticsDBBase.getGroupUserRanking()` 的返回值，已按次数降序
+ * @param rows `aggregateGroup()` 的 `topUserRows`，已按次数降序
  */
 export const buildGroupUserRanking = (
   e: MessageEvent,
   groupId: string,
-  rows: GroupUserRankingRow[]
-): GroupUserRankingEntry[] => {
+  rows: TopUserRow[]
+) => {
   const resolveName = createMemberNameResolver(e, groupId)
 
   return rows.map(row => ({
-    userId: row.userId,
-    nickname: resolveName(row.userId) || shortenUserId(row.userId),
-    totalParses: row.totalParses,
-    avatar: userAvatarUrl(row.userId),
-    platforms: {
-      douyin: row.douyin,
-      bilibili: row.bilibili,
-      kuaishou: row.kuaishou,
-      xiaohongshu: row.xiaohongshu
-    }
+    userId: row.key,
+    name: resolveName(row.key) || shortenUserId(row.key),
+    count: row.count,
+    segments: row.segments,
+    // 宿主给的（QQBot openid 只有它给得出）-> 纯数字才拼 QQ 直链 -> 现生成一张：不塞必然 404 的地址，也不让榜单空一格
+    avatar: hostMemberAvatarUrl(groupId, row.key) ?? qqUserAvatarUrl(row.key) ?? buildDitherAvatar(row.key)
   }))
 }

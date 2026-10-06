@@ -35,6 +35,19 @@ export const pickBilibiliStreamUrl = (stream: BilibiliStreamUrls | undefined): s
 }
 
 /**
+ * 多路流里第一条挑得出地址的，逐条套 {@link pickBilibiliStreamUrl}；挑到即停，免得全是 PCDN 时每条都告警一次。
+ * @param streams 同一类型的多路流（如 dash.audio）；无音轨稿件这里缺失或为空
+ * @returns 第一条非空地址；一条都没有时返回空串
+ */
+export const pickFirstBilibiliStreamUrl = (streams: ReadonlyArray<BilibiliStreamUrls | undefined> | undefined): string => {
+  for (const stream of streams ?? []) {
+    const url = pickBilibiliStreamUrl(stream)
+    if (url) return url
+  }
+  return ''
+}
+
+/**
  * 一路流的全部候选地址（接口镜像 + 改写地址），下载层靠它在节点 403 / 404 / 限速时换下一条。
  * `bilibiliCdnMode`：origin 只去重；mirror 把 upos 镜像顶到最前；auto 只在指到 PCDN 时补改写地址。
  * @param stream 带 base_url / backup_url 的流对象

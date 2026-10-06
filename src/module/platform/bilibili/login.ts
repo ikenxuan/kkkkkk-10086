@@ -1,5 +1,5 @@
 import { Common, Config, Render } from '@/module/utils/index'
-import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagiClient'
 import * as QRCode from 'qrcode'
 import fs from 'node:fs'
 import { isRecord } from '@/module/utils/record'
@@ -15,26 +15,8 @@ import { kkkLogger } from '@/module/utils/logger'
  */
 export type BilibiliLoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> & Required<Pick<MessageEvent, 'reply'>>
 
-/** 按路径读取 amagi 响应里的字段，中间层缺失就抛：申请二维码阶段没有 try/catch，异常向调用方冒泡；轮询阶段由循环内的 catch 接住并提示重试 */
-const readPath = (value: unknown, path: string[]): unknown => {
-  let current = value
-  for (const key of path) {
-    if (!isRecord(current)) {
-      throw new TypeError(`B站登录接口返回结构异常：读取 ${path.join('.')} 失败`)
-    }
-    current = current[key]
-  }
-  return current
-}
-
-/** 读取指定路径上的字符串，类型不符时按结构异常抛出 */
-const readString = (value: unknown, path: string[]): string => {
-  const found = readPath(value, path)
-  if (typeof found !== 'string') {
-    throw new TypeError(`B站登录接口返回结构异常：${path.join('.')} 不是字符串`)
-  }
-  return found
-}
+/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 common/softError.ts 那个 AmagiError 无关 */
+class LoginWatchStopped extends Error {}
 
 /** 取回复消息的 id。只读 `message_id`，不像 douyin/login.ts 那样回退到 `messageId`，不扩大可撤回消息的范围 */
 const getMessageId = (msg: unknown): unknown => {
@@ -46,29 +28,13 @@ const getMessageId = (msg: unknown): unknown => {
  * @param e 消息对象
  */
 export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
-  /** 申请二维码 */
-  const qrcodeurl = await bilibiliFetcher.requestLoginQrcode({ typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) // 获取二维码URL
-  const shareUrl = readString(qrcodeurl, ['data', 'data', 'url'])
-  const qrimg = await QRCode.toDataURL(shareUrl) // 将二维码URL转换为base64图片
-  const base64Data = qrimg ? qrimg.replace(/^data:image\/\w+;base64,/, '') : '' // 提取base64数据
-  const buffer = Buffer.from(base64Data, 'base64') // 将base64数据转换为Buffer
-  fs.writeFileSync(`${Common.tempDri.default}BilibiliLoginQrcode.png`, new Uint8Array(buffer)) // 将二维码图片保存到临时目录
-
-  const qrcode_key = readString(qrcodeurl, ['data', 'data', 'qrcode_key']) // 获取二维码的key
   const messageIds: unknown[] = [] // 存储消息ID的数组
-
-  // 发送免责声明和二维码
-  const disclaimerMsg = await e.reply('免责声明:\n您将通过扫码完成获取哔哩哔哩网页端的用户登录凭证（ck），该ck将用于请求哔哩哔哩WEB API接口。\n本BOT不会上传任何有关你的信息到第三方，所配置的 ck 只会用于请求官方 API 接口。\n我方仅提供视频解析及相关哔哩哔哩内容服务,若您的账号封禁、被盗等处罚与我方无关。\n害怕风险请勿扫码 ~') // 发送免责声明
-  const qrcodeMsg = await e.reply(
-    await Render('bilibili/qrcodeImg', {
-      share_url: shareUrl,
-      avatarUrl: resolveTriggerAvatarUrl(e)
-    }),
-    true
-  )
-
-  const qrcodeMsgId = getMessageId(qrcodeMsg)
-  messageIds.push(getMessageId(disclaimerMsg), qrcodeMsgId) // 将消息ID存入数组
+  let qrcodeMsgId: unknown
+  /** 二维码已扫描的提示只发一次 */
+  let hasScanned = false
+  /** 终态该做什么：onState 是同步回调没法 await，统一记在这里等 watch() 退出后再跑 */
+  let settle: (() => Promise<void>) | undefined
+  const abort = new AbortController()
 
   /** 批量撤回消息 */
   const recallMessages = async (): Promise<void> => {
@@ -81,19 +47,12 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
 
   /**
    * 处理登录成功
-   * @param responseData 登录响应数据
+   * @param cookie 会话引擎从 set-cookie 合并出来的登录凭证
    */
-  const handleLoginSuccess = async (responseData: unknown): Promise<void> => {
-    // readPath 只校验中间层，末端取不到是 undefined；写之前先确认拿到了东西，否则 yaml 会落成 `bilibili: null` 还回「凭证已保存」
-    const setCookie = readPath(responseData, ['data', 'data', 'headers', 'set-cookie'])
-    const cookie = (Array.isArray(setCookie)
-      ? setCookie.filter(item => typeof item === 'string').join('; ')
-      : typeof setCookie === 'string' ? setCookie : ''
-    ).trim()
-
+  const handleLoginSuccess = async (cookie: string): Promise<void> => {
+    // mergeSetCookie 在 set-cookie 为空时原样返回旧值，判空才不会让 yaml 落成 `bilibili: null` 还回「凭证已保存」
     if (!cookie) {
-      // 不打印 responseData：这个响应里正常情况下就带着 cookie，
-      // 打进日志等于把凭证写进磁盘。只报「哪个路径没取到」足够定位。
+      // 不打印凭证本体：这个响应正常情况下就带着 cookie，打进日志等于把凭证写进磁盘
       kkkLogger.error('[B站登录] 扫码已确认，但 data.data.headers.set-cookie 没取到内容，cookies.yaml 未改动')
       await e.reply('扫码已确认，但没能从响应里取到登录凭证，cookies.yaml 未改动。请重试，或用「#设置B站ck」手动填入。', true)
       await recallMessages()
@@ -130,44 +89,81 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     await recallMessages()
   }
 
-  /** 轮询二维码状态 */
-  let hasScanned = false
+  /** 处理手机端点了取消（86083）。v6 把这个码归到 default，会一直轮询下去 */
+  const handleQrRejected = async (): Promise<void> => {
+    await e.reply('已在手机端取消登录', true)
+    await recallMessages()
+  }
 
-  while (true) {
-    try {
-      const qrcodeStatusData = await bilibiliFetcher.checkQrcodeStatus({ qrcode_key, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig())
-      const rawStatusCode = readPath(qrcodeStatusData, ['data', 'data', 'data', 'code'])
-      // 旧实现用 switch 严格比较数字，非数字一律落到 default（继续轮询），这里保持一致
-      const statusCode = typeof rawStatusCode === 'number' ? rawStatusCode : undefined
+  /**
+   * 登录中断在错误上
+   * @param detail 只进日志的错误详情，不发给用户
+   */
+  const handleLoginError = async (detail: unknown): Promise<void> => {
+    console.error('轮询二维码状态时发生错误:', detail)
+    await e.reply('登录过程中发生错误，请重试', true)
+    await recallMessages()
+  }
 
-      switch (statusCode) {
-        case 0: // 登录成功
-          await handleLoginSuccess(qrcodeStatusData)
-          return
+  /**
+   * 记下终态处理并立刻退出 watch()
+   * @param task watch() 退出后由外层 await 的终态处理
+   * @throws LoginWatchStopped 恒抛。先 abort 是留一手：引擎万一吞了这个异常，下一轮开头的 signal 检查照样能收口
+   */
+  const stopWatch = (task: () => Promise<void>): never => {
+    settle = task
+    abort.abort()
+    throw new LoginWatchStopped('bilibili login watch stopped')
+  }
 
-        case 86038: // 二维码失效
-          await handleQrExpired()
-          return
+  try {
+    await getAmagiClient().bilibili.login.qrcode(buildAmagiRequestConfig()).watch({
+      signal: abort.signal,
+      // 沿用 v6 的 3 秒节奏，默认 1 秒对 B站这条接口太密
+      minIntervalMs: 3000,
+      // 不传 timeoutMs：默认取二维码的 expiresAt，B站策略给 180 秒，v6 那个 while (true) 到此有了上限
+      onQrcode: async qrcode => {
+        const qrimg = await QRCode.toDataURL(qrcode.content) // 将二维码URL转换为base64图片
+        const base64Data = qrimg ? qrimg.replace(/^data:image\/\w+;base64,/, '') : '' // 提取base64数据
+        const buffer = Buffer.from(base64Data, 'base64') // 将base64数据转换为Buffer
+        fs.writeFileSync(`${Common.tempDri.default}BilibiliLoginQrcode.png`, new Uint8Array(buffer)) // 将二维码图片保存到临时目录
 
-        case 86090: // 二维码已扫描，未确认
-          if (!hasScanned) {
-            await handleQrScanned()
-            hasScanned = true
-          }
-          break
+        // 发送免责声明和二维码
+        const disclaimerMsg = await e.reply('免责声明:\n您将通过扫码完成获取哔哩哔哩网页端的用户登录凭证（ck），该ck将用于请求哔哩哔哩WEB API接口。\n本BOT不会上传任何有关你的信息到第三方，所配置的 ck 只会用于请求官方 API 接口。\n我方仅提供视频解析及相关哔哩哔哩内容服务,若您的账号封禁、被盗等处罚与我方无关。\n害怕风险请勿扫码 ~') // 发送免责声明
+        const qrcodeMsg = await e.reply(
+          await Render('bilibili/qrcodeImg', {
+            share_url: qrcode.content,
+            avatarUrl: resolveTriggerAvatarUrl(e)
+          }),
+          true
+        )
 
-        case 86101: // 未扫描
-        default:
-          // 继续轮询
-          break
+        qrcodeMsgId = getMessageId(qrcodeMsg)
+        messageIds.push(getMessageId(disclaimerMsg), qrcodeMsgId) // 将消息ID存入数组
+      },
+      onScanned: async () => {
+        if (hasScanned) return
+        await handleQrScanned()
+        hasScanned = true
+      },
+      onSuccess: credential => stopWatch(() => handleLoginSuccess(credential.cookie.trim())),
+      onError: error => stopWatch(() => handleLoginError(error)),
+      onState: state => {
+        // 循环从不读 finished，终态得自己叫停，否则会一路轮询到超时
+        if (state.phase === 'expired') stopWatch(handleQrExpired)
+        if (state.phase === 'rejected') stopWatch(handleQrRejected)
+        if (state.phase === 'risk') stopWatch(() => handleLoginError(`触发风控：${state.reason}`))
+        if (state.phase === 'challenge') stopWatch(() => handleLoginError('扫码登录不支持额外验证'))
+        if (state.phase === 'failed') stopWatch(() => handleLoginError(state.error))
       }
-
-      await Common.sleep(3000)
-    } catch (error) {
-      console.error('轮询二维码状态时发生错误:', error)
-      await e.reply('登录过程中发生错误，请重试', true)
-      await recallMessages()
+    })
+  } catch (error) {
+    if (!(error instanceof LoginWatchStopped)) {
+      await handleLoginError(error)
       return
     }
   }
+
+  // watch() 自己跑到 expiresAt 收口时 settle 还是空的，按二维码失效处理
+  await (settle ?? handleQrExpired)()
 }

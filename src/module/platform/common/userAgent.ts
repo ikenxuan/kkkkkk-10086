@@ -66,8 +66,7 @@ export const buildUserAgentHeader = (platform: AmagiPlatform): Record<string, st
   if (configured.trim() === '') return {}
 
   const configuredMajor = readChromeMajor(configured)
-  // 认不出版本号的一律尊重用户设置：可能是刻意配的移动端 / 自定义 UA。
-  // 「把 header 名粘进来」这一种已经在上面剥掉了，不再从这条缝里漏过去。
+  // 认不出版本号的一律尊重用户设置：可能是刻意配的移动端 / 自定义 UA，而「把 header 名粘进来」那种上面已经剥掉了
   if (configuredMajor === null) return { 'User-Agent': configured }
 
   // 比该平台 amagi 内置的旧就不要覆盖 —— 让 amagi 用它自己那套（UA 与 Sec-Ch-Ua 是配对的）
@@ -77,7 +76,7 @@ export const buildUserAgentHeader = (platform: AmagiPlatform): Record<string, st
 }
 
 /**
- * 四平台共用一个 amagi 客户端（Base.ts 的 `Client({...})`）时不知道走哪个平台，取最高阈值：比所有内置 UA 都新才覆盖
+ * `buildAmagiRequestConfig`（`utils/amagiClient.ts`）是四平台共用的请求配置，构造时不知道走哪个平台，取最高阈值：比所有内置 UA 都新才覆盖
  * @returns 要合并进 amagi 请求头的对象；不该覆盖时返回空对象
  */
 export const buildSharedUserAgentHeader = (): Record<string, string> => {

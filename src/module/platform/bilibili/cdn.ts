@@ -119,8 +119,7 @@ export const expandBilibiliCdnCandidates = (
     const upstream = rewriteToUpstreamSource(url)
     if (upstream !== null) rewritten.push(upstream)
   }
-  // 套镜像只需要一条源地址：所有 PCDN 地址的路径都指向同一份文件，
-  // 每条都套一遍只会产出一堆主机名相同、路径也相同的重复地址。
+  // 套镜像只需要一条源地址：所有 PCDN 地址的路径都指向同一份文件，每条都套一遍只会产出一堆主机名和路径都相同的重复地址
   const seed = pcdn[0] ?? provincial[0]
   if (seed !== undefined) {
     for (const mirror of mirrors.slice(0, Math.max(0, mirrorLimit))) {

@@ -5,7 +5,7 @@ import { Emoji, mergeDouyinEmojiList, syncDouyinEmojiResourceOnce } from './emoj
 import { livePhotoBatchTimeoutMs, type MediaTaskName, runMediaTasks } from '@/module/utils/MediaTasks'
 import { fromMilliseconds, reportMedia } from '@/module/utils/media-metrics'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
-import common from '@/runtime/host/common'
+import common from '@/runtime/common'
 import { burnDouyinDanmaku, type DouyinEmojiInfo } from './danmaku'
 import { buildDouyinWorkImageMessages } from './work-images'
 import { getUploadRecordEvent, hasDouyinContent, narrowApiResponse } from './parse-shared'
@@ -17,11 +17,12 @@ import { buildDouyinPlayUrl, pickDouyinVideoSource } from './videoQuality'
 import fs from 'fs'
 import { at, firstUrl } from '@/module/utils/record'
 import type { CommentsPayload, DanmakuList, DanmakuResponse, DouyinAweme, DouyinConstructorData, DouyinRuntimeEvent, DouyinUser, DouyinVideo, DyVideo, EmojiResponse, NullableWorkResponse, UserInfoResponse, WorkResponse } from './types'
+import type { ParseWorkType } from '@/types/database'
 import { kkkLogger } from '@/module/utils/logger'
-import type { AmagiProxyClient } from '@/module/utils/types'
+import type { AmagiFetchers } from '@/module/utils/types'
 import type { AxiosRequestConfig } from 'axios'
 
-/** 四条支线的失败日志文案，键就是 `MediaTaskName`，漏一个会在类型检查时报出来 */
+/** 各条支线的失败日志文案，键就是 `MediaTaskName`，漏一个会在类型检查时报出来 */
 const MEDIA_TASK_LABELS: Record<MediaTaskName, string> = {
   poster: '作品信息海报/回复',
   video: '视频下载、弹幕烧录与发送',
@@ -68,6 +69,8 @@ const formatVideoStats = (statistics: DouyinAweme['statistics'] = {}): string =>
 export interface DouyinOneWorkFlags {
   is_mp4: boolean | undefined
   is_slides: boolean
+  /** 本次解析的内容形态，供统计埋点读取；取不到时只是不记这个维度 */
+  workType?: ParseWorkType
   /** 实况图已把 BGM 烧进视频的标记：图集分支写、BGM 分支读，顺序锁在 `image` 那一格里 */
   hasProcessedLiveImage: boolean
   readonly forceBurnDanmaku: boolean
@@ -75,7 +78,7 @@ export interface DouyinOneWorkFlags {
 
 /** 作品支线从 DouYin 实例借走的能力，只传这几样，免得 douyin.ts 与本模块互相 import */
 export interface DouyinOneWorkIo {
-  amagi: AmagiProxyClient
+  amagi: AmagiFetchers
   e: DouyinRuntimeEvent
   headers: AxiosRequestConfig['headers']
   flags: DouyinOneWorkFlags
@@ -117,16 +120,15 @@ interface DouyinOneWorkContext {
  * @param data - getid 的解析结果，这里只读 aweme_id
  * @param io - 判型标记要写回实例，所以整个 io 传进来
  * @returns 本次解析独占的可变上下文
- * @throws 作品详情缺失（已删除或私密）时抛，由 parse() 的 try/catch 接住
+ * @throws 作品详情缺失（作品被删或设为私密）时抛，由 parse() 的 try/catch 接住
  */
 const createOneWorkContext = async (
   data: DouyinConstructorData,
   io: DouyinOneWorkIo
 ): Promise<DouyinOneWorkContext> => {
   const VideoResponse = narrowApiResponse<NullableWorkResponse>(await io.amagi.douyin.parseWork({
-    aweme_id: data.aweme_id ?? '',
-    typeMode: 'strict'
-  }, Config.cookies.douyin, buildAmagiRequestConfig()), '作品详情')
+    aweme_id: data.aweme_id ?? ''
+  }, buildAmagiRequestConfig()), '作品详情')
   if (VideoResponse.data.aweme_detail === null) {
     throw new Error('获取作品详情失败，可能是因为该作品已被删除或设置为私密。')
   }
@@ -139,7 +141,7 @@ const createOneWorkContext = async (
     emojiListPromise ??= (async () => {
       try {
         const emojiData = narrowApiResponse<EmojiResponse>(
-          await io.amagi.douyin.fetchEmojiList({ typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()),
+          await io.amagi.douyin.fetchEmojiList({}, buildAmagiRequestConfig()),
           'Emoji数据'
         )
         const fromApi = Emoji(emojiData.data).filter(
@@ -156,6 +158,8 @@ const createOneWorkContext = async (
     return emojiListPromise
   }
   io.flags.is_slides = VideoData.data.aweme_detail.is_slides === true
+  // 统计用的内容形态，与下面渲染 `Type` 用的是同一套判定，保证统计口径和用户看到的一致
+  io.flags.workType = isArticle ? 'article' : isVideo ? 'video' : io.flags.is_slides ? 'collection' : 'gallery'
   return {
     VideoData,
     isArticle,
@@ -184,9 +188,9 @@ const createOneWorkContext = async (
  * @param io - 发送与判型标记
  * @returns 视频、文章或关掉开关时返回 undefined
  */
-const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() => Promise<void>) | undefined =>
+const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((signal: AbortSignal) => Promise<void>) | undefined =>
   !ctx.isVideo && !ctx.isArticle && hasDouyinContent('图集')
-    ? async (): Promise<void> => {
+    ? async (signal): Promise<void> => {
       const { VideoData } = ctx
       // 非视频且非文章时 g_title 必为字符串，`??` 只为收窄类型
       const title = ctx.g_title ?? '抖音图集'
@@ -207,8 +211,7 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
           const hasLiveImage = images.some(item => (item.clip_type ?? 2) !== 2)
 
           const built = await buildDouyinWorkImageMessages(images, {
-            // 静态图优先 url_list[2]、实况图失败后的回退只认 [0]，两条下标顺序不能合并掉。
-            // 无实况图那条路更短一档（只到 [1]），也不能并进来
+            // 静态图优先 url_list[2]、实况图失败后的回退只认 [0]，两条下标顺序不能合并掉；无实况图那条路更短一档（只到 [1]），也不能并进来
             staticRule: {
               urlOrder: hasLiveImage ? [2, 1, 0] : [2, 1],
               skipWhenMissing: false,
@@ -218,6 +221,7 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
             headers: batchHeaders,
             imageHeaders,
             mergeMode,
+            signal,
             // 无实况图时压根不下 BGM：那条路没有实况图要配乐
             bgmMusic: hasLiveImage ? VideoData.data.aweme_detail.music : undefined,
             onStaticImage: !hasLiveImage && Config.app.removeCache === false
@@ -230,6 +234,8 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
           })
 
           try {
+            // 超时后守卫已判失败，晚到的半截结果不再补发
+            if (signal.aborted) return
             if (hasLiveImage) {
               if (built.messages.length > 0) {
                 await io.send(await common.makeForwardMsg(io.e, built.messages, '图集内容'))
@@ -262,10 +268,12 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
             headers: batchHeaders,
             imageHeaders,
             mergeMode,
+            signal,
             bgmMusic: VideoData.data.aweme_detail.music
           })
 
           try {
+            if (signal.aborted) return
             // 全部下载失败时 images 为空，照发就是一条点不开的空转发
             if (built.messages.length === 0) {
               kkkLogger.warn(`抖音合辑解析未生成可发送内容，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
@@ -288,9 +296,8 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
     : undefined
 
 /**
- * 背景音乐支线：图集、合辑、文章都发，闸门只看 `!isVideo`。
- * 曾经嵌在图集闭包里且多一道 `!isArticle`，文章作品因此永远收不到 BGM。
- * 内部两处判据同样不读 `is_mp4`：`modal_id=` 链接在 getid 里被硬编码成
+ * 背景音乐支线：图集、合辑、文章都发，闸门只看 `!isVideo` —— 多一道 `!isArticle` 会让文章作品永远收不到 BGM。
+ * 内部的判据同样不读 `is_mp4`：`modal_id=` 链接在 getid 里被硬编码成
  * `is_mp4: true`（getid.ts:105），图集走这条链时 BGM 会静默不发。
  * @param ctx - 本次解析的可变上下文
  * @param io - 发送与判型标记
@@ -325,25 +332,25 @@ const buildWorkBgmTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() =
     : undefined
 
 /**
- * 两条支线共用 `image` 这一格：BGM 读的 `hasProcessedLiveImage` 由图集分支写，
- * 串行 await 保证它读到的是终值而不是中间值。图集抛错时 BGM 不发，与拆分前一致。
+ * 图集与 BGM 共用 `image` 这一格：BGM 读的 `hasProcessedLiveImage` 由图集分支写，
+ * 串行 await 保证它读到的是终值而不是中间值。图集抛错时 BGM 不发。
  * @param ctx - 本次解析的可变上下文
  * @param io - 发送与判型标记
  * @returns 两条支线都不排时返回 undefined
  */
-const buildWorkImageBranchTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() => Promise<void>) | undefined => {
+const buildWorkImageBranchTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((signal: AbortSignal) => Promise<void>) | undefined => {
   const sendWorkImages = buildWorkImagesTask(ctx, io)
   const sendWorkBgm = buildWorkBgmTask(ctx, io)
   return sendWorkImages || sendWorkBgm
-    ? async (): Promise<void> => {
-      if (sendWorkImages) await sendWorkImages()
-      if (sendWorkBgm) await sendWorkBgm()
+    ? async (signal): Promise<void> => {
+      if (sendWorkImages) await sendWorkImages(signal)
+      if (sendWorkBgm && !signal.aborted) await sendWorkBgm()
     }
     : undefined
 }
 
 /**
- * 视频源挑选留在 fan-out 之前（三条支线都读它的产物）；兜住它的异常，只让视频支线缺地址，封面与评论照发
+ * 视频源挑选留在 fan-out 之前（海报、视频、评论支线都读它的产物）；兜住它的异常，只让视频支线缺地址，封面与评论照发
  * @param ctx - 挑选产物写回这里
  * @returns 无返回值，失败只记日志
  */
@@ -432,9 +439,8 @@ const buildVideoInfoTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (()
         let userProfile: DouyinUser | undefined
         try {
           const userProfileData = narrowApiResponse<UserInfoResponse>(await io.amagi.douyin.fetchUserProfile({
-            sec_uid: aweme.author.sec_uid ?? '',
-            typeMode: 'strict'
-          }, Config.cookies.douyin, buildAmagiRequestConfig()), '用户主页数据')
+            sec_uid: aweme.author.sec_uid ?? ''
+          }, buildAmagiRequestConfig()), '用户主页数据')
           userProfile = userProfileData.data.user
         } catch (error) {
           kkkLogger.warn('[抖音] 获取作者主页信息失败，继续渲染视频信息图', error)
@@ -502,9 +508,8 @@ const buildVideoTask = (
         try {
           const danmakuData = narrowApiResponse<DanmakuResponse>(await io.amagi.douyin.fetchDanmakuList({
             aweme_id: data.aweme_id ?? '',
-            duration: ctx.video?.duration || 0,
-            typeMode: 'strict'
-          }, Config.cookies.douyin, buildAmagiRequestConfig()), '弹幕数据')
+            duration: ctx.video?.duration || 0
+          }, buildAmagiRequestConfig()), '弹幕数据')
           danmakuList = danmakuData?.data?.danmaku_list || danmakuData?.danmaku_list || []
           kkkLogger.debug(`[抖音] 获取到 ${danmakuList.length} 条弹幕`)
         } catch (error) {
@@ -574,9 +579,8 @@ const buildCommentTask = (
       const CommentsData = narrowApiResponse<CommentsPayload>(await io.amagi.douyin.fetchWorkComments({
         aweme_id: data.aweme_id ?? '',
         // 面板写的是新键 numcomment，helper 统一「新键优先、旧键 numcomments 兜底」
-        number: douyinCommentLimit(),
-        typeMode: 'strict'
-      }, Config.cookies.douyin, buildAmagiRequestConfig()), '评论数据')
+        number: douyinCommentLimit()
+      }, buildAmagiRequestConfig()), '评论数据')
       const list = await ctx.getEmojiList()
       const commentsResult = await douyinComments(CommentsData, list)
       if (!commentsResult.CommentsData.length) {
@@ -600,11 +604,11 @@ const buildCommentTask = (
             CommentLength: Config.douyin.realCommentCount
               ? aweme.statistics.comment_count ?? 0
               : commentsResult.CommentsData.length,
-            // 同 renderWorkImage 的 shareLink：从选中那一路拼；二维码收不得 undefined，拼不出来退回作品页
-            share_url: io.flags.is_mp4
+            // 判型不能用 is_mp4：`modal_id=` 链接在 getid 里被硬编码成 true，图集照它去读 video.play_addr 会抛
+            share_url: ctx.isVideo
               ? buildDouyinPlayUrl(ctx.selectedVideo?.play_addr ?? aweme.video.play_addr) ||
                 `https://www.douyin.com/video/${aweme.aweme_id}`
-              : aweme.share_url || `https://www.douyin.com/video/${aweme.aweme_id}`,
+              : `https://www.douyin.com/${ctx.isArticle ? 'article' : 'note'}/${aweme.aweme_id}`,
             VideoSize: ctx.mp4size,
             VideoFPS: ctx.FPS,
             ImageLength: ctx.imagenum,
@@ -644,7 +648,7 @@ const buildCommentTask = (
     : undefined
 
 /**
- * 单作品支线：取数、挑视频源、四条支线 fan-out、收口对账。
+ * 单作品支线：取数、挑视频源、各支线 fan-out、收口对账。
  * @param data - getid 的解析结果
  * @param io - 发送、计数与收口用的宿主能力
  * @returns 与 parse() 其余支线同形状的解析结果

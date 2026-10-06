@@ -122,8 +122,7 @@ const requestPlayurl = async (
 ): Promise<unknown> => {
   const params = new URLSearchParams({
     room_id: String(roomId),
-    // protocol 0=http-flv 1=http-hls，format 0=flv 1=ts 2=fmp4，codec 0=avc 1=hevc。
-    // 全都多要一档：官方在某档不可用时是「不返回那一档」而不是报错，多要能提高命中率。
+    // protocol 0=http-flv 1=http-hls，format 0=flv 1=ts 2=fmp4，codec 0=avc 1=hevc；全都多要一档，官方在某档不可用时是「不返回那一档」而不是报错
     protocol: '0,1',
     format: '0,1,2',
     codec: '0,1',
@@ -173,8 +172,7 @@ const pickFromPlayurl = (
   const streams = Array.isArray(playurl.stream) ? playurl.stream : undefined
   let pick: BilibiliLiveStreamPick | undefined
 
-  // 逐层遍历而不是只看 [0]：某一档 codec 给了空 url_info 是常见形态，
-  // 只取首项会在「第一档空、第二档可用」时误判成拿不到流。
+  // 逐层遍历而不是只看 [0]：某一档 codec 给了空 url_info 是常见形态，只取首项会在「第一档空、第二档可用」时误判成拿不到流
   for (let streamIndex = 0; streamIndex < (streams?.length ?? 0); streamIndex++) {
     const stream = at(streams, streamIndex)
     if (!isRecord(stream)) continue
@@ -195,8 +193,7 @@ const pickFromPlayurl = (
         const baseUrl = typeof codec.base_url === 'string' ? codec.base_url : ''
         const urlInfos = Array.isArray(codec.url_info) ? codec.url_info : undefined
 
-        // accept_qn 挂在每个 codec 上，各档之间实测一致；合并去重是防上游给出不一致的版本。
-        // 这一步不能等挑中地址才做：第一个 codec 就命中时后面的 accept_qn 根本轮不到。
+        // accept_qn 挂在每个 codec 上，合并去重是防上游给出不一致的版本；不能等挑中地址才做，第一个 codec 就命中时后面的根本轮不到
         for (const value of Array.isArray(codec.accept_qn) ? codec.accept_qn : []) {
           if (typeof value === 'number' && !acceptQn.includes(value)) acceptQn.push(value)
         }
@@ -204,11 +201,9 @@ const pickFromPlayurl = (
         for (let urlIndex = 0; urlIndex < (urlInfos?.length ?? 0); urlIndex++) {
           const url = joinUrlInfo(at(urlInfos, urlIndex), baseUrl)
           if (!url) continue
-          // 用响应回报的 current_qn 而不是入参 qn：官方降级后两者会不一致，
-          // 显示给用户的必须是实际拿到的那一档。
+          // 用响应回报的 current_qn 而不是入参 qn：官方降级后两者会不一致，显示给用户的必须是实际拿到的那一档
           const actualQn = typeof codec.current_qn === 'number' ? codec.current_qn : qn
-          // 不在这里 return：accept_qn 和 combos 都要收满整份响应才准，
-          // 提前退出会让列清单在「第一个 codec 就有地址」的房间上只看到一个组合。
+          // 不在这里 return：accept_qn 和 combos 都要收满整份响应才准，提前退出会让列清单只看到一个组合
           pick ??= {
             url,
             qn: actualQn,

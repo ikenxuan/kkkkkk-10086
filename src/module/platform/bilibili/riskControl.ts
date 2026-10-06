@@ -3,7 +3,6 @@ import { generate } from '@ikenxuan/qrcode'
 import { registerErrorStrategy, renderErrorReport, sendErrorToAllMasters, sendErrorToMaster } from '@/module/utils/ErrorHandler/index'
 import type { ErrorHandlerContext, ErrorStrategy, ErrorStrategyResult } from '@/module/utils/ErrorHandler/types'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
-import Config from '@/module/utils/Config'
 import { getErrorMessage } from '@/module/utils/error-message'
 import { isRecord } from '@/module/utils/record'
 import { readPath, readRiskVoucher, readString } from './riskVoucher'
@@ -89,19 +88,16 @@ export const bilibiliRiskControlStrategy: ErrorStrategy = {
     const { error, event, options } = ctx
     const voucher = readRiskVoucher(error)
     if (!voucher) return 'continue'
-    // 跟上游一样先确认有人能看到验证码。没有 event 时下面的申请请求纯属白跑一趟，
-    // 而且会替用户消耗掉一次 v_voucher（voucher 是一次性的），让他重试时更难通过。
+    // 先确认有人能看到验证码：没有 event 时下面的申请纯属白跑，还会替用户消耗掉一次一次性的 v_voucher
     if (!event) return 'continue'
 
     kkkLogger.info('[BilibiliRiskControl] 检测到B站风控(-352)，开始申请验证码')
-    // 申请失败现在是抛出来的。让它冒出去会被 handleBusinessError 的 catch 记成一句
-    // 「策略执行失败」，丢掉下面那条带响应内容的日志 —— 而这一步失败时唯一的线索就是它。
+    // 自己接住申请失败：让它冒出去会被 handleBusinessError 的 catch 记成「策略执行失败」，丢掉下面那条带响应内容的日志 —— 这一步失败时唯一的线索就是它
     let verification: unknown
     try {
       verification = await bilibiliFetcher.requestCaptchaFromVoucher({
-        v_voucher: voucher,
-        typeMode: 'strict'
-      }, Config.cookies.bilibili, buildAmagiRequestConfig())
+        v_voucher: voucher
+      }, buildAmagiRequestConfig())
     } catch (applyError) {
       kkkLogger.error('[BilibiliRiskControl] 申请验证码失败:', util.inspect(applyError, { depth: 2 }))
       return 'continue'
@@ -119,8 +115,7 @@ export const bilibiliRiskControlStrategy: ErrorStrategy = {
 
     const verifyUrl = `https://karin-plugin-kkk-docs.vercel.app/geetest?v=3&gt=${gt}&challenge=${challenge}`
 
-    // 优先出错误卡片（模板 `isVerification && verificationUrl` 那块把二维码画进卡片，同上游 renderErrorImage），渲染挂了才退回「文字 + 裸二维码 + 链接」。
-    // renderErrorReport 内部渲染失败会返回 buildErrorMessage 的纯文本，讲的是「业务出错」而不是「请扫码验证」，所以这里自己判断回退，不直接发它的返回值。
+    // 优先出错误卡片（模板 `isVerification && verificationUrl` 那块把二维码画进卡片），渲染挂了才退回「文字 + 裸二维码 + 链接」；renderErrorReport 渲染失败返回的纯文本讲的是「业务出错」而不是「请扫码验证」，所以这里自己判断回退
     const card = await renderErrorReport(ctx, { isVerification: true, verificationUrl: verifyUrl })
     // 渲染失败时 renderErrorReport 返回的是纯文本（buildErrorMessage），拿它当卡片发没意义
     const cardRendered = card !== null && card !== undefined && typeof card !== 'string'
@@ -154,9 +149,8 @@ export const bilibiliRiskControlStrategy: ErrorStrategy = {
         challenge,
         token,
         validate,
-        seccode,
-        typeMode: 'strict'
-      }, Config.cookies.bilibili, buildAmagiRequestConfig())
+        seccode
+      }, buildAmagiRequestConfig())
       const resultPayload = pickPayload(verifyResult)
       const griskId = resultPayload?.grisk_id
       // 只认 `success`，不认 `success || griskId`：万一协议端在错误体里回了 grisk_id，会把失败的验证报成「验证成功」，用户重发命令只会再撞一次风控
@@ -165,8 +159,7 @@ export const bilibiliRiskControlStrategy: ErrorStrategy = {
         await event?.reply?.('验证成功，请重新发送命令。')
         return 'handled'
       }
-      // 业务失败已经在上面抛掉了、由 catch 接住，走到这里只剩「返回了但不是成功信封」
-      // 这一种（amagi 换了返回形状之类）。仍旧当失败处理，不能默认放行。
+      // 业务失败由 catch 接住，走到这里只剩「返回了但不是成功信封」（amagi 换了返回形状之类），仍旧当失败处理，不能默认放行
       await replyVerifyFailure(event, verifyResult)
     } catch (verifyError) {
       kkkLogger.error('[BilibiliRiskControl] 验证请求失败:', verifyError)
@@ -177,9 +170,5 @@ export const bilibiliRiskControlStrategy: ErrorStrategy = {
   }
 }
 
-/*
-  刻意不给这处登记 disposer：`registerErrorStrategy` 按 `strategy.name` 去重
-  （`ErrorHandler/strategy.ts` 里是 findIndex + splice 原地替换），
-  所以热重载时新代的重复注册是「替换」而不是「追加」，不会堆出两份策略。
-*/
+// 不登记 disposer：`registerErrorStrategy` 按 `strategy.name` 原地替换（`ErrorHandler/strategy.ts` 的 findIndex + splice），热重载时重复注册不会堆出两份策略
 registerErrorStrategy(bilibiliRiskControlStrategy)

@@ -5,7 +5,7 @@
  * 精确匹配失败后会退回 `users[0]`，可能把订阅挂到同名的另一个人身上且不报错。
  */
 
-import { buildAmagiRequestConfig, douyinGuest } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { isRecord } from '@/module/utils/record'
 
 export interface ResolvedDouyinUser {
@@ -38,17 +38,14 @@ export const resolveDouyinUserByShortId = async (
   const id = String(shortId ?? '').trim()
   if (!id) return null
 
-  const fetchUserInfo = options.fetchUserInfo ?? (async (uniqueId: string) => {
-    const request = douyinGuest('fetchGuestUserInfo')
-    return await request?.({ unique_id: uniqueId }, '', buildAmagiRequestConfig())
-  })
+  const fetchUserInfo = options.fetchUserInfo ?? (async (uniqueId: string) =>
+    await douyinFetcher.fetchGuestUserInfo({ unique_id: uniqueId }, buildAmagiRequestConfig()))
 
   let user: Record<string, unknown> | undefined
   try {
     user = readUserInfo(await fetchUserInfo(id))
   } catch {
-    // 号不存在时抖音回 status_code 5，被 wrapAmagiClient 抛成 AmagiError。
-    // 那是干净的失败信号而不是异常，吞掉返回 null
+    // 号不存在时抖音回 status_code 5，被 wrapAmagiClient 抛成 AmagiError；那是干净的失败信号而不是异常，吞掉返回 null
     return null
   }
   if (!user) return null

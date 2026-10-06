@@ -12,10 +12,10 @@ export const getUploadRecordEvent = (event: DouyinRuntimeEvent): UploadRecordEve
   return event as unknown as UploadRecordEvent
 }
 
-export const hasUserConfigKey = (key: string): boolean => Object.prototype.hasOwnProperty.call(Config.getConfig('douyin') || {}, key)
+const hasDouyinConfigKey = (key: string): boolean => Object.prototype.hasOwnProperty.call(Config.getConfig('douyin') || {}, key)
 export const hasDouyinContent = (legacyKey: LegacyContent, modernKey?: ModernContent): boolean => {
   const sendContent = Config.douyin.sendContent
-  if (modernKey && hasUserConfigKey('sendContent') && Array.isArray(sendContent) && sendContent.length > 0) {
+  if (modernKey && hasDouyinConfigKey('sendContent') && Array.isArray(sendContent) && sendContent.length > 0) {
     return sendContent.includes(modernKey)
   }
   return (Config.douyin.douyinTip || []).includes(legacyKey)

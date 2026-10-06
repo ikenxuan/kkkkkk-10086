@@ -7,32 +7,32 @@ import { isRecord } from '@/module/utils/record'
 import { escapeHtml } from '@/module/utils/html'
 import { kkkLogger } from '@/module/utils/logger'
 
-/** A single Douyin danmaku item. */
+/** 单条抖音弹幕 */
 export interface DouyinDanmakuElem {
-  /** Danmaku ID. */
+  /** 弹幕 ID */
   danmaku_id: string
-  /** Appearance time in milliseconds. */
+  /** 出现时间，毫秒 */
   offset_time: number
-  /** Original danmaku text. */
+  /** 弹幕原文 */
   text: string
-  /** Platform danmaku type. */
+  /** 平台侧的弹幕类型 */
   danmaku_type?: number
-  /** Like count. */
+  /** 点赞数 */
   digg_count?: number
 }
 
-/** A Douyin emoji placeholder and its image URL. */
+/** 一个抖音表情占位符及其图片地址 */
 export interface DouyinEmojiInfo {
   name: string
   url: string
 }
 
-/** An ordered text or emoji fragment from one danmaku line. */
+/** 一条弹幕拆出的有序片段，文字或表情 */
 export type StripSegment =
   | { type: 'text', content: string }
   | { type: 'emoji', name: string, url: string }
 
-/** Result of selecting danmaku entries that should display a like badge. */
+/** 挑出「该显示点赞角标」的弹幕之后的结果 */
 export interface LikedSelection {
   ids: Set<string>
   candidateCount: number
@@ -43,7 +43,7 @@ export type DouyinVideoCodec = 'h264' | 'h265' | 'av1'
 export type DouyinVerticalMode = 'off' | 'standard' | 'force'
 export type DouyinDanmakuFontSize = 'small' | 'medium' | 'large'
 
-/** Input passed to an injected strip renderer. */
+/** 注入式弹幕条渲染器的入参 */
 export interface DouyinStripRenderRequest {
   text: string
   segments: readonly StripSegment[]
@@ -55,7 +55,7 @@ export interface DouyinStripRenderRequest {
   opacity: number
 }
 
-/** A renderer may return a Buffer, base64 string, or a Yunzai image segment. */
+/** 渲染器可以返回 Buffer、base64 串，或一个 Yunzai 图片 segment */
 export type DouyinStripRenderer = (request: DouyinStripRenderRequest) => Promise<unknown>
 export type DouyinEmojiFetcher = () => Promise<unknown>
 
@@ -93,15 +93,15 @@ export interface DouyinDanmakuOptions {
   emojiList?: readonly DouyinEmojiInfo[]
   /** 首选的表情 fetcher 名 */
   emojiFetcher?: DouyinEmojiFetcher
-  /** Compatibility alias for integration code. */
+  /** 供集成代码用的兼容别名 */
   fetchEmoji?: DouyinEmojiFetcher
-  /** Custom transparent strip renderer. */
+  /** 自定义的透明弹幕条渲染器 */
   renderStrip?: DouyinStripRenderer
-  /** Test/integration override for the local FFmpeg helper. */
+  /** 测试 / 集成用，覆盖本地 FFmpeg 助手 */
   ffmpegRunner?: DouyinCommandRunner
-  /** Test/integration override for the local FFprobe helper. */
+  /** 测试 / 集成用，覆盖本地 FFprobe 助手 */
   ffprobeRunner?: DouyinCommandRunner
-  /** Optional safe encoder override. */
+  /** 可选的安全编码器覆盖值 */
   encoder?: string
 }
 
@@ -112,20 +112,20 @@ interface DanmakuStrip {
   height: number
 }
 
-/** Description of one transparent PNG moving over the video. */
+/** 一张在视频上移动的透明 PNG 的描述 */
 export interface DanmakuOverlay {
   pngPath: string
   startTime: number
   endTime: number
   y: number
-  /** Width used by both lane arbitration and the FFmpeg movement formula. */
+  /** 轨道仲裁与 FFmpeg 位移公式共用的宽度 */
   moveW: number
-  /** Parsed PNG dimensions, retained for diagnostics and tests. */
+  /** 解析出的 PNG 尺寸，留给诊断与测试用 */
   width: number
   height: number
 }
 
-/** ASS generation result, including PNG overlays and their temporary files. */
+/** ASS 生成结果，含 PNG 叠加层与它们的临时文件 */
 export interface DouyinAssResult {
   ass: string
   overlays: DanmakuOverlay[]
@@ -142,7 +142,7 @@ export interface DouyinFfmpegPlanInput {
   videoPath: string
   outputPath: string
   assPath: string
-  /** Optional destination for the overlay filter graph script. */
+  /** 叠加层滤镜图脚本的可选落盘位置 */
   filterScriptPath?: string
   width: number
   height: number
@@ -234,7 +234,7 @@ const clamp = (value: number, minimum: number, maximum: number): number =>
 const finiteOr = (value: number | undefined, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : fallback
 
-/** Format a like count using the upstream truncating `w` convention. */
+/** 按上游那套「截断到 `w`」的约定格式化点赞数 */
 export function formatLikeCount (count: number): string {
   if (count < 10000) return String(count)
   return `${(Math.floor(count / 1000) / 10).toFixed(1)}w`
@@ -274,7 +274,7 @@ export function splitDanmakuSegments (
   return segments
 }
 
-/** Select positive-like danmaku entries that should display a like badge. */
+/** 挑出点赞数为正、该显示点赞角标的弹幕 */
 export function selectLikedDanmaku (
   sortedDanmaku: readonly DouyinDanmakuElem[]
 ): LikedSelection {
@@ -427,7 +427,7 @@ const normalizePngBuffer = (value: unknown, seen = new WeakSet<object>()): Buffe
 }
 
 const defaultRenderStrip: DouyinStripRenderer = async request => {
-  const { default: puppeteer } = await import('@/runtime/host/puppeteer')
+  const { default: puppeteer } = await import('@/runtime/puppeteer')
   return await puppeteer.screenshotFile('kkkkkk-10086/douyin/danmaku-strip', request.htmlPath, {
     saveId: basename(request.htmlPath, '.html'),
     imgType: 'png',
@@ -713,7 +713,7 @@ const buildOverlay = (
   }
 }
 
-/** Generate plain ASS dialogue plus transparent PNG overlay descriptions. */
+/** 生成纯 ASS 对白，外加透明 PNG 叠加层的描述 */
 export async function generateDouyinASS (
   danmakuList: readonly DouyinDanmakuElem[],
   width: number,
@@ -778,7 +778,7 @@ export async function generateDouyinASS (
     assLines.push(buildScrollDialogue(danmaku.text, entry, trackIndex, canvasWidth, layout))
   }
 
-  // Submit selected likes first so dense ordinary danmaku cannot evict their badges.
+  // 先排被选中的点赞弹幕，密集的普通弹幕才挤不掉它们的角标
   for (const danmaku of sortedDanmaku) {
     if (liked.ids.has(danmaku.danmaku_id)) placeDanmaku(danmaku, true)
   }
@@ -888,8 +888,7 @@ const planOverlayInputs = (
     if (existing !== undefined) return existing
     const inputIndex = inputIndexByPath.size + 1
     inputIndexByPath.set(resolvedPath, inputIndex)
-    // 两个元素而不是一个 `-i path`：argv 里 `-i` 和它的值必须分开，
-    // 合成一个元素时 ffmpeg 会把整串当成一个选项名而认不出来
+    // argv 里 `-i` 和它的值必须分开成两个元素，合成一串 ffmpeg 会当成一个认不出的选项名
     inputArguments.push('-i', sanitizeArgument(toCommandPath(cwd, resolvedPath)))
     return inputIndex
   })
@@ -950,7 +949,7 @@ const buildFilterComplex = (
   return parts.join(';')
 }
 
-/** Build a deterministic FFmpeg command without executing it. */
+/** 拼出一条确定性的 FFmpeg 命令，不执行它 */
 export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmpegPlan {
   const canvas = calculateCanvas(input.width, input.height, input.verticalMode ?? 'off')
   const scrollTime = Math.max(0.1, finiteOr(input.scrollTime, 8))
@@ -964,12 +963,10 @@ export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmp
     '-c:a', 'copy'
   ]
   const cwd = selectCommandCwd(input.videoPath, input.outputPath)
-  // 三条路径都过一遍 sanitizeArgument：控制字符在路径里本来就不合法，
-  // 而 `\0` 会让 Node 在 execFile 处直接抛。overlay 的路径在 planOverlayInputs 里同样处理
+  // 路径过 sanitizeArgument：控制字符在路径里本就不合法，`\0` 会让 Node 在 execFile 处直接抛（overlay 路径在 planOverlayInputs 里同样处理）
   const videoPath = sanitizeArgument(toCommandPath(cwd, input.videoPath))
   const outputPath = sanitizeArgument(toCommandPath(cwd, input.outputPath))
-  // assPath 只进滤镜串（`subtitles='...'`），escapeFilterPath 管的是 ffmpeg
-  // 滤镜解析器的引号，和这里的控制字符剔除是两件事，两层都要
+  // assPath 只进滤镜串（`subtitles='...'`），escapeFilterPath 管 ffmpeg 滤镜解析器的引号，和控制字符剔除是两件事，两层都要
   const assPath = toCommandPath(cwd, input.assPath)
   const overlayInputs = planOverlayInputs(input.overlays, cwd)
   const simpleFilter = buildBaseFilter(canvas, assPath)
@@ -999,8 +996,7 @@ export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmp
       '-i', videoPath,
       ...overlayInputs.inputArguments,
       '-filter_complex_script', toCommandPath(cwd, filterScriptPath),
-      // `[vout]` 以前要写成 `"[vout]"`：方括号在 sh 里是通配符、在 cmd 里也有含义。
-      // argv 直传之后这就是 ffmpeg 看到的字面标签名，不能再带引号
+      // argv 直传不经 shell，`[vout]` 就是 ffmpeg 看到的字面标签名，不能加引号
       '-map', '[vout]',
       '-map', '0:a?',
       ...encoderArguments,
@@ -1052,7 +1048,7 @@ const getDouyinResolution = async (
       if (width > 0 && height > 0) return { width, height }
     }
   } catch {
-    // A safe Douyin portrait fallback keeps the original-video send path available.
+    // 回落到抖音常见的竖屏尺寸，保住「原视频照发」这条路
   }
   return { width: 1080, height: 1920 }
 }
@@ -1064,7 +1060,7 @@ const removeTemporaryFile = async (path: string): Promise<void> => {
   try {
     await rm(path, { force: true })
   } catch {
-    // Cleanup must never change the media send result.
+    // 清理失败绝不能改变媒体发送的结果
   }
 }
 

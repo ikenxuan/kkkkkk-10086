@@ -23,7 +23,15 @@ export const readString = (value: unknown, path: string[]): string | undefined =
 
 /**
  * 候选路径是刻意撒的网：-352 不能按需复现，实测信封只有 `{code, message, ttl}`（`utils/amagiClient.ts` 的 `logRiskControlShape` 就是为下次留下键名）。
- * 前四条覆盖 `AmagiError.data`/`rawError` 各嵌一两层 `data`，中间两条覆盖 amagi 又包一层 `error` 的形态，最后两条覆盖 voucher 直接挂在错误对象上（`ctx.error` 不保证是 AmagiError）。
+ *
+ * 对 amagi v7 这张网只剩前两条还活着，且仅在客户端建成 `debug: true` 时：`AmagiError.data` 读的是
+ * `error.raw`，v7 只在开了 debug 且这次确实收到了响应时才填它。后六条 `rawError.*` 已经结构性失效 ——
+ * v7 的结构化错误契约只有 `kind` / `code` / `message` / `retryable` / `platform` / `http` / `issues` /
+ * `raw` / `challenge` / `cause`，压根没有 `data`、`error`、`v_voucher` 这三个键。
+ *
+ * v7 给的正解是 `error.challenge`（`RiskChallenge`，`session` 就是验证会话票据），而且按包里的 d.ts
+ * 它**不受 `debug` 管**，judge 判成 `risk` 就填。换到这条路上是独立的一笔改动（要连 `riskControl.ts`
+ * 的二维码流程一起对），这里只记事实不动代码。
  */
 const VOUCHER_PATHS: readonly string[][] = [
   ['data', 'data', 'v_voucher'],

@@ -1092,8 +1092,7 @@ export const parseOpusToRichText = (
 
     const textNodes = Array.isArray(paragraph.text?.nodes) ? paragraph.text.nodes : []
     const inlineNodes = textNodes.flatMap(node => {
-      // node_type 4：站内图文高亮链接，官方页面渲染成带图文图标的 <a>。
-      // 缺跳转地址时退化成普通文本，至少不丢正文
+      // node_type 4：站内图文高亮链接，缺跳转地址时退化成普通文本，至少不丢正文
       if (node?.node_type === 4) {
         const showText = node.link?.show_text
         if (!showText) return []

@@ -176,21 +176,28 @@ export function bilibiliComments (commentsData: BilibiliCommentsData | undefined
 }
 
 /**
+ * 动态类型 → 评论区 type。
+ *
+ * 写成 `as const` 的元组数组而不是 `Record<string, string[]>`：amagi 把评论接口的
+ * `type` 收窄成了字面量联合，只有字面量类型的返回值才传得进去，而 `Record` + `parseInt`
+ * 只能得到 `number`。将来 amagi 再去掉某个取值，报错会落在调用点而不是运行时 400。
+ */
+const COMMENT_AREA_TYPES = [
+  [1, ['DYNAMIC_TYPE_AV', 'DYNAMIC_TYPE_PGC', 'DYNAMIC_TYPE_UGC_SEASON']],
+  [11, ['DYNAMIC_TYPE_DRAW']],
+  [12, ['DYNAMIC_TYPE_ARTICLE']],
+  [17, ['DYNAMIC_TYPE_LIVE_RCMD', 'DYNAMIC_TYPE_FORWARD', 'DYNAMIC_TYPE_WORD', 'DYNAMIC_TYPE_COMMON_SQUARE']],
+  [19, ['DYNAMIC_TYPE_MEDIALIST']]
+] as const
+
+/**
  * @param type - 动态类型字符串
  * @returns 评论接口要的 type 参数；未知类型按视频（1）兜底
  */
-export function mapping_table (type: string): number {
-  const typeMap: Record<string, string[]> = {
-    1: ['DYNAMIC_TYPE_AV', 'DYNAMIC_TYPE_PGC', 'DYNAMIC_TYPE_UGC_SEASON'],
-    11: ['DYNAMIC_TYPE_DRAW'],
-    12: ['DYNAMIC_TYPE_ARTICLE'],
-    17: ['DYNAMIC_TYPE_LIVE_RCMD', 'DYNAMIC_TYPE_FORWARD', 'DYNAMIC_TYPE_WORD', 'DYNAMIC_TYPE_COMMON_SQUARE'],
-    19: ['DYNAMIC_TYPE_MEDIALIST']
-  }
-  for (const key in typeMap) {
-    if (typeMap[key] && typeMap[key].includes(type)) {
-      return parseInt(key, 10)
-    }
+export function mapping_table (type: string): 1 | 11 | 12 | 17 | 19 {
+  for (const [areaType, dynamicTypes] of COMMENT_AREA_TYPES) {
+    // 用 some 而不是 includes：readonly 字面量元组的 includes 只收同为字面量的实参
+    if (dynamicTypes.some(item => item === type)) return areaType
   }
   return 1
 }

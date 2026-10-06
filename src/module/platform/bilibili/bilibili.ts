@@ -19,14 +19,27 @@ import fs from 'fs'
 import type { BaseEvent } from '@/module/utils/types'
 import { at } from '@/module/utils/record'
 import { buildBangumiPayload } from './bangumi'
-import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliAcceptDescription, getBilibiliDash, getBilibiliDurl, getBilibiliPayload, getBilibiliStreamResolution, getBilibiliVideoStream, pickBilibiliStreamUrl } from './stream'
+import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliAcceptDescription, getBilibiliDash, getBilibiliDurl, getBilibiliPayload, getBilibiliStreamResolution, getBilibiliVideoStream, pickBilibiliStreamUrl, pickFirstBilibiliStreamUrl } from './stream'
 import { formatVideoStats } from './text-stats'
 import { bilibiliProcessVideos, getvideosize } from './videoQuality'
 import { resolveVideoPage } from './video-page'
 import type { BangumiInfoResponse, BangumiPlayResponse, BilibiliConstructorData, BilibiliDanmakuItem, BilibiliResourceDataType as BilibiliDataType, BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, BilibiliQualityResult, BilibiliVideoStream, CommentsResponse, GetVideoInput, UserProfileResponse, VideoInfoResponse } from './types'
+import type { ParseWorkType } from '@/types/database'
 import { kkkLogger } from '@/module/utils/logger'
 
 const { bilibiliApiUrls } = loadAmagiEnums()
+
+/**
+ * 链接解析出的类型 → 统计用的内容形态。
+ * B站这边类型在构造时就定了（`data.type`），不像抖音要等作品详情回来才知道，
+ * 所以直接查表，命中不了说明不是可解析的类型，留空让调用方跳过计数。
+ */
+const BILIBILI_WORK_TYPES: Record<string, ParseWorkType> = {
+  one_video: 'video',
+  bangumi_video_info: 'bangumi',
+  dynamic_info: 'dynamic',
+  live_room_detail: 'live'
+}
 
 export class Bilibili extends Base {
   declare e: BilibiliEvent
@@ -37,11 +50,13 @@ export class Bilibili extends Base {
   islogin: boolean
   downloadfilename: string
   forceBurnDanmaku: boolean
+  /** 本次解析的内容形态，供统计埋点读取 */
+  workType?: ParseWorkType
   override get botadapter (): string {
     // 测试和部分调用方会直接从原型创建轻量实例，此时构造器尚未设置 e。
     const adapter = (this.e as BilibiliEvent | undefined)?.bot?.adapter
     const adapterName = typeof adapter === 'string' ? adapter : adapter?.name
-    // Base 的类型承诺为 string，但本子类迁移前在无事件时就返回 undefined；保留该运行时契约。
+    // Base 的类型承诺为 string，但本子类在无事件时返回 undefined；保留该运行时契约。
     return adapterName as string
   }
 
@@ -56,6 +71,7 @@ export class Bilibili extends Base {
     this.e = e as BilibiliEvent
     this.isVIP = false
     this.Type = data?.type
+    this.workType = BILIBILI_WORK_TYPES[data?.type as string]
     this.islogin = data?.USER?.STATUS === 'isLogin'
     this.downloadfilename = ''
     this.forceBurnDanmaku = options?.forceBurnDanmaku ?? false
@@ -123,13 +139,13 @@ export class Bilibili extends Base {
   }
 
   /**
-   * `parse()` 原来的 `case 'one_video'`。
+   * `one_video` 分支：视频信息、视频本体、评论图三路并发。
    *
    * 普通 reply 不用记账：`parse()` 给 `this.e.reply` 包了一层记账壳，这里拿到的是同一个 `this.e`，发成功自动置位；
    * 只有群文件路径不经 `this.e.reply`，才靠返回值把手动置位带回调用点。
    *
    * @param iddata - getid 提取的资源 ID 数据
-   * @returns `outcome` 有值等价于原来的提前 return；`undefined` 等价于原来的 `break`，调用点继续走 `sentContent` 收口；`sent` 等价于原来手动置位过 `sentContent`
+   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示群文件路径发出去了
    */
   private async parseOneVideo (iddata: BilibiliIdData): Promise<{ outcome?: ParseAttempt, sent: boolean }> {
     let sentContent = false
@@ -139,12 +155,11 @@ export class Bilibili extends Base {
       return { outcome: parseUnresolved(`one_video 链接提不出 BV 号: ${JSON.stringify(iddata)}`), sent: sentContent }
     }
     // Amagi 以方法名分派固定响应；第三方边界在各调用点收窄到本文件读取的字段。
-    const infoData = await this.amagi.bilibili.fetchVideoInfo({ bvid: iddata.bvid, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as VideoInfoResponse
+    const infoData = await this.amagi.bilibili.fetchVideoInfo({ bvid: iddata.bvid }, buildAmagiRequestConfig()) as VideoInfoResponse
     const playUrlData = await this.amagi.bilibili.fetchVideoStreamUrl({
       avid: infoData.data.data.aid,
-      cid: resolveVideoPage(infoData.data.data, iddata.p).cid,
-      typeMode: 'strict'
-    }, Config.cookies.bilibili, buildAmagiRequestConfig())
+      cid: resolveVideoPage(infoData.data.data, iddata.p).cid
+    }, buildAmagiRequestConfig())
     this.islogin = (await checkCk()).Status === 'isLogin'
 
     const { owner, pic, title, stat, desc } = infoData.data.data
@@ -161,17 +176,19 @@ export class Bilibili extends Base {
     let preparePlaybackPromise: Promise<void> | undefined
     const preparePlayback = (): Promise<void> => {
       preparePlaybackPromise ||= (async () => {
-        if (this.islogin && Config.bilibili.videopriority === false && playUrlPayload.dash?.video?.length && playUrlPayload.dash?.audio?.length) {
+        if (this.islogin && Config.bilibili.videopriority === false && playUrlPayload.dash?.video?.length) {
           const simplify = dedupeBilibiliVideoStreams(playUrlPayload.dash.video)
           playUrlPayload.dash.video = simplify
+          // 无音轨稿件这里是空串，下游只算视频那一路的体积
+          const audioUrl = pickFirstBilibiliStreamUrl(playUrlPayload.dash.audio)
           correctList = await bilibiliProcessVideos({
             accept_description: playUrlPayload.accept_description || [],
             bvid: infoData.data.data.bvid,
             qn: Config.bilibili.videoQuality
-          }, simplify, pickBilibiliStreamUrl(playUrlPayload.dash.audio[0]))
+          }, simplify, audioUrl)
           playUrlPayload.dash.video = correctList.videoList
           playUrlPayload.accept_description = correctList.accept_description
-          videoSize = await getvideosize(pickBilibiliStreamUrl(correctList.videoList[0]), pickBilibiliStreamUrl(playUrlPayload.dash.audio[0]), infoData.data.data.bvid)
+          videoSize = await getvideosize(pickBilibiliStreamUrl(correctList.videoList[0]), audioUrl, infoData.data.data.bvid)
           return
         }
         videoSize = ((playUrlStream?.size || 0) / (1024 * 1024)).toFixed(2)
@@ -182,7 +199,7 @@ export class Bilibili extends Base {
     const sendVideoInfo = hasBilibiliContent('简介', 'info') && (Config.bilibili?.displayContent || []).length > 0
       ? async (): Promise<void> => {
         if (Config.bilibili.videoInfoMode === 'image') {
-          const userProfileData = await this.amagi.bilibili.fetchUserCard({ host_mid: Number(owner.mid), typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as UserProfileResponse
+          const userProfileData = await this.amagi.bilibili.fetchUserCard({ host_mid: Number(owner.mid) }, buildAmagiRequestConfig()) as UserProfileResponse
           let hotDanmaku: ReturnType<typeof getHotBilibiliDanmaku> = []
           if (Config.bilibili.showDanmakuInVideoInfo) {
             const { cid: danmakuCid, duration: danmakuDuration } = resolveVideoPage(infoData.data.data, iddata.p)
@@ -265,8 +282,7 @@ export class Bilibili extends Base {
           await this.e.reply(`设定的最大上传大小为 ${Config.upload.filelimit}MB\n当前解析到的视频大小为 ${Number(videoSize)}MB\n` + '视频太大了，还是去B站看吧~', { reply: true })
           return
         }
-        // 度量在体积检查之后、发送之前：超限已 return 不计。duration 单位秒；
-        // videoSize 是「视频 + 音频」的 MB 字符串，换回字节
+        // 度量在体积检查之后、发送之前：超限已 return 不计。duration 单位秒，videoSize 是「视频 + 音频」的 MB 字符串，换回字节
         const metricsDuration = resolveVideoPage(infoData.data.data, iddata.p).duration
         const metricsBytes = Number(videoSize) > 0 ? Math.round(Number(videoSize) * 1024 * 1024) : undefined
         reportMedia({
@@ -296,9 +312,9 @@ export class Bilibili extends Base {
           async () => await this.amagi.bilibili.fetchComments({
             number: commentLimit,
             type: 1,
-            oid: infoData.data.data.aid.toString(),
-            typeMode: 'strict'
-          }, '', buildAmagiRequestConfig()),
+            oid: infoData.data.data.aid.toString()
+            // 评论匿名取：带上登录态只会多一层风控交叉校验，这条接口本来不需要身份
+          }, buildAmagiRequestConfig('')),
           SOFT_ERROR_CODES.bilibili
         ) as CommentsResponse
         // UP 主关评论区是正常拒绝：明确告知一句，不出空评论卡
@@ -319,7 +335,8 @@ export class Bilibili extends Base {
           VideoSize: Config.bilibili.videopriority === true || !this.islogin ? ((playUrlStream?.size || 0) / (1024 * 1024)).toFixed(2) : videoSize,
           Resolution: getBilibiliStreamResolution(playUrlStream),
           ImageLength: 0,
-          shareurl: 'https://b23.tv/' + infoData.data.data.bvid
+          shareurl: 'https://b23.tv/' + infoData.data.data.bvid,
+          AuthorAvatar: owner.face
         })
         await this.e.reply(this.mkMsg(commentImage, [
           {
@@ -346,15 +363,15 @@ export class Bilibili extends Base {
   }
 
   /**
-   * `parse()` 原来的 `case 'bangumi_video_info'`。
+   * `bangumi_video_info` 分支：列出剧集、等用户选集、取流下载。
    *
    * @param iddata - getid 提取的资源 ID 数据
    * @param callReply - `parse()` 包装前的原始 reply；进度提示走它，刻意不计入 sentContent
-   * @returns `outcome` 有值等价于原来的提前 return；`undefined` 等价于原来的 `break`，调用点继续走 `sentContent` 收口；`sent` 等价于原来手动置位过 `sentContent`
+   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示视频确实发出去了
    */
   private async parseBangumiVideo (iddata: BilibiliIdData, callReply: BilibiliEvent['reply']): Promise<{ outcome?: ParseAttempt, sent: boolean }> {
     let sentContent = false
-    const videoInfo = await this.amagi.bilibili.fetchBangumiInfo({ [iddata.isEpid ? 'ep_id' : 'season_id']: iddata.realid, typeMode: 'strict' }, Config.cookies.bilibili, buildAmagiRequestConfig()) as BangumiInfoResponse
+    const videoInfo = await this.amagi.bilibili.fetchBangumiInfo({ [iddata.isEpid ? 'ep_id' : 'season_id']: iddata.realid }, buildAmagiRequestConfig()) as BangumiInfoResponse
     this.islogin = (await checkCk()).Status === 'isLogin'
     this.isVIP = (await checkCk()).isVIP
 
@@ -503,7 +520,7 @@ export class Bilibili extends Base {
     const streamHeaders = { Referer: this.headers?.Referer, Cookie: '' }
     // 资源键带上流类型：视频和音频的候选地址不能混；键由调用方给，tag 会退化成时间戳
     const resourceBase = resourceKey ?? ''
-    // 测速只开给视频流：音频几兆不值得等握手，且主机名相同会命中视频那次的缓存
+    // 音频流也测速：它曾被单独掐到 0.07MB/s（视频流同时还有 10MB/s），而两条流是并发下的，跳过测速并不能蹭到视频那次的缓存
     const probeCdn = Config.bilibili.bilibiliCdnProbe === true
     const [bmp4, bmp3] = await Promise.all([
       downloadFile(videoUrl, {
@@ -517,7 +534,8 @@ export class Bilibili extends Base {
         title: `Bil_A_${suffix}.mp3`,
         headers: streamHeaders,
         candidates: audioCandidates,
-        resource: resourceBase ? `${resourceBase}:audio` : undefined
+        resource: resourceBase ? `${resourceBase}:audio` : undefined,
+        probeCdn
       })
     ])
 
@@ -673,8 +691,7 @@ export class Bilibili extends Base {
         resource: videoId ? `bili:${videoId}:video` : undefined
       })
     } else {
-      // 未登录 / ck 失效 / 视频优先时发直链。必须同时认 durl 和 dash：amagi 按 cookie 是否为空分流，
-      // 本插件按 checkCk 判登录，ck 填了但失效时只回 dash；dash 的 video 无音轨，有 audio 就合流
+      // 未登录 / ck 失效 / 视频优先时发直链。必须同时认 durl 和 dash：amagi 按 cookie 是否为空分流，本插件按 checkCk 判登录，ck 填了但失效时只回 dash；dash 的 video 无音轨，有 audio 就合流
       const durl = getBilibiliDurl(playUrlData)[0]
       const durlUrl = durl?.url
       const dash = getBilibiliDash(playUrlData)

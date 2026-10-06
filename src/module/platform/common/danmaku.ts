@@ -186,8 +186,7 @@ export const burnDanmaku = async (
 
   try {
     const assFilterPath = normalizeFilterPath(assPath)
-    // normalizeFilterPath 的转义仍然要做：那是 ffmpeg 滤镜解析器自己的引号规则
-    // （Windows 盘符的 `:`、路径里的 `'`），跟 shell 无关，execFile 不会替它处理
+    // normalizeFilterPath 的转义是 ffmpeg 滤镜解析器自己的引号规则（Windows 盘符的 `:`、路径里的 `'`），跟 shell 无关，execFile 不会替它处理
     const result = await ffmpeg([
       '-y',
       '-i', videoPath,

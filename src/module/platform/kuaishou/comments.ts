@@ -28,22 +28,32 @@ export interface KuaishouComment {
   reply_comment_total: number
 }
 
-/** 接口原样返回的评论项 */
+/** 接口原样返回的评论项，字段名是 H5 REST 的 snake_case */
 export interface RawKuaishouComment {
-  commentId?: string
-  authorName?: string
+  comment_id?: string
+  author_name?: string
   headurl?: string
   content?: string
   timestamp?: number
-  likedCount?: number
-  realLikedCount?: number
+  /** 展示值，实测「1.2万」这种字符串也会出现 */
+  likedCount?: string | number
   subCommentCount?: number
 }
 
-/** 评论接口响应，两种嵌套深度都见过 */
+/** `subCommentsMap` 里的一组子评论，键是根评论的 `comment_id` */
+export interface RawKuaishouSubCommentGroup {
+  subComments?: RawKuaishouComment[]
+  pcursor?: string
+}
+
+/** 评论接口响应（H5 `photo/comment/list`），条目与游标都在顶层 */
 export interface RawCommentPayload {
-  data?: { visionCommentList?: { rootComments?: RawKuaishouComment[] } }
-  visionCommentList?: { rootComments?: RawKuaishouComment[] }
+  /** 接口状态码，`1` = 成功 */
+  result: number
+  /** 根评论；没有评论时是空数组 */
+  rootComments: RawKuaishouComment[]
+  /** 子评论按根评论 ID 分组。本函数只出根评论，留在类型里是为了标明回复串在 H5 这套里的位置 */
+  subCommentsMap?: Record<string, RawKuaishouSubCommentGroup>
 }
 
 interface MentionToken {
@@ -150,29 +160,26 @@ export const buildKuaishouRichText = (
  *   取值和「要不要出评论图」的判断必须来自同一处，分头各读一次配置就会出现
  *   「面板设了 0，判断说不发、这里却切出 5 条」这种对不上的情况
  */
-export default async function comments (
+export default function comments (
   data: RawCommentPayload | null | undefined,
   emojidata: KuaishouEmoji[],
   limit: number
-): Promise<KuaishouComment[]> {
-  const rootComments = data?.data?.visionCommentList?.rootComments || data?.visionCommentList?.rootComments || []
+): KuaishouComment[] {
+  const rootComments = data?.rootComments
   if (!Array.isArray(rootComments) || rootComments.length === 0) return []
 
   const jsonArray: KuaishouComment[] = rootComments
     .filter((item): item is RawKuaishouComment => Boolean(item))
     .map((item, index) => ({
       id: index + 1,
-      cid: item.commentId || '',
-      aweme_id: item.commentId || '',
-      nickname: item.authorName || '',
+      cid: item.comment_id || '',
+      aweme_id: item.comment_id || '',
+      nickname: item.author_name || '',
       userimageurl: item.headurl || '',
       text: buildKuaishouRichText(item.content, emojidata),
-      // 点赞数保持原始数字：模板里 formatKuaishouLikeCount(count: number) 自己做万位换算，
-      // 这边再转成 '1.2w' 字符串的话 `count >= 10000` 恒为 false，等于把它的换算废掉
-      digg_count: Number(item.realLikedCount ?? item.likedCount) || 0,
-      // 快手给的是毫秒，模板 formatKuaishouCommentTime 要的也是毫秒。
-      // 老实现在这里塞 '3分钟前' 这种文本，模板 `if (!timestamp) return ''` 拦不住非空字符串，
-      // 一路走到 date-fns 的 `format(Invalid Date, 'yyyy-MM-dd')` 抛 RangeError（实测必炸）
+      // H5 这条没有 PC GraphQL 独有的 realLikedCount，只剩展示用的 likedCount：解不出数字（「1.2万」这类）就沿用兜底 0，别拿字符串去喂模板的 formatKuaishouLikeCount(count: number)
+      digg_count: Number(item.likedCount) || 0,
+      // 快手给的是毫秒，模板 formatKuaishouCommentTime 要的也是毫秒；塞 '3分钟前' 这类文本会穿过模板的 `if (!timestamp)` 一路走到 date-fns 抛 RangeError
       create_time: Number(item.timestamp) || 0,
       reply_comment_total: item.subCommentCount || 0
     }))

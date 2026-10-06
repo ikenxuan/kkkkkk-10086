@@ -5,12 +5,12 @@ import { fetchDouyinMusicDetail, getDouyinMusicianName, resolveDouyinMusicInfo }
 import { getUploadRecordEvent, narrowApiResponse } from './parse-shared'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
 import { firstUrl } from '@/module/utils/record'
-import type { AmagiProxyClient } from '@/module/utils/types'
+import type { AmagiFetchers } from '@/module/utils/types'
 import type { DouyinConstructorData, DouyinRuntimeEvent, MusicResponse, UserInfoResponse } from './types'
 
 /** 原声支线从 DouYin 实例借走的能力，只传这几样，免得 douyin.ts 与本模块互相 import */
 export interface DouyinMusicWorkIo {
-  amagi: AmagiProxyClient
+  amagi: AmagiFetchers
   e: DouyinRuntimeEvent
   send: (...args: Parameters<DouyinRuntimeEvent['reply']>) => Promise<unknown>
   mkMsg: (msg: unknown, btns?: unknown[]) => unknown[]
@@ -30,21 +30,20 @@ export const runDouyinMusicWork = async (
   const musicId = data.music_id ?? ''
   // 取数三段式按数据质量排：music/detail → 游客接口兜底 → amagi 撞墙出错误卡；细节见 musicInfo.ts
   const resolved = (await fetchDouyinMusicDetail(musicId, {
-    fetchMusicInfo: async (id) => await douyinFetcher.fetchMusicInfo({ music_id: id, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig())
+    fetchMusicInfo: async (id) => await douyinFetcher.fetchMusicInfo({ music_id: id }, buildAmagiRequestConfig())
   })) ?? (await resolveDouyinMusicInfo(musicId, {
-    parseWork: async (awemeId) => await douyinFetcher.parseWork({ aweme_id: awemeId, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig())
+    parseWork: async (awemeId) => await douyinFetcher.parseWork({ aweme_id: awemeId }, buildAmagiRequestConfig())
   }))
   let music = resolved?.music_info
   if (!music) {
     const MusicData = narrowApiResponse<MusicResponse>(await io.amagi.douyin.fetchMusicInfo({
-      music_id: musicId,
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()), '音乐数据')
+      music_id: musicId
+    }, buildAmagiRequestConfig()), '音乐数据')
     music = MusicData.data.music_info
   }
   if (!music) throw new Error('音乐数据缺少 music_info')
   const sec_uid = music.sec_uid
-  const UserData = narrowApiResponse<UserInfoResponse>(await io.amagi.douyin.fetchUserProfile({ sec_uid, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()), '用户主页数据')
+  const UserData = narrowApiResponse<UserInfoResponse>(await io.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()), '用户主页数据')
   // 探活先于渲染：卡片上那个「音乐文件」按钮和后面真正上传的必须是同一条，否则按钮可能指向一个已经打不开的镜像
   const musicInfoUrl = (await pickReachableMusicUrl(getDouyinMusicUrlCandidates(music))) || getDouyinMusicUrl(music)
   const musicianName = getDouyinMusicianName(music)
@@ -57,7 +56,7 @@ export const runDouyinMusicWork = async (
       create_time: Time(0),
       user_count: Common.count(music.user_count),
       avater_url: firstUrl(music.avatar_large) || firstUrl(UserData.data.user.avatar_larger),
-      // 契约里这五个必填、接口这几个字段却都可选，模板又是直接印（`粉丝: {fans}`），漏出来就是 undefined
+      // 契约里下面这几项必填、接口对应字段却都可选，模板又是直接印（`粉丝: {fans}`），漏出来就是 undefined
       fans: Number(UserData.data.user.mplatform_followers_count || UserData.data.user.follower_count) || 0,
       following_count: Number(UserData.data.user.following_count) || 0,
       total_favorited: Number(UserData.data.user.total_favorited) || 0,

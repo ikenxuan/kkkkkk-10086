@@ -35,8 +35,7 @@ export const bilibiliProcessVideos = async <T extends BilibiliVideoStream & { ba
   videoList: T[],
   audioUrl: string
 ): Promise<BilibiliQualityResult<T>> => {
-  // 刻意用 && 而不是上游的 ||：0 表示自动挡，任一为 0 就走自动挡。
-  // 上游写法会让显式 qn: 0 落进手动挡、targetQuality 算成 0 而选到最低画质
+  // 刻意用 && 而不是上游的 ||：0 表示自动挡，任一为 0 就走自动挡；上游写法会让显式 qn: 0 落进手动挡、targetQuality 算成 0 而选到最低画质
   if (qualityOptions.qn !== 0 && Config.bilibili.videoQuality !== 0) {
     // || 80：videoQuality 缺省时 targetQuality 是 undefined，比较全 false 会落到最低画质
     const targetQuality = qualityOptions.qn || Config.bilibili.videoQuality || 80
@@ -59,8 +58,7 @@ export const bilibiliProcessVideos = async <T extends BilibiliVideoStream & { ba
       }
     }
 
-    // videoList 为空时 matchedVideo 是 undefined（未登录 / ck 失效 / 番剧无权限可达），
-    // 守卫退回 accept_description[0] 再退 '未知'
+    // videoList 为空时 matchedVideo 是 undefined（未登录 / ck 失效 / 番剧无权限可达），守卫退回 accept_description[0] 再退 '未知'
     const matchedQuality = (matchedVideo?.id && qnd[matchedVideo?.id]) || qualityOptions.accept_description[0] || '未知'
     qualityOptions.accept_description = [matchedQuality]
     videoList = matchedVideo ? [matchedVideo] : []
@@ -90,26 +88,19 @@ export const bilibiliProcessVideos = async <T extends BilibiliVideoStream & { ba
 
   kkkLogger.info('所有视频大小结果:', results)
 
-  // 在所有不超过体积上限的清晰度里挑体积最大的那个（也就是画质最好的那个）。
-  // `maxSize - size` 最小 等价于 size 最大，严格小于比较让并列时保留先遍历到的；
-  // results 的键是数字字符串，JS 按数字升序枚举，所以并列时留下的是较低清晰度。
-  //
-  // 两个上限同时生效、谁更严谁说话：`upload.filelimit`（视频拦截阈值）是上传环节真会拒的
-  // 硬闸（本文件 getvideo 的体积硬拒读的就是它，且只在 usefilelimit 开着时算数），
-  // `maxAutoVideoSize` 只是画质偏好。只认前者会让面板上那一项白填，只认后者又会选中一条
-  // 注定被上传拒掉的流。任一填 0 表示该路不设限，靠 filter 滤掉。
-  //
-  // 都没有效值时兜底 100：这几项在 src/types/config.ts 里都是可选字段，缺省时算出 undefined，
-  // `size <= undefined` 恒为 false，于是每条流都被判超限、直接掉进最低画质兜底 —— 自动挡形同废掉。
+  // 两个上限取更严者：`maxAutoVideoSize` 只是画质偏好，`upload.filelimit` 是上传环节真会拒的硬闸（只在 usefilelimit 开着时算数）；只认前者会让面板上那一项白填，只认后者又会选中一条注定被上传拒掉的流
   const preferredMaxSize = qualityOptions?.maxAutoVideoSize ?? Config.bilibili.maxAutoVideoSize
   const hardLimit = Config.upload.usefilelimit ? Config.upload.filelimit : undefined
+  // 任一填 0 表示该路不设限，靠 filter 滤掉
   const limits = [preferredMaxSize, hardLimit].filter((value): value is number => typeof value === 'number' && value > 0)
+  // 兜底 100：两项在 src/types/config.ts 里都是可选字段，缺省时 `size <= undefined` 恒为 false，每条流都被判超限、直接掉进最低画质兜底，自动挡形同废掉
   const maxSize = limits.length > 0 ? Math.min(...limits) : 100
   kkkLogger.info('最大允许大小:', maxSize, 'MB')
 
   let closestId: number | null = null
   let smallestDifference = Infinity
 
+  // 在所有不超上限的清晰度里挑体积最大（也就是画质最好）的那个：`maxSize - size` 最小等价于 size 最大，严格小于让并列时保留先遍历到的 —— results 的键是数字字符串、JS 按数字升序枚举，所以并列留下的是较低清晰度
   Object.entries(results).forEach(([id, sizeStr]) => {
     const idNum = Number(id)
     const size = parseFloat(sizeStr.replace('MB', ''))

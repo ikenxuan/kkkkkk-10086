@@ -160,8 +160,7 @@ export const enqueueLivePreview = async (
   const roomKey = livePreviewRoomKey(platform, roomId)
   const existing = queue.get(roomKey) ?? (active?.roomKey === roomKey ? active : undefined)
 
-  // 深度上限只拦「新房间」：已经在队里的房间再来一个订阅者，只是名单加一行，
-  // 不多一次录制，没有理由拒绝。
+  // 深度上限只拦「新房间」：已经在队里的房间再来一个订阅者只是名单加一行，不多一次录制，没有理由拒绝
   if (!existing && queue.size >= MAX_QUEUE_DEPTH) {
     kkkLogger.debug(`[直播预览] 队列已满（${MAX_QUEUE_DEPTH}），丢弃 ${roomKey}`)
     return
@@ -174,17 +173,14 @@ export const enqueueLivePreview = async (
 
   const job = existing ?? { platform, roomKey, roomUrl, events: [], ledger: Promise.resolve() }
   job.events.push(e)
-  // 串在现有链后面而不是并发发起：同一房间的多个订阅者写的是同一张表，
-  // 顺序写让「先到的排在前面」这件事在账本里也成立。
-  // catch 收在这里，否则一次落盘失败会让 drain 那边的 await 变成未处理的 rejection。
+  // 串在现有链后面而不是并发发起：同一房间的多个订阅者写同一张表，顺序写让「先到的排在前面」在账本里也成立；catch 收在这里，否则一次落盘失败会让 drain 那边的 await 变成未处理的 rejection
   job.ledger = job.ledger
     .then(write)
     .catch(error => kkkLogger.debug(`[直播预览] ${roomKey} 落盘失败`, error))
   if (!existing) queue.set(roomKey, job)
 
   startDraining()
-  // 认领已经在上面同步做完了，这里 await 只是让调用点的「入队完成」包含落盘，
-  // 不影响去重。录制本身不在这条 await 上 —— 那才是「不占解析预算」的关键。
+  // 认领已经在上面同步做完了，这里 await 只是让调用点的「入队完成」包含落盘，不影响去重；录制本身不在这条 await 上，那才是「不占解析预算」的关键
   await job.ledger
 }
 
@@ -213,12 +209,9 @@ const drain = async (): Promise<void> => {
     } catch (error) {
       kkkLogger.debug(`[直播预览] ${job.roomKey} 录制失败`, error)
     }
-    // 发完就退出去重域。这之后同一个房间再被转，应该重新录一段新的 ——
-    // 挂到这个已经发完的项上只会让那个人什么都收不到。
+    // 发完就退出去重域：这之后同一个房间再被转应该重新录一段新的，挂到这个已经发完的项上只会让那个人什么都收不到
     active = null
-    // 无论成败都放掉账本：失败了不该在下次重启时又试一遍，那时候直播多半已经结束。
-    // 先等落盘链跑完 —— 迟到的那条订阅行落在 release 之后就成了孤儿，
-    // 下次启动会把它当未完成的项再录一遍（见 PreviewJob.ledger）。
+    // 无论成败都放掉账本（失败了不该下次重启又试一遍，那时直播多半已结束）；先等落盘链跑完 —— 迟到的那条订阅行落在 release 之后就成了孤儿，下次启动会把它当未完成的项再录一遍（见 PreviewJob.ledger）
     await job.ledger
     const db = await getLivePreviewDB()
     await db?.release(job.roomKey)
@@ -396,8 +389,7 @@ export const stopLivePreviewQueue = async (timeoutMs = 30_000): Promise<number> 
 
   const current = draining
   if (current) {
-    // 超时只是放手不等，不取消录制：FFmpeg 那一段有自己的时长上限，
-    // 强行中断反而会留下半个文件
+    // 超时只是放手不等，不取消录制：FFmpeg 那一段有自己的时长上限，强行中断反而会留下半个文件
     await Promise.race([
       current,
       new Promise<void>(resolve => { setTimeout(resolve, timeoutMs).unref?.() })
@@ -406,8 +398,7 @@ export const stopLivePreviewQueue = async (timeoutMs = 30_000): Promise<number> 
   return pendingCount
 }
 
-// 换代前必须先关这一代的队列，否则新代的 restoreLivePreviewQueue 会把账本里
-// 同一批行再排一次，同一个房间两代同时录。
+// 换代前必须先关这一代的队列，否则新代的 restoreLivePreviewQueue 会把账本里同一批行再排一次，同一个房间两代同时录
 registerDisposer('livePreview:queue', () => stopLivePreviewQueue())
 
 /** 测试用：清掉内存队列。生产路径不该调它 */
@@ -430,8 +421,7 @@ export const __resetLivePreviewQueue = (): void => {
 export const __awaitLivePreviewIdle = async (timeoutMs = 5000): Promise<void> => {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    // 每轮重新读：`draining` 由 startDraining 的 finally 改写，
-    // 写在 while 条件里会被 no-unmodified-loop-condition 判成不变量
+    // 每轮重新读：`draining` 由 startDraining 的 finally 改写，写在 while 条件里会被 no-unmodified-loop-condition 判成不变量
     const current = draining
     if (!current) return
     if (Date.now() > deadline) throw new Error('直播预览队列在超时前没有跑空')

@@ -1,6 +1,5 @@
 import { baseHeaders, Networks } from '@/module/utils/index'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
-import Config from '@/module/utils/Config'
 import { kkkLogger } from '@/module/utils/logger'
 
 /** B站数据类型 */
@@ -40,26 +39,21 @@ export interface BilibiliIdData {
   room_id?: string
 }
 
-/** av 号转 BV 号的返回结构，仅声明本文件读取的字段 */
-interface ConvertAvToBvResult {
-  data: {
-    data: {
-      bvid: string
-    }
-  }
-}
-
-/** getid 的可注入依赖，仅供测试替换真实 amagi。`typeMode` 必须是字面量：amagi 严格重载按 `typeMode: 'strict'` 挑返回类型，宽化成 string 两个重载都匹配不上 */
+/** getid 的可注入依赖，仅供测试替换真实 amagi */
 export interface BilibiliIdDependencies {
-  convertAvToBv: (options: { avid: number, typeMode: 'strict' }) => Promise<ConvertAvToBvResult>
+  /** av 号换 BV 号，返回 bvid */
+  convertAvToBv: (options: { avid: number }) => Promise<string | undefined>
 }
 
 let defaultDependencies: BilibiliIdDependencies | undefined
 
 const getDefaultDependencies = (): BilibiliIdDependencies => {
   defaultDependencies ??= {
-    convertAvToBv: async (options) =>
-      await bilibiliFetcher.convertAvToBv(options, Config.cookies.bilibili, buildAmagiRequestConfig()) as ConvertAvToBvResult
+    convertAvToBv: async (options) => {
+      // 必须先落到无标注 const：直接放进有返回类型的位置，fetcher 的 TData 泛型会按上下文推断，等于不校验 amagi 的真实返回类型
+      const result = await bilibiliFetcher.convertAvToBv(options, buildAmagiRequestConfig())
+      return result.data?.bvid
+    }
   }
   return defaultDependencies
 }
@@ -114,8 +108,7 @@ export const getBilibiliID = async (
       return { type: 'undefined' }
     }
 
-    // 长链接和入参一样说明 getLongLink() 没跟出重定向，用 fetch 再试一次；
-    // 比较对象必须是补过协议的 absoluteUrl，拿原始 url 比时裸域名输入永远不相等，这条兜底会被无声跳过
+    // 长链接和入参一样说明 getLongLink() 没跟出重定向，用 fetch 再试一次；比较对象必须是补过协议的 absoluteUrl，拿原始 url 比时裸域名输入永远不相等，这条兜底会被无声跳过
     if (longLink === absoluteUrl) {
       const response = await fetch(longLink, { redirect: 'follow' })
       if (response.url && response.url !== absoluteUrl) longLink = response.url
@@ -128,15 +121,13 @@ export const getBilibiliID = async (
         (url) => /video[/-]([A-Za-z0-9]+)\/?/.test(url) && !url.includes('video-quick'),
         async (url) => {
           const bvideoMatch = /video[/-]([A-Za-z0-9]+)\/?|bvid=([A-Za-z0-9]+)/.exec(url)
-          // bvid 来自正则、分P页码来自 URL 解析。解析不出来时只丢页码、仍然返回 bvid，
-          // 比整条链接解析失败强
+          // 分P页码解析不出来时只丢页码、仍然返回 bvid，比整条链接解析失败强
           const pParam = parseUrlSafely(url)?.searchParams.get('p') ?? /[?&]p=(\d+)/.exec(url)?.[1]
           const pValue = pParam ? parseInt(pParam, 10) : undefined
           let bvid = bvideoMatch ? bvideoMatch[1] || bvideoMatch[2] : undefined
           if (bvid && bvid.toLowerCase().startsWith('av')) {
             const avid = parseInt(bvid.replace(/^av/i, ''))
-            const convertResult = await dependencies.convertAvToBv({ avid, typeMode: 'strict' })
-            bvid = convertResult.data.data.bvid
+            bvid = await dependencies.convertAvToBv({ avid })
           }
           return {
             type: 'one_video',

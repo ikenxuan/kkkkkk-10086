@@ -1,8 +1,8 @@
 /**
  * 抖音平台的类型声明。
  *
- * 从 `douyin.ts` 与 `push.ts` 搬过来的接口与别名，形状保持原样。两个文件里同名不同形状的
- * 那几个，push 侧统一加 `Push` 前缀区分。
+ * 解析侧（`douyin.ts`）与推送侧（`push.ts`）的接口与别名集中在这里；两边同名不同形状的，
+ * push 侧统一加 `Push` 前缀区分。
  */
 
 import type { douyinComments } from './comments'
@@ -119,15 +119,12 @@ export interface DouyinVideo {
   /**
    * 码率梯级列表。
    *
-   * 这里曾经是非空元组 `[DyVideo, ...DyVideo[]]`，那个形状让 `bit_rate[0].play_addr`
-   * 在类型上完全合法：`noUncheckedIndexedAccess` 对元组的 0 号位**不**补 `undefined`，
-   * 于是整条解析链上的裸下标访问穿过了 lint、4 道 typecheck 和全部单测，
-   * 直到上游改字段才在线上以 `Cannot read properties of undefined (reading '0')` 现形。
-   *
-   * 现在是**可选数组**，两处放宽各对应一个真实的线上形态：
-   * 去掉元组下限让 `[0]` 带上 `| undefined`（接口给了空数组），
-   * 加 `?` 让整个字段可缺（接口把这一层删了，也就是线上那条报错的直接成因）。
-   * 别为了少写几个可选链把它收回去 —— 那等于把这批修复的护栏拆掉。
+   * 必须是**可选数组**，两处放宽各对应一个真实的线上形态：不设元组下限让 `[0]` 带上
+   * `| undefined`（接口给过空数组），`?` 让整个字段可缺（接口把这一层整个删过）。
+   * 别为了少写几个可选链收回成非空元组 `[DyVideo, ...DyVideo[]]` ——
+   * `noUncheckedIndexedAccess` 对元组的 0 号位**不**补 `undefined`，`bit_rate[0].play_addr`
+   * 在类型上完全合法，整条解析链上的裸下标访问会穿过 lint、4 道 typecheck 和全部单测，
+   * 直到线上以 `Cannot read properties of undefined (reading '0')` 现形。
    */
   bit_rate?: DyVideo[]
   cover?: UrlResource

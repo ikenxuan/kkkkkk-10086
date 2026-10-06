@@ -64,15 +64,14 @@ export const normalizePushTypes = (pushTypes: unknown): DouyinPushType[] => {
 /**
  * 取 Live 图的视频地址。
  *
- * 实现在 `workType.ts`，这里只做 re-export 保持既有导入路径 ——
- * 之前这里和 `douyin.ts` 各有一份自己拼 snssdk 地址的副本，两份都会踩同样的坑。
+ * 实现在 `workType.ts`，这里只做 re-export 保持既有导入路径。
  */
 export { getDouyinLiveVideoUrl }
 
 /**
  * `renderPushCard` 的产物。
  *
- * 攒成一个对象而不是逐个当形参：发卡和二次解析两段一共要用到九个渲染期算出来的值，
+ * 攒成一个对象而不是逐个当形参：发卡和二次解析两段要用到的渲染期中间值不少，
  * 摊平之后调用点的实参顺序没人盯得住。
  */
 interface DouyinPushCard {
@@ -102,12 +101,7 @@ export class DouYinpush extends Base {
    */
   constructor (e?: DouyinPushEvent, force = false) {
     super(e)
-    // 这里原来直接拦掉 QQBot：`if (this.botadapter === 'QQBot') { reply('不支持QQBot'); return }`。
-    // QQBot 开启全量消息后主动推送不再受限，所以这道拦截去掉。
-    //
-    // 顺带说明原来那段还有个坑：它是在构造函数里 `return`，对象照样被造出来，
-    // 只是漏掉了 `this.force = force` —— 调用方拿到的是一个「看着正常但 force 恒为 false」
-    // 的实例，然后继续往下跑。
+    // 不拦 QQBot：开启全量消息后主动推送不再受限
     this.force = force
   }
 
@@ -153,23 +147,21 @@ export class DouYinpush extends Base {
   /**
    * 补全新版推送字段，保持旧配置可直接运行。
    *
-   * 分两段：先把要联网的搜索做完，再一次性同步落盘。之前是边 await 边原地改
-   * `Config.pushlist.douyin`（那时候拿到的就是缓存原件），最后整份数组覆盖写 ——
-   * 这个方法每个推送周期都跑，中间任意一次超时都会留下「内存改了、磁盘没改」的状态。
+   * 分两段：先把要联网的搜索做完，再一次性同步落盘。这个方法每个推送周期都跑，
+   * 边 await 边原地改 `Config.pushlist.douyin`（拿到的就是缓存原件）再整份覆盖写的话，
+   * 中间任意一次超时都会留下「内存改了、磁盘没改」的状态。
    *
-   * @param {douyinPushItem[]} pushList 推送配置列表，只用来决定要查哪些短号
+   * @param pushList 推送配置列表，只用来决定要查哪些短号
    */
   async ensureConfigFields (pushList: DouyinPushConfigItem[]): Promise<void> {
     if (!pushList.length) return
 
-    // 联网阶段：老配置只有抖音号没有 sec_uid，得走搜索接口换。
-    // 结果先攒在 map 里，落盘那一步才能保持同步、中间没有 await 的余地。
+    // 联网阶段：老配置只有抖音号没有 sec_uid，得走搜索换；结果先攒 map，落盘那步才能同步无 await
     const resolved = new Map<string, { sec_uid: string, nickname?: string }>()
     for (const item of pushList) {
       if (item.sec_uid || !item.short_id) continue
       try {
-        // 先按 unique_id 精确解析，搜索只作兜底：它要签名（会被按概率拦），
-        // 且精确匹配失败后会退回 users[0]，有把订阅挂到同名另一个人身上的风险
+        // 先按 unique_id 精确解析，搜索只作兜底：它要签名（会被按概率拦），且精确匹配失败后会退回 users[0]，有把订阅挂到同名另一个人身上的风险
         const direct = await resolveDouyinUserByShortId(item.short_id)
         if (direct) {
           resolved.set(item.short_id, { sec_uid: direct.sec_uid, nickname: direct.nickname })
@@ -180,9 +172,8 @@ export class DouYinpush extends Base {
 
         const searchResult = await this.amagi.douyin.searchContent({
           query: item.short_id,
-          type: 'user',
-          typeMode: 'strict'
-        }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinSearchResponse
+          type: 'user'
+        }, buildAmagiRequestConfig()) as DouyinSearchResponse
         const users = this.getSearchUsers(searchResult)
         const matchedUser = users.find(userItem => {
           const user = userItem.user_info || userItem
@@ -221,16 +212,15 @@ export class DouYinpush extends Base {
           hasChanges = true
         }
       }
-      // 没改动就不写：这个方法每轮推送都跑，无条件写会白白触发
-      // 文件监听 → 缓存失效 → 下次读重新解析，还会反复重排 yaml
+      // 没改动就不写：这个方法每轮推送都跑，无条件写会白白触发文件监听 → 缓存失效 → 下次读重新解析，还会反复重排 yaml
       return hasChanges ? list : undefined
     })
   }
 
   /**
    * 兼容不同版本 amagi 的搜索结果结构。
-   * @param {DouyinSearchResponse} searchResult 搜索结果
-   * @returns {DouyinSearchUser[]}
+   * @param searchResult 搜索结果
+   * @returns
    */
   getSearchUsers (searchResult: DouyinSearchResponse): DouyinSearchUser[] {
     if (!Array.isArray(searchResult.data) && Array.isArray(searchResult.data?.user_list)) return searchResult.data.user_list
@@ -241,8 +231,8 @@ export class DouYinpush extends Base {
   }
 
   /**
-   * @param {WillBePushList} data - 待推送的抖音动态数据列表
-   * @returns {Promise<boolean>} - 返回处理结果，成功返回true
+   * @param data - 待推送的抖音动态数据列表
+   * @returns - 返回处理结果，成功返回true
    */
   async getdata (data: WillBePushList): Promise<boolean> {
     try {
@@ -255,14 +245,12 @@ export class DouYinpush extends Base {
         if (card.renderFailed) continue
 
         for (const target of pushItem.targets) {
-          // 这条卡片是否已经「不必再重发」：被过滤跳过、发送成功、或 bot/群不存在的兜底。
-          // 二次解析（视频/图集）失败不改变它 —— 卡片已经出去了，重发只会让群里看到两遍。
+          // 这条卡片是否已「不必再重发」：被过滤跳过、发送成功、或 bot/群不存在的兜底。二次解析失败不改变它 —— 卡片已经出去了，重发只会让群里看到两遍
           let cardDelivered = card.skip
           try {
             if (!card.skip) {
               cardDelivered = await this.deliverPushCard(target, pushItem, card)
-              // 门是「这一次真的发出去了」，不是 cardDelivered 本身：skip 时它恒为 true，
-              // 拿它当门会让被过滤掉的条目也去下载视频。这里在 `if (!card.skip)` 内，两者等价。
+              // 门是「这一次真的发出去了」而不是 cardDelivered 本身：skip 时它恒为 true，拿它当门会让被过滤掉的条目也去下载视频。这里在 `if (!card.skip)` 内，两者等价
               if (cardDelivered && Config.douyin?.push?.parsedynamic) {
                 await this.parsePushMedia(target, card)
               }
@@ -270,11 +258,7 @@ export class DouYinpush extends Base {
           } catch (error) {
             kkkLogger.error(error)
           } finally {
-            // 只有确实送达（或被过滤跳过）才写已推标记。
-            // 原来这里是无条件写的，理由是「防止 bot 上线发一堆消息」—— 但那个场景已经由
-            // 上面 bot/群不存在时的 message_id: '1' 兜底覆盖了。发送本身抛错（风控、网络抖动、
-            // 图片上传失败）时无条件写缓存，等于把这条作品永久吞掉，群里永远收不到。
-            // 直播不写作品缓存，它的去重走 updateLiveStatus。
+            // 只有确实送达（或被过滤跳过）才写已推标记：无条件写会在发送抛错（风控、网络抖动、图片上传失败）时把这条作品永久吞掉，而 bot/群不存在的场景已由上面的 message_id: '1' 兜底；直播不写作品缓存，它的去重走 updateLiveStatus
             if (!pushItem.living && cardDelivered) {
               await douyinDB?.addAwemeCache(card.actualAwemeId, pushItem.sec_uid, target.groupId, card.pushType)
             }
@@ -294,9 +278,9 @@ export class DouYinpush extends Base {
    * 和发送分开是因为这一段与 target 无关 —— 同一条作品推给 N 个群只该渲染一次，
    * 而下面两段每个 target 都要各跑一遍。
    *
-   * @param {string} awemeId - 推送列表的键，带 `post_`/`live_` 之类的类型前缀
-   * @param {DouyinPushItem} pushItem - 待推送条目
-   * @returns {Promise<DouyinPushCard>} 发送阶段要用到的全部渲染产物
+   * @param awemeId - 推送列表的键，带 `post_`/`live_` 之类的类型前缀
+   * @param pushItem - 待推送条目
+   * @returns 发送阶段要用到的全部渲染产物
    */
   private async renderPushCard (awemeId: string, pushItem: DouyinPushItem): Promise<DouyinPushCard> {
     const pushType = pushItem.pushType || (pushItem.living ? 'live' : 'post')
@@ -350,8 +334,7 @@ export class DouYinpush extends Base {
               // 直链模式让扫码直接拿到视频流；接口没给 play_addr 时退回作品页，模板契约的 share_url 不接受空串
               : buildDouyinPlayUrl(workData.video?.play_addr) || workPageUrl
 
-        // 喜欢/推荐列表有专用卡片：通用卡只有一个作者区，装不下
-        // 「甲喜欢了乙的作品」里的甲。source_user_info 就是甲（订阅者）。
+        // 喜欢/推荐列表有专用卡片：通用卡只有一个作者区，装不下「甲喜欢了乙的作品」里的甲，source_user_info 就是甲（订阅者）
         if (pushType === 'favorite' || pushType === 'recommend') {
           const listCardWork = {
             author: workData.author,
@@ -378,8 +361,7 @@ export class DouYinpush extends Base {
             avater_url: 'https://p3-pc.douyinpic.com/aweme/1080x1080/' + (workData.user_info.data.user.avatar_larger.uri || ''),
             share_url: shareUrl,
             username: workData.author.nickname,
-            // unique_id 和 short_id 都是可选字段，契约必填 string；
-            // 原来 unique_id 为 undefined（不是 ''）时直接把 undefined 传给模板
+            // unique_id 和 short_id 都是可选字段，而契约必填 string，两个都缺时必须落到兜底串而不是 undefined
             抖音号: (workData.user_info.data.user.unique_id || workData.user_info.data.user.short_id) || '无法获取',
             粉丝: Common.count(workData.user_info.data.user.follower_count),
             获赞: Common.count(workData.user_info.data.user.total_favorited),
@@ -411,10 +393,10 @@ export class DouYinpush extends Base {
    * 直播的去重标记写在这里而不是跟着作品缓存走：直播没有 aweme_id，重复推送只能靠
    * `updateLiveStatus` 拦，而它必须等卡片确实发出去之后才算数。
    *
-   * @param {PushTarget} target - 目标群与机器人账号
-   * @param {DouyinPushItem} pushItem - 待推送条目
-   * @param {DouyinPushCard} card - 渲染产物
-   * @returns {Promise<boolean>} 卡片是否送达（bot/群不存在的兜底也算送达）
+   * @param target - 目标群与机器人账号
+   * @param pushItem - 待推送条目
+   * @param card - 渲染产物
+   * @returns 卡片是否送达（bot/群不存在的兜底也算送达）
    */
   private async deliverPushCard (target: PushTarget, pushItem: DouyinPushItem, card: DouyinPushCard): Promise<boolean> {
     const { groupId, botId } = target
@@ -435,9 +417,9 @@ export class DouYinpush extends Base {
    * 整段自己吞异常、不往外冒：卡片这会儿已经发出去了，二次解析的失败要是掀翻了
    * `cardDelivered`，下一轮会把同一条作品的卡片再发一遍。
    *
-   * @param {PushTarget} target - 目标群与机器人账号
-   * @param {DouyinPushCard} card - 渲染产物
-   * @returns {Promise<void>}
+   * @param target - 目标群与机器人账号
+   * @param card - 渲染产物
+   * @returns
    */
   private async parsePushMedia (target: PushTarget, card: DouyinPushCard): Promise<void> {
     const { groupId, botId } = target
@@ -446,16 +428,14 @@ export class DouYinpush extends Base {
       if (isVideo) {
         try {
           /**
-           * 视频下载地址：直接用 `url_list` 的签名直链，不再 `getLongLink()` 跟随跳转。
+           * 视频下载地址：直接用 `url_list` 的签名直链，不跟随 `getLongLink()` 的跳转。
            *
-           * 解析路径（`pickDouyinPlayUrl`）早就改成这样了，推送路径漏了。跟随跳转有两个代价：
-           * 一是 302 会落到 cjjd14.com 这类 CDN，返回非 MP4 字节，下下来放不出来；
+           * 跟随跳转有两个代价：一是 302 会落到 cjjd14.com 这类 CDN，返回非 MP4 字节，下下来放不出来；
            * 二是 `getLongLink()` 用的是完整 GET，为了拿最终 URL 把整条视频缓冲了一遍。
            */
           const downloadUrl = workData.video && pickDouyinVideoSource(workData.video, {
             autoResolution: Config.douyin.autoResolution,
-            // 读 .length 不是守卫：bit_rate 缺失时这行日志自己就抛，
-            // 而且抛在下面把它交给 douyinProcessVideos 之前。
+            // 读 .length 不是守卫：bit_rate 缺失时这行日志自己就抛，而且抛在下面把它交给 douyinProcessVideos 之前
             skipAutoWhenEmptyBitRate: false,
             videoQuality: Config.douyin.push?.pushVideoQuality,
             maxAutoVideoSize: Config.douyin.push?.pushMaxAutoVideoSize,
@@ -504,14 +484,10 @@ export class DouYinpush extends Base {
             tempFileSink: temp
           })
           const imageres = built.messages
-          // 一张都没解析出来时只放弃这次二次解析。
-          // 原来这里是 `return false`：直接从 getdata 返回，把同一轮里后面所有
-          // 博主的作品一起丢掉（它们没写缓存，线上表现是「这一轮只推了前几条」），
-          // 而当前这条的动态卡片其实已经发出去了。
+          // 一张都没解析出来时只放弃这次二次解析：从 getdata 整个返回会把同一轮里后面所有博主的作品一起丢掉（它们没写缓存，线上表现是「这一轮只推了前几条」），而当前这条的动态卡片其实已经发出去了
           if (imageres.length) {
             const forwardMsg = makeGroupForwardMsg(botId, imageres, '作品图片')
-            // 原守卫是 `pickGroup(groupId) && forwardMsg`，两个条件任一为假都落到同一条 warn；
-            // 群不存在那半边现在由 sendToGroup 兜，这里只剩转发消息没造出来的那半边。
+            // 群不存在那半边由 sendToGroup 兜，这里只剩转发消息没造出来的那半边
             if (forwardMsg) {
               await sendToGroup(botId, groupId, forwardMsg)
             } else {
@@ -532,8 +508,8 @@ export class DouYinpush extends Base {
   }
 
   /**
-   * @param {douyinPushItem[]} userList - 抖音推送项列表
-   * @returns {Promise<WillBePushList>} 将要推送的列表
+   * @param userList - 抖音推送项列表
+   * @returns 将要推送的列表
    */
   async getDynamicList (userList: DouyinPushConfigItem[]): Promise<WillBePushList> {
     const willbepushlist: WillBePushList = {}
@@ -550,10 +526,9 @@ export class DouYinpush extends Base {
 
           const pushTypes = normalizePushTypes(item.pushTypes)
           kkkLogger.debug(`开始获取用户：${item.remark}（${sec_uid}）的抖音内容，推送类型：${pushTypes.join(', ')}`)
-          // 下面这个接口调用挂掉时，错误卡片是从 amagi 的 Proxy 里出的，那里够不到 item。
-          // 先把订阅的 `群号:机器人账号` 记到实例上，卡片才能显示目标群号和推送用的适配器。
+          // 接口挂掉时错误卡片是从 amagi 的 Proxy 里出的，那里够不到 item，先把订阅的 `群号:机器人账号` 记到实例上，卡片才能显示目标群号和推送用的适配器
           this.pushContext = { groupWithBot: item.group_id }
-          const userinfo = await this.amagi.douyin.fetchUserProfile({ sec_uid, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinProfileResponse
+          const userinfo = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
 
           const targets = item.group_id.map(groupWithBot => {
             const [groupId = '', botId = ''] = groupWithBot.split(':')
@@ -562,8 +537,7 @@ export class DouYinpush extends Base {
 
           if (targets.length === 0) continue
 
-          // 账号注销后主页接口照样有响应，但作品/直播列表恒空，再往下走等于每轮推送都白打一遍
-          // 接口、白吃一次风控额度。上游在这里就 continue，本仓库原来没拦。
+          // 账号注销后主页接口照样有响应，但作品/直播列表恒空，再往下走等于每轮推送都白打一遍接口、白吃一次风控额度
           if (userinfo.data.user.special_state_info?.special_state === 1 && userinfo.data.user.user_deleted === true) {
             kkkLogger.warn(`${item.remark}（${sec_uid}）${userinfo.data.user.special_state_info.title || '账号已注销'}，跳过推送`)
             continue
@@ -577,10 +551,7 @@ export class DouYinpush extends Base {
             }
 
             const contentList = await this.fetchContentList(pushType, sec_uid, item)
-            // 冷启动判定必须在遍历作品之前一次性快照。
-            // hasHistory 查的是 AwemeCaches，而 getValidTargets 给「新订阅群跳过的旧作品」
-            // 写的已读标记也落在同一张表里：边遍历边现查的话，第 2 条作品写完标记后，
-            // 第 3 条起 hasHistory 就变成 true，整个新订阅的历史作品会被当成老订阅全量推一遍。
+            // 冷启动判定必须在遍历作品之前一次性快照：hasHistory 查的是 AwemeCaches，而 getValidTargets 给「新订阅群跳过的旧作品」写的已读标记也落在同一张表里，边遍历边现查会被自己刚写的标记污染，新订阅的历史作品会被当成老订阅全量推一遍
             const historySnapshot = pushType === 'post'
               ? undefined
               : await this.snapshotPushHistory(sec_uid, targets, pushType)
@@ -607,16 +578,13 @@ export class DouYinpush extends Base {
             }
           }
         } catch (error) {
-          // 单个博主失败不再中断整轮推送，理由同 bilibili/push.ts 里那处：
-          // Base.ts 的 amagi 代理在接口返回非零 code 时会 throw，try 原来在循环外面，
-          // 第一个接口失败的博主就会把 for 整个终止，后面所有订阅当轮都不推。
+          // 单个博主失败不中断整轮推送，理由同 bilibili/push.ts 里那处：Base.ts 的 amagi 代理在接口返回非零 code 时会 throw，try 放在循环外面时第一个失败的博主就会把 for 整个终止，后面所有订阅当轮都不推
           kkkLogger.warn(
             `[抖音推送] 用户 ${item.remark || item.short_id || item.sec_uid || '未知'}本轮跳过：${getErrorMessage(error)}`
           )
           continue
         } finally {
-          // 必须清掉：这个循环里有多个 continue，留着的话下一个订阅（乃至这一轮之后
-          // 任何走同一实例的接口调用）出错时，卡片会挂上上一个订阅的群号。
+          // 必须清掉：这个循环里有多个 continue，留着的话下一个订阅（乃至这一轮之后任何走同一实例的接口调用）出错时，卡片会挂上上一个订阅的群号
           this.pushContext = undefined
         }
       }
@@ -628,18 +596,17 @@ export class DouYinpush extends Base {
   }
 
   /**
-   * @param {'post'|'favorite'|'recommend'|'live'} pushType 推送类型
-   * @param {string} sec_uid 用户sec_uid
-   * @param {douyinPushItem} item 推送配置
-   * @returns {Promise<DouyinAweme[]>}
+   * @param pushType 推送类型
+   * @param sec_uid 用户sec_uid
+   * @param item 推送配置
+   * @returns
    */
   async fetchContentList (
     pushType: Exclude<DouyinPushType, 'live'>,
     sec_uid: string,
     item: DouyinPushConfigItem
   ): Promise<DouyinAweme[]> {
-    // 三个方法的 options 类型同为 DouyinUserListOptions，只有返回类型不同，
-    // 所以下标访问拿到的联合签名能被合成、直接可调用。
+    // 这几个方法的 options 类型同为 DouyinUserListOptions，只有返回类型不同，所以下标访问拿到的联合签名能被合成、直接可调用
     const method: 'fetchUserVideoList' | 'fetchUserFavoriteList' | 'fetchUserRecommendList' =
       pushType === 'post'
         ? 'fetchUserVideoList'
@@ -648,9 +615,8 @@ export class DouYinpush extends Base {
           : 'fetchUserRecommendList'
     const result = await this.amagi.douyin[method]({
       sec_uid,
-      number: 15,
-      typeMode: 'strict'
-    }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinListResponse
+      number: 15
+    }, buildAmagiRequestConfig()) as DouyinListResponse
 
     const awemeList = result?.data?.aweme_list || []
     if (awemeList.length === 0 && pushType !== 'post') {
@@ -683,13 +649,13 @@ export class DouYinpush extends Base {
   }
 
   /**
-   * @param {DouyinAweme} aweme 作品数据
-   * @param {string} sec_uid 用户sec_uid
-   * @param {Array<{groupId: string, botId: string}>} targets 推送目标
-   * @param {'post'|'favorite'|'recommend'|'live'} pushType 推送类型
-   * @param {number} index 列表序号
-   * @param {Map<string, boolean>} [historySnapshot] 遍历列表前取好的订阅历史快照
-   * @returns {Promise<Array<{groupId: string, botId: string}>>}
+   * @param aweme 作品数据
+   * @param sec_uid 用户sec_uid
+   * @param targets 推送目标
+   * @param pushType 推送类型
+   * @param index 列表序号
+   * @param [historySnapshot] 遍历列表前取好的订阅历史快照
+   * @returns
    */
   async getValidTargets (
     aweme: DouyinAweme,
@@ -728,9 +694,7 @@ export class DouYinpush extends Base {
         continue
       }
 
-      // 冷启动判定读快照而不是现查：hasHistory 与 addAwemeCache 共用 AwemeCaches，
-      // 现查会把本轮刚写下的「跳过旧作品」标记误当成历史记录。
-      // 没传快照时（单测直调等）才退回现查，行为与加快照前一致。
+      // 冷启动判定读快照而不是现查：hasHistory 与 addAwemeCache 共用 AwemeCaches，现查会把本轮刚写下的「跳过旧作品」标记误当成历史记录；没传快照时（单测直调等）才退回现查
       const hasHistory = historySnapshot?.has(target.groupId)
         ? historySnapshot.get(target.groupId)
         : await douyinDB?.hasHistory(sec_uid, target.groupId, pushType)
@@ -747,9 +711,9 @@ export class DouYinpush extends Base {
 
   /**
    * 获取作品作者主页数据。失败时回退订阅者主页数据，保证渲染不中断。
-   * @param {DouyinAweme} aweme 作品数据
-   * @param {ApiResponse<DyUserInfo>} fallbackUserInfo 回退用户数据
-   * @returns {Promise<ApiResponse<DyUserInfo>>}
+   * @param aweme 作品数据
+   * @param fallbackUserInfo 回退用户数据
+   * @returns
    */
   async getAuthorUserInfo (
     aweme: DouyinAweme,
@@ -758,7 +722,7 @@ export class DouYinpush extends Base {
     try {
       const authorSecUid = aweme.author?.sec_uid
       if (!authorSecUid) return fallbackUserInfo
-      return await this.amagi.douyin.fetchUserProfile({ sec_uid: authorSecUid, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinProfileResponse
+      return await this.amagi.douyin.fetchUserProfile({ sec_uid: authorSecUid }, buildAmagiRequestConfig()) as DouyinProfileResponse
     } catch (error) {
       kkkLogger.warn(`获取作品作者用户信息失败: ${error}`)
       return fallbackUserInfo
@@ -766,11 +730,11 @@ export class DouYinpush extends Base {
   }
 
   /**
-   * @param {string} sec_uid 用户sec_uid
-   * @param {ApiResponse<DyUserInfo>} userinfo 用户主页数据
-   * @param {douyinPushItem} item 推送配置
-   * @param {Array<{groupId: string, botId: string}>} targets 推送目标
-   * @returns {Promise<DouyinPushItem|null>}
+   * @param sec_uid 用户sec_uid
+   * @param userinfo 用户主页数据
+   * @param item 推送配置
+   * @param targets 推送目标
+   * @returns
    */
   async buildLivePushItem (
     sec_uid: string,
@@ -787,11 +751,11 @@ export class DouYinpush extends Base {
       }
 
       const roomData = JSON.parse(userinfo.data.user.room_data) as DouyinRoomData
+      // amagi 从 beta.7 起把 room_id 标成内部参数、从公开参数里挖掉，但运行时照旧校验并拼进 query；抖音网页端两个都带，少带一个的后果本仓验不了，所以断言保留
       const liveInfo = await douyinFetcher.fetchLiveRoomInfo({
         room_id: userinfo.data.user.room_id_str || '',
-        web_rid: roomData.owner?.web_rid || '',
-        typeMode: 'strict'
-      }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinLiveInfo
+        web_rid: roomData.owner?.web_rid || ''
+      } as Parameters<typeof douyinFetcher.fetchLiveRoomInfo>[0], buildAmagiRequestConfig()) as DouyinLiveInfo
 
       if (!liveStatus?.living) {
         return {
@@ -823,8 +787,8 @@ export class DouYinpush extends Base {
   }
 
   /**
-   * @param {DySearchInfo} data 抖音的搜索结果数据。需要接口返回的原始数据
-   * @returns {Promise<void>}
+   * @param data 抖音的搜索结果数据。需要接口返回的原始数据
+   * @returns
    */
   async setting (data: DouyinSearchResponse): Promise<void> {
     const userCard = Array.isArray(data.data)
@@ -855,7 +819,7 @@ export class DouYinpush extends Base {
     const groupId = String(event.group_id)
     const botId = String(event.self_id)
 
-    const UserInfoData = await this.amagi.douyin.fetchUserProfile({ sec_uid, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinProfileResponse
+    const UserInfoData = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
     const isSubscribed = await douyinDB?.isSubscribed(sec_uid, groupId)
 
     if (!UserInfoData?.data?.user) {
@@ -867,8 +831,7 @@ export class DouYinpush extends Base {
       throw new Error('无法获取用户抖音号')
     }
 
-    // 这条命令是开关式的：群里已经订阅了就取消，没订阅就添加。判断用快照就够 ——
-    // 真正落盘时会拿磁盘上的最新值重新定位一次，所以快照过期不影响写入的正确性。
+    // 这条命令是开关式的：群里已经订阅了就取消，没订阅就添加。判断用快照就够 —— 真正落盘时会拿磁盘上的最新值重新定位一次，所以快照过期不影响写入的正确性
     const snapshotItem = (Config.pushlist.douyin ?? []).find(item => item.sec_uid === sec_uid)
     const isRemove = Boolean(snapshotItem?.group_id.some(entry => matchesGroup(entry, groupId)))
 
@@ -888,9 +851,7 @@ export class DouYinpush extends Base {
       }
     }
 
-    // 落盘：从磁盘上的最新值重新定位条目，改动写成幂等的（有则删 / 无则加）。
-    // 这样即使这期间别的群也在订阅同一个博主，两边的改动都能留下来 —— 换成整份数组
-    // 覆盖写就会用一份过期快照把对方抹掉。
+    // 落盘：从磁盘上的最新值重新定位条目，改动写成幂等的（有则删 / 无则加）。这样即使这期间别的群也在订阅同一个博主，两边的改动都能留下来 —— 换成整份数组覆盖写就会用一份过期快照把对方抹掉
     Config.update('pushlist', 'douyin', (current: DouyinPushConfigItem[] | undefined) => {
       const list = Array.isArray(current) ? current : []
       const index = list.findIndex(item => item.sec_uid === sec_uid)
@@ -947,7 +908,7 @@ export class DouYinpush extends Base {
 
     for (const subscription of subscriptions) {
       const sec_uid = subscription.sec_uid
-      const userInfo = await this.amagi.douyin.fetchUserProfile({ sec_uid, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinProfileResponse
+      const userInfo = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
       const configItem = Config.pushlist.douyin?.find(item => item.sec_uid === sec_uid)
 
       renderOpt.push({
@@ -958,11 +919,9 @@ export class DouYinpush extends Base {
         fans: Common.count(userInfo.data.user.follower_count),
         total_favorited: Common.count(userInfo.data.user.total_favorited),
         following_count: Common.count(userInfo.data.user.following_count),
-        // 原来漏了这个字段，卡片右上角那颗 ON/OFF 灯永远是 OFF
+        // 卡片右上角那颗 ON/OFF 灯读的就是这个字段
         switch: configItem?.switch !== false,
-        // 契约要的是原始类型键数组：模板里是 `props.pushTypes?.includes('post')` 这样按
-        // pushTypeConfig 的键匹配。原来传的是 '作品列表 / 直播' 这种拼好的中文串，
-        // includes 永远匹配不上，四个推送类型的图标全是灰的
+        // 契约要的是原始类型键数组：模板里按 pushTypeConfig 的键做 `props.pushTypes?.includes('post')`，传拼好的中文串 includes 永远匹配不上，图标全是灰的
         pushTypes: normalizePushTypes(configItem?.pushTypes)
       })
     }
@@ -974,7 +933,7 @@ export class DouYinpush extends Base {
   }
 
   /**
-   * @param {WillBePushList} data 处理完成的推送列表
+   * @param data 处理完成的推送列表
    */
   async forcepush (data: WillBePushList): Promise<void> {
     const event = this.e as DouyinPushEvent
@@ -1010,8 +969,7 @@ export class DouYinpush extends Base {
     const pushList = Config.pushlist.douyin
     if (!pushList || pushList.length === 0) return true
 
-    // 先收集缺备注的用户，取备注要走网络，不能在落盘的改动函数里做。
-    // 没有 sec_uid 的条目查不了，跳过 —— 那种旧配置由 ensureConfigFields 负责补全
+    // 先收集缺备注的用户，取备注要走网络，不能在落盘的改动函数里做；没有 sec_uid 的条目查不了，跳过 —— 那种旧配置由 ensureConfigFields 负责补全
     const pending = pushList
       .filter(item => !item.remark)
       .map(item => item.sec_uid)
@@ -1020,14 +978,13 @@ export class DouYinpush extends Base {
 
     const remarks = new Map<string, string>()
     for (const sec_uid of pending) {
-      const userinfo = await this.amagi.douyin.fetchUserProfile({ sec_uid, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()) as DouyinProfileResponse
+      const userinfo = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
       const remark = userinfo.data.user.nickname
       if (remark) remarks.set(sec_uid, remark)
     }
     if (remarks.size === 0) return false
 
-    // 只补备注这一个字段，其余按磁盘上的现状原样留下。原来是整份数组覆盖写，
-    // 期间有人订阅 / 退订就会被这份快照抹掉。
+    // 只补备注这一个字段，其余按磁盘上的现状原样留下：整份数组覆盖写的话，期间有人订阅 / 退订就会被这份快照抹掉
     Config.update('pushlist', 'douyin', (current: DouyinPushConfigItem[] | undefined) => {
       if (!Array.isArray(current)) return undefined
       let changed = false

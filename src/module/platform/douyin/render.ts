@@ -2,9 +2,8 @@
  * 抖音作品信息图渲染。
  *
  * 本文件照搬上游 `karin-plugin-kkk` 的 `packages/core/src/platform/douyin/push/render.ts`，
- * 因为 `ktr/template/douyin/*` 三个模板的数据契约（components/types.ts）与上游逐字节相同，
- * 而本仓库原先的调用点是 art-template 时代的旧形状，缺 11 个必填字段、`desc` 还传的是
- * 裸字符串，导致 `douyin/video-work` 在这个移植里从来没渲染成功过。
+ * 因为 `ktr/template/douyin/*` 三个作品模板的数据契约（components/types.ts）与上游逐字节相同，
+ * 形状对不上（少必填字段、`desc` 传裸字符串）模板就渲不出来。
  *
  * 与上游的差异（仅限基础设施，数据形状一律照搬）：
  * - `Render(e, path, params, opts)` -> 本仓库是 `Render(path, params)`，不吃事件。
@@ -24,7 +23,7 @@ import {
 } from '@kkk/richtext'
 import { format, fromUnixTime } from 'date-fns'
 
-import { Common, Config, Render } from '@/module/utils/index'
+import { Common, Render } from '@/module/utils/index'
 import { at } from '@/module/utils/record'
 import type { ImageMessage } from '@/module/utils/imagePayload'
 
@@ -175,8 +174,7 @@ const buildImageList = (
   const usedUrls = new Set<string>()
   const imageItems = images
     .map((img, index) => ({
-      // 两支的下标偏好不同（封面 2 -> 1 -> 0，其余 1 -> 0 -> 2）且是刻意的，
-      // 所以这里不能换成 firstUrl —— 它固定取第一个可用地址，会改掉实际取到的图片。
+      // 两支的下标偏好不同（封面 2 -> 1 -> 0，其余 1 -> 0 -> 2）且是刻意的，换成 firstUrl 会固定取第一个可用地址，改掉实际取到的图片
       url: index === 0
         ? (at(img.url_list, 2) ?? at(img.url_list, 1) ?? at(img.url_list, 0) ?? fallbackCover)
         : (at(img.url_list, 1) ?? at(img.url_list, 0) ?? at(img.url_list, 2) ?? ''),
@@ -345,7 +343,7 @@ const resolveMentionTokens = async (
   await Promise.all(uniqueSecUids.map(async secUid => {
     if (mentionCache.has(secUid)) return
     try {
-      const userInfo = await douyinFetcher.fetchUserProfile({ sec_uid: secUid, typeMode: 'strict' }, Config.cookies.douyin, buildAmagiRequestConfig()) as {
+      const userInfo = await douyinFetcher.fetchUserProfile({ sec_uid: secUid }, buildAmagiRequestConfig()) as {
         data: { user: { sec_uid?: string, nickname?: string } }
       }
       const user = userInfo.data.user
@@ -512,7 +510,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
   const cooperationInfo = buildCooperationInfo(Detail_Data)
   const mentionCache = new Map<string, string | null>()
 
-  /** 三个模板共用的作者区字段。 */
+  /** 作品模板共用的作者区字段。 */
   const authorFields = {
     avater_url: avatarUrl,
     username: user.nickname,
@@ -523,7 +521,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
     share_url: shareLink
   }
 
-  /** 三个模板共用的互动计数字段。 */
+  /** 作品模板共用的互动计数字段。 */
   const statFields = {
     dianzan: Common.count(Detail_Data.statistics?.digg_count),
     pinglun: Common.count(Detail_Data.statistics?.comment_count),
@@ -536,16 +534,14 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
     const fe_data = parseJsonSafely<{ image_list?: unknown[], read_time?: number }>(Detail_Data.article_info?.fe_data)
     const images = await Render('douyin/article-work', {
       title: Detail_Data.article_info.article_title,
-      // 给原始 markdown，不是渲染好的 HTML：模板里是
-      // `<ReactMarkdown>{preprocessMarkdown(data.markdown)}</ReactMarkdown>`，
-      // 而 preprocessMarkdown 第一句就是 `markdown.replace(...)`，拿到 undefined 直接 TypeError
+      // 给原始 markdown 不是渲染好的 HTML：模板里是 `<ReactMarkdown>{preprocessMarkdown(data.markdown)}</ReactMarkdown>`，而 preprocessMarkdown 第一句就是 `markdown.replace(...)`，拿到 undefined 直接 TypeError
       markdown: content.markdown || Detail_Data.desc || '',
       images: normalizeArticleImages(fe_data.image_list),
       read_time: fe_data.read_time || 0,
       ...statFields,
       create_time: formatTime,
       ...authorFields,
-      // 文章模板的作者昵称取作品作者，其余两个模板取主页昵称，与上游一致。
+      // 文章模板的作者昵称取作品作者，视频与图集模板取主页昵称，与上游一致
       username: authorNickname
     })
     return images || []
@@ -553,8 +549,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
 
   if (isDouyinVideo(aweme)) {
     const rawDesc: string = Detail_Data.desc ?? ''
-    // 视频作品把整段描述放在 title 上，desc 留空：模板里 title 是大字标题、desc 是副文本，
-    // 抖音视频只有一段 desc，塞进 title 才是上游的排版意图。
+    // 视频作品把整段描述放在 title 上、desc 留空：模板里 title 是大字标题、desc 是副文本，抖音视频只有一段 desc，塞进 title 才是上游的排版意图
     const title = await buildDescRichText(desc(rawDesc), Detail_Data.text_extra, 0, mentionCache)
     const emptyDesc = createRichTextDocument([], { platform: 'douyin' })
 
@@ -567,8 +562,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
       music: buildMusicInfo(Detail_Data.music),
       duration: Detail_Data.duration,
       resolution: buildDouyinResolutionInfo(options.videoSource),
-      // 标的是选中那一路源，不是「这个作品有 HDR 档」：HDR 档与 SDR 孪生同档同分辨率，
-      // 挑源只按体积取，两条都可能中选。
+      // 标的是选中那一路源，不是「这个作品有 HDR 档」：HDR 档与 SDR 孪生同档同分辨率，挑源只按体积取，两条都可能中选
       is_HDR: options.videoSource ? isDouyinHdrStream(options.videoSource) : undefined,
       ...statFields,
       create_time,
@@ -580,8 +574,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
   }
 
   if (isDouyinImage(aweme)) {
-    // Detail_Data 是 any，这里的下标越界 tsc 报不出来，只能手写安全取值。
-    // 下标偏好 2 -> 1 与 buildImageList 的封面支保持一致。
+    // Detail_Data 是 any，这里的下标越界 tsc 报不出来，只能手写安全取值；下标偏好 2 -> 1 与 buildImageList 的封面支保持一致
     const coverUrlList = at<{ url_list?: string[] }>(Detail_Data.images, 0)?.url_list
     const cover = at(coverUrlList, 2) ?? at(coverUrlList, 1) ?? coverUrl
     const rawDesc: string = Detail_Data.desc ?? ''

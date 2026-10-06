@@ -26,7 +26,7 @@ export interface BuildLivePhotoBatchResult {
   context?: LoopVideoContext
 }
 
-/** 直播录制支持的平台。故意窄于 `Platform`：快手 / 小红书没有取流实现和配置项，新增平台时让类型逼着补全分支 */
+/** 直播录制支持的平台。故意窄于 `Platform`：快手 / 小红书没有取流实现和配置项，往后加平台时让类型逼着补全分支 */
 export type LiveRecordPlatform = 'douyin' | 'bilibili'
 
 /** 一张图自己的实况图参数。缺 staticUrl / liveVideoUrl 表示这张图不做实况图。 */

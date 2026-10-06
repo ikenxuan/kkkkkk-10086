@@ -23,6 +23,6 @@ export const douyinCommentLimit = (): number =>
 export const bilibiliCommentLimit = (): number =>
   resolveCommentLimit(Config.bilibili.numcomment, Config.bilibili.bilibilinumcomments)
 
-/** 同上。快手原先就地写 `numcomment || kuaishounumcomments || 5`，面板设 0 会掉到 5 照发评论图，正是这个 helper 存在的理由 */
+/** 同上。就地写 `numcomment || kuaishounumcomments || 5` 会让面板设的 0 掉回 5 照发评论图，正是这个 helper 存在的理由 */
 export const kuaishouCommentLimit = (): number =>
   resolveCommentLimit(Config.kuaishou.numcomment, Config.kuaishou.kuaishounumcomments)

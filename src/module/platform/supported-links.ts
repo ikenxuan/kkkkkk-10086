@@ -1,5 +1,5 @@
 import Config from '@/module/utils/Config'
-import { getConfigValue } from '@/module/utils/app-config'
+import { getConfigValue, isVideoToolEnabled } from '@/module/utils/app-config'
 import type { MessageContent, MessageElement } from '@/types/message'
 
 export type SupportedPlatform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
@@ -26,11 +26,8 @@ type SupportedLinkEvent = {
   message?: MessageContent
 }
 
-const isVideoToolEnabled = (): boolean =>
-  getConfigValue(Config.app?.videoTool, Config.app?.videotool) !== false
-
 const isEnabled = (value: boolean | undefined, fallback?: boolean): boolean =>
-  isVideoToolEnabled() && getConfigValue(value, fallback) !== false
+  isVideoToolEnabled(Config.app) && getConfigValue(value, fallback) !== false
 
 export const SUPPORTED_PLATFORM_REGISTRY: readonly SupportedPlatformRegistration[] = [
   {
@@ -48,8 +45,7 @@ export const SUPPORTED_PLATFORM_REGISTRY: readonly SupportedPlatformRegistration
   {
     platform: 'kuaishou',
     hosts: ['kuaishou.com'],
-    // 快手 App 的分享文案把内容夹在两个「快手」之间，整条消息不带 URL。
-    // `[\s\S]` 而不是 `.`：分享文案是多行的，`.` 不跨行。
+    // 快手 App 的分享文案把内容夹在两个「快手」之间、整条消息不带 URL；用 `[\s\S]` 不用 `.` 是因为文案多行而 `.` 不跨行
     routeHints: [/快手[\s\S]*快手/],
     isEnabled: () => isEnabled(Config.kuaishou?.switch, Config.kuaishou?.kuaishoutool)
   },
@@ -83,9 +79,7 @@ export const buildPlatformRoutePattern = (registration: SupportedPlatformRegistr
   return new RegExp(`(?:${alternatives.join('|')})`, 'i')
 }
 
-// 裸链（不带 https:// 的分享文本）只认注册表里登记的域名。写成「任意域名」的通用正则
-// 会把聊天里出现的每个网址形状都拖进解析流程，所以这里从 SUPPORTED_PLATFORM_REGISTRY
-// 生成候选 host，新增平台自动跟着生效。
+// 裸链（不带 https:// 的分享文本）只认注册表里登记的域名，候选 host 从 SUPPORTED_PLATFORM_REGISTRY 生成：写成「任意域名」的通用正则会把聊天里每个网址形状都拖进解析流程
 const REGISTERED_HOST_GROUP = `(?:[\\w-]+\\.)*(?:${
   SUPPORTED_PLATFORM_REGISTRY
     .flatMap(item => item.hosts)
@@ -94,8 +88,7 @@ const REGISTERED_HOST_GROUP = `(?:[\\w-]+\\.)*(?:${
 })`
 
 const URL_PATTERN = new RegExp(`https?://${LINK_BODY_CHAR}+`, 'giu')
-// 前置的否定回顾断言挡掉 evilb23.tv/x、evilbilibili.com/a 这类把注册 host 当后缀的域名；
-// 强制 host 后面跟 `/` 加至少一个路径字符，「我用 bilibili.com 看视频」才不会被当成链接。
+// 否定回顾断言挡掉 evilb23.tv/x、evilbilibili.com/a 这类把注册 host 当后缀的域名；强制 host 后跟 `/` 加至少一个路径字符，「我用 bilibili.com 看视频」才不会被当成链接
 const SCHEMELESS_LINK_PATTERN = new RegExp(`(?<![\\w.-])${REGISTERED_HOST_GROUP}/${LINK_BODY_CHAR}+`, 'giu')
 const SCHEMELESS_LINK_ANCHORED = new RegExp(`^${REGISTERED_HOST_GROUP}/${LINK_BODY_CHAR}+$`, 'iu')
 const BILIBILI_WORK_ID_PATTERN = /\b(?:BV[1-9a-zA-Z]{10}|av\d+)\b/giu
@@ -107,8 +100,7 @@ const enabledPlatforms = (): ReadonlySet<SupportedPlatform> =>
 const normalizeLink = (link: string): string =>
   link.replaceAll('\\', '').replace(TRAILING_PUNCTUATION_PATTERN, '')
 
-// 裸链一律补成 https://。下游（apps/tools.ts 的派发与 recordLive）用 `^https?://` 区分
-// 「URL」和「BV/av 工作号」，不补的话裸链会被当成工作号送进 B站 解析。
+// 裸链一律补成 https://：下游（apps/tools.ts 的派发与 recordLive）用 `^https?://` 区分「URL」和「BV/av 工作号」，不补的话裸链会被当成工作号送进 B站 解析
 const withScheme = (link: string): string =>
   SCHEMELESS_LINK_ANCHORED.test(link) ? `https://${link}` : link
 
@@ -137,11 +129,7 @@ export const classifySupportedLink = (
     : undefined
 }
 
-// 三个模式会互相套住：`https://v.douyin.com/AbCd12` 里有裸链形状的
-// `v.douyin.com/AbCd12`，`www.bilibili.com/video/BV1xx411c7mD` 里有 BV 号，
-// 而 `b23.tv/x?u=https://v.douyin.com/y` 里反过来是裸链套着 URL。
-// 统一按「出现更早、同位置更长的先占位，与已占区间重叠的一律不算独立候选」收口，
-// 免得同一段文本被拆成两条链接各解析一次。
+// 三个模式会互相套住（URL 里含裸链形状、B站 URL 里含 BV 号、短链的 u 参数里反过来是裸链套 URL），统一按「出现更早、同位置更长的先占位，与已占区间重叠的不算独立候选」收口，免得同一段文本被拆成两条链接各解析一次
 const collectCandidates = (message: string): RegExpMatchArray[] => {
   const normalized = message.replaceAll('\\', '')
   const matches = [
@@ -206,8 +194,7 @@ const existingEventText = (event: SupportedLinkEvent): string[] => {
   return values
 }
 
-// 挂在宿主 loader 的 checkLimit/setLimit 上，每条群消息都会进：没有链接形状的正文不读 Config
-// （enabledPlatforms 一次约 15 次配置读取），有候选也只读一次。
+// 挂在宿主 loader 的 checkLimit/setLimit 上，每条群消息都会进：没有链接形状的正文不读 Config（enabledPlatforms 会逐平台把配置读一遍），有候选也只读一次
 export const hasSupportedLinkInEvent = (
   event: SupportedLinkEvent,
   platforms?: ReadonlySet<SupportedPlatform>

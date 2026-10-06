@@ -8,13 +8,13 @@
  */
 import { Version } from '@/module/utils/index'
 import { kkkLogger } from '@/module/utils/logger'
-import common from '@/runtime/host/common'
+import common from '@/runtime/common'
 
 /**
- * @param {string} botId 机器人账号
- * @param {string} groupId 目标群号
- * @param {unknown} message 要发送的消息
- * @returns {Promise<unknown>} 宿主 `sendMsg` 的原样返回值；bot/群不存在时返回 `{ message_id: '1' }`
+ * @param botId 机器人账号
+ * @param groupId 目标群号
+ * @param message 要发送的消息
+ * @returns 宿主 `sendMsg` 的原样返回值；bot/群不存在时返回 `{ message_id: '1' }`
  */
 export const sendToGroup = async (botId: string, groupId: string, message: unknown): Promise<unknown> =>
   Bot?.[botId]?.pickGroup(groupId)
@@ -25,10 +25,10 @@ export const sendToGroup = async (botId: string, groupId: string, message: unkno
  * 两个分支的入参形状本来就不同：Miao-Yunzai 版自己把每条消息包成固定节点、拿整个数组，
  * 另一版走宿主 common 拿 bot 实例和标题，所以这里只做分发，不试图统一签名。
  *
- * @param {string} botId 机器人账号
- * @param {unknown[]} messages 转发节点内容
- * @param {string} title 转发卡片标题，仅非 Miao-Yunzai 分支用得上
- * @returns {unknown} 宿主构造出的转发消息
+ * @param botId 机器人账号
+ * @param messages 转发节点内容
+ * @param title 转发卡片标题，仅非 Miao-Yunzai 分支用得上
+ * @returns 宿主构造出的转发消息
  */
 export const makeGroupForwardMsg = (botId: string, messages: unknown[], title: string): unknown =>
   Version.BotName === 'Miao-Yunzai'

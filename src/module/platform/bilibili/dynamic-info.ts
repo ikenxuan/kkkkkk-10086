@@ -81,8 +81,7 @@ export const buildForwardAuthorBase = (author: {
 /**
  * 转发动态里「原动态是直播」的那一支：JSON 解析 + 五个字段的组装。
  *
- * 缺 `content` 时 warn 后返回 `{}`（推送侧原有行为）。解析侧原先直接 `JSON.parse(undefined)` 抛错，
- * 本批统一到 warn + `{}` —— 转发的原直播卡拿不到内容不该带走整张转发卡。
+ * 缺 `content` 时 warn 后返回 `{}` 而不是抛：转发的原直播卡拿不到内容不该带走整张转发卡。
  *
  * @param authorBase - `buildForwardAuthorBase` 的结果
  * @param content - 原动态的 `major.live_rcmd.content`，缺失时触发降级

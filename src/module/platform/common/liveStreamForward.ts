@@ -1,4 +1,4 @@
-import common from '@/runtime/host/common'
+import common from '@/runtime/common'
 
 import type { BaseEvent } from '@/module/utils/types'
 
