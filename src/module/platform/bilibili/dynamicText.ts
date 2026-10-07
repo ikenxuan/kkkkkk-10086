@@ -190,7 +190,7 @@ export const formatBilibiliVideoDescRichText = (
   }))
 }
 
-/** 表情表条目，`push.ts` 的 `extractEmojisData` 的产物 */
+/** 表情表条目，`dynamic-push.ts` 的 `extractEmojisData` 的产物 */
 export interface BilibiliEmojiTableItem {
   text?: string
   url?: string
