@@ -206,19 +206,6 @@ const counters: Record<ApiCacheTier, { hits: number, coalesced: number, misses: 
   detail: { hits: 0, coalesced: 0, misses: 0 }
 }
 
-let enabledResolver: (() => boolean) | undefined
-
-/** 覆盖开关来源。传 undefined 恢复默认（开）。 */
-export const setApiCacheEnabledResolver = (resolver: (() => boolean) | undefined): void => {
-  enabledResolver = resolver
-}
-
-/** 没有配置项，默认开。 */
-export const isApiCacheEnabled = (): boolean => {
-  if (enabledResolver) return enabledResolver()
-  return true
-}
-
 /**
  * Cookie 的短哈希。
  *
@@ -431,8 +418,7 @@ const replay = <T> (outcome: CacheOutcome): T => {
 /**
  * 缓存包装。命中直接返回，miss 才跑 `fetchValue`。
  *
- * 三条降级到直连的路（都不计入命中率，避免污染统计）：方法不在白名单、总开关关闭、
- * 请求参数序列化不了。
+ * 两条降级到直连的路（都不计入命中率，避免污染统计）：方法不在白名单、请求参数序列化不了。
  *
  * ## in-flight 合并的实现要点
  *
@@ -455,7 +441,6 @@ export const withApiCache = async <T> (
 ): Promise<T> => {
   const tier = resolveApiCacheTier(request.platform, request.method)
   if (tier === undefined) return await fetchValue()
-  if (!isApiCacheEnabled()) return await fetchValue()
 
   const key = buildApiCacheKey(request)
   if (key === undefined) return await fetchValue()
@@ -529,7 +514,7 @@ export const getApiCacheSnapshot = (): ApiCacheSnapshot => {
   const lookups = hits + coalesced + misses
 
   return {
-    enabled: isApiCacheEnabled(),
+    enabled: true,
     capacity: API_CACHE_CAPACITY,
     entries: entries.size,
     hits,
@@ -543,7 +528,7 @@ export const getApiCacheSnapshot = (): ApiCacheSnapshot => {
 }
 
 /**
- * 清空条目与计数，并恢复默认开关来源。测试用。
+ * 清空条目与计数。测试用。
  *
  * 刻意**不**清 `inflight`：还在飞的请求已经有等待者了，把它们从表里抹掉只会让
  * 之后到达的同键请求再打一次接口，而不会让任何人得到更早的结果。
@@ -555,5 +540,4 @@ export const resetApiCache = (): void => {
     counters[tier].coalesced = 0
     counters[tier].misses = 0
   }
-  enabledResolver = undefined
 }

@@ -1,6 +1,4 @@
-import type { AxiosRequestConfig } from 'axios'
 import Config from '@/module/utils/Config'
-import { processImageUrl } from '@/module/utils/ImageHelper'
 import {
   createEmojiNode,
   createLineBreakNode,
@@ -27,16 +25,11 @@ export interface BuildTextOptions {
   stripTopicMarker?: boolean
 }
 
-export interface CommentImageOptions {
-  title?: string
-  headers?: AxiosRequestConfig['headers']
-}
-
 export const getCommentLimit = (): number =>
   Math.max(1, Number(Config.xiaohongshu.numcomment || 5))
 
 /**
- * 时间戳 → `YYYY-MM-DD HH:mm` 文本，只给纯文本转发消息和笔记头部用。
+ * 时间戳 → `YYYY-MM-DD HH:mm` 文本，只给笔记头部用。
  *
  * 注意别拿它填模板里的 `create_time`：评论契约要的是毫秒 number，
  * 而这里拿不到时间会返回 `'未知时间'` —— 模板的 `if (!timestamp) return ''` 拦不住
@@ -93,25 +86,6 @@ export const buildXiaohongshuEmojiList = (data: EmojiPayload | undefined): Xiaoh
   return result
 }
 
-export const buildXiaohongshuText = (
-  text: string | undefined,
-  emojiData: XiaohongshuEmoji[] = [],
-  atUsers: XiaohongshuAtUser[] = [],
-  options: BuildTextOptions = {}
-): string => {
-  let output = String(text || '')
-  if (options.stripTopicMarker) output = output.replace(/\[话题\]/g, '')
-
-  for (const mention of normalizeAtUsers(atUsers)) {
-    const raw = mention.replace(/^@/, '')
-    // 别把已经带 @ 的昵称再加一遍，否则出 `@@昵称`
-    output = output.replaceAll(mention, raw).replaceAll(raw, mention)
-  }
-
-  // 表情在纯文本里就保持 `[表情名]` 字面量，emojiData 只在富文本版用得上
-  return output.trim()
-}
-
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
@@ -159,12 +133,9 @@ const buildXiaohongshuPlainNodes = (text: string): RichTextNode[] => {
 /**
  * 把小红书正文 / 评论内容转成模板要的 {@link RichTextDocument}。
  *
- * 这是 {@link buildXiaohongshuText} 的富文本版。那个返回纯字符串，而
- * `noteInfo` 和 `comment` 两条路由都是 `renderRichTextToReact(content, ...)`，
+ * 不能直接给模板纯字符串：`noteInfo` 和 `comment` 两条路由都是 `renderRichTextToReact(content, ...)`，
  * 拿到字符串当场在 `document.nodes.map()` 抛
  * `Cannot read properties of undefined (reading 'map')` —— 实测两条路由都必炸。
- *
- * 表情只有这一版真会渲染成图：纯文本版按 `[表情名]` 字面量原样留着。
  *
  * @param text 正文 / 评论内容
  * @param emojiData 表情表，来自 {@link buildXiaohongshuEmojiList}
@@ -280,10 +251,9 @@ export const buildNoteStatistics = (interactInfo: Record<string, unknown> | unde
 }
 
 /**
- * 置顶优先 + 按配置截断。图片消息和渲染 payload 两条路都要用同一份顺序，
- * 否则「图上第 3 条」和「转发消息里第 3 条」会指向不同评论。
+ * 置顶优先 + 按配置截断，给渲染 payload 定评论顺序。
  *
- * 顺手把 `show_tags` 归一成 `string[]`，后面 `includes` / `join` 才有意义。
+ * 顺手把 `show_tags` 归一成 `string[]`，排序里的 `includes` 和模板契约的 `string[]` 才有意义。
  */
 const sortAndLimitComments = (
   comments: XiaohongshuComment[] | undefined
@@ -320,7 +290,7 @@ export const buildRenderComments = (
       // 模板是 renderRichTextToReact(content, ...)，拿到字符串会在 document.nodes.map() 上抛
       content: buildXiaohongshuRichText(comment.content, emojiData, comment.at_users),
       create_time: toMilliseconds(comment.create_time),
-      // 模板把 ip_location 原样渲染、没有空值分支，给空串就是一段突兀的留白；同文件的纯文本分支也用「未知」兜底，这里保持一致
+      // 模板把 ip_location 原样渲染、没有空值分支，给空串就是一段突兀的留白，所以用「未知」兜底
       ip_location: comment.ip_location || '未知',
       // 模板里 formatXiaohongshuLikeCount(count: string) 先 Number(count) 再 `count || '0'`
       like_count: String(comment.like_count ?? 0),
@@ -351,55 +321,4 @@ export const buildRenderComments = (
           .filter(Boolean)
       }))
     }))
-}
-
-const formatCommentLine = (
-  comment: XiaohongshuComment,
-  emojiData: XiaohongshuEmoji[],
-  prefix = ''
-): string => {
-  const user = comment.user_info || {}
-  const text = buildXiaohongshuText(comment.content, emojiData, comment.at_users)
-  return [
-    `${prefix}${user.nickname || '未知用户'}: ${text || '[图片评论]'}`,
-    `${formatTime(comment.create_time)} | IP: ${comment.ip_location || '未知'} | 赞: ${comment.like_count ?? 0}`
-  ].join('\n')
-}
-
-const formatSubComments = (comment: XiaohongshuComment, emojiData: XiaohongshuEmoji[]): string => {
-  const subComments = Array.isArray(comment.sub_comments) ? comment.sub_comments : []
-  if (!subComments.length) return ''
-  return subComments
-    .slice(0, 3)
-    .map(item => formatCommentLine(item, emojiData, '  ↳ '))
-    .join('\n')
-}
-
-export const buildXiaohongshuCommentMessages = async (
-  comments: XiaohongshuComment[] | undefined,
-  emojiData: XiaohongshuEmoji[] = [],
-  imageOptions: CommentImageOptions = {}
-): Promise<unknown[]> => {
-  const messages: unknown[] = []
-
-  for (const [index, comment] of sortAndLimitComments(comments).entries()) {
-    const tags = comment.show_tags.length ? ` | ${comment.show_tags.join('/')}` : ''
-    const subComments = formatSubComments(comment, emojiData)
-    messages.push([
-      `#${index + 1}${tags}`,
-      formatCommentLine(comment, emojiData),
-      subComments
-    ].filter(Boolean).join('\n'))
-
-    const pictures = Array.isArray(comment.pictures) ? comment.pictures : []
-    for (const [pictureIndex, picture] of pictures.entries()) {
-      const url = pickPictureUrl(picture)
-      if (url) {
-        const imageUrl = await processImageUrl(url, imageOptions.title || '小红书评论图片', pictureIndex, imageOptions.headers)
-        messages.push(globalThis.segment?.image ? globalThis.segment.image(imageUrl) : imageUrl)
-      }
-    }
-  }
-
-  return messages
 }

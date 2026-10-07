@@ -170,8 +170,3 @@ export const getReleaseChannel = (): ReleaseChannel => {
 
   return resolveChannel(state.branch)
 }
-
-/** 仅供测试：清掉状态缓存。 */
-export const resetInstallStateCache = (): void => {
-  cachedState = undefined
-}

@@ -468,14 +468,6 @@ class Tools {
     return result + temp
   }
 
-  formatCookies (cookies: string[]): string {
-    return cookies.map(cookie => {
-      const [nameValue] = cookie.split(';').map(part => part.trim())
-      const [name, value] = (nameValue || '').split('=')
-      return `${name}=${value}`
-    }).join('; ')
-  }
-
   calculateBitrate (targetSizeMB: number, duration: number): number {
     return (targetSizeMB * 1024 * 1024 * 8) / duration / 1024
   }
@@ -528,17 +520,6 @@ class Tools {
 
   useDarkTheme (): boolean {
     return resolveUseDarkTheme(Config.app.Theme)
-  }
-
-  timeSince (timestamp: number): string {
-    const seconds = Math.floor((Date.now() - timestamp) / 1000)
-    const minutes = Math.floor(seconds / 60)
-    const hours = Math.floor(minutes / 60)
-    const remainingSeconds = seconds % 60
-    const remainingMinutes = minutes % 60
-    if (hours > 0) return `${hours}小时${remainingMinutes}分钟${remainingSeconds}秒`
-    if (minutes > 0) return `${minutes}分钟${remainingSeconds}秒`
-    return `${seconds}秒`
   }
 
   /** 真的等 `ms` 毫秒再 resolve —— 不包 Promise 的 `setTimeout` 会让 `await` 变成零延迟 */

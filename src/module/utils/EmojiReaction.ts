@@ -277,15 +277,6 @@ export class EmojiReactionManager {
     return addSuccess
   }
 
-  async clearAll (): Promise<number> {
-    let count = 0
-    for (const emojiId of this.emojiIds) {
-      if (await setEmojiReaction(this.event, emojiId, false)) count++
-    }
-    this.emojiIds.clear()
-    return count
-  }
-
   has (emojiId: EmojiId | EmojiType): boolean {
     return this.emojiIds.has(this.normalizeEmojiId(emojiId))
   }

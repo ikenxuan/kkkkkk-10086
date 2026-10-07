@@ -447,11 +447,6 @@ export class DouyinDBBase {
     return (result?.count || 0) > 0
   }
 
-  /**
-   * 兼容 Karin 新版列表快照接口。当前 Yunzai 版直接复用 AwemeCaches 去重。
-   */
-  async updateListSnapshot (): Promise<void> {}
-
   async getBotGroups (botId: string): Promise<GroupRow[]> {
     return await this.allQuery<GroupRow>('SELECT * FROM Groups WHERE botId = ?', [botId])
   }

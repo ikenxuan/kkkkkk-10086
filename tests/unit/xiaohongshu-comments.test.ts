@@ -5,9 +5,6 @@ const configMock = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
-// ImageHelper 会连带把宿主 runtime 拉进来（lib/config/config.js 在源码树里不存在），
-// 而这组用例只走纯数据转换，不碰图片下载
-vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: vi.fn() }))
 
 const { buildRenderComments } = await import('../../src/module/platform/xiaohongshu/comments')
 
@@ -18,8 +15,7 @@ beforeEach(() => {
 /**
  * `xiaohongshu/comment` 模板把 ip_location 原样插进 JSX（`{props.ip_location}`），
  * 没有任何空值分支，所以这里给空串就是评论头上一段突兀的留白。
- * 上游兜的是「未知」，本仓库同文件的纯文本分支（formatCommentLine）兜的也是「未知」，
- * 只有渲染分支漏了 —— 这组用例把三处对齐钉住。
+ * 上游兜的是「未知」—— 这组用例把主评论、子评论两处对齐钉住。
  */
 describe('buildRenderComments ip_location 兜底', () => {
   const comment = (overrides: Record<string, unknown> = {}) => ({
