@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import type { AxiosRequestConfig, AxiosResponse } from 'axios'
 import type { FileInfo } from '@/types/platform'
 import { bilibiliFetcher, douyinFetcher } from '@/module/utils/amagiClient'
-import { AmagiError, readAmagiFailureCode } from '@/module/platform/common/softError'
+import { AmagiError, readAmagiFailureCode } from './softError'
 import {
   classifyCdnFailure,
   reportCdnFailure,

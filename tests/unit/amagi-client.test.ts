@@ -30,7 +30,7 @@ const {
   wrapAmagiClient
 } = await import('../../src/module/utils/amagiClient')
 
-const softErrorModule = await import('../../src/module/platform/common/softError')
+const softErrorModule = await import('../../src/module/utils/softError')
 const { listDisposers, runDisposers } = await import('../../src/module/hot-reload/index')
 
 /** amagi 6.5.0 四平台内置 UA 的最高 Chrome 主版本号（bilibili 的 142） */

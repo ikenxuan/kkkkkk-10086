@@ -15,7 +15,7 @@ import { kkkLogger } from '@/module/utils/logger'
  */
 export type BilibiliLoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> & Required<Pick<MessageEvent, 'reply'>>
 
-/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 common/softError.ts 那个 AmagiError 无关 */
+/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/softError.ts 那个 AmagiError 无关 */
 class LoginWatchStopped extends Error {}
 
 /** 取回复消息的 id。只读 `message_id`，不像 douyin/login.ts 那样回退到 `messageId`，不扩大可撤回消息的范围 */

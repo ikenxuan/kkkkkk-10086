@@ -75,7 +75,7 @@ vi.mock('../../src/module/utils/Common', () => ({
 import type { AmagiError as AmagiErrorContract, Platform } from '@ikenxuan/amagi'
 import { Base } from '../../src/module/utils/Base'
 import type { AmagiFetchers } from '../../src/module/utils/types'
-import { AmagiError } from '../../src/module/platform/common/softError'
+import { AmagiError } from '../../src/module/utils/softError'
 
 /** `Bot` / `logger` / `segment` 在全局声明里都是必填，塞部分实现得先过一层 unknown */
 const globalWithHost = globalThis as unknown as {

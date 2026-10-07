@@ -57,7 +57,7 @@ export interface DouyinLoginOptions {
   waitForCode?: (prompt: string, timeoutSeconds: number) => Promise<string>
 }
 
-/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 common/softError.ts 那个 AmagiError 无关 */
+/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/softError.ts 那个 AmagiError 无关 */
 class LoginWatchStopped extends Error {}
 
 const getMessageId = (msg: unknown): unknown => {

@@ -12,7 +12,7 @@ import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext
 import { bilibiliComments, mapping_table, oid } from './comments'
 import { hasBilibiliContent } from './parse-shared'
 import { bilibiliCommentLimit } from '@/module/platform/common/commentLimit'
-import { isSoftFailure, SOFT_ERROR_CODES, softFetch } from '@/module/platform/common/softError'
+import { isSoftFailure, SOFT_ERROR_CODES, softFetch } from '@/module/utils/softError'
 import { livePhotoBatchTimeoutMs, type MediaTaskName, runMediaTasks } from '@/module/utils/MediaTasks'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
 import { kkkLogger } from '@/module/utils/logger'

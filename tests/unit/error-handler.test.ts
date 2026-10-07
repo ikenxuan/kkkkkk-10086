@@ -344,7 +344,7 @@ describe('业务错误卡片带上接口诊断', () => {
     })
 
     it('AmagiError 不转储，它的字段由诊断区块呈现', async () => {
-      const { AmagiError } = await import('../../src/module/platform/common/softError')
+      const { AmagiError } = await import('../../src/module/utils/softError')
       const error = new AmagiError({
         success: false,
         error: { kind: 'unavailable', code: 'PLATFORM_ERROR', message: '风控', retryable: false, platform: { code: -352 } },

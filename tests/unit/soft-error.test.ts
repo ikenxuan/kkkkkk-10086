@@ -7,8 +7,8 @@ import {
   isSoftFailure,
   readAmagiFailureCode,
   softFetch
-} from '../../src/module/platform/common/softError'
-import type { AmagiFailureEnvelope } from '../../src/module/platform/common/softError'
+} from '../../src/module/utils/softError'
+import type { AmagiFailureEnvelope } from '../../src/module/utils/softError'
 import { RequestTimeoutError } from '../../src/module/utils/RequestGuard'
 
 /** amagi 抛出来的失败对象形状：`Object.assign(new Error(...), { code, data, amagiError })` */

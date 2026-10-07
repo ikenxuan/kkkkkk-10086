@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { isRecord } from './record'
 import { readErrorStatus } from './RequestGuard'
 
-/** 参与缓存的平台。刻意不 import `platform/common/userAgent` 的 `AmagiPlatform`：utils 不反向依赖 platform。 */
+/** 参与缓存的平台。刻意不 import `utils/amagiUserAgent` 的 `AmagiPlatform`：这是**缓存键**用的平台集合，与 amagi 的 UA 表是两件事，耦合后给 UA 表加一个平台会静默放宽缓存平台集合。 */
 export type ApiCachePlatform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 
 /**
@@ -115,7 +115,7 @@ export const NEVER_CACHE_METHODS: Readonly<Record<ApiCachePlatform, readonly str
 }
 
 /**
- * 值得做失败缓存的平台业务码。判定沿用 `platform/common/softError.ts` 那条：只收能确证的码。
+ * 值得做失败缓存的平台业务码。判定沿用 `utils/softError.ts` 那条：只收能确证的码。
  *
  * 只有 B站 有码，因为 amagi 6.5.0 只在这条路径上把业务码透传到 `Result.code`，其余三家恒为 500；
  * 500 不带业务语义，当风控缓存等于把含网络抖动在内的所有失败都缓存 45 秒。那三家只靠
@@ -385,7 +385,7 @@ const classifyFailure = (platform: ApiCachePlatform, failure: unknown): boolean 
  * 1. **软失败**（`softFetch` 归一出的 `{ success: false, soft: true }`，例如 B站 12061
  *    「UP 主已关闭评论区」）→ 按**成功档位**存。
  *
- *    理由：它不是故障，是接口稳定正确的业务答案。`platform/common/softError.ts` 已经
+ *    理由：它不是故障，是接口稳定正确的业务答案。`utils/softError.ts` 已经
  *    为「这是业务拒绝而不是传输失败」背过书（白名单只收确证的码），所以这里不是在猜。
  *    而且短 TTL 的自愈论点在这里不成立 —— 没有东西需要自愈：UP 主要是重开了评论区，
  *    晚 5 分钟才看到毫无影响。反过来按 45 秒存才有实际损失：评论图静默缺失时用户最爱

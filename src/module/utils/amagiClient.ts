@@ -11,15 +11,15 @@ import type {
 } from '@ikenxuan/amagi'
 import type { ResolvedProxy } from '@/types/config'
 import { registerDisposer } from '@/module/hot-reload/index'
-import { AmagiError } from '@/module/platform/common/softError'
-import type { AmagiFailureEnvelope } from '@/module/platform/common/softError'
-import { buildSharedUserAgentHeader } from '@/module/platform/common/userAgent'
+import { AmagiError } from './softError'
+import type { AmagiFailureEnvelope } from './softError'
+import { buildSharedUserAgentHeader } from './amagiUserAgent'
 import Config, { resolveProxy } from '@/module/utils/Config'
 import { isRecord } from '@/module/utils/record'
 import { kkkLogger } from './logger'
 
 // 重导出而非本地新定义：`AmagiError` 定义第二份会让 riskControl / softFetch 的 `instanceof` 跨模块失效
-export { AmagiError, softFetch } from '@/module/platform/common/softError'
+export { AmagiError, softFetch } from './softError'
 
 /** 本文件所有日志的上下文，统一出 `[amagi]` 前缀 */
 const amagiLogger = kkkLogger.child('amagi')

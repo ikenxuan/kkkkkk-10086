@@ -1,7 +1,7 @@
 import type { AmagiError as AmagiErrorContract, AmagiFailure, AmagiMeta } from '@ikenxuan/amagi'
 
 import { isRecord } from '@/module/utils/record'
-import type { AmagiPlatform } from './userAgent'
+import type { AmagiPlatform } from './amagiUserAgent'
 
 /**
  * amagi v7 的失败信封，`meta` 放宽成可选。
