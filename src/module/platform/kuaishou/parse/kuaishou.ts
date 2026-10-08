@@ -198,8 +198,14 @@ export default class KuaiShou extends Base {
           return { name, url: `https:${path}` }
         })
         const CommentsData = comments(commentsPayload as Parameters<typeof comments>[0], transformedData, commentLimit)
-        const videoheaders = await new Networks({ url: video_url, headers: kuaishouMediaHeaders(this.headers) }).getHeaders()
-        const Size = videoheaders['content-length'] ? parseInt(videoheaders['content-length'], 10) : 0
+        // 探不到体积就当未知（`0.00`）继续出卡：这一路只喂模板上的一个字段，没有候选地址可换，裸抛会连整张评论卡一起带走。`maxRetries: 0` 同理 —— getHeaders 的重试不看状态码，默认 3 次会把一次 403 放大成 4 次请求 + 6 秒退避
+        const videoheaders = await new Networks({ url: video_url, headers: kuaishouMediaHeaders(this.headers), maxRetries: 0 })
+          .getHeaders()
+          .catch((error: unknown) => {
+            kkkLogger.warn('[快手] 探测视频体积失败，评论卡按未知体积渲染', error)
+            return undefined
+          })
+        const Size = videoheaders?.['content-length'] ? parseInt(videoheaders['content-length'], 10) : 0
         const videoSizeInMB = (Size / (1024 * 1024)).toFixed(2)
         const img = await Render(
           'kuaishou/comment',

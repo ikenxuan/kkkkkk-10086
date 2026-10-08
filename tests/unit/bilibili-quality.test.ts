@@ -1262,4 +1262,19 @@ describe('getvideosize', () => {
     expect(await getvideosize('video-url', '', 'BV1')).toBe('12.00')
     expect(headerRequests).toEqual(['video-url'])
   })
+
+  // 探测抛错时按 0 计、不往上抛：调用点只拿它做上传前的准入判断，裸抛会在下载都没开始时带走整条支线
+  it('某一路探测抛错时按 0 计，另一路照常计入', async () => {
+    failingUrls.add('video-url')
+    headersByUrl.set('audio-url', contentRange(5.5))
+
+    expect(await getvideosize('video-url', 'audio-url', 'BV1')).toBe('5.50')
+  })
+
+  it('两路都抛错时返回 0.00 而不是抛出', async () => {
+    failingUrls.add('video-url')
+    failingUrls.add('audio-url')
+
+    expect(await getvideosize('video-url', 'audio-url', 'BV1')).toBe('0.00')
+  })
 })

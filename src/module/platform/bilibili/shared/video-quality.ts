@@ -160,7 +160,7 @@ const getContentRangeSize = (contentRange: string | undefined): number => {
  * @param videourl - 视频流URL
  * @param audiourl - 音频流URL；无音轨的稿件传空串，这一路不计入体积
  * @param bvid - 视频BV号，只用来拼 Referer
- * @returns 视频和音频总大小(MB)，保留2位小数
+ * @returns 视频和音频总大小(MB)，保留2位小数；哪一路探不到就按 0 计
  */
 export const getvideosize = async (videourl: string, audiourl: string, bvid: string): Promise<string> => {
   const streamHeaders = {
@@ -168,14 +168,22 @@ export const getvideosize = async (videourl: string, audiourl: string, bvid: str
     Referer: `https://api.bilibili.com/video/${bvid}`,
     Cookie: Config.cookies.bilibili
   }
-  const videoheaders = await new Networks({ url: videourl, headers: streamHeaders }).getHeaders()
-  const videoSize = getContentRangeSize(videoheaders['content-range'])
+  // 探不到按 0 计、不往上抛：调用点只拿它做上传前的准入判断，0 会放行并继续下载（PCDN 地址本机解析不出来时，裸抛会在下载都没开始时带走整条支线）。`maxRetries: 0` 是因为 getHeaders 的重试不看状态码，默认 3 次把一次 403 放大成 4 次请求 + 6 秒退避
+  const probeStreamSize = async (url: string): Promise<number> => {
+    const headers = await new Networks({ url, headers: streamHeaders, maxRetries: 0 })
+      .getHeaders()
+      .catch((error: unknown) => {
+        kkkLogger.warn('[B站] 探测流体积失败，按 0 计', error)
+        return undefined
+      })
+    return getContentRangeSize(headers?.['content-range'])
+  }
+  const videoSize = await probeStreamSize(videourl)
 
   // 没有音轨时 audiourl 是空串，对它发 HEAD 只会白等一次注定失败的请求
   let audioSize = 0
   if (audiourl) {
-    const audioheaders = await new Networks({ url: audiourl, headers: streamHeaders }).getHeaders()
-    audioSize = getContentRangeSize(audioheaders['content-range'])
+    audioSize = await probeStreamSize(audiourl)
   }
 
   const videoSizeInMB = (videoSize / (1024 * 1024)).toFixed(2)

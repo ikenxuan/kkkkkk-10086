@@ -28,7 +28,7 @@ describe('Networks 的探测预算', () => {
   it('不传时保持原来的 3 次重试与 3 秒探测', () => {
     const networks = new Networks({ url: 'https://example.com/a' })
 
-    // 四个探体积的调用点（probeVideoSize、快手与 B站 的 getvideosize）吃的就是这个默认值
+    // 探体积的调用点现在一律显式传 0，吃这个默认值的是 request() 那十几处取数与下载
     expect(networks.maxRetries).toBe(3)
     expect(networks.headersTimeout).toBe(3000)
   })

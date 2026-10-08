@@ -45,10 +45,13 @@ export const MIN_REMAINING_BYTES = 2 * 1024 * 1024
  * 0.07MB/s，均速要熬很久才跌破 256KB/s，而连接往往先被对端 ECONNRESET 掐断 ——
  * 于是这道判定一次都没响过。1MB/s 才是「还值得等下去」的下限。
  *
- * 抬高的代价由 {@link SlowSpeedGuardOptions.floorBytesPerSecond} 之外的两道闸兜住：
- * 主动限速开着时地板速会被压到限速值的一半（见 `normalizeSlowGuard`），
- * 而重试预算用尽的那一次不再判定（见 `download-pipeline.ts`），
- * 所以慢线路最坏只是白费几次重启，不会下不完。
+ * 抬高的代价只有一道闸兜着：主动限速开着时地板速会被压到限速值的一半（见 `normalizeSlowGuard`）。
+ *
+ * **最后一次重试照样判低速**：`download-pipeline.ts` 建看守时没有任何 `retryCount` 门控，重试预算
+ * 用尽那次触发后直接 `throw slowAbort`。而低速算节点失败、会换地址，换了地址就丢弃已下字节从 0 重来，
+ * 于是真实带宽长期低于地板速的线路**每次尝试都被判死，下载完不成**（收尾豁免只盖最后
+ * {@link MIN_REMAINING_BYTES}）。这种线路只能靠配置绕：`downloadSlowRestart: false` 关掉，
+ * 或把 `downloadSlowFloor` 调到自己的真实带宽以下。
  */
 export const DEFAULT_SLOW_FLOOR_BYTES = MB
 

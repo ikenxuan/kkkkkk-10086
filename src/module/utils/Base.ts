@@ -702,7 +702,8 @@ const probeVideoSize = async (
   const targets = candidates.length > 0 ? candidates : [downloadOpt.video_url]
   for (const url of targets) {
     try {
-      const headers = await new Networks({ url, headers: downloadOpt.headers ?? baseHeaders }).getHeaders()
+      // `maxRetries: 0`：探测失败就换下一条候选，而 `getHeaders` 的重试不看状态码，留着默认 3 次会把一条 403 放大成 4 次请求 + 6 秒退避
+      const headers = await new Networks({ url, headers: downloadOpt.headers ?? baseHeaders, maxRetries: 0 }).getHeaders()
       return headers
     } catch (error: unknown) {
       const kind = classifyCdnFailure(error)

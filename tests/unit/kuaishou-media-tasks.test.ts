@@ -234,6 +234,19 @@ describe('KuaiShou.parse media tasks', () => {
     )
   })
 
+  // 探体积只喂模板上的一个字段，这一路没有候选地址可换，裸抛会连整张评论卡一起带走
+  it('探体积失败时评论卡照样发出，体积按未知渲染', async () => {
+    getHeadersMock.mockRejectedValueOnce(new Error('probe failed'))
+    const event = createEvent()
+
+    await expect(new KuaiShou(event).parse(buildVideoData())).resolves.toEqual(parseSucceeded())
+
+    expect(renderMock).toHaveBeenCalledWith('kuaishou/comment', expect.objectContaining({
+      VideoSize: '0.00'
+    }))
+    expect(event.reply).toHaveBeenCalledWith(['rendered-comment-image'])
+  })
+
   it('still replies with the comment card when the video download fails, and reports it as the video task', async () => {
     const downloadError = new Error('download failed')
     downloadVideoMock.mockRejectedValueOnce(downloadError)

@@ -41,7 +41,7 @@ export const computeRetryPlan = (input: RetryPlanInput): RetryPlan => {
   const nextSpeed = isReset && throttle.enabled && throttle.autoReduce
     ? Math.max(throttle.currentSpeed * 0.6, throttle.minSpeed)
     : throttle.currentSpeed
-  // 换新地址不必退避（慢/坏的是刚才那个节点），但 429 例外 —— 按 IP 算的，换节点也躲不掉
+  // 换新地址不必退避（慢/坏的是刚才那个节点），但 403 / 429 例外 —— 前者多半是签名过期、换节点拿到的还是同一批签名，后者按 IP 算也躲不掉
   const waitMs = willSwitchUrl && !is403or429
     ? 0
     : is403or429
