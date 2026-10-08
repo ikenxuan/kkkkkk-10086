@@ -1,13 +1,13 @@
 /**
- * 推送路径发消息的两处兜底。
+ * 抖音与 B站 推送共用的发送兜底与批处理骨架。
  *
- * 抖音与 B站 的推送里各有 2~3 处形状完全一样的「先判群再发」：bot 或群不存在时要
- * warn 一条、并且要返回 `{ message_id: '1' }` 让调用方当成已送达（否则 bot 一上线
- * 就把攒下的历史卡片全补发一遍）。散着抄容易某一处漏掉 warn 或漏掉兜底对象，且这两种
- * 漏法都不会报错，只会在线上表现成刷屏或静默丢消息，所以收在这里只写一份。
+ * bot 或群不存在时要 warn 一条、并返回 `{ message_id: '1' }` 让调用方当成已送达（否则 bot
+ * 一上线就把攒下的历史卡片全补发一遍）；「何时写已推」的判据同样两边一致。这几处散着抄时
+ * 漏掉任何一环都不会报错，只会在线上表现成刷屏或静默丢消息，所以收在这里只写一份。
  */
 import { Version } from '@/module/utils/index'
 import { kkkLogger } from '@/module/utils/logger'
+import { isRecord } from '@/module/utils/record'
 import common from '@/runtime/common'
 
 /**
@@ -37,3 +37,86 @@ export const makeGroupForwardMsg = (botId: string, messages: unknown[], title: s
       message: img
     })) as never)
     : common?.makeForwardMsg(Bot?.[botId], messages, title)
+
+/** 一条推送要投递到的群与机器人账号 */
+export interface PushBatchTarget {
+  groupId: string
+  botId: string
+}
+
+/** 一张卡片投给一个群时交给各钩子的上下文 */
+export interface PushBatchEntry<Item, Card> {
+  key: string
+  item: Item
+  card: Card
+  target: PushBatchTarget
+}
+
+/** 平台各自的渲染、投递、二次解析与已推落库 */
+export interface PushBatchHooks<Item extends { targets: readonly PushBatchTarget[] }, Card extends { skip: boolean }> {
+  /**
+   * 每条只渲染一次，所有目标群共用同一张卡。
+   *
+   * @param key 条目键（作品/动态 ID）
+   * @param item 待推送条目
+   * @returns 渲染产物；`null` 表示本条渲染失败，不投递也不写已推，留给下一轮重试。抛错会中止整批
+   */
+  render: (key: string, item: Item) => Promise<Card | null>
+  /**
+   * @param entry 本次投递的上下文
+   * @returns 宿主 `sendMsg` 的原样返回值，`message_id` 为真才算送达
+   */
+  deliver: (entry: PushBatchEntry<Item, Card>) => Promise<unknown>
+  /**
+   * 只对没被跳过的卡、在 `deliver` 正常返回后调用（没送达也调），要按送达与否设门就看 `delivered`。
+   *
+   * @param entry 本次投递的上下文
+   * @param outcome `delivered` 是否送达，`status` 是 `deliver` 的原样返回值
+   * @returns 抛错只记日志，不影响已推标记
+   */
+  afterDeliver: (entry: PushBatchEntry<Item, Card>, outcome: { delivered: boolean, status: unknown }) => Promise<void>
+  /**
+   * @param entry 本次投递的上下文
+   * @returns 抛错不接，会中止整批
+   */
+  markPushed: (entry: PushBatchEntry<Item, Card>) => Promise<unknown>
+}
+
+/**
+ * 推送批处理：逐条渲染一次，再逐个目标群投递、二次解析、写已推。
+ *
+ * 只有确实送达（或被过滤跳过）才写已推标记：无条件写会在发送抛错（风控、网络抖动、图片上传
+ * 失败、消息过长）时把这条永久吞掉，而 bot/群不存在已由 `{ message_id: '1' }` 兜底成送达。
+ * 二次解析失败不改变它 —— 卡片已经出去了，重发只会让群里看到两遍。
+ *
+ * @param items 待推送条目，键是作品/动态 ID
+ * @param hooks 平台各自的渲染、投递、二次解析与已推落库
+ * @returns 整批跑完时 resolve；`render` 或 `markPushed` 抛错时 reject
+ */
+export const runPushBatch = async <Item extends { targets: readonly PushBatchTarget[] }, Card extends { skip: boolean }>(
+  items: Record<string, Item>,
+  hooks: PushBatchHooks<Item, Card>
+): Promise<void> => {
+  for (const key in items) {
+    const item = items[key]
+    if (!item) continue
+    const card = await hooks.render(key, item)
+    if (!card) continue
+
+    for (const target of item.targets) {
+      const entry = { key, item, card, target }
+      let delivered = card.skip
+      try {
+        if (!card.skip) {
+          const status = await hooks.deliver(entry)
+          delivered = isRecord(status) && Boolean(status.message_id)
+          await hooks.afterDeliver(entry, { delivered, status })
+        }
+      } catch (error) {
+        kkkLogger.error(error)
+      } finally {
+        if (delivered) await hooks.markPushed(entry)
+      }
+    }
+  }
+}

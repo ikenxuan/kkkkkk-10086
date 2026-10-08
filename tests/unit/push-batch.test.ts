@@ -1,0 +1,201 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { type PushBatchHooks, type PushBatchTarget, runPushBatch } from '../../src/module/platform/common/pushSend'
+
+// pushSend 顶层引的这两个模块会连到宿主 lib/，批处理骨架本身用不到它们
+vi.mock('../../src/module/utils/index', () => ({ Version: { BotName: 'TRSS-Yunzai' } }))
+vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: vi.fn() } }))
+
+interface TestItem {
+  name: string
+  targets: PushBatchTarget[]
+}
+
+interface TestCard {
+  skip: boolean
+  id: string
+}
+
+type Hooks = PushBatchHooks<TestItem, TestCard>
+
+const g1: PushBatchTarget = { groupId: 'g1', botId: 'b1' }
+const g2: PushBatchTarget = { groupId: 'g2', botId: 'b1' }
+
+const hostLogger = {
+  debug: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  mark: vi.fn()
+}
+
+/** 每个钩子都把「阶段 条目@群」记进同一条时间线，用来断言跨钩子的先后 */
+const createHooks = (order: string[]) => ({
+  render: vi.fn<Hooks['render']>(async (key, item) => {
+    order.push(`render ${key}`)
+    return { skip: false, id: `card-${item.name}` }
+  }),
+  deliver: vi.fn<Hooks['deliver']>(async ({ key, target }) => {
+    order.push(`deliver ${key}@${target.groupId}`)
+    return { message_id: `msg-${key}-${target.groupId}` }
+  }),
+  afterDeliver: vi.fn<Hooks['afterDeliver']>(async ({ key, target }) => {
+    order.push(`afterDeliver ${key}@${target.groupId}`)
+  }),
+  markPushed: vi.fn<Hooks['markPushed']>(async ({ key, target }) => {
+    order.push(`markPushed ${key}@${target.groupId}`)
+  })
+})
+
+describe('runPushBatch', () => {
+  let order: string[]
+  let hooks: ReturnType<typeof createHooks>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    // 没有 Bot.makeLog 时 kkkLogger 原样转给全局 logger，error 能按原对象断言
+    vi.stubGlobal('logger', hostLogger)
+    order = []
+    hooks = createHooks(order)
+  })
+
+  it('每条只渲染一次，每个目标群按 投递 → 二次解析 → 写已推 的顺序走完', async () => {
+    const itemA: TestItem = { name: 'A', targets: [g1, g2] }
+    const itemB: TestItem = { name: 'B', targets: [g1] }
+
+    await runPushBatch({ a: itemA, b: itemB }, hooks)
+
+    expect(order).toEqual([
+      'render a',
+      'deliver a@g1',
+      'afterDeliver a@g1',
+      'markPushed a@g1',
+      'deliver a@g2',
+      'afterDeliver a@g2',
+      'markPushed a@g2',
+      'render b',
+      'deliver b@g1',
+      'afterDeliver b@g1',
+      'markPushed b@g1'
+    ])
+    expect(hooks.render.mock.calls).toEqual([['a', itemA], ['b', itemB]])
+
+    const cardA = { skip: false, id: 'card-A' }
+    expect(hooks.deliver).toHaveBeenNthCalledWith(1, { key: 'a', item: itemA, card: cardA, target: g1 })
+    expect(hooks.markPushed).toHaveBeenNthCalledWith(2, { key: 'a', item: itemA, card: cardA, target: g2 })
+    expect(hooks.afterDeliver).toHaveBeenNthCalledWith(
+      3,
+      { key: 'b', item: itemB, card: { skip: false, id: 'card-B' }, target: g1 },
+      { delivered: true, status: { message_id: 'msg-b-g1' } }
+    )
+    // 同一条推给多个群用的是同一张卡，target 也是原对象透传
+    expect(hooks.deliver.mock.calls[1]?.[0].card).toBe(hooks.deliver.mock.calls[0]?.[0].card)
+    expect(hooks.deliver.mock.calls[1]?.[0].target).toBe(g2)
+  })
+
+  it('render 返回 null 时这条不投递也不写已推，下一条照常推', async () => {
+    hooks.render.mockImplementationOnce(async (key) => {
+      order.push(`render ${key}`)
+      return null
+    })
+
+    await runPushBatch({ a: { name: 'A', targets: [g1, g2] }, b: { name: 'B', targets: [g1] } }, hooks)
+
+    expect(order).toEqual([
+      'render a',
+      'render b',
+      'deliver b@g1',
+      'afterDeliver b@g1',
+      'markPushed b@g1'
+    ])
+  })
+
+  it('被过滤跳过的卡不投递也不二次解析，但每个目标群都写已推', async () => {
+    hooks.render.mockResolvedValue({ skip: true, id: 'skipped' })
+
+    await runPushBatch({ a: { name: 'A', targets: [g1, g2] } }, hooks)
+
+    expect(hooks.deliver).not.toHaveBeenCalled()
+    expect(hooks.afterDeliver).not.toHaveBeenCalled()
+    expect(order).toEqual(['markPushed a@g1', 'markPushed a@g2'])
+  })
+
+  it.each([
+    { label: '空对象', status: {} },
+    { label: 'false', status: false },
+    { label: '空数组', status: [] },
+    { label: '宿主吞掉的发送异常', status: { error: [new Error('send failed')] } }
+  ])('投递返回 $label 时算没送达：二次解析拿到 delivered=false，不写已推', async ({ status }) => {
+    hooks.deliver.mockResolvedValueOnce(status)
+
+    await runPushBatch({ a: { name: 'A', targets: [g1] } }, hooks)
+
+    expect(hooks.afterDeliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: 'a', target: g1 }),
+      { delivered: false, status }
+    )
+    expect(hooks.markPushed).not.toHaveBeenCalled()
+  })
+
+  it('投递返回带 message_id 的回执时算送达：二次解析拿到 delivered=true 与原样回执，并写已推', async () => {
+    const status = { message_id: 'x' }
+    hooks.deliver.mockResolvedValueOnce(status)
+
+    await runPushBatch({ a: { name: 'A', targets: [g1] } }, hooks)
+
+    expect(hooks.afterDeliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: 'a', target: g1 }),
+      { delivered: true, status }
+    )
+    expect(hooks.afterDeliver.mock.calls[0]?.[1].status).toBe(status)
+    expect(hooks.markPushed).toHaveBeenCalledOnce()
+  })
+
+  it('投递抛错只记一条 error，这个群不二次解析也不写已推，下一个群照常推', async () => {
+    const sendError = new Error('风控拦截')
+    hooks.deliver.mockRejectedValueOnce(sendError)
+
+    await runPushBatch({ a: { name: 'A', targets: [g1, g2] } }, hooks)
+
+    expect(hostLogger.error).toHaveBeenCalledExactlyOnceWith(sendError)
+    expect(hooks.deliver).toHaveBeenCalledTimes(2)
+    expect(order).toEqual([
+      'render a',
+      'deliver a@g2',
+      'afterDeliver a@g2',
+      'markPushed a@g2'
+    ])
+  })
+
+  it('二次解析抛错只记一条 error，卡片已经发出去了所以照写已推', async () => {
+    const parseError = new Error('视频下载失败')
+    hooks.afterDeliver.mockRejectedValueOnce(parseError)
+
+    await runPushBatch({ a: { name: 'A', targets: [g1] } }, hooks)
+
+    expect(hostLogger.error).toHaveBeenCalledExactlyOnceWith(parseError)
+    expect(hooks.markPushed).toHaveBeenCalledOnce()
+  })
+
+  it('render 抛错会中止整批，后面的条目不再渲染', async () => {
+    const renderError = new Error('截图失败')
+    hooks.render.mockRejectedValueOnce(renderError)
+
+    await expect(runPushBatch({ a: { name: 'A', targets: [g1] }, b: { name: 'B', targets: [g1] } }, hooks)).rejects.toBe(renderError)
+
+    expect(hooks.render).toHaveBeenCalledOnce()
+    expect(hooks.deliver).not.toHaveBeenCalled()
+    // 骨架不吞 render 的错，由平台外层 catch 记日志并返回 false
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('写已推抛错会中止整批，后面的群不再投递', async () => {
+    const dbError = new Error('database is locked')
+    hooks.markPushed.mockRejectedValueOnce(dbError)
+
+    await expect(runPushBatch({ a: { name: 'A', targets: [g1, g2] } }, hooks)).rejects.toBe(dbError)
+
+    expect(hooks.deliver).toHaveBeenCalledOnce()
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+})

@@ -16,7 +16,7 @@ import { buildPushListGroupInfo, matchesGroup } from '@/module/platform/common/p
 import { buildDouyinFavoritePayload, buildDouyinRecommendPayload } from './listCard'
 import { buildDouyinLivePayload, type DouyinRoomData } from './live'
 import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl, isDouyinArticle, isDouyinImage, isDouyinVideo } from './workType'
-import { makeGroupForwardMsg, sendToGroup } from '@/module/platform/common/pushSend'
+import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/pushSend'
 import { getErrorMessage } from '@/module/utils/error-message'
 import { isRecord } from '@/module/utils/record'
 import type { PushDouyinAweme as DouyinAweme, DouyinListResponse, DouyinLiveInfo, DouyinProfileResponse, DouyinPushEvent, DouyinPushItem, DouyinSearchResponse, DouyinSearchUser, DouyinSkipCheckItem, DouyinWorkDetailData, PushTarget, WillBePushList } from './types'
@@ -238,33 +238,24 @@ export class DouYinpush extends Base {
     try {
       if (Object.keys(data).length === 0) return true
 
-      for (const awemeId in data) {
-        const pushItem = data[awemeId]
-        if (!pushItem) continue
-        const card = await this.renderPushCard(awemeId, pushItem)
-        if (card.renderFailed) continue
-
-        for (const target of pushItem.targets) {
-          // 这条卡片是否已「不必再重发」：被过滤跳过、发送成功、或 bot/群不存在的兜底。二次解析失败不改变它 —— 卡片已经出去了，重发只会让群里看到两遍
-          let cardDelivered = card.skip
-          try {
-            if (!card.skip) {
-              cardDelivered = await this.deliverPushCard(target, pushItem, card)
-              // 门是「这一次真的发出去了」而不是 cardDelivered 本身：skip 时它恒为 true，拿它当门会让被过滤掉的条目也去下载视频。这里在 `if (!card.skip)` 内，两者等价
-              if (cardDelivered && Config.douyin?.push?.parsedynamic) {
-                await this.parsePushMedia(target, card)
-              }
-            }
-          } catch (error) {
-            kkkLogger.error(error)
-          } finally {
-            // 只有确实送达（或被过滤跳过）才写已推标记：无条件写会在发送抛错（风控、网络抖动、图片上传失败）时把这条作品永久吞掉，而 bot/群不存在的场景已由上面的 message_id: '1' 兜底；直播不写作品缓存，它的去重走 updateLiveStatus
-            if (!pushItem.living && cardDelivered) {
-              await douyinDB?.addAwemeCache(card.actualAwemeId, pushItem.sec_uid, target.groupId, card.pushType)
-            }
+      await runPushBatch(data, {
+        render: async (awemeId, pushItem) => {
+          const card = await this.renderPushCard(awemeId, pushItem)
+          return card.renderFailed ? null : card
+        },
+        deliver: ({ target, item, card }) => this.deliverPushCard(target, item, card),
+        afterDeliver: async ({ target, card }, { delivered }) => {
+          if (delivered && Config.douyin?.push?.parsedynamic) {
+            await this.parsePushMedia(target, card)
+          }
+        },
+        markPushed: async ({ target, item, card }) => {
+          // 直播不写作品缓存，它的去重走 updateLiveStatus
+          if (!item.living) {
+            await douyinDB?.addAwemeCache(card.actualAwemeId, item.sec_uid, target.groupId, card.pushType)
           }
         }
-      }
+      })
     } catch (e) {
       kkkLogger.error('获取抖音动态列表失败', e)
       return false
@@ -396,9 +387,9 @@ export class DouYinpush extends Base {
    * @param target - 目标群与机器人账号
    * @param pushItem - 待推送条目
    * @param card - 渲染产物
-   * @returns 卡片是否送达（bot/群不存在的兜底也算送达）
+   * @returns 宿主 sendMsg 的原样返回值；bot/群不存在时为 `{ message_id: '1' }`
    */
-  private async deliverPushCard (target: PushTarget, pushItem: DouyinPushItem, card: DouyinPushCard): Promise<boolean> {
+  private async deliverPushCard (target: PushTarget, pushItem: DouyinPushItem, card: DouyinPushCard): Promise<unknown> {
     const { groupId, botId } = target
     // 发送消息,如果bot不存在或群组不存在,则默认message_id为1,防止bot上线发一堆消息
     const status = await sendToGroup(botId, groupId, card.img)
@@ -408,14 +399,14 @@ export class DouYinpush extends Base {
       await douyinDB?.updateLiveStatus(pushItem.sec_uid, true)
     }
 
-    return Boolean(messageId)
+    return status
   }
 
   /**
    * 卡片之后的二次解析：视频下载、图集转发、文章跳过。
    *
    * 整段自己吞异常、不往外冒：卡片这会儿已经发出去了，二次解析的失败要是掀翻了
-   * `cardDelivered`，下一轮会把同一条作品的卡片再发一遍。
+   * 已推标记，下一轮会把同一条作品的卡片再发一遍。
    *
    * @param target - 目标群与机器人账号
    * @param card - 渲染产物
