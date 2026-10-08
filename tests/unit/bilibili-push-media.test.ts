@@ -2,7 +2,7 @@
  * B站推送第二阶段那三条「二次解析 / 合并转发」链路的特征测试：视频（AV）、图文（DRAW）、专栏（ARTICLE）。
  *
  * 三条都长在 `runBilibiliDynamicPush` 的投递循环里，共用 `parsedynamic` / `parseDynamicTypes`
- * 双开关和同一套 `cardDelivered` 收口，所以合在一个文件里，省掉三份同样的 mock 基建。
+ * 双开关和同一道 `delivered` 送达门，所以合在一个文件里，省掉三份同样的 mock 基建。
  *
  * 一律从 `Bilibilipush.getdata()` 驱动、不直接 import `dynamic-push`：锁的是对外可见行为，
  * 内部模块怎么拆、怎么搬目录都不该让这些断言跟着改，否则它们就不再是重构的证据。
@@ -755,5 +755,63 @@ describe('B站专栏动态的合并转发', () => {
     // 跳过的那条也要落已推缓存，否则下一轮还会撞同一个坏专栏
     expect(mocks.addDynamicCache.mock.calls.map(call => call[0])).toEqual(['dynamic-article-1', 'dynamic-article-2'])
     expect(hostLogger().warn.mock.calls.some(call => String(call[0]).includes('跳过本次推送'))).toBe(true)
+  })
+})
+
+describe('卡片送达门禁', () => {
+  // 判据与抖音同一份：返回值里没有真值 message_id 就不算送达
+  const undelivered: Array<[string, unknown]> = [
+    ['没有 message_id', {}],
+    ['宿主吞掉的发送异常', { error: [new Error('风控')] }],
+    ['空消息', false]
+  ]
+
+  it.each(undelivered)('视频卡片未送达（%s）：不取流不下载，不写已推标记', async (_label, status) => {
+    sendMsg.mockResolvedValueOnce(status)
+
+    expect(await newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)).toBe(true)
+
+    expect(sendMsg).toHaveBeenCalledTimes(1)
+    expect(mocks.bilibiliApi.fetchVideoStreamUrl).not.toHaveBeenCalled()
+    expect(mocks.downloadFile).not.toHaveBeenCalled()
+    expect(mocks.addDynamicCache).not.toHaveBeenCalled()
+    expect(hostLogger().error).not.toHaveBeenCalled()
+  })
+
+  it.each(undelivered)('图文卡片未送达（%s）：不建图集不转发，不写已推标记', async (_label, status) => {
+    sendMsg.mockResolvedValueOnce(status)
+
+    expect(await newPush().getdata({
+      'dynamic-draw-1': drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } })
+    } as never)).toBe(true)
+
+    expect(sendMsg).toHaveBeenCalledTimes(1)
+    expect(mocks.buildDynamicImageMessages).not.toHaveBeenCalled()
+    expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
+    expect(mocks.addDynamicCache).not.toHaveBeenCalled()
+  })
+
+  it('两个群一成一败：只渲染一次，图集转发与已推标记只落在送达的那个群', async () => {
+    const groups = {
+      'group-1': { sendMsg: vi.fn(async (_message: unknown) => ({})) },
+      'group-2': { sendMsg: vi.fn(async (_message: unknown) => ({ message_id: 'msg-2' })) }
+    }
+    vi.stubGlobal('Bot', {
+      'bot-1': { pickGroup: (groupId: keyof typeof groups) => groups[groupId] },
+      makeForwardMsg: mocks.botMakeForwardMsg
+    })
+    const item = {
+      ...drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } }),
+      targets: [{ groupId: 'group-1', botId: 'bot-1' }, { groupId: 'group-2', botId: 'bot-1' }]
+    }
+
+    expect(await newPush().getdata({ 'dynamic-draw-1': item } as never)).toBe(true)
+
+    expect(mocks.render).toHaveBeenCalledOnce()
+    expect(groups['group-1'].sendMsg).toHaveBeenCalledExactlyOnceWith({ type: 'poster' })
+    expect(groups['group-2'].sendMsg).toHaveBeenCalledTimes(2)
+    expect(groups['group-2'].sendMsg.mock.calls[1]?.[0]).toBe(mocks.makeForwardMsg.mock.results[0]?.value)
+    expect(mocks.buildDynamicImageMessages).toHaveBeenCalledOnce()
+    expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-draw-1', 10086, 'group-2', 'DYNAMIC_TYPE_DRAW')
   })
 })

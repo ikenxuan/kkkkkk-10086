@@ -83,8 +83,9 @@ export const runBilibiliDynamicPush = async (data: WillBePushList, io: BilibiliD
     await runPushBatch(data, {
       render: (key, item) => renderDynamicCard(key, item, io),
       deliver: ({ target, item, card }) => deliverDynamicCard(target, item, card),
-      // B站这道门暂未看 delivered，与抖音不一致：没送达的卡片也会进二次解析
-      afterDeliver: ({ key, target, item, card }, { status }) => parseDynamicMedia(target, item, key, card, status, io),
+      afterDeliver: async ({ key, target, item, card }, { delivered, status }) => {
+        if (delivered) await parseDynamicMedia(target, item, key, card, status, io)
+      },
       markPushed: async ({ key, item, target }) => {
         await bilibiliDB?.addDynamicCache(key, item.host_mid, target.groupId, item.dynamic_type)
       }
