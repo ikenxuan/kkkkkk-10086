@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 
 import globalsPackage from 'globals'
 import neostandard from 'neostandard'
@@ -203,6 +203,99 @@ const assertStripTypesListIsCurrent = entrypoints => {
 
 assertStripTypesListIsCurrent(STRIP_TYPES_ENTRYPOINTS)
 
+/**
+ * src/ 下通用的两条导入护栏。
+ *
+ * 抽成常量是因为 flat config 的规则项是整体替换而不是合并：下面那几个 platform 专属区块
+ * 一旦自己写了 no-restricted-imports，这两条就从那些文件上整片消失。平台目录恰好是
+ * 相对导入最密的地方，漏带等于在最需要的位置关掉门禁。
+ *
+ * 两条都用 regex 而不是 group。group 走的是 gitignore 风格的字面量匹配，'../*' / '../**'
+ * 只认「以 ../ 开头」的字符串，于是 './../x.js'、'..'、'../' 全都从旁边溜过去——
+ * 而 './../x.js' 归一化之后和 '../x.js' 完全等价，是一条能正常工作的绕过写法。
+ */
+const SRC_IMPORT_PATTERNS = [
+  { regex: '(^|/)\\.\\.(/|$)', message: ALIAS_MESSAGE },
+  // 拦「末段带了扩展名」的相对导入（.js 也拦），只放行 .mjs/.cjs/.json；扩展名由 tsc-alias resolveFullPaths 补。
+  { regex: '^\\.(?!.*\\.(mjs|cjs|json)$).*/[^/]*\\.[^/]*$', message: EXTENSION_MESSAGE }
+]
+
+/**
+ * no-restricted-imports 的 visitor 只有 Import/ExportNamed/ExportAllDeclaration，
+ * 不访问 ImportExpression，动态 import() 得单独拦。同样要抽出来让 platform 区块带上。
+ *
+ * esquery 的属性正则里塞不进裸 '/'：它会先把 / 还原成真正的斜杠，把正则字面量
+ * 提前截断（实测报 "Unterminated group"）。绕法是写成 \x2f——源码里没有真正的
+ * 斜杠字符，逃过分词，new RegExp 又会把它解回 '/'（见下面 strip-types 那条）。
+ * 这里仍然选择「禁掉一切相对动态导入」而不是只拦含 .. 段的：一律走 "@/"，
+ * tsc-alias 会把动态导入里的别名连相对路径带扩展名一起补好
+ * （已在 lib/module/platform/douyin/parse/danmaku.js 里核对过）。
+ * 点号写成 [.] 是为了绕开 esquery 对反斜杠转义的处理。
+ */
+const RELATIVE_DYNAMIC_IMPORT_RESTRICTION = {
+  selector: 'ImportExpression > Literal[value=/^[.]/]',
+  message: DYNAMIC_IMPORT_MESSAGE
+}
+
+const PLATFORM_BARREL_MESSAGE = 'src/module/platform/** 内部不许引任何平台的 barrel（"@/module/platform/<平台>/index"），自引和跨平台都算。请直接引具体模块。自引会在 lib/ 里绕成环，而且那几个 barrel 被大量单测按字面量整体替身掉：真实现从 barrel 进来的那条路在测试里是死的，替身漏导出一个符号就静默变成 undefined。'
+
+const PLATFORM_LAYER_MESSAGE = 'src/module/platform/<平台>/ 下 parse、push、shared 三层单向依赖：parse 不引 push，push 不引 parse，shared 两边都不引。两边都要的东西放 shared，平台根目录（getid、login 这些）不受此限。'
+
+/**
+ * 有 barrel 的平台目录名。两条新护栏的正则都按这份名单枚举。
+ *
+ * 不写成 `@/module/platform/[^/]+` 那种通配：platform 根目录下还有 supported-links.ts
+ * 这类单段路径的普通模块，通配会把它一起拦掉；而「单段路径」本身分不出是目录 barrel
+ * 还是根目录文件，只能靠名单。oxlint 侧必须有一份逐字相同的副本（那边读不了文件，
+ * 也就没有下面这道自检）。
+ */
+const PLATFORMS_WITH_BARREL = ['bilibili', 'douyin', 'kuaishou', 'xiaohongshu']
+
+/**
+ * 校验上面那份名单与磁盘上真有 index.ts 的平台目录一致，不一致就让 lint 直接崩。
+ *
+ * 漏登记是静默失效：新平台加了 barrel 却不在名单里，platform/** 内部引它的 barrel
+ * 不会被拦，于是新平台从第一天起就带着这条已经被清掉的写法。
+ * 反方向（名单里的平台没了 barrel）会让正则空转，也一并抓出来。
+ *
+ * @param {string[]} names 名单里登记的平台目录名
+ */
+const assertPlatformBarrelListIsCurrent = names => {
+  const platformDir = new URL('src/module/platform/', import.meta.url)
+  const actual = readdirSync(platformDir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && existsSync(new URL(`${entry.name}/index.ts`, platformDir)))
+    .map(entry => entry.name)
+    .sort()
+  const declared = [...names].sort()
+
+  if (actual.join(',') !== declared.join(',')) {
+    throw new Error(
+      'eslint.config.js: PLATFORMS_WITH_BARREL 与磁盘脱节了。\n' +
+      `名单：${declared.join(', ') || '(空)'}\n` +
+      `实际有 index.ts 的平台目录：${actual.join(', ') || '(空)'}\n` +
+      '按实际情况更新名单，并同步 oxlint.config.ts 里那份副本。'
+    )
+  }
+}
+
+assertPlatformBarrelListIsCurrent(PLATFORMS_WITH_BARREL)
+
+const PLATFORM_BARREL_PATTERN = `^@/module/platform/(${PLATFORMS_WITH_BARREL.join('|')})(/index)?$`
+
+// esquery 的属性正则里塞不进裸 '/'（会把正则字面量提前截断），所以选择器里的斜杠一律写 \x2f。
+const PLATFORM_BARREL_SELECTOR_PATTERN = PLATFORM_BARREL_PATTERN.replaceAll('/', '\\x2f')
+
+/**
+ * 某一层禁止引的另外几层，拼成 no-restricted-imports 的 regex。
+ *
+ * 只拦别名写法就够：跳出当前目录的相对导入（`../push/x`）已经被 ALIAS_MESSAGE 那条拦在前面，
+ * 同目录的 `./x` 压根跨不了层。
+ *
+ * @param {string[]} layers 要拦的层名（parse / push / shared）
+ * @returns {string} 匹配 "@/module/platform/<任意平台>/<这些层>/..." 的正则源码
+ */
+const platformLayerPattern = layers => `^@/module/platform/[^/]+/(${layers.join('|')})/`
+
 // oxlint 共存过渡：三条导入护栏已经翻译进 oxlint.config.ts，但 eslint 这一侧本批不改行为。
 // eslint-plugin-oxlint 还没装（本仓在宿主 workspace 里，不能 pnpm install），现在写 import
 // 会让 pnpm lint 在配置加载期就 ERR_MODULE_NOT_FOUND。装完包后往下面这个数组末尾追加：
@@ -255,26 +348,100 @@ export default [
       // 用 regex 而不是 group。group 走的是 gitignore 风格的字面量匹配，'../*' / '../**'
       // 只认「以 ../ 开头」的字符串，于是 './../x.js'、'..'、'../' 全都从旁边溜过去——
       // 而 './../x.js' 归一化之后和 '../x.js' 完全等价，是一条能正常工作的绕过写法。
+      'no-restricted-imports': ['error', { patterns: SRC_IMPORT_PATTERNS }],
+      'no-restricted-syntax': ['error', RELATIVE_DYNAMIC_IMPORT_RESTRICTION]
+    }
+  },
+  // 下面四个区块是平台目录的额外护栏。都排在 src 区块之后：flat config 后来者覆盖同名规则，
+  // 所以每个区块都把 SRC_IMPORT_PATTERNS 和 RELATIVE_DYNAMIC_IMPORT_RESTRICTION 原样带上。
+  // 分层那三条只约束 parse/push/shared 三层，平台根目录（getid、login、work-type 这些）
+  // 刻意不限 —— 根目录的模块两层都可能要用，限了只会逼出 shared 里的转发层。
+  {
+    files: ['src/module/platform/**/*.ts'],
+    rules: {
       'no-restricted-imports': ['error', {
         patterns: [
-          { regex: '(^|/)\\.\\.(/|$)', message: ALIAS_MESSAGE },
-          // 拦「末段带了扩展名」的相对导入（.js 也拦），只放行 .mjs/.cjs/.json；扩展名由 tsc-alias resolveFullPaths 补。
-          { regex: '^\\.(?!.*\\.(mjs|cjs|json)$).*/[^/]*\\.[^/]*$', message: EXTENSION_MESSAGE }
+          ...SRC_IMPORT_PATTERNS,
+          { regex: PLATFORM_BARREL_PATTERN, message: PLATFORM_BARREL_MESSAGE }
         ]
       }],
-      // no-restricted-imports 的 visitor 只有 Import/ExportNamed/ExportAllDeclaration，
-      // 不访问 ImportExpression，动态 import() 得单独拦。
-      // esquery 的属性正则里塞不进裸 '/'：它会先把 / 还原成真正的斜杠，把正则字面量
-      // 提前截断（实测报 "Unterminated group"）。绕法是写成 \x2f——源码里没有真正的
-      // 斜杠字符，逃过分词，new RegExp 又会把它解回 '/'（见下面 strip-types 那条）。
-      // 这里仍然选择「禁掉一切相对动态导入」而不是只拦含 .. 段的：一律走 "@/"，
-      // tsc-alias 会把动态导入里的别名连相对路径带扩展名一起补好
-      // （已在 lib/module/platform/douyin/parse/danmaku.js 里核对过）。
-      // 点号写成 [.] 是为了绕开 esquery 对反斜杠转义的处理。
-      'no-restricted-syntax': ['error', {
-        selector: 'ImportExpression > Literal[value=/^[.]/]',
-        message: DYNAMIC_IMPORT_MESSAGE
-      }]
+      'no-restricted-syntax': ['error',
+        RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        // 动态导入是绕开 barrel 禁令最顺手的写法（「反正 import() 不成环」），所以同款规则要配一条。
+        {
+          selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
+          message: PLATFORM_BARREL_MESSAGE
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/module/platform/*/parse/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          ...SRC_IMPORT_PATTERNS,
+          { regex: PLATFORM_BARREL_PATTERN, message: PLATFORM_BARREL_MESSAGE },
+          { regex: platformLayerPattern(['push']), message: PLATFORM_LAYER_MESSAGE }
+        ]
+      }],
+      'no-restricted-syntax': ['error',
+        RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        {
+          selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
+          message: PLATFORM_BARREL_MESSAGE
+        },
+        {
+          selector: `ImportExpression > Literal[value=/${platformLayerPattern(['push']).replaceAll('/', '\\x2f')}/]`,
+          message: PLATFORM_LAYER_MESSAGE
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/module/platform/*/push/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          ...SRC_IMPORT_PATTERNS,
+          { regex: PLATFORM_BARREL_PATTERN, message: PLATFORM_BARREL_MESSAGE },
+          { regex: platformLayerPattern(['parse']), message: PLATFORM_LAYER_MESSAGE }
+        ]
+      }],
+      'no-restricted-syntax': ['error',
+        RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        {
+          selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
+          message: PLATFORM_BARREL_MESSAGE
+        },
+        {
+          selector: `ImportExpression > Literal[value=/${platformLayerPattern(['parse']).replaceAll('/', '\\x2f')}/]`,
+          message: PLATFORM_LAYER_MESSAGE
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/module/platform/*/shared/**/*.ts'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          ...SRC_IMPORT_PATTERNS,
+          { regex: PLATFORM_BARREL_PATTERN, message: PLATFORM_BARREL_MESSAGE },
+          { regex: platformLayerPattern(['parse', 'push']), message: PLATFORM_LAYER_MESSAGE }
+        ]
+      }],
+      'no-restricted-syntax': ['error',
+        RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        {
+          selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
+          message: PLATFORM_BARREL_MESSAGE
+        },
+        {
+          selector: `ImportExpression > Literal[value=/${platformLayerPattern(['parse', 'push']).replaceAll('/', '\\x2f')}/]`,
+          message: PLATFORM_LAYER_MESSAGE
+        }
+      ]
     }
   },
   {

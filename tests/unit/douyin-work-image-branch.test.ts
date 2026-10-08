@@ -122,7 +122,7 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/douyin/index', () => ({
+vi.mock('../../src/module/platform/douyin/parse/comments', () => ({
   douyinComments: mocks.douyinComments
 }))
 

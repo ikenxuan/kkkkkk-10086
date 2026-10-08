@@ -81,10 +81,15 @@ vi.mock('../../src/module/utils/index', async () => {
   }
 })
 
-vi.mock('../../src/module/platform/bilibili/index', () => ({
-  bilibiliComments: vi.fn(),
+vi.mock('../../src/module/platform/bilibili/gen-params', () => ({
   checkCk: vi.fn(),
   genParams: vi.fn()
+}))
+
+// 只替 bilibiliComments：同模块的 mapping_table / oid 是纯映射，动态那条路要用真实现
+vi.mock('../../src/module/platform/bilibili/parse/comments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/bilibili/parse/comments')>()),
+  bilibiliComments: vi.fn()
 }))
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
@@ -124,7 +129,7 @@ const {
   getvideosize
 } = await import('../../src/module/platform/bilibili/shared/video-quality')
 const { Render, downloadVideo } = await import('../../src/module/utils/index')
-const { checkCk } = await import('../../src/module/platform/bilibili/index')
+const { checkCk } = await import('../../src/module/platform/bilibili/gen-params')
 
 /** 构造一个带 content-range 的响应头，size 单位 MB */
 const contentRange = (sizeInMB: number): Record<string, string> => ({

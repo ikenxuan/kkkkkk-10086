@@ -68,7 +68,7 @@ vi.mock('../../src/module/utils/FFmpeg', () => ({
   recordLiveStream: doubles.recordLiveStream
 }))
 
-vi.mock('../../src/module/platform/douyin/index', () => ({
+vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: doubles.getDouyinID
 }))
 
@@ -86,7 +86,7 @@ vi.mock('../../src/module/platform/douyin/parse/live-room', () => ({
   resolveDouyinLiveRoom: doubles.resolveDouyinLiveRoom
 }))
 
-vi.mock('../../src/module/platform/bilibili/index', () => ({
+vi.mock('../../src/module/platform/bilibili/getid', () => ({
   getBilibiliID: doubles.getBilibiliID
 }))
 

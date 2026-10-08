@@ -93,11 +93,6 @@ vi.mock('../../src/module/db/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/platform/douyin/index', () => ({
-  getDouyinID: getDouyinIdMock,
-  douyinProcessVideos: vi.fn()
-}))
-
 vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: getDouyinIdMock
 }))

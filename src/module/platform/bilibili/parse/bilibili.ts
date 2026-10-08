@@ -2,7 +2,8 @@
 import { Base, Render, Config, Networks, mergeFile, Common, baseHeaders, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent } from '@/module/utils/index'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
 import { burnDanmaku } from '@/module/platform/common/danmaku'
-import { bilibiliComments, checkCk, genParams } from '@/module/platform/bilibili/index'
+import { checkCk, genParams } from '@/module/platform/bilibili/gen-params'
+import { bilibiliComments } from './comments'
 import {
   formatBilibiliVideoDescRichText,
   getHotBilibiliDanmaku

@@ -85,14 +85,6 @@ vi.mock('../../src/module/db/index', () => ({
   }
 }))
 
-// 不 importOriginal 整个 barrel：它 re-export 了 push.ts 自己，会成环；挑源用真实现，三个画质键才测得到
-vi.mock('../../src/module/platform/douyin/index', async () => ({
-  getDouyinID: mocks.getDouyinId,
-  pickDouyinVideoSource: (await vi.importActual<typeof import('../../src/module/platform/douyin/shared/video-quality')>(
-    '../../src/module/platform/douyin/shared/video-quality'
-  )).pickDouyinVideoSource
-}))
-
 vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: mocks.getDouyinId
 }))

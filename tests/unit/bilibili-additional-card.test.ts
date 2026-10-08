@@ -76,10 +76,15 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/bilibili/index', () => ({
-  bilibiliComments: vi.fn(() => []),
+vi.mock('../../src/module/platform/bilibili/gen-params', () => ({
   checkCk: vi.fn(),
   genParams: vi.fn()
+}))
+
+// 只替 bilibiliComments：同模块的 mapping_table / oid 是纯映射，动态那条路要用真实现
+vi.mock('../../src/module/platform/bilibili/parse/comments', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/bilibili/parse/comments')>()),
+  bilibiliComments: vi.fn(() => [])
 }))
 
 vi.mock('../../src/module/platform/common/livePhoto', () => ({

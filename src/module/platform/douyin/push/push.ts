@@ -4,9 +4,9 @@ import { cleanOldDynamicCache, douyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
 import type { DouyinIdData } from '@/module/platform/douyin/getid'
-import { getDouyinID, pickDouyinVideoSource } from '@/module/platform/douyin/index'
-// 不从 './index' 取：那个 barrel 在单测里被整体替身掉，漏导出一个符号就静默变成 undefined
-import { buildDouyinPlayUrl } from '@/module/platform/douyin/shared/video-quality'
+// 不从 '@/module/platform/douyin/index' 取：那个 barrel 在单测里被整体替身掉，漏导出一个符号就静默变成 undefined
+import { getDouyinID } from '@/module/platform/douyin/getid'
+import { buildDouyinPlayUrl, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
 import { resolveDouyinUserByShortId } from './resolve-user'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { buildDouyinWorkImageMessages } from '@/module/platform/douyin/shared/work-images'

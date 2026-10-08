@@ -23,9 +23,8 @@ vi.mock('../../src/module/db/index', () => ({
   douyinDB: { shouldFilter: shouldFilterMock }
 }))
 
-vi.mock('../../src/module/platform/douyin/index', () => ({
-  getDouyinID: vi.fn(),
-  douyinProcessVideos: vi.fn()
+vi.mock('../../src/module/platform/douyin/getid', () => ({
+  getDouyinID: vi.fn()
 }))
 
 vi.mock('../../src/module/platform/common/livePhoto', () => ({

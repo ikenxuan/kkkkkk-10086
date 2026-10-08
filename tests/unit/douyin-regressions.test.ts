@@ -107,10 +107,8 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
-vi.mock('../../src/module/platform/douyin/index', () => ({
-  douyinComments: douyinCommentsMock,
-  douyinProcessVideos: vi.fn(),
-  getDouyinID: getDouyinIdMock
+vi.mock('../../src/module/platform/douyin/parse/comments', () => ({
+  douyinComments: douyinCommentsMock
 }))
 vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => ''),
