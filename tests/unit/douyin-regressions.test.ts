@@ -163,6 +163,7 @@ globalThis.logger = {
 const { DouYin } = await import('../../src/module/platform/douyin/parse/douyin')
 const { pickDouyinPlayUrl } = await import('../../src/module/platform/douyin/shared/video-quality')
 const { DouYinpush } = await import('../../src/module/platform/douyin/push/push')
+const { fetchContentList, buildLivePushItem } = await import('../../src/module/platform/douyin/push/fetch')
 const { DouyinPushPreview } = await import('../../src/module/platform/douyin/push/push-preview')
 
 beforeEach(() => {
@@ -547,10 +548,11 @@ describe('Douyin migration regressions', () => {
   ])('fetches the %s list through the guarded API wrapper', async (pushType, method) => {
     guardedDouyinDataMock.mockResolvedValue({ data: { aweme_list: [{ aweme_id: `${pushType}-1` }] } })
 
-    const result = await new DouYinpush({ group_id: 'group-1' }).fetchContentList(
+    const result = await fetchContentList(
       pushType as 'favorite' | 'recommend',
       'sec-1',
-      { remark: 'author' } as never
+      { remark: 'author' } as never,
+      new DouYinpush({ group_id: 'group-1' }).amagi
     )
 
     expect(result).toEqual([{ aweme_id: `${pushType}-1` }])
@@ -680,7 +682,7 @@ describe('Douyin migration regressions', () => {
     const liveData = { data: { data: [{ title: 'Live' }] } }
     guardedDouyinDataMock.mockResolvedValue(liveData)
 
-    const result = await new DouYinpush({ group_id: 'group-1' }).buildLivePushItem(
+    const result = await buildLivePushItem(
       'sec-1',
       {
         data: {

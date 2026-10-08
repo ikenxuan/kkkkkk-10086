@@ -37,7 +37,7 @@ export const API_CACHE_NEGATIVE_TTL_MS = 45 * 1000
  *
  * 刻意不进白名单的（加了会坏）：`fetchVideoStreamUrl` 返回带时效签名的直链；
  * B站/抖音的 `fetchLiveRoomInfo`、`fetchLiveRoomInitInfo`、`fetchUserLiveStatus` 以及
- * 抖音 `fetchUserProfile`（它兼任直播态载体，`push.ts` 靠它的 `live_status` 判开播；
+ * 抖音 `fetchUserProfile`（它兼任直播态载体，`douyin/push/fetch.ts` 靠它的 `live_status` 判开播；
  * B站取用户信息走 `fetchUserCard`，不含直播态所以在白名单里）；各类列表/动态接口
  * （推送轮询的意义就是发现新内容）；`searchContent`（只在订阅时调一次）；
  * 登录态相关的一切见 {@link NEVER_CACHE_METHODS}。方法名跨平台会撞，所以策略表按

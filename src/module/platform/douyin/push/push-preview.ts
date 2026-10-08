@@ -210,7 +210,7 @@ export class DouyinPushPreview extends Base {
     if (!user.room_data) return { ok: false, message: '未获取到直播间信息' }
 
     const roomData = JSON.parse(user.room_data) as DouyinRoomData
-    // 同 push.ts：amagi 把 room_id 标成内部参数却仍在运行时拼进 query，抖音网页端两个都带，故断言保留
+    // 同 fetch.ts：amagi 把 room_id 标成内部参数却仍在运行时拼进 query，抖音网页端两个都带，故断言保留
     const liveData = await douyinFetcher.fetchLiveRoomInfo({
       room_id: user.room_id_str ?? '',
       web_rid: roomData.owner?.web_rid ?? ''

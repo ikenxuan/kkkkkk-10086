@@ -72,7 +72,7 @@ const captureLiveStack = (name: string, message: string): string => {
 /**
  * 把推送配置里的 `群号:机器人账号` 拆成目标列表。
  *
- * 两个平台各自的解析在 push.ts 里（douyin 丢掉缺 botId 的项、bilibili 留成空串），
+ * 两个平台各自的解析在 push/fetch.ts 里（douyin 丢掉缺 botId 的项、bilibili 留成空串），
  * 这里只为错误卡片服务，所以两者都保留、由调用方自己判空 —— 群号能显示就显示，
  * 哪怕这条配置漏了机器人账号。
  */
@@ -597,7 +597,7 @@ export const uploadFile = async (
    * 确定上传方式：调用方的「必须走群文件」优先，其次才是用户配置的偏好。
    *
    * 为什么要尊重调用方传值：那个 true 表达的是**事实**而不是偏好 ——「这个体积塞不进消息段」。
-   * 目前只剩 push.ts 一处在传，那是「体积已越过 groupfilevalue 分流线」的分支。
+   * 目前只剩 bilibili/push/deliver.ts 一处在传，那是「体积已越过 groupfilevalue 分流线」的分支。
    * 消息段发不出去时，另一个选择不是「发在聊天里」，而是「发不出去」，所以必须尊重。
    * 「我压根不想收这么大的文件」有 `usefilelimit` / `filelimit` 专门表达，不该由这里代劳。
    *

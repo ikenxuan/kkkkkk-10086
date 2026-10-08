@@ -1,7 +1,7 @@
 /**
  * 「抖音作品推送」(`douyin/dynamic`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/douyin/push/push.ts 与 push-preview.ts 传进来的已格式化文本：
+ * 值照抄 src/module/platform/douyin/push/deliver.ts 与 push-preview.ts 传进来的已格式化文本：
  * 计数走 Common.count（过万才变 `x.x万`，一万整及以下是裸整数，缺值是 `无法获取`），
  * 时间走 Common.convertTimestampToDateTime（`yyyy-MM-dd HH:mm`，不带秒）。
  */

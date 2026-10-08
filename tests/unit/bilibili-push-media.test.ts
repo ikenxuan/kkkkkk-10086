@@ -4,7 +4,7 @@
  * 三条都长在 `runBilibiliDynamicPush` 的投递循环里，共用 `parsedynamic` / `parseDynamicTypes`
  * 双开关和同一道 `delivered` 送达门，所以合在一个文件里，省掉三份同样的 mock 基建。
  *
- * 一律从 `Bilibilipush.getdata()` 驱动、不直接 import `dynamic-push`：锁的是对外可见行为，
+ * 一律从 `Bilibilipush.getdata()` 驱动、不直接 import `deliver`：锁的是对外可见行为，
  * 内部模块怎么拆、怎么搬目录都不该让这些断言跟着改，否则它们就不再是重构的证据。
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'

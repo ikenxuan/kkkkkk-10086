@@ -1,0 +1,347 @@
+import { baseHeaders, Render, Config, Common, downloadVideo } from '@/module/utils/index'
+import type { BaseEvent } from '@/module/utils/types'
+import { douyinDB } from '@/module/db/index'
+import type { DouyinPushType } from '@/types/database'
+import type { DouyinIdData } from '@/module/platform/douyin/getid'
+// 不从 '@/module/platform/douyin/index' 取：那个 barrel 在单测里被整体替身掉，漏导出一个符号就静默变成 undefined
+import { getDouyinID } from '@/module/platform/douyin/getid'
+import { buildDouyinPlayUrl, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
+import { buildDouyinWorkImageMessages } from '@/module/platform/douyin/shared/work-images'
+import type { FileInfo } from '@/types/platform'
+import { buildDouyinFavoritePayload, buildDouyinRecommendPayload } from './list-card'
+import { buildDouyinLivePayload } from '@/module/platform/douyin/shared/live'
+import { getDouyinWorkCoverUrl, isDouyinArticle, isDouyinImage, isDouyinVideo } from '@/module/platform/douyin/work-type'
+import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/pushSend'
+import { isRecord } from '@/module/utils/record'
+import type { DouyinPushEvent, DouyinPushItem, DouyinSkipCheckItem, DouyinWorkDetailData, PushTarget, WillBePushList } from '@/module/platform/douyin/types'
+import { kkkLogger } from '@/module/utils/logger'
+import { DOUYIN_PUSH_TYPE_LABELS } from './subscription'
+
+/**
+ * 抖音基础请求头配置。
+ *
+ * 必须在调用时求值：写成模块级常量会把 Cookie 冻在 import 那一刻，之后 `#抖音登录` 换了 ck，
+ * 推送路径仍旧带着旧 ck 直到重启。`Config.cookies` 本身是活 getter，每次取都重读配置。
+ */
+const douyinBaseHeaders = () => ({
+  ...baseHeaders,
+  Referer: 'https://www.douyin.com',
+  Cookie: Config.cookies.douyin
+})
+
+/**
+ * `renderPushCard` 的产物。
+ *
+ * 攒成一个对象而不是逐个当形参：发卡和二次解析两段要用到的渲染期中间值不少，
+ * 摊平之后调用点的实参顺序没人盯得住。
+ */
+interface DouyinPushCard {
+  actualAwemeId: string
+  iddata: DouyinIdData
+  img: Awaited<ReturnType<typeof Render>>
+  isArticle: boolean
+  isImage: boolean
+  isVideo: boolean
+  pushType: DouyinPushType
+  /** `!skip && img === false`，即这一轮渲染失败、该保留未推送状态等下次重试 */
+  renderFailed: boolean
+  /** 被过滤规则跳过：不发卡，但要照写已推标记 */
+  skip: boolean
+  workData: DouyinWorkDetailData
+}
+
+/**
+ * @param data - 待推送的抖音动态数据列表
+ * @param e - 从 `DouYinpush` 实例借走的事件对象，二次解析下载视频要用；定时任务触发时没有
+ * @returns - 返回处理结果，成功返回true
+ */
+export const runDouyinPush = async (data: WillBePushList, e: DouyinPushEvent | undefined): Promise<boolean> => {
+  try {
+    if (Object.keys(data).length === 0) return true
+
+    await runPushBatch(data, {
+      render: async (awemeId, pushItem) => {
+        const card = await renderPushCard(awemeId, pushItem)
+        return card.renderFailed ? null : card
+      },
+      deliver: ({ target, item, card }) => deliverPushCard(target, item, card),
+      afterDeliver: async ({ target, card }, { delivered }) => {
+        if (delivered && Config.douyin?.push?.parsedynamic) {
+          await parsePushMedia(target, card, e)
+        }
+      },
+      markPushed: async ({ target, item, card }) => {
+        // 直播不写作品缓存，它的去重走 updateLiveStatus
+        if (!item.living) {
+          await douyinDB?.addAwemeCache(card.actualAwemeId, item.sec_uid, target.groupId, card.pushType)
+        }
+      }
+    })
+  } catch (error) {
+    kkkLogger.error('获取抖音动态列表失败', error)
+    return false
+  }
+  return true
+}
+
+/**
+ * 渲染阶段：前奏日志、过滤判定、作品类型识别、出图。
+ *
+ * 和发送分开是因为这一段与 target 无关 —— 同一条作品推给 N 个群只该渲染一次，
+ * 而下面两段每个 target 都要各跑一遍。
+ *
+ * @param awemeId - 推送列表的键，带 `post_`/`live_` 之类的类型前缀
+ * @param pushItem - 待推送条目
+ * @returns 发送阶段要用到的全部渲染产物
+ */
+const renderPushCard = async (awemeId: string, pushItem: DouyinPushItem): Promise<DouyinPushCard> => {
+  const pushType = pushItem.pushType || (pushItem.living ? 'live' : 'post')
+  const actualAwemeId = awemeId.replace(/^(post|favorite|recommend|live)_/, '')
+  kkkLogger.mark(`
+        ${logger.blue('开始处理并渲染抖音动态图片')}
+        ${logger.blue('博主')}: ${logger.green(pushItem.remark)}${' '}
+        ${logger.blue('推送类型')}: ${logger.magenta(DOUYIN_PUSH_TYPE_LABELS[pushType] || pushType)}
+        ${logger.cyan('作品id')}：${logger.yellow(actualAwemeId)}
+        ${logger.cyan('访问地址')}：${logger.green(pushType === 'live' ? 'https://live.douyin.com/' + (pushItem.Detail_Data?.room_data?.owner?.web_rid || '') : 'https://www.douyin.com/video/' + actualAwemeId)}`)
+
+  const Detail_Data = pushItem.Detail_Data
+  const skip = await skipDynamic(pushItem)
+  let img: Awaited<ReturnType<typeof Render>> = false
+  let iddata: DouyinIdData = { is_mp4: true, type: 'one_work' }
+
+  if (!skip) {
+    iddata = await getDouyinID(Detail_Data?.share_url || 'https://live.douyin.com/' + Detail_Data?.room_data?.owner?.web_rid, false)
+  }
+  const workData = Detail_Data as DouyinWorkDetailData
+  const workDetail = workData as Parameters<typeof isDouyinArticle>[0]
+  const isArticle = isDouyinArticle(workDetail)
+  const isVideo = isDouyinVideo(workDetail)
+  const isImage = isDouyinImage(workDetail)
+  if (!pushItem.living && iddata.type === 'one_work') iddata.is_mp4 = isVideo
+
+  if (!skip) {
+    if (pushItem.living && 'room_data' in pushItem.Detail_Data && Detail_Data.live_data) {
+      const liveResponse = Detail_Data.live_data.data
+      const livePayload = liveResponse?.data
+      const liveItem = Array.isArray(livePayload) ? livePayload[0] : livePayload?.data?.[0]
+      const partitionTitle = liveResponse?.partition_road_map?.partition?.title ||
+        (!Array.isArray(livePayload) ? livePayload?.partition_road_map?.partition?.title : undefined)
+      const profile = Detail_Data.user_info.data.user
+      img = await Render('douyin/live', buildDouyinLivePayload({
+        anchor: profile,
+        dynamicTYPE: '直播动态推送',
+        liveItem,
+        partitionTitle: partitionTitle || '',
+        webRid: Detail_Data.room_data?.owner?.web_rid || liveItem?.owner?.web_rid || ''
+      }))
+    } else {
+      const workPageUrl = `https://www.douyin.com/video/${actualAwemeId}`
+      // 一律用无追踪参数的规范短链：跟完 share_url 的 302 只是多出一串追踪参数，白搭一次请求还拉高二维码密度
+      const shareUrl = isArticle
+        ? `https://www.douyin.com/article/${actualAwemeId}`
+        : isImage
+          ? `https://www.douyin.com/note/${actualAwemeId}`
+          : Config.douyin?.push?.shareType === 'web'
+            ? workPageUrl
+            // 直链模式让扫码直接拿到视频流；接口没给 play_addr 时退回作品页，模板契约的 share_url 不接受空串
+            : buildDouyinPlayUrl(workData.video?.play_addr) || workPageUrl
+
+      // 喜欢/推荐列表有专用卡片：通用卡只有一个作者区，装不下「甲喜欢了乙的作品」里的甲，source_user_info 就是甲（订阅者）
+      if (pushType === 'favorite' || pushType === 'recommend') {
+        const listCardWork = {
+          author: workData.author,
+          coverUrl: getDouyinWorkCoverUrl(workDetail),
+          createTime: Common.convertTimestampToDateTime(pushItem.create_time / 1000),
+          desc: workData.desc,
+          remark: pushItem.remark,
+          shareUrl,
+          statistics: workData.statistics
+        }
+        const subscriber = Detail_Data.source_user_info?.data?.user
+        img = pushType === 'favorite'
+          ? await Render('douyin/favorite-list', buildDouyinFavoritePayload({ ...listCardWork, liker: subscriber }))
+          : await Render('douyin/recommend-list', buildDouyinRecommendPayload({ ...listCardWork, recommender: subscriber }))
+      } else {
+        img = await Render('douyin/dynamic', {
+          image_url: getDouyinWorkCoverUrl(workDetail),
+          desc: workData.desc === '' ? '该作品没有描述' : workData.desc,
+          dianzan: Common.count(workData.statistics.digg_count),
+          pinglun: Common.count(workData.statistics.comment_count),
+          share: Common.count(workData.statistics.share_count),
+          shouchang: Common.count(workData.statistics.collect_count),
+          create_time: Common.convertTimestampToDateTime(pushItem.create_time / 1000),
+          avater_url: 'https://p3-pc.douyinpic.com/aweme/1080x1080/' + (workData.user_info.data.user.avatar_larger.uri || ''),
+          share_url: shareUrl,
+          username: workData.author.nickname,
+          // unique_id 和 short_id 都是可选字段，而契约必填 string，两个都缺时必须落到兜底串而不是 undefined
+          抖音号: (workData.user_info.data.user.unique_id || workData.user_info.data.user.short_id) || '无法获取',
+          粉丝: Common.count(workData.user_info.data.user.follower_count),
+          获赞: Common.count(workData.user_info.data.user.total_favorited),
+          关注: Common.count(workData.user_info.data.user.following_count),
+          dynamicTYPE: `抖音${DOUYIN_PUSH_TYPE_LABELS[pushType] || '作品'}推送`
+        })
+      }
+    }
+  }
+
+  return {
+    actualAwemeId,
+    iddata,
+    img,
+    isArticle,
+    isImage,
+    isVideo,
+    pushType,
+    // Render 返回 false 表示本次渲染失败，保留未推送状态供下次重试。
+    renderFailed: !skip && img === false,
+    skip,
+    workData
+  }
+}
+
+/**
+ * 发卡 + 直播状态落库。
+ *
+ * 直播的去重标记写在这里而不是跟着作品缓存走：直播没有 aweme_id，重复推送只能靠
+ * `updateLiveStatus` 拦，而它必须等卡片确实发出去之后才算数。
+ *
+ * @param target - 目标群与机器人账号
+ * @param pushItem - 待推送条目
+ * @param card - 渲染产物
+ * @returns 宿主 sendMsg 的原样返回值；bot/群不存在时为 `{ message_id: '1' }`
+ */
+const deliverPushCard = async (target: PushTarget, pushItem: DouyinPushItem, card: DouyinPushCard): Promise<unknown> => {
+  const { groupId, botId } = target
+  // 发送消息,如果bot不存在或群组不存在,则默认message_id为1,防止bot上线发一堆消息
+  const status = await sendToGroup(botId, groupId, card.img)
+  const messageId = isRecord(status) ? status.message_id : undefined
+
+  if (pushItem.living && 'room_data' in pushItem.Detail_Data && messageId) {
+    await douyinDB?.updateLiveStatus(pushItem.sec_uid, true)
+  }
+
+  return status
+}
+
+/**
+ * 卡片之后的二次解析：视频下载、图集转发、文章跳过。
+ *
+ * 整段自己吞异常、不往外冒：卡片这会儿已经发出去了，二次解析的失败要是掀翻了
+ * 已推标记，下一轮会把同一条作品的卡片再发一遍。
+ *
+ * @param target - 目标群与机器人账号
+ * @param card - 渲染产物
+ * @param e - 从 `DouYinpush` 实例借走的事件对象，下载视频要用
+ * @returns
+ */
+const parsePushMedia = async (target: PushTarget, card: DouyinPushCard, e: DouyinPushEvent | undefined): Promise<void> => {
+  const { groupId, botId } = target
+  const { actualAwemeId, iddata, isArticle, isImage, isVideo, workData } = card
+  try {
+    if (isVideo) {
+      try {
+        /**
+         * 视频下载地址：直接用 `url_list` 的签名直链，不跟随 `getLongLink()` 的跳转。
+         *
+         * 跟随跳转有两个代价：一是 302 会落到 cjjd14.com 这类 CDN，返回非 MP4 字节，下下来放不出来；
+         * 二是 `getLongLink()` 用的是完整 GET，为了拿最终 URL 把整条视频缓冲了一遍。
+         */
+        const downloadUrl = workData.video && pickDouyinVideoSource(workData.video, {
+          autoResolution: Config.douyin.autoResolution,
+          // 读 .length 不是守卫：bit_rate 缺失时这行日志自己就抛，而且抛在下面把它交给 douyinProcessVideos 之前
+          skipAutoWhenEmptyBitRate: false,
+          videoQuality: Config.douyin.push?.pushVideoQuality,
+          maxAutoVideoSize: Config.douyin.push?.pushMaxAutoVideoSize,
+          filelimit: Config.upload.filelimit || 100,
+          describeSources: (bitRateCount) => `开始排除不符合条件的视频分辨率；\n
+                      共拥有${logger.yellow(bitRateCount)}个视频源\n
+                      视频ID：${logger.green(workData.aweme_id)}\n
+                      分享链接：${logger.green(workData.share_url)}
+                      `,
+          fallbackOrder: ['firstBitRate', 'h264']
+        }).url
+        if (!downloadUrl) throw new Error('取不到可用的视频下载地址')
+        await downloadVideo(e as BaseEvent, {
+          video_url: downloadUrl,
+          title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${workData.desc}.mp4` },
+          headers: {
+            ...douyinBaseHeaders(),
+            Referer: downloadUrl,
+            Cookie: ''
+          }
+        }, { active: true, activeOption: { uin: botId, group_id: groupId } })
+      } catch (error) {
+        kkkLogger.error(error)
+      }
+    } else if (isImage && iddata.type === 'one_work') {
+      const temp: FileInfo[] = []
+
+      try {
+        const built = await buildDouyinWorkImageMessages(workData.images || [], {
+          staticRule: {
+            urlOrder: [2, 1, 0],
+            skipWhenMissing: false,
+            title: workData.desc || '抖音作品图片'
+          },
+          // 推送路径没有单独的实况图回退规则，取值与静态图同一条
+          liveFallbackRule: {
+            urlOrder: [2, 1, 0],
+            skipWhenMissing: false,
+            title: workData.desc || '抖音作品图片'
+          },
+          headers: douyinBaseHeaders(),
+          imageHeaders: douyinBaseHeaders(),
+          mergeMode: Config.douyin.liveImageMergeMode || 'independent',
+          bgmMusic: workData.music,
+          // 清理写在下面的 finally 里，中途抛错时要靠它拿到已落盘的文件
+          tempFileSink: temp
+        })
+        const imageres = built.messages
+        // 一张都没解析出来时只放弃这次二次解析：从 getdata 整个返回会把同一轮里后面所有博主的作品一起丢掉（它们没写缓存，线上表现是「这一轮只推了前几条」），而当前这条的动态卡片其实已经发出去了
+        if (imageres.length) {
+          const forwardMsg = makeGroupForwardMsg(botId, imageres, '作品图片')
+          // 群不存在那半边由 sendToGroup 兜，这里只剩转发消息没造出来的那半边
+          if (forwardMsg) {
+            await sendToGroup(botId, groupId, forwardMsg)
+          } else {
+            kkkLogger.warn(`bot${botId}不存在或群${groupId}不存在`)
+          }
+        } else {
+          kkkLogger.warn(`[抖音推送] 作品 ${workData.aweme_id || actualAwemeId} 没有可发送的图集内容，跳过二次解析`)
+        }
+      } finally {
+        for (const item of temp) await Common.removeFile(item.filepath, true)
+      }
+    } else if (isArticle) {
+      kkkLogger.debug(`[抖音推送] 文章作品 ${workData.aweme_id || actualAwemeId} 已发送动态卡片，跳过二次媒体解析`)
+    }
+  } catch (error) {
+    kkkLogger.error(error)
+  }
+}
+
+/**
+ * 判断标题是否有屏蔽词或屏蔽标签
+ * @param PushItem 推送项
+ * @returns 是否应该跳过推送
+ */
+export const skipDynamic = async (PushItem: DouyinSkipCheckItem): Promise<boolean> => {
+  if ('liveStatus' in PushItem.Detail_Data) {
+    return false
+  }
+
+  const tags: string[] = []
+
+  if (PushItem.Detail_Data.text_extra) {
+    for (const item of PushItem.Detail_Data.text_extra) {
+      if (item.hashtag_name) {
+        tags.push(item.hashtag_name)
+      }
+    }
+  }
+
+  kkkLogger.debug(`检查作品是否需要过滤：${PushItem.Detail_Data.share_url}`)
+  // 数据库未就绪时旧实现返回 undefined 并断言成 boolean，调用方只判真假，这里补 false 与之等价
+  const shouldFilter = await douyinDB?.shouldFilter(PushItem, tags)
+  return shouldFilter ?? false
+}

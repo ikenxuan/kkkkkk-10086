@@ -369,7 +369,7 @@ export interface DouyinWorkDetailData extends DouyinDetailData {
   author: PushDouyinUser & { nickname: string }
   statistics: NonNullable<PushDouyinAweme['statistics']>
   /**
-   * 这个接口只服务 `push.ts` 那一处 `Detail_Data as DouyinWorkDetailData`。
+   * 这个接口只服务 `push/deliver.ts` 那一处 `Detail_Data as DouyinWorkDetailData`。
    * 断言不做任何运行时检查，所以这里的可选性必须与被断言的源类型
    * `PushDouyinAweme['video']` 逐字一致 —— 收紧一格就是凭空发一张「一定有」的假保证：
    * 图文作品根本没有 `video`，写成必填时 `video.play_addr.uri` 这种裸链在四道 typecheck
