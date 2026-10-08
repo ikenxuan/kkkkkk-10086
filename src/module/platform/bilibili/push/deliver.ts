@@ -100,6 +100,325 @@ export const runBilibiliDynamicPush = async (data: WillBePushList, io: BilibiliD
   return true
 }
 
+/** 各动态类型 handler 共用的前置产物 */
+interface BilibiliRenderScope {
+  dynamicItem: BilibiliPushEntry
+  io: BilibiliDynamicPushIo
+  userINFO: AmagiResponse<BiliUserProfile>
+  emojiDATA: ReturnType<typeof extractEmojisData>
+  ctx: BilibiliDynamicPushContext
+}
+
+/** 标在 const 上：入参与返回形状由这一处约束，分派表与各 handler 不会各自漂移 */
+type BilibiliCardRenderer = (scope: BilibiliRenderScope) => Promise<void>
+
+/** 处理图文动态 */
+const renderDrawCard: BilibiliCardRenderer = async scope => {
+  const { ctx, dynamicItem, userINFO } = scope
+  if (dynamicItem.Dynamic_Data.modules.module_dynamic?.topic !== null && dynamicItem.Dynamic_Data.modules.module_dynamic && dynamicItem.Dynamic_Data.modules.module_dynamic.topic !== null) {
+    const name = dynamicItem.Dynamic_Data.modules.module_dynamic.topic?.name
+    dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.rich_text_nodes?.unshift({
+      orig_text: name,
+      text: name,
+      type: 'topic',
+      rid: dynamicItem.Dynamic_Data.modules.module_dynamic.topic?.id?.toString() || ''
+    })
+    if (dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary) {
+      dynamicItem.Dynamic_Data.modules.module_dynamic.major.opus.summary.text = `${name}\n\n` + (dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.text || '')
+    }
+  }
+  ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_DRAW',
+    {
+      image_url: cover(dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.pics ||
+        dynamicItem.Dynamic_Data.modules.module_dynamic.major?.draw?.items || []),
+      text: replacetext(
+        dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.text || '',
+        dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.rich_text_nodes || []
+      ),
+      additional: buildBilibiliAdditionalCard(dynamicItem.Dynamic_Data.modules.module_dynamic.additional),
+      // 'auto' 让模板按图片数自己挑布局，规则在 DYNAMIC_TYPE_DRAW.tsx 里
+      imageLayout: 'auto',
+      dianzan: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.like.count),
+      pinglun: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.comment.count),
+      share: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.forward.count),
+      dynamic_id: String(dynamicItem.Dynamic_Data.id_str),
+      decoration_card: generateDecorationCard(dynamicItem.Dynamic_Data.modules.module_author?.decoration_card),
+      ...buildDynamicAuthorFields({
+        card: userINFO?.data?.data?.card ?? {},
+        attention: userINFO?.data?.data?.card?.attention,
+        follower: userINFO?.data?.data?.follower,
+        likeNum: userINFO?.data?.data?.like_num,
+        createTime: Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
+        avatarUrl: dynamicItem.Dynamic_Data.modules.module_author.face,
+        frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
+        userShortId: dynamicItem.host_mid,
+        shareUrl: 'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str,
+        dynamicTYPE: '图文动态推送'
+      })
+    }
+  )
+}
+
+/** 处理纯文动态 */
+const renderWordCard: BilibiliCardRenderer = async scope => {
+  const { ctx, dynamicItem, userINFO, emojiDATA } = scope
+  // 富文本构建一般已带 emoji 节点，剩下的 `[表情名]` 字面量再用表情表补一遍
+  const text = applyBilibiliEmojiTable(
+    replacetext(
+      dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '',
+      dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.rich_text_nodes || []
+    ),
+    emojiDATA
+  )
+  ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_WORD',
+    {
+      text,
+      additional: buildBilibiliAdditionalCard(dynamicItem.Dynamic_Data.modules.module_dynamic.additional),
+      dianzan: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.like.count),
+      pinglun: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.comment.count),
+      share: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.forward.count),
+      dynamic_id: String(dynamicItem.Dynamic_Data.id_str),
+      decoration_card: generateDecorationCard(dynamicItem.Dynamic_Data.modules.module_author?.decoration_card),
+      ...buildDynamicAuthorFields({
+        card: userINFO.data.data.card,
+        attention: userINFO.data.data.card.attention,
+        follower: userINFO.data.data.follower,
+        likeNum: userINFO.data.data.like_num,
+        createTime: Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
+        avatarUrl: dynamicItem.Dynamic_Data.modules.module_author.face,
+        frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
+        userShortId: dynamicItem.host_mid,
+        shareUrl: 'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str,
+        dynamicTYPE: '纯文动态推送'
+      })
+    }
+  )
+}
+
+/** 处理视频动态 */
+const renderAvCard: BilibiliCardRenderer = async scope => {
+  const { ctx, dynamicItem, userINFO } = scope
+  if (dynamicItem.Dynamic_Data.modules.module_dynamic.major?.type === 'MAJOR_TYPE_ARCHIVE') {
+    const bvid = dynamicItem.Dynamic_Data?.modules.module_dynamic.major?.archive?.bvid || ''
+    // 这一跳迁移前就是匿名取（`''`），原样保留：推送量大，带登录态更容易把 ck 推上风控
+    const INFODATA = asAmagiResponse<{ data: BilibiliVideoInfo }>(await bilibiliFetcher.fetchVideoInfo({ bvid }, buildAmagiRequestConfig('')))
+    ctx.dycrad = INFODATA.data.data
+
+    if (INFODATA.data.data.redirect_url) {
+      ctx.send_video = false
+      kkkLogger.debug(`UP主：${INFODATA.data.data.owner.name} 的该动态类型为${logger.yellow('番剧或影视')}，默认跳过不下载，直达：${logger.green(INFODATA.data.data.redirect_url)}`)
+    }
+    ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_AV',
+      {
+        // 契约是单张封面字符串，不是数组
+        image_url: INFODATA.data.data.pic,
+        text: replacetext(INFODATA.data.data.title, []),
+        desc: formatBilibiliVideoDescRichText(INFODATA.data.data.desc_v2, ctx.dycrad.desc || ''),
+        dynamic_text: replacetext(
+          dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '',
+          dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.rich_text_nodes || []
+        ),
+        dianzan: Common.count(INFODATA.data.data.stat.like),
+        pinglun: Common.count(INFODATA.data.data.stat.reply),
+        share: Common.count(INFODATA.data.data.stat.share),
+        view: Common.count(ctx.dycrad.stat.view),
+        coin: Common.count(ctx.dycrad.stat.coin),
+        duration_text: dynamicItem.Dynamic_Data.modules.module_dynamic.major?.archive?.duration_text || '0:00',
+        page_length: INFODATA.data.data.pages?.length || 1,
+        dynamic_id: String(dynamicItem.Dynamic_Data.id_str),
+        decoration_card: generateDecorationCard(dynamicItem.Dynamic_Data.modules.module_author?.decoration_card),
+        ...buildDynamicAuthorFields({
+          card: userINFO.data.data.card,
+          attention: userINFO.data.data.card.attention,
+          follower: userINFO.data.data.follower,
+          likeNum: userINFO.data.data.like_num,
+          createTime: Common.convertTimestampToDateTime(INFODATA.data.data.ctime),
+          avatarUrl: INFODATA.data.data.owner.face,
+          frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
+          userShortId: dynamicItem.host_mid,
+          shareUrl: 'https://www.bilibili.com/video/' + bvid,
+          dynamicTYPE: '视频动态推送'
+        })
+      }
+    )
+  }
+}
+
+/** 处理直播动态 */
+const renderLiveRcmdCard: BilibiliCardRenderer = async scope => {
+  const { ctx, dynamicItem, userINFO } = scope
+  const liveContent = dynamicItem.Dynamic_Data.modules.module_dynamic.major?.live_rcmd?.content
+  if (!liveContent) {
+    ctx.skip = true
+    return
+  }
+  const liveCard = JSON.parse(liveContent) as BilibiliLiveCard
+  ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_LIVE_RCMD', buildLiveRcmdPayload({
+    liveInfo: liveCard.live_play_info,
+    card: userINFO.data.data.card,
+    follower: userINFO.data.data.follower,
+    moduleAuthor: dynamicItem.Dynamic_Data.modules.module_author,
+    dynamicTYPE: '直播动态推送'
+  }))
+}
+
+/** 处理转发动态 */
+const renderForwardCard: BilibiliCardRenderer = async scope => {
+  const { ctx, dynamicItem, userINFO } = scope
+  const text = replacetext(dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '', dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.rich_text_nodes || [])
+  const originalMajor = dynamicItem.Dynamic_Data.orig.modules.module_dynamic.major
+  const originalAuthor = dynamicItem.Dynamic_Data.orig.modules.module_author
+  // 同 bilibili.ts：用 IIFE 让每个分支直接 return 对应的键，TS 按联合类型逐个校验；`let param = {}` 逐分支赋值时漏字段拦不住
+  const originalContent = (() => {
+    const authorBase = buildForwardAuthorBase(originalAuthor)
+    switch (dynamicItem.Dynamic_Data.orig.type) {
+      case DynamicType.AV: {
+        const origDesc = dynamicItem.Dynamic_Data.orig.modules.module_dynamic.desc
+        return {
+          DYNAMIC_TYPE_AV: {
+            ...authorBase,
+            cover: originalMajor?.archive?.cover ?? '',
+            duration_text: originalMajor?.archive?.duration_text ?? '',
+            // 契约要 string，模板直接拼在「{play}观看 {danmaku}弹幕」里
+            play: Common.count(originalMajor?.archive?.stat?.play ?? 0),
+            danmaku: Common.count(originalMajor?.archive?.stat?.danmaku ?? 0),
+            // 模板对 title 走 renderRichTextToReact，必须是富文本
+            title: replacetext(originalMajor?.archive?.title ?? '', []),
+            // 模板读 `content.text.nodes.length` 没有短路，text 必须传
+            text: replacetext(origDesc?.text || '', origDesc?.rich_text_nodes || [])
+          }
+        }
+      }
+      case DynamicType.DRAW: {
+        const summary = originalMajor?.opus?.summary
+        return {
+          DYNAMIC_TYPE_DRAW: {
+            ...authorBase,
+            text: replacetext(summary?.text || '', summary?.rich_text_nodes || []),
+            image_url: cover(originalMajor?.opus?.pics || originalMajor?.draw?.items || [])
+          }
+        }
+      }
+      case DynamicType.WORD: {
+        const summary = originalMajor?.opus?.summary
+        return {
+          DYNAMIC_TYPE_WORD: {
+            ...authorBase,
+            text: replacetext(summary?.text || '', summary?.rich_text_nodes || [])
+          }
+        }
+      }
+      case DynamicType.LIVE_RCMD: {
+        return buildForwardLiveContent(
+          authorBase,
+          originalMajor?.live_rcmd?.content,
+          `UP主：${dynamicItem.remark}的转发直播动态缺少直播卡片数据`
+        )
+      }
+      case DynamicType.FORWARD:
+      default: {
+        kkkLogger.warn(`UP主：${dynamicItem.remark}的${logger.green('转发动态')}转发的原动态类型为「${logger.yellow(dynamicItem.Dynamic_Data.orig.type)}」暂未支持解析`)
+        return {}
+      }
+    }
+  })()
+  ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_FORWARD', buildForwardPayload({
+    text,
+    dynamicId: dynamicItem.Dynamic_Data.id_str,
+    moduleAuthor: dynamicItem.Dynamic_Data.modules.module_author,
+    stat: dynamicItem.Dynamic_Data.modules.module_stat,
+    originalContent,
+    author: buildDynamicAuthorFields({
+      card: userINFO.data.data.card,
+      attention: userINFO.data.data.card.attention,
+      follower: userINFO.data.data.follower,
+      likeNum: userINFO.data.data.like_num,
+      // 跟同文件其他推送路由保持一致：pub_time 是可选的，pub_ts 才是必填时间戳
+      createTime: Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
+      avatarUrl: dynamicItem.Dynamic_Data.modules.module_author.face,
+      frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
+      userShortId: dynamicItem.Dynamic_Data.modules.module_author.mid,
+      shareUrl: 'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str,
+      dynamicTYPE: '转发动态推送'
+    })
+  }))
+}
+
+const renderArticleCard: BilibiliCardRenderer = async scope => {
+  const { ctx, dynamicItem, io, userINFO } = scope
+  const articleIdValue = dynamicItem.Dynamic_Data.basic?.rid_str ||
+    dynamicItem.Dynamic_Data.basic?.rid?.toString?.() ||
+    dynamicItem.Dynamic_Data.modules?.module_dynamic?.major?.article?.id?.toString?.()
+  const articleId = articleIdValue ? String(articleIdValue) : ''
+
+  if (!articleId) {
+    ctx.skip = true
+    kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏动态缺少专栏 ID，跳过推送`)
+    return
+  }
+
+  let articleData: BilibiliArticleInfo | undefined
+  let articleContent: BilibiliArticleContent | undefined
+  try {
+    const [articleInfoBaseRaw, articleInfoRaw] = await Promise.all([
+      io.amagi.bilibili.fetchArticleInfo({ id: articleId }, buildAmagiRequestConfig()),
+      io.amagi.bilibili.fetchArticleContent({ id: articleId }, buildAmagiRequestConfig())
+    ])
+    articleData = asAmagiResponse<{ data: BilibiliArticleInfo }>(articleInfoBaseRaw).data.data
+    articleContent = asAmagiResponse<{ data: BilibiliArticleContent }>(articleInfoRaw).data.data
+  } catch (error) {
+    // 整批动态共用最外层 try，取数抛错冲出去会把同批后面的动态一起丢掉
+    ctx.skip = true
+    kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏 ${articleId} 取数失败，跳过本次推送`, error)
+    return
+  }
+
+  // 专栏被删除或设为私密时接口照常 200，data 却是 null
+  if (!articleData || !articleContent) {
+    ctx.skip = true
+    kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏 ${articleId} 未返回内容，跳过本次推送`)
+    return
+  }
+
+  const article = await loadBilibiliArticle(
+    articleData,
+    articleContent,
+    articleId,
+    dynamicItem.Dynamic_Data.modules.module_dynamic?.major?.article?.title
+  )
+  ctx.articleForwardPayload = {
+    body: article.body,
+    forwardNodes: article.forwardNodes,
+    title: article.title,
+    summary: article.summary,
+    shareUrl: article.shareUrl
+  }
+
+  ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_ARTICLE', buildArticleCardPayload(article, buildDynamicAuthorFields({
+    card: userINFO.data.data.card,
+    attention: userINFO.data.data.card.attention,
+    follower: userINFO.data.data.follower,
+    likeNum: userINFO.data.data.like_num,
+    createTime: dynamicItem.Dynamic_Data.modules.module_author.pub_time ||
+      Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
+    avatarUrl: userINFO.data.data.card.face,
+    frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
+    userShortId: userINFO.data.data.card.mid,
+    shareUrl: article.shareUrl,
+    dynamicTYPE: '专栏动态推送'
+  })))
+}
+
+// 用 Map 而不是对象字面量：动态类型来自接口，查对象会从 Object.prototype 上取到 `toString` 这类继承成员，原来的 switch 在这种 type 上落 default
+const BILIBILI_CARD_RENDERERS = new Map<string, BilibiliCardRenderer>([
+  [DynamicType.DRAW, renderDrawCard],
+  [DynamicType.WORD, renderWordCard],
+  [DynamicType.AV, renderAvCard],
+  [DynamicType.LIVE_RCMD, renderLiveRcmdCard],
+  [DynamicType.FORWARD, renderForwardCard],
+  [DynamicType.ARTICLE, renderArticleCard]
+])
+
 /**
  * 阶段一：前奏日志、过滤判定、按动态类型出图。与 target 无关，推给 N 个群也只跑一次。
  *
@@ -133,304 +452,14 @@ const renderDynamicCard = async (dynamicId: string, dynamicItem: BilibiliPushEnt
     const emojiResponse = asAmagiResponse<{ data?: { packages?: unknown } }>(await io.amagi.bilibili.fetchEmojiList({}, buildAmagiRequestConfig()))
     const emojiDATA = extractEmojisData(emojiResponse?.data?.data?.packages || [])
 
-    switch (dynamicItem.dynamic_type) {
-      /** 处理图文动态 */
-      case DynamicType.DRAW: {
-        if (dynamicItem.Dynamic_Data.modules.module_dynamic?.topic !== null && dynamicItem.Dynamic_Data.modules.module_dynamic && dynamicItem.Dynamic_Data.modules.module_dynamic.topic !== null) {
-          const name = dynamicItem.Dynamic_Data.modules.module_dynamic.topic?.name
-          dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.rich_text_nodes?.unshift({
-            orig_text: name,
-            text: name,
-            type: 'topic',
-            rid: dynamicItem.Dynamic_Data.modules.module_dynamic.topic?.id?.toString() || ''
-          })
-          if (dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary) {
-            dynamicItem.Dynamic_Data.modules.module_dynamic.major.opus.summary.text = `${name}\n\n` + (dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.text || '')
-          }
-        }
-        ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_DRAW',
-          {
-            image_url: cover(dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.pics ||
-              dynamicItem.Dynamic_Data.modules.module_dynamic.major?.draw?.items || []),
-            text: replacetext(
-              dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.text || '',
-              dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.rich_text_nodes || []
-            ),
-            additional: buildBilibiliAdditionalCard(dynamicItem.Dynamic_Data.modules.module_dynamic.additional),
-            // 'auto' 让模板按图片数自己挑布局，规则在 DYNAMIC_TYPE_DRAW.tsx 里
-            imageLayout: 'auto',
-            dianzan: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.like.count),
-            pinglun: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.comment.count),
-            share: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.forward.count),
-            dynamic_id: String(dynamicItem.Dynamic_Data.id_str),
-            decoration_card: generateDecorationCard(dynamicItem.Dynamic_Data.modules.module_author?.decoration_card),
-            ...buildDynamicAuthorFields({
-              card: userINFO?.data?.data?.card ?? {},
-              attention: userINFO?.data?.data?.card?.attention,
-              follower: userINFO?.data?.data?.follower,
-              likeNum: userINFO?.data?.data?.like_num,
-              createTime: Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
-              avatarUrl: dynamicItem.Dynamic_Data.modules.module_author.face,
-              frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
-              userShortId: dynamicItem.host_mid,
-              shareUrl: 'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str,
-              dynamicTYPE: '图文动态推送'
-            })
-          }
-        )
-        break
-      }
-      /** 处理纯文动态 */
-      case DynamicType.WORD: {
-        // 富文本构建一般已带 emoji 节点，剩下的 `[表情名]` 字面量再用表情表补一遍
-        const text = applyBilibiliEmojiTable(
-          replacetext(
-            dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '',
-            dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.rich_text_nodes || []
-          ),
-          emojiDATA
-        )
-        ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_WORD',
-          {
-            text,
-            additional: buildBilibiliAdditionalCard(dynamicItem.Dynamic_Data.modules.module_dynamic.additional),
-            dianzan: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.like.count),
-            pinglun: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.comment.count),
-            share: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.forward.count),
-            dynamic_id: String(dynamicItem.Dynamic_Data.id_str),
-            decoration_card: generateDecorationCard(dynamicItem.Dynamic_Data.modules.module_author?.decoration_card),
-            ...buildDynamicAuthorFields({
-              card: userINFO.data.data.card,
-              attention: userINFO.data.data.card.attention,
-              follower: userINFO.data.data.follower,
-              likeNum: userINFO.data.data.like_num,
-              createTime: Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
-              avatarUrl: dynamicItem.Dynamic_Data.modules.module_author.face,
-              frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
-              userShortId: dynamicItem.host_mid,
-              shareUrl: 'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str,
-              dynamicTYPE: '纯文动态推送'
-            })
-          }
-        )
-        break
-      }
-      /** 处理视频动态 */
-      case DynamicType.AV: {
-        if (dynamicItem.Dynamic_Data.modules.module_dynamic.major?.type === 'MAJOR_TYPE_ARCHIVE') {
-          const bvid = dynamicItem.Dynamic_Data?.modules.module_dynamic.major?.archive?.bvid || ''
-          // 这一跳迁移前就是匿名取（`''`），原样保留：推送量大，带登录态更容易把 ck 推上风控
-          const INFODATA = asAmagiResponse<{ data: BilibiliVideoInfo }>(await bilibiliFetcher.fetchVideoInfo({ bvid }, buildAmagiRequestConfig('')))
-          ctx.dycrad = INFODATA.data.data
-
-          if (INFODATA.data.data.redirect_url) {
-            ctx.send_video = false
-            kkkLogger.debug(`UP主：${INFODATA.data.data.owner.name} 的该动态类型为${logger.yellow('番剧或影视')}，默认跳过不下载，直达：${logger.green(INFODATA.data.data.redirect_url)}`)
-          }
-          ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_AV',
-            {
-              // 契约是单张封面字符串，不是数组
-              image_url: INFODATA.data.data.pic,
-              text: replacetext(INFODATA.data.data.title, []),
-              desc: formatBilibiliVideoDescRichText(INFODATA.data.data.desc_v2, ctx.dycrad.desc || ''),
-              dynamic_text: replacetext(
-                dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '',
-                dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.rich_text_nodes || []
-              ),
-              dianzan: Common.count(INFODATA.data.data.stat.like),
-              pinglun: Common.count(INFODATA.data.data.stat.reply),
-              share: Common.count(INFODATA.data.data.stat.share),
-              view: Common.count(ctx.dycrad.stat.view),
-              coin: Common.count(ctx.dycrad.stat.coin),
-              duration_text: dynamicItem.Dynamic_Data.modules.module_dynamic.major?.archive?.duration_text || '0:00',
-              page_length: INFODATA.data.data.pages?.length || 1,
-              dynamic_id: String(dynamicItem.Dynamic_Data.id_str),
-              decoration_card: generateDecorationCard(dynamicItem.Dynamic_Data.modules.module_author?.decoration_card),
-              ...buildDynamicAuthorFields({
-                card: userINFO.data.data.card,
-                attention: userINFO.data.data.card.attention,
-                follower: userINFO.data.data.follower,
-                likeNum: userINFO.data.data.like_num,
-                createTime: Common.convertTimestampToDateTime(INFODATA.data.data.ctime),
-                avatarUrl: INFODATA.data.data.owner.face,
-                frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
-                userShortId: dynamicItem.host_mid,
-                shareUrl: 'https://www.bilibili.com/video/' + bvid,
-                dynamicTYPE: '视频动态推送'
-              })
-            }
-          )
-        }
-        break
-      }
-      /** 处理直播动态 */
-      case DynamicType.LIVE_RCMD: {
-        const liveContent = dynamicItem.Dynamic_Data.modules.module_dynamic.major?.live_rcmd?.content
-        if (!liveContent) {
-          ctx.skip = true
-          break
-        }
-        const liveCard = JSON.parse(liveContent) as BilibiliLiveCard
-        ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_LIVE_RCMD', buildLiveRcmdPayload({
-          liveInfo: liveCard.live_play_info,
-          card: userINFO.data.data.card,
-          follower: userINFO.data.data.follower,
-          moduleAuthor: dynamicItem.Dynamic_Data.modules.module_author,
-          dynamicTYPE: '直播动态推送'
-        }))
-        break
-      }
-      /** 处理转发动态 */
-      case DynamicType.FORWARD: {
-        const text = replacetext(dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '', dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.rich_text_nodes || [])
-        const originalMajor = dynamicItem.Dynamic_Data.orig.modules.module_dynamic.major
-        const originalAuthor = dynamicItem.Dynamic_Data.orig.modules.module_author
-        // 同 bilibili.ts：用 IIFE 让每个分支直接 return 对应的键，TS 按联合类型逐个校验；`let param = {}` 逐分支赋值时漏字段拦不住
-        const originalContent = (() => {
-          const authorBase = buildForwardAuthorBase(originalAuthor)
-          switch (dynamicItem.Dynamic_Data.orig.type) {
-            case DynamicType.AV: {
-              const origDesc = dynamicItem.Dynamic_Data.orig.modules.module_dynamic.desc
-              return {
-                DYNAMIC_TYPE_AV: {
-                  ...authorBase,
-                  cover: originalMajor?.archive?.cover ?? '',
-                  duration_text: originalMajor?.archive?.duration_text ?? '',
-                  // 契约要 string，模板直接拼在「{play}观看 {danmaku}弹幕」里
-                  play: Common.count(originalMajor?.archive?.stat?.play ?? 0),
-                  danmaku: Common.count(originalMajor?.archive?.stat?.danmaku ?? 0),
-                  // 模板对 title 走 renderRichTextToReact，必须是富文本
-                  title: replacetext(originalMajor?.archive?.title ?? '', []),
-                  // 模板读 `content.text.nodes.length` 没有短路，text 必须传
-                  text: replacetext(origDesc?.text || '', origDesc?.rich_text_nodes || [])
-                }
-              }
-            }
-            case DynamicType.DRAW: {
-              const summary = originalMajor?.opus?.summary
-              return {
-                DYNAMIC_TYPE_DRAW: {
-                  ...authorBase,
-                  text: replacetext(summary?.text || '', summary?.rich_text_nodes || []),
-                  image_url: cover(originalMajor?.opus?.pics || originalMajor?.draw?.items || [])
-                }
-              }
-            }
-            case DynamicType.WORD: {
-              const summary = originalMajor?.opus?.summary
-              return {
-                DYNAMIC_TYPE_WORD: {
-                  ...authorBase,
-                  text: replacetext(summary?.text || '', summary?.rich_text_nodes || [])
-                }
-              }
-            }
-            case DynamicType.LIVE_RCMD: {
-              return buildForwardLiveContent(
-                authorBase,
-                originalMajor?.live_rcmd?.content,
-                `UP主：${dynamicItem.remark}的转发直播动态缺少直播卡片数据`
-              )
-            }
-            case DynamicType.FORWARD:
-            default: {
-              kkkLogger.warn(`UP主：${dynamicItem.remark}的${logger.green('转发动态')}转发的原动态类型为「${logger.yellow(dynamicItem.Dynamic_Data.orig.type)}」暂未支持解析`)
-              return {}
-            }
-          }
-        })()
-        ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_FORWARD', buildForwardPayload({
-          text,
-          dynamicId: dynamicItem.Dynamic_Data.id_str,
-          moduleAuthor: dynamicItem.Dynamic_Data.modules.module_author,
-          stat: dynamicItem.Dynamic_Data.modules.module_stat,
-          originalContent,
-          author: buildDynamicAuthorFields({
-            card: userINFO.data.data.card,
-            attention: userINFO.data.data.card.attention,
-            follower: userINFO.data.data.follower,
-            likeNum: userINFO.data.data.like_num,
-            // 跟同文件其他推送路由保持一致：pub_time 是可选的，pub_ts 才是必填时间戳
-            createTime: Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
-            avatarUrl: dynamicItem.Dynamic_Data.modules.module_author.face,
-            frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
-            userShortId: dynamicItem.Dynamic_Data.modules.module_author.mid,
-            shareUrl: 'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str,
-            dynamicTYPE: '转发动态推送'
-          })
-        }))
-        break
-      }
-      case DynamicType.ARTICLE: {
-        const articleIdValue = dynamicItem.Dynamic_Data.basic?.rid_str ||
-          dynamicItem.Dynamic_Data.basic?.rid?.toString?.() ||
-          dynamicItem.Dynamic_Data.modules?.module_dynamic?.major?.article?.id?.toString?.()
-        const articleId = articleIdValue ? String(articleIdValue) : ''
-
-        if (!articleId) {
-          ctx.skip = true
-          kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏动态缺少专栏 ID，跳过推送`)
-          break
-        }
-
-        let articleData: BilibiliArticleInfo | undefined
-        let articleContent: BilibiliArticleContent | undefined
-        try {
-          const [articleInfoBaseRaw, articleInfoRaw] = await Promise.all([
-            io.amagi.bilibili.fetchArticleInfo({ id: articleId }, buildAmagiRequestConfig()),
-            io.amagi.bilibili.fetchArticleContent({ id: articleId }, buildAmagiRequestConfig())
-          ])
-          articleData = asAmagiResponse<{ data: BilibiliArticleInfo }>(articleInfoBaseRaw).data.data
-          articleContent = asAmagiResponse<{ data: BilibiliArticleContent }>(articleInfoRaw).data.data
-        } catch (error) {
-          // 整批动态共用最外层 try，取数抛错冲出去会把同批后面的动态一起丢掉
-          ctx.skip = true
-          kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏 ${articleId} 取数失败，跳过本次推送`, error)
-          break
-        }
-
-        // 专栏被删除或设为私密时接口照常 200，data 却是 null
-        if (!articleData || !articleContent) {
-          ctx.skip = true
-          kkkLogger.warn(`UP主：${dynamicItem.remark} 的专栏 ${articleId} 未返回内容，跳过本次推送`)
-          break
-        }
-
-        const article = await loadBilibiliArticle(
-          articleData,
-          articleContent,
-          articleId,
-          dynamicItem.Dynamic_Data.modules.module_dynamic?.major?.article?.title
-        )
-        ctx.articleForwardPayload = {
-          body: article.body,
-          forwardNodes: article.forwardNodes,
-          title: article.title,
-          summary: article.summary,
-          shareUrl: article.shareUrl
-        }
-
-        ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_ARTICLE', buildArticleCardPayload(article, buildDynamicAuthorFields({
-          card: userINFO.data.data.card,
-          attention: userINFO.data.data.card.attention,
-          follower: userINFO.data.data.follower,
-          likeNum: userINFO.data.data.like_num,
-          createTime: dynamicItem.Dynamic_Data.modules.module_author.pub_time ||
-            Common.convertTimestampToDateTime(dynamicItem.Dynamic_Data.modules.module_author.pub_ts),
-          avatarUrl: userINFO.data.data.card.face,
-          frame: dynamicItem.Dynamic_Data.modules.module_author.pendant.image,
-          userShortId: userINFO.data.data.card.mid,
-          shareUrl: article.shareUrl,
-          dynamicTYPE: '专栏动态推送'
-        })))
-        break
-      }
-      /** 未处理的动态类型 */
-      default: {
-        ctx.skip = true
-        kkkLogger.warn(`UP主：${dynamicItem.remark}「${dynamicItem.dynamic_type}」动态类型的暂未支持推送\n动态地址：${'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str}`)
-        break
-      }
+    const scope: BilibiliRenderScope = { ctx, dynamicItem, io, userINFO, emojiDATA }
+    const renderCard = BILIBILI_CARD_RENDERERS.get(dynamicItem.dynamic_type)
+    if (renderCard) {
+      await renderCard(scope)
+    } else {
+      // 未处理的动态类型
+      ctx.skip = true
+      kkkLogger.warn(`UP主：${dynamicItem.remark}「${dynamicItem.dynamic_type}」动态类型的暂未支持推送\n动态地址：${'https://t.bilibili.com/' + dynamicItem.Dynamic_Data.id_str}`)
     }
   }
 
