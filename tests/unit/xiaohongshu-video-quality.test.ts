@@ -11,7 +11,7 @@ vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
 vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: vi.fn() } }))
 vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: vi.fn() }))
 vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: vi.fn() } }))
-vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
@@ -28,7 +28,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-const { selectVideoStream } = await import('../../src/module/platform/xiaohongshu/xiaohongshu')
+const { selectVideoStream } = await import('../../src/module/platform/xiaohongshu/parse/xiaohongshu')
 
 /** 造一条流：分辨率决定画质档，size 决定同档内的取舍 */
 const stream = (width: number, height: number, sizeMB: number, tag: string) => ({

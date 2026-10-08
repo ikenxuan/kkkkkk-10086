@@ -53,7 +53,7 @@ for (const { file, error } of failedFiles) {
 }
 
 // 必须排在 apps 与建目录之后：恢复出来的项会立刻录制并主动发消息，要 `Bot[self_id]` 就位、要往 tempDri.video 落盘
-const { restoreLivePreviewQueue } = await import('@/module/platform/common/livePreview')
+const { restoreLivePreviewQueue } = await import('@/module/platform/live/preview')
 // 不 await：账本里可能有二十个房间，逐个录是分钟级的，会把插件加载卡死在启动阶段
 restoreLivePreviewQueue().catch(error => kkkLogger.error('[直播预览] 队列恢复失败', error))
 

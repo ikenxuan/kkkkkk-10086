@@ -1,7 +1,7 @@
 /**
  * 「B站评论列表」(`bilibili/comment`) 的开发面板 mock。
  *
- * 形状照抄 src/module/platform/bilibili/bilibili.ts 的 Render 调用与 comments.ts 的 bilibiliComments：
+ * 形状照抄 src/module/platform/bilibili/parse/bilibili.ts 的 Render 调用与 comments.ts 的 bilibiliComments：
  * `ctime` 是秒级时间戳、`like` 是裸数字（模板自己换算「w」和相对时间），
  * `CommentLength` 走 Common.count（过万才是 `1.2万`），`VideoSize` 是不带单位的 `toFixed(2)`，
  * `Resolution` 是 `宽x高`。生产不填的 fanCard / fansDetail / label_type / status_label 这里也不填。

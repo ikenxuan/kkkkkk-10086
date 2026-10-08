@@ -121,7 +121,7 @@ export const NEVER_CACHE_METHODS: Readonly<Record<ApiCachePlatform, readonly str
  * 500 不带业务语义，当风控缓存等于把含网络抖动在内的所有失败都缓存 45 秒。那三家只靠
  * HTTP 4xx 通路（见 {@link classifyFailure}）。
  *
- * 刻意不收 `-352`（风控校验失败）：`platform/bilibili/riskControl.ts` 有交互式恢复链路，
+ * 刻意不收 `-352`（风控校验失败）：`platform/bilibili/risk-control.ts` 有交互式恢复链路，
  * 用户过完验证会在几秒内重发同一条链接，缓存住旧 -352 会让他拿着消耗掉的 `v_voucher`
  * 再走一遍验证码流程，永远过不去。
  */

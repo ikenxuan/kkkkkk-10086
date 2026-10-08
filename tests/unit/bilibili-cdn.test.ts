@@ -9,7 +9,7 @@ import {
   isUposMirrorUrl,
   rewriteToUposMirror,
   rewriteToUpstreamSource
-} from '../../src/module/platform/bilibili/cdn'
+} from '../../src/module/platform/bilibili/shared/cdn'
 
 // ---------------------------------------------------------------------------
 // bilibili.ts 的 import 链会拖进 puppeteer / sharp / amagi，单测里全部替掉。
@@ -93,7 +93,7 @@ globalThis.logger = {
 const {
   collectBilibiliStreamUrls,
   pickBilibiliStreamUrl
-} = await import('../../src/module/platform/bilibili/stream')
+} = await import('../../src/module/platform/bilibili/shared/stream')
 
 // ---------------------------------------------------------------------------
 // 地址工厂

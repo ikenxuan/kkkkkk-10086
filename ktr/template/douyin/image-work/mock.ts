@@ -1,7 +1,7 @@
 /**
  * 「抖音图文作品」(`douyin/image-work`) 的开发面板 mock。
  *
- * 值的格式照抄 src/module/platform/douyin/render.ts 里 Render('douyin/image-work') 的入参：
+ * 值的格式照抄 src/module/platform/douyin/parse/render.ts 里 Render('douyin/image-work') 的入参：
  * 计数走 Common.count，过万才是 `12.3万` 这种一位小数加「万」，不到一万是裸整数字符串；
  * `create_time` 是 Unix 秒，由模板自己格式化；标题与正文是 buildDescRichText 产出的富文本文档。
  * 图片一律走 _mock/media 的占位图，真 CDN 链接在面板页必然 403。

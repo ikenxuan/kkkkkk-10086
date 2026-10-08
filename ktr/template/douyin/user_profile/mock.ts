@@ -1,7 +1,7 @@
 /**
  * 「抖音用户主页」作品列表图（`douyin/user_profile`）的开发面板 mock。
  *
- * 值的形状照抄 src/module/platform/douyin/douyin.ts 里 Render('douyin/user_profile') 那处的 payload：
+ * 值的形状照抄 src/module/platform/douyin/parse/douyin.ts 里 Render('douyin/user_profile') 那处的 payload：
  * 统计数给原始数字（模板自己 formatCount 换算万/亿），create_time 是秒级时间戳，
  * duration 是抖音接口原样的**毫秒**数 —— types.ts 注释写的「秒」是错的，模板 formatDuration 按毫秒除 1000。
  * ip_location / head_image 生产侧缺值时给空串而不是 null，模板靠真值判断隐藏。

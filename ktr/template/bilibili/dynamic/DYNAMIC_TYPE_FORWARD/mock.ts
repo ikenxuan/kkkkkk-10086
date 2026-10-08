@@ -1,7 +1,7 @@
 /**
  * B站「转发动态」(`bilibili/dynamic/DYNAMIC_TYPE_FORWARD`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/bilibili/dynamic-parse.ts 转发分支与 buildForwardPayload 的产物：
+ * 值照抄 src/module/platform/bilibili/parse/dynamic-parse.ts 转发分支与 buildForwardPayload 的产物：
  * 计数走 `Common.count`（过万才变 `x.x万`，否则是裸数字串），`render_time` 是 `yyyy-MM-dd HH:mm:ss`，
  * 原动态的 `duration_text` 是接口原样的 `mm:ss`。转发动态本身不带图，生产固定传 `imgList: null`。
  */

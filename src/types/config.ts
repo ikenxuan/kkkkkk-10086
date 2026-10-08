@@ -109,7 +109,7 @@ export interface BilibiliLiveConfig {
  * - `origin`：完全信接口给的地址，一个字都不改
  * - `mirror`：一律改写到公网镜像站
  *
- * 判定与改写规则见 `platform/bilibili/cdn.ts`。
+ * 判定与改写规则见 `platform/bilibili/shared/cdn.ts`。
  */
 export type BilibiliCdnMode = 'auto' | 'origin' | 'mirror'
 
@@ -185,7 +185,7 @@ export interface BilibiliConfig {
    * - `origin`：完全用接口给的地址
    * - `mirror`：一律改写到公网镜像站
    *
-   * 改写规则与理由见 `platform/bilibili/cdn.ts`。
+   * 改写规则与理由见 `platform/bilibili/shared/cdn.ts`。
    */
   bilibiliCdnMode?: BilibiliCdnMode
   /**

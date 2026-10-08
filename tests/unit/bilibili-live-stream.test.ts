@@ -27,7 +27,7 @@ vi.mock('../../src/module/utils/Config', () => ({
   default: { cookies: { bilibili: 'SESSDATA=test' } }
 }))
 
-const { fetchBilibiliLiveStream, listBilibiliLiveStreams } = await import('../../src/module/platform/bilibili/live-stream')
+const { fetchBilibiliLiveStream, listBilibiliLiveStreams } = await import('../../src/module/platform/bilibili/parse/live-stream')
 
 /**
  * 一份结构完整的正常响应，畸形用例都从它上面剪字段。

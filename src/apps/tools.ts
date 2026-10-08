@@ -34,7 +34,7 @@ import {
   SUPPORTED_PLATFORM_REGISTRY,
   type SupportedPlatform
 } from '@/module/platform/supported-links'
-import { recordLiveRoom } from '@/module/platform/common/liveRecord'
+import { recordLiveRoom } from '@/module/platform/live/record'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
 import type { CommandEvent, MessageEvent } from '@/types/message'
 import type { Platform } from '@/types/platform'

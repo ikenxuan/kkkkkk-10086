@@ -42,12 +42,12 @@ vi.mock('../../src/module/utils/index', () => ({
   wasMessageSent: wasMessageSentStub
 }))
 
-vi.mock('../../src/module/platform/kuaishou/comments', () => ({
+vi.mock('../../src/module/platform/kuaishou/parse/comments', () => ({
   default: commentsMock
 }))
 
 // 评论与表情两跳换成替身：这份用例验的是支线之间的隔离，不是 amagi 的取数管线
-vi.mock('../../src/module/platform/kuaishou/getdata', () => ({
+vi.mock('../../src/module/platform/kuaishou/parse/getdata', () => ({
   fetchKuaishouWorkComments: fetchCommentsMock,
   fetchKuaishouEmojiList: fetchEmojiMock
 }))
@@ -70,7 +70,7 @@ vi.mock('../../src/module/utils/MediaTasks', async importOriginal => {
 })
 
 const { VIDEO_DOWNLOAD_TIMEOUT_MS } = await import('../../src/module/utils/MediaTasks')
-const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou')
+const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/parse/kuaishou')
 
 interface Deferred<T> {
   promise: Promise<T>

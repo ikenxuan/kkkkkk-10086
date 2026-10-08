@@ -5,11 +5,11 @@
  * push 侧统一加 `Push` 前缀区分。
  */
 
-import type { douyinComments } from './comments'
-import type { DouyinDanmakuElem } from './danmaku'
+import type { douyinComments } from '@/module/platform/douyin/parse/comments'
+import type { DouyinDanmakuElem } from '@/module/platform/douyin/parse/danmaku'
 import type { DouyinDataType, DouyinIdData } from './getid'
-import type { DouyinLiveItem, DouyinRoomData } from './live'
-import type { DouyinAweme as WorkTypeDouyinAweme, DouyinLiveImageVideo } from './workType'
+import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/shared/live'
+import type { DouyinAweme as WorkTypeDouyinAweme, DouyinLiveImageVideo } from './work-type'
 import type { DouyinFilterPushItem } from '@/module/db/douyin'
 import type { Base, UploadRecord } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/types'

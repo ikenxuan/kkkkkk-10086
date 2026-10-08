@@ -107,7 +107,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/douyin/workType', () => ({
+vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => ''),
   isDouyinArticle: isDouyinArticleMock,
   isDouyinImage: isDouyinImageMock,
@@ -141,7 +141,7 @@ globalThis.logger = {
   red: (value: string) => value
 } as unknown as typeof logger
 
-const { DouYinpush } = await import('../../src/module/platform/douyin/push')
+const { DouYinpush } = await import('../../src/module/platform/douyin/push/push')
 
 /** 缓存键与真库的唯一索引对齐 */
 const cacheKey = (awemeId: string, secUid: string, groupId: string, pushType: string): string =>

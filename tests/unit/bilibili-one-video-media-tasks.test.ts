@@ -99,12 +99,12 @@ vi.mock('../../src/module/platform/bilibili/index', () => ({
   genParams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/dynamicText', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/dynamic-text', () => ({
   formatBilibiliVideoDescRichText: vi.fn(),
   getHotBilibiliDanmaku: vi.fn(() => [])
 }))
 
-vi.mock('../../src/module/platform/bilibili/article', () => ({
+vi.mock('../../src/module/platform/bilibili/parse/article', () => ({
   extractBilibiliArticleImages: vi.fn(),
   formatBilibiliArticleBody: vi.fn()
 }))
@@ -126,7 +126,7 @@ vi.mock('../../src/runtime/common', () => ({
   }
 }))
 
-import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
+import { Bilibili } from '../../src/module/platform/bilibili/parse/bilibili'
 
 const createDeferred = <T>(): Deferred<T> => {
   let resolveDeferred!: Deferred<T>['resolve']

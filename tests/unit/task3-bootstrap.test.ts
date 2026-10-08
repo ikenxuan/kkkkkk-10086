@@ -47,7 +47,7 @@ vi.mock('../../src/module/db/index', () => ({
 }))
 
 // 只为挡掉 db / FFmpeg 那条重依赖链，顺序断言在 tests/contracts/bootstrap.test.ts 里
-vi.mock('../../src/module/platform/common/livePreview', () => ({
+vi.mock('../../src/module/platform/live/preview', () => ({
   restoreLivePreviewQueue: vi.fn(async () => 0)
 }))
 

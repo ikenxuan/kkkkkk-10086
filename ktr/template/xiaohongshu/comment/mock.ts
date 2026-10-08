@@ -1,7 +1,7 @@
 /**
  * 「小红书评论图」(`xiaohongshu/comment`) 的开发面板 mock。
  *
- * 形状照抄 src/module/platform/xiaohongshu/comments.ts 的 buildRenderComments 输出：
+ * 形状照抄 src/module/platform/xiaohongshu/parse/comments.ts 的 buildRenderComments 输出：
  * `create_time` 是毫秒时间戳、`like_count` / `sub_comment_count` 是数字字符串，
  * 相对时间和「1.2w」都由模板自己格式化；子评论的 `pictures` 是裸 URL 数组，和父级的对象数组不同。
  * 时间戳写死而不用 Date.now()：面板刷新时相对时间只随真实时间漂移，不会每次跳。

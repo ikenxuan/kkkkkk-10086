@@ -1,7 +1,7 @@
 /**
  * 抖音「喜欢列表」推送卡（订阅者甲赞了乙的作品）的开发面板 mock。
  *
- * 值照抄 src/module/platform/douyin/listCard.ts 的 buildDouyinFavoritePayload 产物：
+ * 值照抄 src/module/platform/douyin/push/list-card.ts 的 buildDouyinFavoritePayload 产物：
  * 五个统计数是 Common.count 格式化后的文本（过万才带「万」、没有「亿」档），
  * create_time 是 convertTimestampToDateTime 的 `yyyy-MM-dd HH:mm`，模板只取空格前半段。
  */

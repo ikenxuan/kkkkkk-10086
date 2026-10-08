@@ -2,7 +2,7 @@ import axios from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getXiaohongshuID, resolveEffectiveLink } from '../src/module/platform/xiaohongshu/getid'
-import { buildXiaohongshuShareUrl, XIAOHONGSHU_LINK_PATTERN } from '../src/module/platform/xiaohongshu/link'
+import { buildXiaohongshuShareUrl, XIAOHONGSHU_LINK_PATTERN } from '../src/module/platform/xiaohongshu/parse/link'
 
 const mockRedirect = (responseUrl: string) => {
   vi.spyOn(axios, 'get').mockResolvedValue({

@@ -1,7 +1,7 @@
 /**
  * 「B站番剧剧集列表」(`bilibili/bangumi`) 的开发面板 mock。
  *
- * 形状照抄 src/module/platform/bilibili/bangumi.ts 的 buildBangumiPayload：
+ * 形状照抄 src/module/platform/bilibili/parse/bangumi.ts 的 buildBangumiPayload：
  * 统计数字是裸数（模板自己 formatNumber 成「万」「亿」），`pub_time` 是秒级 Unix 时间戳
  * （模板自己按日期分组、算月日），`Copyright` 生产固定传空串。
  */

@@ -1,7 +1,7 @@
 /**
  * 「抖音评论图」(`douyin/comment`) 的开发面板 mock。
  *
- * 形状照抄 src/module/platform/douyin/one-work.ts 里 Render('douyin/comment') 的载荷：
+ * 形状照抄 src/module/platform/douyin/parse/one-work.ts 里 Render('douyin/comment') 的载荷：
  * `VideoSize` 是 formatVideoSize 的两位小数 MB 串（模板自己拼 `MB`），`Resolution` 是 `宽 x 高`，
  * 时间和点赞数给原始秒级时间戳与整数，由模板自己格式化成「3天前」「1.2w」。
  * 时间戳是写死的常量而不是 Date.now()：面板刷新时相对时间只随真实时间漂移，不会每次跳。

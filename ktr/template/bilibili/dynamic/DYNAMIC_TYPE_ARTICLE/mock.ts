@@ -1,7 +1,7 @@
 /**
  * B站「专栏动态」卡片的开发面板 mock。
  *
- * 值照抄 src/module/platform/bilibili/article-loader.ts 的 buildArticleCardPayload
+ * 值照抄 src/module/platform/bilibili/shared/article-loader.ts 的 buildArticleCardPayload
  * 与 buildDynamicAuthorFields 的产物形状：stats 是裸数字（模板直接排版、不格式化），
  * 作者统计栏是生产侧已经格式化好的文本。
  */

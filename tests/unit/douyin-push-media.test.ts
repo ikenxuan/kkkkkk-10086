@@ -88,20 +88,20 @@ vi.mock('../../src/module/db/index', () => ({
 // 不 importOriginal 整个 barrel：它 re-export 了 push.ts 自己，会成环；挑源用真实现，三个画质键才测得到
 vi.mock('../../src/module/platform/douyin/index', async () => ({
   getDouyinID: mocks.getDouyinId,
-  pickDouyinVideoSource: (await vi.importActual<typeof import('../../src/module/platform/douyin/videoQuality')>(
-    '../../src/module/platform/douyin/videoQuality'
+  pickDouyinVideoSource: (await vi.importActual<typeof import('../../src/module/platform/douyin/shared/video-quality')>(
+    '../../src/module/platform/douyin/shared/video-quality'
   )).pickDouyinVideoSource
 }))
 
 vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: mocks.getDouyinId
 }))
-vi.mock('../../src/module/platform/douyin/work-images', () => ({
+vi.mock('../../src/module/platform/douyin/shared/work-images', () => ({
   buildDouyinWorkImageMessages: mocks.buildImages
 }))
 
-vi.mock('../../src/module/platform/douyin/live', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/module/platform/douyin/live')>()),
+vi.mock('../../src/module/platform/douyin/shared/live', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/douyin/shared/live')>()),
   buildDouyinLivePayload: mocks.buildLivePayload
 }))
 
@@ -121,7 +121,7 @@ vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { DouYinpush } from '../../src/module/platform/douyin/push'
+import { DouYinpush } from '../../src/module/platform/douyin/push/push'
 
 const MB = 1024 * 1024
 const URL_720 = 'https://v.example.com/720p.mp4'

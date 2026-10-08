@@ -51,8 +51,8 @@ const {
   normalizePushTypes,
   getDouyinLiveVideoUrl,
   skipDynamic
-} = await import('../../src/module/platform/douyin/push')
-const { getDouyinMusicUrl } = await import('../../src/module/platform/douyin/musicUrl')
+} = await import('../../src/module/platform/douyin/push/push')
+const { getDouyinMusicUrl } = await import('../../src/module/platform/douyin/shared/music-url')
 
 beforeEach(() => {
   shouldFilterMock.mockReset()

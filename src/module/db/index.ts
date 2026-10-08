@@ -59,7 +59,7 @@ export const getLivePreviewDB = createSingletonGetter(async () => await new Live
 /*
   换代时把这一代的四个 sqlite 句柄关掉，否则旧代的连接和它占着的文件锁一直悬着。
 
-  登记必须留在模块体里：`platform/common/livePreview.ts` 静态 import 本模块，所以本条
+  登记必须留在模块体里：`platform/live/preview.ts` 静态 import 本模块，所以本条
   先于 `livePreview:queue` 登记，而 `runDisposers` 逆序执行 —— 于是换代时队列先停、连接后关。
   把这句挪进函数里、或改掉那边的 import，顺序就翻过来了，而翻了不会有任何报错。
 */

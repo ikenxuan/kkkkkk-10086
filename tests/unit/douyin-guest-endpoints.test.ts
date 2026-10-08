@@ -28,9 +28,9 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: mocks.buildAmagiRequestConfig
 }))
 
-import { syncDouyinEmojiResource } from '../../src/module/platform/douyin/emojiRes'
-import { fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/musicInfo'
-import { resolveDouyinUserByShortId } from '../../src/module/platform/douyin/resolveUser'
+import { syncDouyinEmojiResource } from '../../src/module/platform/douyin/parse/emoji-res'
+import { fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/parse/music-info'
+import { resolveDouyinUserByShortId } from '../../src/module/platform/douyin/push/resolve-user'
 
 /** `wrapAmagiClient` 把失败信封抛成 AmagiError；这里只需要「会抛」这一点 */
 class FakeAmagiError extends Error {}

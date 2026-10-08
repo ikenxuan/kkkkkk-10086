@@ -14,7 +14,7 @@
  */
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
-import { mapping_table } from '../../src/module/platform/bilibili/comments'
+import { mapping_table } from '../../src/module/platform/bilibili/parse/comments'
 
 /** 动态类型 → 期望的评论区 type */
 const CASES: Array<[string, number]> = [

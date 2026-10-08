@@ -1,6 +1,6 @@
 import Version from '@/module/utils/Version'
 import { isRecord } from '@/module/utils/record'
-import { readRiskVoucher } from '@/module/platform/bilibili/riskVoucher'
+import { readRiskVoucher } from '@/module/platform/bilibili/risk-voucher'
 
 /**
  * 把栈帧里的绝对路径压成相对路径：错误卡片会直接回到群里，绝对路径会把服务器目录结构

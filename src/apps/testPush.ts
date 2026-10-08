@@ -1,4 +1,4 @@
-import { DouyinPushPreview } from '@/module/platform/douyin/pushPreview'
+import { DouyinPushPreview } from '@/module/platform/douyin/push/push-preview'
 import { Config, wrapWithErrorHandler } from '@/module/utils/index'
 import type { CommandEvent } from '@/types/message'
 import { kkkLogger } from '@/module/utils/logger'

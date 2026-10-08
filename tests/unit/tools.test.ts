@@ -47,7 +47,7 @@ const config = vi.hoisted(() => ({
  */
 const recordLiveRoomMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/platform/common/liveRecord', () => ({
+vi.mock('../../src/module/platform/live/record', () => ({
   recordLiveRoom: recordLiveRoomMock
 }))
 

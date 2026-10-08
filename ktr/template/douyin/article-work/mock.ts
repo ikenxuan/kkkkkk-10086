@@ -1,7 +1,7 @@
 /**
  * 「抖音文章作品」(`douyin/article-work`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/douyin/render.ts 传进来的形状：计数走 Common.count
+ * 值照抄 src/module/platform/douyin/parse/render.ts 传进来的形状：计数走 Common.count
  * （超过一万才是 `1.2万`，拿不到是 `无法获取`），create_time 是 `yyyy-MM-dd HH:mm`，
  * markdown 是抖音原样的正文，图片带 ` width=… height=…` 尾巴，由模板自己剥掉。
  */

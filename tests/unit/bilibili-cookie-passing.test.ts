@@ -168,8 +168,8 @@ globalThis.segment = {
   reply: (value: unknown) => ({ type: 'reply', value })
 } as unknown as typeof segment
 
-const { Bilibili } = await import('../../src/module/platform/bilibili/bilibili')
-const { Bilibilipush } = await import('../../src/module/platform/bilibili/push')
+const { Bilibili } = await import('../../src/module/platform/bilibili/parse/bilibili')
+const { Bilibilipush } = await import('../../src/module/platform/bilibili/push/push')
 
 /** `this.amagi.bilibili` 的替身：只列被测路径会调到的方法，多调一个当场炸出来 */
 const amagiBilibili = new Proxy({

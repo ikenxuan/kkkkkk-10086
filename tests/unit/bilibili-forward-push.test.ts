@@ -51,25 +51,25 @@ vi.mock('../../src/module/db/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/platform/bilibili/dynamic-card', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/dynamic-card', () => ({
   buildBilibiliAdditionalCard: vi.fn(),
   cover: vi.fn(() => []),
   generateDecorationCard: vi.fn(() => null),
   replacetext: vi.fn((text: string) => text)
 }))
 
-vi.mock('../../src/module/platform/bilibili/stream', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/stream', () => ({
   getBilibiliDash: vi.fn(),
   getBilibiliPayload: vi.fn(),
   dedupeBilibiliVideoStreams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/videoQuality', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/video-quality', () => ({
   bilibiliProcessVideos: vi.fn(),
   getvideosize: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/article', () => ({
+vi.mock('../../src/module/platform/bilibili/parse/article', () => ({
   formatBilibiliArticleBody: vi.fn()
 }))
 
@@ -95,7 +95,7 @@ vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
-import { Bilibilipush } from '../../src/module/platform/bilibili/push'
+import { Bilibilipush } from '../../src/module/platform/bilibili/push/push'
 
 const userProfile = {
   data: {

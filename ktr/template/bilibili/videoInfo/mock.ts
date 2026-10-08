@@ -1,7 +1,7 @@
 /**
  * B站「视频信息」图（`bilibili/videoInfo`）的开发面板 mock。
  *
- * 形状照抄 src/module/platform/bilibili/bilibili.ts 里 Render('bilibili/videoInfo') 的调用点：
+ * 形状照抄 src/module/platform/bilibili/parse/bilibili.ts 里 Render('bilibili/videoInfo') 的调用点：
  * 数字是原始值（模板自己进位成「万」），ctime 是秒级时间戳（模板用 date-fns 格式化），
  * desc 是 formatBilibiliVideoDescRichText 产出的富文本，只会出现 text / at / lineBreak 节点。
  */

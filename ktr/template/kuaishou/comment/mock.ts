@@ -1,7 +1,7 @@
 /**
  * 「快手评论列表」(`kuaishou/comment`) 的开发面板 mock。
  *
- * 形状照抄 src/module/platform/kuaishou/kuaishou.ts 的 Render 调用与 comments.ts 的产出：
+ * 形状照抄 src/module/platform/kuaishou/parse/kuaishou.ts 的 Render 调用与 comments.ts 的产出：
  * 生产只走 `Type: '视频'`，`VideoSize` 是 `toFixed(2)` 的 MB 字符串（模板自己补「MB」），
  * 点赞/播放是接口原始数字，`create_time` 是毫秒时间戳（模板用 date-fns 转相对时间）。
  * 生产从不填 `ip_label` / `commentimage` / `sticker`，所以这里也不填。

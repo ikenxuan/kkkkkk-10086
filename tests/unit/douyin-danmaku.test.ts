@@ -45,7 +45,7 @@ import {
   type DouyinDanmakuElem,
   type DouyinEmojiInfo,
   type DouyinStripRenderRequest
-} from '../../src/module/platform/douyin/danmaku'
+} from '../../src/module/platform/douyin/parse/danmaku'
 
 const temporaryDirectories: string[] = []
 

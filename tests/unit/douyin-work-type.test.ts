@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl, isDouyinImage, isDouyinVideo } from '../../src/module/platform/douyin/workType'
+import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl, isDouyinImage, isDouyinVideo } from '../../src/module/platform/douyin/work-type'
 
 describe('isDouyinVideo 按 aweme_type 判定', () => {
   it('0 / 4 / 55 都算视频，4 是剧集合集', () => {

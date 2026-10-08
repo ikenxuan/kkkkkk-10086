@@ -96,9 +96,9 @@ vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
-import { Bilibilipush } from '../../src/module/platform/bilibili/push'
-import { buildBilibiliAdditionalCard } from '../../src/module/platform/bilibili/dynamic-card'
+import { Bilibili } from '../../src/module/platform/bilibili/parse/bilibili'
+import { Bilibilipush } from '../../src/module/platform/bilibili/push/push'
+import { buildBilibiliAdditionalCard } from '../../src/module/platform/bilibili/shared/dynamic-card'
 
 /** 四份原始卡片逐字段照 bilibili-API-collect 的 `module_dynamic.additional` 抄，用 satisfies 钉在 src 侧类型上。 */
 const reserveAdditional = {

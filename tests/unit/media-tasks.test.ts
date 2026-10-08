@@ -396,9 +396,9 @@ describe('resolveMediaTaskTimeoutMs', () => {
    *   one_video 调用点一个覆盖都不许有（B站动态那条已搬到 dynamic-parse.ts）。
    */
   it.each([
-    ['douyin/one-work.ts', ['image']],
-    ['bilibili/bilibili.ts', []],
-    ['bilibili/dynamic-parse.ts', ['image']]
+    ['douyin/parse/one-work.ts', ['image']],
+    ['bilibili/parse/bilibili.ts', []],
+    ['bilibili/parse/dynamic-parse.ts', ['image']]
   ] as const)('keeps the %s video branch on the guard default', (file, allowedOverrides) => {
     const source = readFileSync(new URL(`../../src/module/platform/${file}`, import.meta.url), 'utf8')
 

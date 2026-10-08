@@ -111,7 +111,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/douyin/danmaku', () => ({
+vi.mock('../../src/module/platform/douyin/parse/danmaku', () => ({
   burnDouyinDanmaku: mocks.burnDouyinDanmaku
 }))
 
@@ -132,13 +132,13 @@ vi.mock('../../src/module/platform/douyin/index', () => ({
 
 // 限时表情补充包会真下 1.9MB zip，单测里连接口都不该碰：表情表原样透传。
 // 同模块的 Emoji() 是纯映射，走 importOriginal 保留真实实现
-vi.mock('../../src/module/platform/douyin/emojiRes', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/module/platform/douyin/emojiRes')>()),
+vi.mock('../../src/module/platform/douyin/parse/emoji-res', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/douyin/parse/emoji-res')>()),
   mergeDouyinEmojiList: <T> (base: readonly T[]): T[] => [...base],
   syncDouyinEmojiResourceOnce: vi.fn(async () => null)
 }))
 
-vi.mock('../../src/module/platform/douyin/workType', () => ({
+vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => 'https://example.com/cover.jpg'),
   isDouyinArticle: vi.fn(() => false),
   isDouyinVideo: vi.fn(() => true),
@@ -154,7 +154,7 @@ vi.mock('@karinjs/md-html', () => ({
   markdown: vi.fn((value: string) => value)
 }))
 
-import { DouYin } from '../../src/module/platform/douyin/douyin'
+import { DouYin } from '../../src/module/platform/douyin/parse/douyin'
 import hostCommon from '../../src/runtime/common'
 
 /**

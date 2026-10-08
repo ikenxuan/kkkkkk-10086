@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 /**
  * 校验构建产物里的运行时导入都声明在 `dependencies` 里。
  *
- * 起因：`src/module/platform/douyin/render.ts` 从 39b5980 起 `import { format,
+ * 起因：`src/module/platform/douyin/parse/render.ts` 从 39b5980 起 `import { format,
  * fromUnixTime } from 'date-fns'`，而 date-fns 一直挂在 devDependencies 下。
  * 本地和 CI 都装全量依赖，所以 lint / typecheck / build / 全量测试全绿；
  * 但发布流水线（build-push-preview.yml、release-and-push-build.yml）在推分支前会跑

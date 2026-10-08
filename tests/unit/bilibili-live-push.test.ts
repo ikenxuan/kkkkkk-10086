@@ -50,25 +50,25 @@ vi.mock('../../src/module/db/index', () => ({
   bilibiliDB: { shouldFilter: shouldFilterMock }
 }))
 
-vi.mock('../../src/module/platform/bilibili/dynamic-card', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/dynamic-card', () => ({
   buildBilibiliAdditionalCard: vi.fn(),
   cover: vi.fn(() => []),
   generateDecorationCard: vi.fn(),
   replacetext: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/stream', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/stream', () => ({
   getBilibiliDash: vi.fn(),
   getBilibiliPayload: vi.fn(),
   dedupeBilibiliVideoStreams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/videoQuality', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/video-quality', () => ({
   bilibiliProcessVideos: vi.fn(),
   getvideosize: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/article', () => ({
+vi.mock('../../src/module/platform/bilibili/parse/article', () => ({
   formatBilibiliArticleBody: vi.fn()
 }))
 
@@ -102,7 +102,7 @@ globalThis.logger = {
   yellow: (value: string) => value
 } as unknown as typeof logger
 
-const { Bilibilipush } = await import('../../src/module/platform/bilibili/push')
+const { Bilibilipush } = await import('../../src/module/platform/bilibili/push/push')
 
 const envelope = <T>(data: T) => ({ data: { data } })
 

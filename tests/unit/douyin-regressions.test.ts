@@ -98,7 +98,7 @@ vi.mock('../../src/runtime/common', () => ({
 vi.mock('@karinjs/md-html', () => ({ markdown: vi.fn((value: string) => value) }))
 vi.mock('../../src/module/platform/common/danmaku', () => ({ burnDanmaku: vi.fn() }))
 // 直播间分支会动态 import 它，而它静态依赖 FFmpeg / liveRecord 那条链（要宿主的 lib/config）
-vi.mock('../../src/module/platform/common/livePreview', () => ({
+vi.mock('../../src/module/platform/live/preview', () => ({
   enqueueLivePreview: vi.fn()
 }))
 vi.mock('../../src/module/platform/common/livePhoto', () => ({
@@ -112,7 +112,7 @@ vi.mock('../../src/module/platform/douyin/index', () => ({
   douyinProcessVideos: vi.fn(),
   getDouyinID: getDouyinIdMock
 }))
-vi.mock('../../src/module/platform/douyin/workType', () => ({
+vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => ''),
   getDouyinLiveVideoUrl: vi.fn(() => ''),
   isDouyinArticle: vi.fn(() => false),
@@ -121,12 +121,12 @@ vi.mock('../../src/module/platform/douyin/workType', () => ({
   normalizeArticleImages: vi.fn(() => []),
   parseJsonSafely: vi.fn(() => ({}))
 }))
-vi.mock('../../src/module/platform/douyin/render', () => ({
+vi.mock('../../src/module/platform/douyin/parse/render', () => ({
   renderWorkImage: renderWorkImageMock
 }))
 // 同模块的 Emoji() 是纯映射，走 importOriginal 保留真实实现
-vi.mock('../../src/module/platform/douyin/emojiRes', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/module/platform/douyin/emojiRes')>()),
+vi.mock('../../src/module/platform/douyin/parse/emoji-res', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/douyin/parse/emoji-res')>()),
   mergeDouyinEmojiList: vi.fn((items: unknown[]) => items),
   syncDouyinEmojiResourceOnce: vi.fn(async () => null)
 }))
@@ -162,10 +162,10 @@ globalThis.logger = {
   red: (value: string) => value
 } as unknown as typeof logger
 
-const { DouYin } = await import('../../src/module/platform/douyin/douyin')
-const { pickDouyinPlayUrl } = await import('../../src/module/platform/douyin/videoQuality')
-const { DouYinpush } = await import('../../src/module/platform/douyin/push')
-const { DouyinPushPreview } = await import('../../src/module/platform/douyin/pushPreview')
+const { DouYin } = await import('../../src/module/platform/douyin/parse/douyin')
+const { pickDouyinPlayUrl } = await import('../../src/module/platform/douyin/shared/video-quality')
+const { DouYinpush } = await import('../../src/module/platform/douyin/push/push')
+const { DouyinPushPreview } = await import('../../src/module/platform/douyin/push/push-preview')
 
 beforeEach(() => {
   configMock.app.parseTip = true

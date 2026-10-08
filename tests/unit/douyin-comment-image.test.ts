@@ -33,7 +33,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
 
 vi.mock('heic-convert', () => ({ default: vi.fn(async () => Buffer.from('jpeg-bytes')) }))
 
-const { douyinComments } = await import('../../src/module/platform/douyin/comments')
+const { douyinComments } = await import('../../src/module/platform/douyin/parse/comments')
 const { default: convert } = await import('heic-convert')
 
 /** 不给 cid / aweme_id：`fetchReplyComments` 会当场返回 []，这份用例不碰子评论 */

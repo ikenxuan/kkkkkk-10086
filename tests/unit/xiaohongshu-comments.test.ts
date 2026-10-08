@@ -6,7 +6,7 @@ const configMock = vi.hoisted(() => ({
 
 vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
 
-const { buildRenderComments } = await import('../../src/module/platform/xiaohongshu/comments')
+const { buildRenderComments } = await import('../../src/module/platform/xiaohongshu/parse/comments')
 
 beforeEach(() => {
   configMock.xiaohongshu = { numcomment: 10 }

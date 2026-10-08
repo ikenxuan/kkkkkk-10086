@@ -1,7 +1,7 @@
 /**
  * 「小红书笔记信息图」(`xiaohongshu/noteInfo`) 的开发面板 mock。
  *
- * 形状照抄 src/module/platform/xiaohongshu/xiaohongshu.ts 里 sendNoteInfo 的 Render 入参：
+ * 形状照抄 src/module/platform/xiaohongshu/parse/xiaohongshu.ts 里 sendNoteInfo 的 Render 入参：
  * `time` 是 comments.ts 的 formatTime 产物（`YYYY-MM-DD HH:mm` 字符串，不是时间戳），
  * 互动数是接口透传的数字字符串，「万」由模板的 formatNumber 自己进位。
  * `image_list` 的第一张就是封面，模板从第 2 张起取最多 3 张叠成预览、余数显示成 `+N`。

@@ -1,0 +1,745 @@
+/* eslint-disable indent */
+import { Base, Render, Config, Networks, mergeFile, Common, baseHeaders, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent } from '@/module/utils/index'
+import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
+import { burnDanmaku } from '@/module/platform/common/danmaku'
+import { bilibiliComments, checkCk, genParams } from '@/module/platform/bilibili/index'
+import {
+  formatBilibiliVideoDescRichText,
+  getHotBilibiliDanmaku
+} from '@/module/platform/bilibili/shared/dynamic-text'
+import { parseDynamicInfo } from './dynamic-parse'
+import { parseLiveRoomDetail } from './live-parse'
+import { hasBilibiliContent } from './content-guard'
+import { bilibiliCommentLimit } from '@/module/platform/common/commentLimit'
+import { runMediaTasks } from '@/module/utils/MediaTasks'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
+import { isSoftFailure, softFetch, SOFT_ERROR_CODES } from '@/module/utils/softError'
+import { fromSeconds, reportMedia } from '@/module/utils/media-metrics'
+import fs from 'fs'
+import type { BaseEvent } from '@/module/utils/types'
+import { at } from '@/module/utils/record'
+import { buildBangumiPayload } from './bangumi'
+import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliAcceptDescription, getBilibiliDash, getBilibiliDurl, getBilibiliPayload, getBilibiliStreamResolution, getBilibiliVideoStream, pickBilibiliStreamUrl, pickFirstBilibiliStreamUrl } from '@/module/platform/bilibili/shared/stream'
+import { formatVideoStats } from './text-stats'
+import { bilibiliProcessVideos, getvideosize } from '@/module/platform/bilibili/shared/video-quality'
+import { resolveVideoPage } from './video-page'
+import type { BangumiInfoResponse, BangumiPlayResponse, BilibiliConstructorData, BilibiliDanmakuItem, BilibiliResourceDataType as BilibiliDataType, BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, BilibiliQualityResult, BilibiliVideoStream, CommentsResponse, GetVideoInput, UserProfileResponse, VideoInfoResponse } from '@/module/platform/bilibili/types'
+import type { ParseWorkType } from '@/types/database'
+import { kkkLogger } from '@/module/utils/logger'
+
+const { bilibiliApiUrls } = loadAmagiEnums()
+
+/**
+ * 链接解析出的类型 → 统计用的内容形态。
+ * B站这边类型在构造时就定了（`data.type`），不像抖音要等作品详情回来才知道，
+ * 所以直接查表，命中不了说明不是可解析的类型，留空让调用方跳过计数。
+ */
+const BILIBILI_WORK_TYPES: Record<string, ParseWorkType> = {
+  one_video: 'video',
+  bangumi_video_info: 'bangumi',
+  dynamic_info: 'dynamic',
+  live_room_detail: 'live'
+}
+
+export class Bilibili extends Base {
+  declare e: BilibiliEvent
+  type: unknown
+  STATUS: unknown
+  isVIP: boolean
+  Type: BilibiliDataType | undefined
+  islogin: boolean
+  downloadfilename: string
+  forceBurnDanmaku: boolean
+  /** 本次解析的内容形态，供统计埋点读取 */
+  workType?: ParseWorkType
+  override get botadapter (): string {
+    // 测试和部分调用方会直接从原型创建轻量实例，此时构造器尚未设置 e。
+    const adapter = (this.e as BilibiliEvent | undefined)?.bot?.adapter
+    const adapterName = typeof adapter === 'string' ? adapter : adapter?.name
+    // Base 的类型承诺为 string，但本子类在无事件时返回 undefined；保留该运行时契约。
+    return adapterName as string
+  }
+
+  /**
+   * @param e - 宿主消息事件
+   * @param data - getid 解析出的资源 ID 数据
+   * @param options - forceBurnDanmaku：本次强制烧弹幕
+   */
+  constructor (e: BaseEvent | undefined, data: BilibiliConstructorData = {}, options?: { forceBurnDanmaku?: boolean }) {
+    super(e)
+    // 资源解析只会由带 reply 的消息事件触发；公开参数仍保持 BaseEvent 以兼容宿主事件类型。
+    this.e = e as BilibiliEvent
+    this.isVIP = false
+    this.Type = data?.type
+    this.workType = BILIBILI_WORK_TYPES[data?.type as string]
+    this.islogin = data?.USER?.STATUS === 'isLogin'
+    this.downloadfilename = ''
+    this.forceBurnDanmaku = options?.forceBurnDanmaku ?? false
+    this.headers = this.headers || {}
+    this.headers.Referer ||= 'https://www.bilibili.com/'
+    this.headers.Cookie ||= Config.cookies.bilibili || ''
+  }
+
+  /**
+   * @param iddata - getid 提取的资源 ID 数据
+   * @returns 实际发出内容时 succeeded；链接认得出来但没产出内容时 unresolved，由 runCoordinatedParse 翻成表情
+   */
+  async parse (iddata: BilibiliIdData): Promise<ParseAttempt> {
+    let sentContent = false
+    let businessBranchStarted = false
+    const originalReply = this.e.reply
+    const callReply = originalReply.bind(this.e)
+    // 宿主 loader 发送抛错时 reply 返回 { error: [err] }，只有空消息才返回 false，判据交给 wasMessageSent
+    this.e.reply = (async (...args: Parameters<BilibiliEvent['reply']>) => {
+      const result = await callReply(...args)
+      if (businessBranchStarted && wasMessageSent(result)) sentContent = true
+      return result
+    }) as BilibiliEvent['reply']
+
+    try {
+      if (this.Type === 'undefined') return parseUnresolved('无法识别的B站链接，getid 判为 type: undefined（原始链接见 [B站链接] 那条 warn）')
+      !iddata?.Episode && (Config.app.parseTip || hasBilibiliContent('提示信息')) && await this.e.reply('检测到B站链接，开始解析')
+      businessBranchStarted = true
+      switch (this.Type) {
+        case 'one_video': {
+          const { outcome, sent } = await this.parseOneVideo(iddata)
+          if (sent) sentContent = true
+          if (outcome) return outcome
+          break
+        }
+        case 'bangumi_video_info': {
+          const { outcome, sent } = await this.parseBangumiVideo(iddata, callReply)
+          if (sent) sentContent = true
+          if (outcome) return outcome
+          break
+        }
+        case 'dynamic_info': {
+          const outcome = await parseDynamicInfo(this, iddata)
+          if (outcome) return outcome
+          break
+        }
+        case 'live_room_detail': {
+          const outcome = await parseLiveRoomDetail(this, iddata)
+          if (outcome) return outcome
+          break
+        }
+        default:
+          return parseUnresolved(`未支持的B站资源类型 ${String(this.Type)}`)
+      }
+      return sentContent
+        ? parseSucceeded()
+        : parseUnresolved(`B站 ${String(this.Type)} 分支没有发送任何内容`)
+    } catch (error) {
+      // 技术异常原样上抛给 runCoordinatedParse 出错误卡；日志留在 try 内、传 error 保住堆栈
+      kkkLogger.error(`[B站] ${this.Type} 解析失败`, error)
+      throw error
+    } finally {
+      this.e.reply = originalReply
+    }
+  }
+
+  /**
+   * `one_video` 分支：视频信息、视频本体、评论图三路并发。
+   *
+   * 普通 reply 不用记账：`parse()` 给 `this.e.reply` 包了一层记账壳，这里拿到的是同一个 `this.e`，发成功自动置位；
+   * 只有群文件路径不经 `this.e.reply`，才靠返回值把手动置位带回调用点。
+   *
+   * @param iddata - getid 提取的资源 ID 数据
+   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示群文件路径发出去了
+   */
+  private async parseOneVideo (iddata: BilibiliIdData): Promise<{ outcome?: ParseAttempt, sent: boolean }> {
+    let sentContent = false
+    // getid 的匹配函数比提取正则宽松，能判成 one_video 却提不出 BV 号
+    if (!iddata.bvid) {
+      await this.e.reply('该视频链接缺少 BV 号，无法解析')
+      return { outcome: parseUnresolved(`one_video 链接提不出 BV 号: ${JSON.stringify(iddata)}`), sent: sentContent }
+    }
+    // Amagi 以方法名分派固定响应；第三方边界在各调用点收窄到本文件读取的字段。
+    const infoData = await this.amagi.bilibili.fetchVideoInfo({ bvid: iddata.bvid }, buildAmagiRequestConfig()) as VideoInfoResponse
+    const playUrlData = await this.amagi.bilibili.fetchVideoStreamUrl({
+      avid: infoData.data.data.aid,
+      cid: resolveVideoPage(infoData.data.data, iddata.p).cid
+    }, buildAmagiRequestConfig())
+    this.islogin = (await checkCk()).Status === 'isLogin'
+
+    const { owner, pic, title, stat, desc } = infoData.data.data
+    const { name } = owner
+    const { coin, like, share, view, favorite, danmaku } = stat
+
+    this.downloadfilename = sanitizeFilenameSegment(title, 50, 'B站视频')
+
+    const playUrlPayload = getBilibiliPayload(playUrlData)
+    const playUrlStream = getBilibiliVideoStream(playUrlData)
+
+    let videoSize = ''
+    let correctList: BilibiliQualityResult<BilibiliVideoStream & { base_url: string }> = { accept_description: [], videoList: [], selectedQuality: '未知' }
+    let preparePlaybackPromise: Promise<void> | undefined
+    const preparePlayback = (): Promise<void> => {
+      preparePlaybackPromise ||= (async () => {
+        if (this.islogin && Config.bilibili.videopriority === false && playUrlPayload.dash?.video?.length) {
+          const simplify = dedupeBilibiliVideoStreams(playUrlPayload.dash.video)
+          playUrlPayload.dash.video = simplify
+          // 无音轨稿件这里是空串，下游只算视频那一路的体积
+          const audioUrl = pickFirstBilibiliStreamUrl(playUrlPayload.dash.audio)
+          correctList = await bilibiliProcessVideos({
+            accept_description: playUrlPayload.accept_description || [],
+            bvid: infoData.data.data.bvid,
+            qn: Config.bilibili.videoQuality
+          }, simplify, audioUrl)
+          playUrlPayload.dash.video = correctList.videoList
+          playUrlPayload.accept_description = correctList.accept_description
+          videoSize = await getvideosize(pickBilibiliStreamUrl(correctList.videoList[0]), audioUrl, infoData.data.data.bvid)
+          return
+        }
+        videoSize = ((playUrlStream?.size || 0) / (1024 * 1024)).toFixed(2)
+      })()
+      return preparePlaybackPromise
+    }
+
+    const sendVideoInfo = hasBilibiliContent('简介', 'info') && (Config.bilibili?.displayContent || []).length > 0
+      ? async (): Promise<void> => {
+        if (Config.bilibili.videoInfoMode === 'image') {
+          const userProfileData = await this.amagi.bilibili.fetchUserCard({ host_mid: Number(owner.mid) }, buildAmagiRequestConfig()) as UserProfileResponse
+          let hotDanmaku: ReturnType<typeof getHotBilibiliDanmaku> = []
+          if (Config.bilibili.showDanmakuInVideoInfo) {
+            const { cid: danmakuCid, duration: danmakuDuration } = resolveVideoPage(infoData.data.data, iddata.p)
+            hotDanmaku = getHotBilibiliDanmaku(await this.fetchVideoDanmakuList(danmakuCid, danmakuDuration), 20)
+          }
+
+          await this.e.reply(await Render('bilibili/videoInfo', {
+            share_url: 'https://b23.tv/' + infoData.data.data.bvid,
+            title,
+            // 模板对 desc 做 document.nodes.map()，必须是富文本
+            desc: formatBilibiliVideoDescRichText(infoData.data.data.desc_v2, desc),
+            stat: {
+              ...stat,
+              // 契约要 13 个必填，模板只读 7 个；缺的补同响应里的真实值或 0
+              aid: stat.aid ?? infoData.data.data.aid,
+              now_rank: stat.now_rank ?? 0,
+              his_rank: stat.his_rank ?? 0,
+              dislike: stat.dislike ?? 0,
+              evaluation: stat.evaluation ?? '',
+              vt: stat.vt ?? 0
+            },
+            bvid: infoData.data.data.bvid,
+            // 契约要秒级时间戳，传日期字符串会让 date-fns 抛 RangeError
+            ctime: infoData.data.data.ctime,
+            pic,
+            hotDanmaku,
+            owner: {
+              ...owner,
+              // 契约要 number，本地 VideoOwner.mid 是 number | string
+              mid: Number(owner.mid),
+              frame: userProfileData.data.data.card.pendant?.image || '',
+              name: userProfileData.data.data.card.name || owner.name,
+              face: userProfileData.data.data.card.face || owner.face
+            }
+          }))
+          return
+        }
+
+        const processedCover = await processImageUrl(pic, title || 'B站视频封面', 0, {
+          Referer: 'https://www.bilibili.com/',
+          Cookie: Config.cookies.bilibili || ''
+        })
+        const contentMap = {
+          cover: await segment.image(processedCover),
+          title: `\n📺 标题: ${title}\n`,
+          author: `\n👤 作者: ${name}\n`,
+          stats: formatVideoStats(view, danmaku, like, coin, share, favorite),
+          desc: `\n\n📝 简介: ${desc}`
+        }
+        const replyContent: unknown[] = []
+        const fixedOrder: Array<keyof typeof contentMap> = ['cover', 'title', 'author', 'stats', 'desc']
+
+        fixedOrder.forEach(item => {
+          if ((Config.bilibili?.displayContent || []).includes(item) && contentMap[item]) {
+            replyContent.push(contentMap[item])
+          }
+        })
+
+        if (replyContent.length > 0) {
+          await this.e.reply(this.mkMsg(replyContent, [
+            {
+              text: '视频链接',
+              link: 'https://b23.tv/' + infoData.data.data.bvid
+            }
+          ]))
+        }
+      }
+      : undefined
+
+    const sendVideo = hasBilibiliContent('视频', 'video')
+      ? async (): Promise<void> => {
+        await preparePlayback()
+        let danmakuList: BilibiliDanmakuItem[] = []
+        if (this.forceBurnDanmaku || Config.bilibili.burnDanmaku) {
+          const { cid, duration } = resolveVideoPage(infoData.data.data, iddata.p)
+          danmakuList = await this.fetchVideoDanmakuList(cid, duration)
+        }
+
+        if (Config.upload.usefilelimit && Number(videoSize) > Number(Config.upload.filelimit)) {
+          await this.e.reply(`设定的最大上传大小为 ${Config.upload.filelimit}MB\n当前解析到的视频大小为 ${Number(videoSize)}MB\n` + '视频太大了，还是去B站看吧~', { reply: true })
+          return
+        }
+        // 度量在体积检查之后、发送之前：超限已 return 不计。duration 单位秒，videoSize 是「视频 + 音频」的 MB 字符串，换回字节
+        const metricsDuration = resolveVideoPage(infoData.data.data, iddata.p).duration
+        const metricsBytes = Number(videoSize) > 0 ? Math.round(Number(videoSize) * 1024 * 1024) : undefined
+        reportMedia({
+          kind: 'video',
+          durationMs: fromSeconds(metricsDuration),
+          bytes: metricsBytes
+        })
+        // 群文件路径不经 this.e.reply，成功与否只能看上传层的返回值
+        const sent = await this.getvideo(
+          Config.bilibili.videopriority === true
+            ? { playUrlData, danmakuList }
+            : {
+                infoData: infoData.data, playUrlData, danmakuList
+              })
+        if (sent) sentContent = true
+      }
+      : undefined
+
+    /** 评论图自己取数、渲染、发送，与上面两条分支并发；preparePlayback 记忆化，三处 await 只取一次 */
+    const sendComment = hasBilibiliContent('评论图', 'comment')
+      ? async (): Promise<void> => {
+        await preparePlayback()
+        // 取值和「要不要出评论图」的判断必须来自同一个键
+        const commentLimit = bilibiliCommentLimit()
+        // isSoftFailure 只认返回值，裸 fetcher 遇到失败信封会抛
+        const commentsData = await softFetch(
+          async () => await this.amagi.bilibili.fetchComments({
+            number: commentLimit,
+            type: 1,
+            oid: infoData.data.data.aid.toString()
+            // 评论匿名取：带上登录态只会多一层风控交叉校验，这条接口本来不需要身份
+          }, buildAmagiRequestConfig('')),
+          SOFT_ERROR_CODES.bilibili
+        ) as CommentsResponse
+        // UP 主关评论区是正常拒绝：明确告知一句，不出空评论卡
+        if (isSoftFailure(commentsData, SOFT_ERROR_CODES.bilibili)) {
+          await this.e.reply('UP主已关闭评论区，无法获取评论')
+          return
+        }
+        const commentsdata = commentLimit > 0
+          ? bilibiliComments(commentsData.data)
+          : null
+        if (!commentsdata?.length) return
+        const commentImage = await Render('bilibili/comment', {
+          Type: '视频',
+          CommentsData: commentsdata,
+          CommentLength: Config.bilibili.realCommentCount ? Common.count(infoData.data.data.stat.reply) : String(commentsdata.length),
+          share_url: 'https://b23.tv/' + infoData.data.data.bvid,
+          Clarity: Config.bilibili.videopriority === true || !this.islogin ? (getBilibiliAcceptDescription(playUrlData)[0] || '未知') : correctList?.selectedQuality,
+          VideoSize: Config.bilibili.videopriority === true || !this.islogin ? ((playUrlStream?.size || 0) / (1024 * 1024)).toFixed(2) : videoSize,
+          Resolution: getBilibiliStreamResolution(playUrlStream),
+          ImageLength: 0,
+          shareurl: 'https://b23.tv/' + infoData.data.data.bvid,
+          AuthorAvatar: owner.face
+        })
+        await this.e.reply(this.mkMsg(commentImage, [
+          {
+            text: '视频链接',
+            link: 'https://b23.tv/' + infoData.data.data.bvid
+          }
+        ]))
+      }
+      : undefined
+
+    await runMediaTasks({
+      poster: sendVideoInfo,
+      video: sendVideo,
+      comment: sendComment
+    }, {
+      onTaskFailure: ({ task, error }) => {
+        const taskLabel = task === 'poster'
+          ? '视频信息海报/回复'
+          : task === 'video' ? '视频下载、弹幕烧录与发送' : '评论图渲染与发送'
+        kkkLogger.error(`[Bilibili] ${taskLabel}任务失败`, error)
+      }
+    })
+    return { sent: sentContent }
+  }
+
+  /**
+   * `bangumi_video_info` 分支：列出剧集、等用户选集、取流下载。
+   *
+   * @param iddata - getid 提取的资源 ID 数据
+   * @param callReply - `parse()` 包装前的原始 reply；进度提示走它，刻意不计入 sentContent
+   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示视频确实发出去了
+   */
+  private async parseBangumiVideo (iddata: BilibiliIdData, callReply: BilibiliEvent['reply']): Promise<{ outcome?: ParseAttempt, sent: boolean }> {
+    let sentContent = false
+    const videoInfo = await this.amagi.bilibili.fetchBangumiInfo({ [iddata.isEpid ? 'ep_id' : 'season_id']: iddata.realid }, buildAmagiRequestConfig()) as BangumiInfoResponse
+    this.islogin = (await checkCk()).Status === 'isLogin'
+    this.isVIP = (await checkCk()).isVIP
+
+    const msg = []
+
+    if (!videoInfo.data) {
+      kkkLogger.warn(videoInfo.message, `错误码: ${videoInfo.code}`)
+      return { outcome: parseUnresolved(`番剧信息接口失败：${videoInfo.message}（错误码 ${videoInfo.code}）`), sent: sentContent }
+    }
+    for (let i = 0; i < videoInfo.data.result.episodes.length; i++) {
+      const long_title = videoInfo.data.result.episodes[i]?.long_title || ''
+      const badge = videoInfo.data.result.episodes[i]?.badge || ''
+      const short_link = videoInfo.data.result.episodes[i]?.short_link || ''
+      msg.push([
+        `\n> ## 第${i + 1}集`,
+        `\n> 标题: ${long_title}`,
+        `\n> 类型: ${badge !== '预告' ? '正片' : '预告'}`,
+        `\n> 🔒 播放要求: ${badge === '预告' || badge === '' ? '暂无' : badge}`,
+        this.botadapter !== 'QQBot' ? `\n> 🔗 分享链接: [🔗点击查看](${short_link})\r\r` : ''
+      ])
+    }
+    const img = await Render('bilibili/bangumi', buildBangumiPayload(videoInfo.data.result))
+    await this.e.reply(
+      this.mkMsg(this.botadapter === 'QQBot' ? `# ${videoInfo.data.result.season_title}\n---\n${msg}\r\r---\n请在60秒内输入 第?集 选择集数` : img, [
+        { text: '第1集', callback: '第1集' },
+        { text: '第2集', callback: '第2集' },
+        { text: '第?集', input: '第' }
+      ])
+    )
+    let Episode
+    if (iddata?.Episode) {
+      Episode = iddata.Episode
+      if (/^[一二三四五六七八九十百千万]+$/.test(Episode)) {
+        Episode = Common.chineseToArabic(Episode).toString()
+      }
+      this.downloadfilename = sanitizeFilenameSegment(
+        videoInfo.data.result.episodes[Number(Episode) - 1]?.share_copy,
+        50,
+        ''
+      )
+      // 进度提示走包装前的原始 reply，不计入 sentContent
+      callReply(`收到请求，第${Episode}集\n${this.downloadfilename}\n正在下载中`)
+    } else {
+      kkkLogger.debug(Episode)
+      await this.e.reply('匹配内容失败，请重新发送链接再次解析')
+      return { sent: sentContent }
+    }
+    const bangumidataBASEURL = bilibiliApiUrls.getBangumiStream({
+      cid: videoInfo.data.result.episodes[Number(Episode) - 1]?.cid || 0,
+      ep_id: videoInfo.data.result.episodes[Number(Episode) - 1]?.ep_id.toString() || ''
+    })
+    const Params = await genParams(bangumidataBASEURL)
+    if (!this.islogin) await this.e.reply('B站ck未配置或已失效，无法获取视频流，可尝试【#B站登录】以配置新ck')
+    const playUrlData = await new Networks({
+      url: bangumidataBASEURL + Params,
+      headers: this.headers
+    }).getData() as BangumiPlayResponse
+    if (videoInfo.data.result.episodes[Number(Episode) - 1]?.badge === '会员' && !this.isVIP) {
+      kkkLogger.warn('该CK不是大会员，无法获取视频流')
+      // 集号已认出、缺的是账号权限，表情传达不了「为什么」，所以这里额外回一句
+      await this.e.reply('该集是大会员专享，当前B站账号不是大会员，无法获取视频流，可尝试【#B站登录】换一个大会员账号的ck')
+      return { outcome: parseUnresolved(`第${Episode}集 badge=会员，当前ck不是大会员，拿不到视频流: ${videoInfo.data.result.season_title}`), sent: sentContent }
+    }
+    if (Config.bilibili.videoQuality === 0) {
+      const simplify = dedupeBilibiliVideoStreams(playUrlData.result.dash.video)
+      playUrlData.result.dash.video = simplify
+      const correctList = await bilibiliProcessVideos({
+        accept_description: playUrlData.result.accept_description || [],
+        bvid: videoInfo.data.result.season_id.toString(),
+        qn: Config.bilibili.videoQuality
+      }, simplify, pickBilibiliStreamUrl(at(playUrlData.result.dash.audio)))
+      playUrlData.result.dash.video = correctList.videoList
+      playUrlData.result.cept_description = correctList.accept_description
+    }
+    if (await this.getvideo({ infoData: videoInfo.data, playUrlData })) sentContent = true
+    return { sent: sentContent }
+  }
+
+  /**
+   * @param cid - 视频 cid
+   * @param duration - 视频时长，单位秒
+   * @returns 弹幕列表；进度超过 duration 的条目已丢弃，取数失败返回空数组
+   */
+  async fetchVideoDanmakuList (cid: number | string, duration: number): Promise<BilibiliDanmakuItem[]> {
+    try {
+      if (!cid) return []
+      const xml = await new Networks({
+        url: `https://comment.bilibili.com/${cid}.xml`,
+        headers: {
+          ...baseHeaders,
+          Referer: `https://www.bilibili.com/video/${cid}`,
+          Cookie: Config.cookies.bilibili || ''
+        }
+      }).getData()
+
+      const text = typeof xml === 'string' ? xml : String(xml)
+      const list: BilibiliDanmakuItem[] = []
+      const regex = /<d\s+p="([^"]+)">([\s\S]*?)<\/d>/g
+      let match
+      while ((match = regex.exec(text))) {
+        const p = (match[1] || '').split(',')
+        const seconds = Number(p[0] || 0)
+        if (duration && seconds > duration) continue
+        list.push({
+          progress: Math.max(0, seconds * 1000),
+          mode: Number(p[1] || 1),
+          fontsize: Number(p[2] || 25),
+          color: Number(p[3] || 16777215),
+          content: (match[2] || '')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+        })
+      }
+      kkkLogger.debug(`[B站] 获取到 ${list.length} 条弹幕`)
+      return list
+    } catch (error) {
+      kkkLogger.warn('[B站] 获取弹幕失败，将发送原视频', error)
+      return []
+    }
+  }
+
+  /**
+   * 下载 dash 分离流并合成一个文件发出去，已登录 / 未登录两条路共用。
+   * @param videoUrl dash 的视频流地址（无音轨）
+   * @param audioUrl dash 的音频流地址
+   * @param danmakuList 需要烧进画面的弹幕；空数组表示不烧
+   * @param tag 临时文件名里的区分段，取 bvid / season_id 这类；缺省用时间戳
+   * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
+   * @param audioCandidates 音频流的备用地址
+   * @returns 合成后的视频是否确实发出去了（uploadFile 的返回值）
+   */
+  private async downloadMergedStream ({ videoUrl, audioUrl, danmakuList, tag, videoCandidates, audioCandidates, resourceKey }: {
+    videoUrl: string
+    audioUrl: string
+    danmakuList: BilibiliDanmakuItem[]
+    tag?: string
+    videoCandidates?: readonly string[]
+    audioCandidates?: readonly string[]
+    resourceKey?: string
+  }): Promise<boolean> {
+    const suffix = tag || String(Date.now())
+    // 这两个流地址自带鉴权参数，再带 Cookie 反而会被判风控
+    const streamHeaders = { Referer: this.headers?.Referer, Cookie: '' }
+    // 资源键带上流类型：视频和音频的候选地址不能混；键由调用方给，tag 会退化成时间戳
+    const resourceBase = resourceKey ?? ''
+    // 音频流也测速：它曾被单独掐到 0.07MB/s（视频流同时还有 10MB/s），而两条流是并发下的，跳过测速并不能蹭到视频那次的缓存
+    const probeCdn = Config.bilibili.bilibiliCdnProbe === true
+    const [bmp4, bmp3] = await Promise.all([
+      downloadFile(videoUrl, {
+        title: `Bil_V_${suffix}.mp4`,
+        headers: streamHeaders,
+        candidates: videoCandidates,
+        resource: resourceBase ? `${resourceBase}:video` : undefined,
+        probeCdn
+      }),
+      downloadFile(audioUrl, {
+        title: `Bil_A_${suffix}.mp3`,
+        headers: streamHeaders,
+        candidates: audioCandidates,
+        resource: resourceBase ? `${resourceBase}:audio` : undefined,
+        probeCdn
+      })
+    ])
+
+    const videoFilePath = bmp4.filepath
+    const audioFilePath = bmp3.filepath
+    if (!videoFilePath || !audioFilePath) {
+      await Common.removeFile(videoFilePath, true)
+      await Common.removeFile(audioFilePath, true)
+      kkkLogger.error(`[Bilibili] 视频或音频流下载失败，无法合成: ${suffix}`)
+      return false
+    }
+
+    // FFmpeg 只 await 回调、不读它的返回值，上传结果要自己接出来
+    let uploaded = false
+    await mergeFile('二合一（视频 + 音频）', {
+      path: videoFilePath,
+      path2: audioFilePath,
+      resultPath: Common.tempDri.video + `Bil_Result_${suffix}.mp4`,
+      callback: async (success: boolean, resultPath: string) => {
+        if (!success) {
+          await Common.removeFile(videoFilePath, true)
+          await Common.removeFile(audioFilePath, true)
+          return false
+        }
+
+        let sourcePath = resultPath
+        if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
+          const burnPath = Common.tempDri.video + `Bil_Danmaku_${Date.now()}.mp4`
+          const ok = await burnDanmaku('bilibili', resultPath, danmakuList, burnPath, {
+            danmakuArea: Config.bilibili.danmakuArea,
+            danmakuFontSize: Config.bilibili.danmakuFontSize,
+            danmakuOpacity: Config.bilibili.danmakuOpacity
+          })
+          if (ok) {
+            await Common.removeFile(resultPath, true)
+            sourcePath = burnPath
+          }
+        }
+
+        const filePath = Common.tempDri.video + `${Config.app.removeCache ? 'tmp_' + Date.now() : this.downloadfilename}.mp4`
+        fs.renameSync(sourcePath, filePath)
+        kkkLogger.mark(`视频文件重命名完成: ${resultPath.split('/').pop()} -> ${filePath.split('/').pop()}`)
+        kkkLogger.mark('正在尝试删除缓存文件')
+        await Common.removeFile(videoFilePath, true)
+        await Common.removeFile(audioFilePath, true)
+
+        const stats = fs.statSync(filePath)
+        const fileSizeInMB = Number((stats.size / (1024 * 1024)).toFixed(2))
+
+        // 走不走群文件只听 upload.usegroupfile / groupfilevalue；upload.filelimit 是「多大就放弃上传」的闸门，不在这里用
+        uploaded = await uploadFile(
+          this.e,
+          { filepath: filePath, totalBytes: fileSizeInMB, originTitle: this.downloadfilename },
+          ''
+        )
+        return uploaded
+      }
+    })
+    return uploaded
+  }
+
+  /**
+   * 下载一条不需要合流的视频流：durl 单文件直链，或没有音轨的 dash 画面流。
+   * @param videoUrl 视频流地址
+   * @param danmakuList 需要烧进画面的弹幕；空数组表示不烧
+   * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
+   * @param resource 下载层的 CDN 地址簿键；单文件流用 `:full`、无音轨的 dash 用 `:video`，共用键会互相污染候选清单
+   * @returns 视频是否确实发出去了
+   */
+  private async downloadSingleStream ({ videoUrl, danmakuList, videoCandidates, resource }: {
+    videoUrl: string
+    danmakuList: BilibiliDanmakuItem[]
+    videoCandidates?: readonly string[]
+    resource?: string
+  }): Promise<boolean> {
+    if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
+      const videoFile = await downloadFile(videoUrl, {
+        title: `Bil_V_tmp_${Date.now()}.mp4`,
+        headers: this.headers,
+        candidates: videoCandidates,
+        resource
+      })
+      if (videoFile.filepath) {
+        const resultPath = Common.tempDri.video + `Bil_Danmaku_${Date.now()}.mp4`
+        const ok = await burnDanmaku('bilibili', videoFile.filepath, danmakuList, resultPath, {
+          danmakuArea: Config.bilibili.danmakuArea,
+          danmakuFontSize: Config.bilibili.danmakuFontSize,
+          danmakuOpacity: Config.bilibili.danmakuOpacity
+        })
+        await Common.removeFile(videoFile.filepath, true)
+        if (ok) {
+          const size = await Common.getVideoFileSize(resultPath)
+          return await uploadFile(this.e, { filepath: resultPath, totalBytes: size, originTitle: this.downloadfilename }, '')
+        }
+      }
+    }
+    return await downloadVideo(this.e, {
+      video_url: videoUrl,
+      title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` },
+      candidates: videoCandidates,
+      resource
+    })
+  }
+
+  /**
+   * @param infoData - 单视频 / 番剧的信息响应
+   * @param playUrlData - 播放地址响应
+   * @param danmakuList - 需要烧进画面的弹幕；空数组表示不烧
+   * @returns 视频是否确实发出去了，取自下载 / 上传层的返回值
+   */
+  async getvideo ({ infoData, playUrlData, danmakuList = [] }: GetVideoInput): Promise<boolean> {
+    if (Config.bilibili.videopriority === true) this.islogin = false
+
+    // 单个视频取 bvid，番剧取 season_id：临时文件名的区分段 + CDN 地址簿的资源键
+    const isOneVideo = this.Type === 'one_video'
+    const videoId = isOneVideo
+      ? infoData && 'data' in infoData ? infoData.data.bvid : undefined
+      : infoData && 'result' in infoData ? infoData.result.season_id : undefined
+
+    if (this.islogin) {
+      const dash = getBilibiliDash(playUrlData)
+      // 全部候选地址，首位仍是「优先非 PCDN」那条
+      const videoCandidates = collectBilibiliStreamUrls(dash?.video?.[0])
+      const audioCandidates = collectBilibiliStreamUrls(dash?.audio?.[0])
+      const videoUrl = videoCandidates[0] ?? ''
+      // 有画面没音轨的稿件是正常的，空串表示不需要合流；连音频一起判空会把它误报成取流失败
+      const audioUrl = audioCandidates[0] ?? ''
+      if (!videoUrl) {
+        const videoStream = getBilibiliVideoStream(playUrlData)
+        if (videoStream?.url) {
+          return await downloadVideo(this.e, { video_url: videoStream.url, title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` } })
+        }
+        kkkLogger.error(`无法下载视频,请配置CooKie后重试: ${String(videoId ?? '未知')}`)
+        return false
+      }
+
+      if (audioUrl) {
+        return await this.downloadMergedStream({
+          videoUrl,
+          audioUrl,
+          videoCandidates,
+          audioCandidates,
+          resourceKey: videoId ? `bili:${videoId}` : undefined,
+          danmakuList,
+          tag: String(videoId ?? Date.now())
+        })
+      }
+
+      return await this.downloadSingleStream({
+        videoUrl,
+        danmakuList,
+        videoCandidates,
+        resource: videoId ? `bili:${videoId}:video` : undefined
+      })
+    } else {
+      // 未登录 / ck 失效 / 视频优先时发直链。必须同时认 durl 和 dash：amagi 按 cookie 是否为空分流，本插件按 checkCk 判登录，ck 填了但失效时只回 dash；dash 的 video 无音轨，有 audio 就合流
+      const durl = getBilibiliDurl(playUrlData)[0]
+      const durlUrl = durl?.url
+      const dash = getBilibiliDash(playUrlData)
+      const dashVideoCandidates = collectBilibiliStreamUrls(dash?.video?.[0])
+      const dashAudioCandidates = collectBilibiliStreamUrls(dash?.audio?.[0])
+
+      // durl 也给 backup_url，形状与 dash 一样；这条路最常撞上 PCDN
+      const durlCandidates = collectBilibiliStreamUrls(durl)
+
+      // durl 是单文件直链（自带音轨），优先用；dash 需要合流，代价更高
+      const videoUrl = durlUrl || dashVideoCandidates[0] || ''
+      // 只有走 dash 且拿到音频流时才需要合流
+      const audioUrl = durlUrl ? '' : (dashAudioCandidates[0] ?? '')
+      const videoCandidates = durlUrl ? durlCandidates : dashVideoCandidates
+
+      if (!videoUrl) {
+        kkkLogger.error(`无法下载视频：B站没有返回任何可用的视频流（durl 与 dash 均为空）: ${String(videoId ?? '未知')}`)
+        await this.e.reply('没能取到该视频的下载地址，可能是分区限制或接口变更，可稍后再试。', true)
+        return false
+      }
+
+      if (!durlUrl) {
+        kkkLogger.mark(
+          Config.cookies.bilibili
+            ? '[Bilibili] 接口只返回了 dash 分离流，但本插件判定为未登录（ck 大概率已失效）；先按 dash 下载，建议用【#B站登录】更新 ck'
+            : '[Bilibili] 接口只返回了 dash 分离流，将走合流下载'
+        )
+      }
+
+      if (audioUrl) {
+        // 走到这里必然是 dash（durlUrl 为空才会有 audioUrl），候选地址取 dash 那两路
+        return await this.downloadMergedStream({
+          videoUrl,
+          audioUrl,
+          videoCandidates: dashVideoCandidates,
+          audioCandidates: dashAudioCandidates,
+          resourceKey: videoId ? `bili:${videoId}` : undefined,
+          danmakuList,
+          tag: String(videoId ?? Date.now())
+        })
+      }
+
+      return await this.downloadSingleStream({
+        videoUrl,
+        danmakuList,
+        videoCandidates,
+        resource: videoId ? `bili:${videoId}:${durlUrl ? 'full' : 'video'}` : undefined
+      })
+    }
+  }
+}

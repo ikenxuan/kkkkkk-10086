@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
 
-import type { KuaishouActionPayload } from '../../src/module/platform/kuaishou/kuaishou'
+import type { KuaishouActionPayload } from '../../src/module/platform/kuaishou/parse/kuaishou'
 
 const renderMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
@@ -44,13 +44,13 @@ vi.mock('../../src/module/utils/index', () => ({
   wasMessageSent: wasMessageSentStub
 }))
 
-vi.mock('../../src/module/platform/kuaishou/comments', () => ({
+vi.mock('../../src/module/platform/kuaishou/parse/comments', () => ({
   default: commentsMock
 }))
 
 // 评论与表情两跳现在由 parse 的评论支线自己发；换成替身，免得引真 getdata 把
 // Config / amagiClient 一起拖进来
-vi.mock('../../src/module/platform/kuaishou/getdata', () => ({
+vi.mock('../../src/module/platform/kuaishou/parse/getdata', () => ({
   fetchKuaishouWorkComments: fetchCommentsMock,
   fetchKuaishouEmojiList: fetchEmojiMock
 }))
@@ -62,7 +62,7 @@ globalThis.logger = {
   mark: vi.fn()
 } as unknown as typeof logger
 
-const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou')
+const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/parse/kuaishou')
 
 /** 作品主体，`KuaishouPhoto` 没导出，从 payload 上反推 */
 type KuaishouPhoto = NonNullable<KuaishouActionPayload['VideoData']>['photo']

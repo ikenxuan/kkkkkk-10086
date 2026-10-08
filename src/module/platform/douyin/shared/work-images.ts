@@ -1,0 +1,132 @@
+import { downloadFile, processImageUrl } from '@/module/utils/index'
+import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage, type LivePhotoMergeMode } from '@/module/platform/common/livePhoto'
+import type { LivePhotoBatchItem } from '@/module/platform/common/types'
+import { getDouyinMusicUrl } from './music-url'
+import { getDouyinLiveVideoUrl, type DouyinLiveImageVideo } from '@/module/platform/douyin/work-type'
+import { at } from '@/module/utils/record'
+import type { FileInfo } from '@/types/platform'
+import type { AxiosRequestConfig } from 'axios'
+
+/** 图集 / 合辑 / 推送三条路共用的图片形状，只声明这里真正读到的字段 */
+export interface DouyinWorkImage {
+  clip_type?: number
+  /** 同 `UrlResource.url_list`：接口字段，可能整个不下发 */
+  url_list?: string[]
+  video?: DouyinLiveImageVideo
+}
+
+/**
+ * 一张图回退成普通图片时的取值规则。
+ * 静态图优先 `url_list[2]`、实况图失败后的回退只认 `[0]`，两条下标顺序不能合并掉，
+ * 所以静态图与实况图回退各带一份规则。
+ */
+export interface DouyinStaticImageRule {
+  /** `url_list` 的下标顺序，即优先级；逐个取第一个非空的 */
+  urlOrder: readonly number[]
+  /** 一个地址都取不到时跳过这张图，而不是塞一条空的 `segment.image` */
+  skipWhenMissing: boolean
+  /** 传给 `processImageUrl` 的文件名前缀 */
+  title: string
+}
+
+export interface BuildDouyinWorkImageOptions {
+  /** `clip_type` 为 2 或缺省的那一类 */
+  staticRule: DouyinStaticImageRule
+  /** 实况图没生成出来、回退成普通图片的那一类 */
+  liveFallbackRule: DouyinStaticImageRule
+  /** BGM 下载与实况图批量入口共用的请求头，调用方给终值 */
+  headers: AxiosRequestConfig['headers']
+  /** `processImageUrl` 的请求头，与上面那份不同：解析路径带作品 Cookie，推送路径带基础头 */
+  imageHeaders: AxiosRequestConfig['headers']
+  mergeMode: LivePhotoMergeMode
+  /** 作品的 music 节点；给了才下 BGM，下到的文件一并进 `tempFiles` */
+  bgmMusic?: Parameters<typeof getDouyinMusicUrl>[0]
+  /** 只有图集的「无实况图」那条路要它：另存一份原图到磁盘 */
+  onStaticImage?: (url: string, index: number) => Promise<void>
+  /**
+   * 调用方自备的临时文件收集数组，本函数产出多少就往里推多少。
+   * 推送路径把清理写在 `finally` 里，靠它在本函数中途抛错时仍拿得到已落盘的文件。
+   */
+  tempFileSink?: FileInfo[]
+  /** 超时守卫的 signal：abort 后停下剩余转码并杀掉在跑的 ffmpeg，推送路径没有守卫所以不传 */
+  signal?: AbortSignal
+}
+
+export interface BuildDouyinWorkImageResult {
+  messages: unknown[]
+  /** 含 BGM 与实况图中间产物，调用方发完自己删 */
+  tempFiles: FileInfo[]
+  generatedLivePhoto: boolean
+}
+
+/** `url_list` 整条可能缺失，守卫表达式自己不能抛，所以逐个下标走 `at` */
+const pickUrl = (urlList: string[] | undefined, order: readonly number[]): string => {
+  for (const index of order) {
+    const url = at(urlList, index)
+    if (url) return url
+  }
+  return ''
+}
+
+/**
+ * 图集、合辑、推送三条路共用的图片消息构建：下 BGM、跑一次实况图批量入口，
+ * 再逐位把实况图结果与普通图片拼成消息序列。发送与临时文件清理留给调用方。
+ * @param images - 作品的图片数组，实况图与静态图混排，顺序即结果顺序
+ * @param options - 三条路的差异全部参数化在这里
+ * @returns 消息序列、待清理的临时文件、以及这一批有没有真的生成过实况图
+ */
+export const buildDouyinWorkImageMessages = async (
+  images: readonly DouyinWorkImage[],
+  options: BuildDouyinWorkImageOptions
+): Promise<BuildDouyinWorkImageResult> => {
+  const messages: unknown[] = []
+  const tempFiles: FileInfo[] = options.tempFileSink ?? []
+
+  const musicUrl = options.bgmMusic ? getDouyinMusicUrl(options.bgmMusic) : ''
+  const bgm = musicUrl
+    ? await downloadFile(musicUrl, {
+      title: `Douyin_tmp_A_${Date.now()}.mp3`,
+      headers: options.headers
+    })
+    : null
+  if (bgm?.filepath) tempFiles.push(bgm)
+
+  // 静态图的位置传空条目，让结果与 images 逐位对齐；连续 BGM 模式的 context 链由批量入口在内部按序串下去
+  const items: LivePhotoBatchItem[] = images.map(imageItem => {
+    if (imageItem.clip_type === 2 || imageItem.clip_type === undefined) return {}
+    return {
+      staticUrl: imageItem.url_list?.[0] || imageItem.url_list?.[2] || imageItem.url_list?.[1],
+      liveVideoUrl: getDouyinLiveVideoUrl(imageItem),
+      loopCount: imageItem.clip_type === 4 ? 1 : 3
+    }
+  })
+
+  const batch = await buildLivePhotoMessagesBatch(items, {
+    platform: 'douyin',
+    headers: options.headers,
+    bgmPath: bgm?.filepath,
+    mergeMode: options.mergeMode,
+    signal: options.signal
+  })
+  tempFiles.push(...batch.tempFiles)
+
+  for (const [index, imageItem] of images.entries()) {
+    const livePhoto = batch.results[index]
+    if (livePhoto !== undefined && livePhoto.messages.length > 0) {
+      messages.push(...livePhoto.messages)
+      continue
+    }
+
+    const rule = imageItem.clip_type === 2 || imageItem.clip_type === undefined
+      ? options.staticRule
+      : options.liveFallbackRule
+    const imageUrl = pickUrl(imageItem.url_list, rule.urlOrder)
+    if (!imageUrl && rule.skipWhenMissing) continue
+
+    messages.push(segment.image(await processImageUrl(imageUrl, rule.title, index, options.imageHeaders)))
+    if (options.onStaticImage) await options.onStaticImage(imageUrl, index)
+  }
+
+  if (batch.generatedLivePhoto) messages.push(await buildLivePhotoTipMessage())
+  return { messages, tempFiles, generatedLivePhoto: batch.generatedLivePhoto }
+}

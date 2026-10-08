@@ -84,7 +84,7 @@ vi.mock('../../src/module/platform/bilibili/index', () => ({
   genParams: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/article', () => ({
+vi.mock('../../src/module/platform/bilibili/parse/article', () => ({
   extractBilibiliArticleImages: mocks.extractBilibiliArticleImages,
   formatBilibiliArticleBody: mocks.formatBilibiliArticleBody
 }))
@@ -104,7 +104,7 @@ vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
+import { Bilibili } from '../../src/module/platform/bilibili/parse/bilibili'
 
 const dynamicInfo = {
   data: {

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/live-room'
+import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/parse/live-room'
 import type { CommandEvent } from '../../src/types/message'
 
 /**
@@ -82,7 +82,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
-vi.mock('../../src/module/platform/douyin/live-room', () => ({
+vi.mock('../../src/module/platform/douyin/parse/live-room', () => ({
   resolveDouyinLiveRoom: doubles.resolveDouyinLiveRoom
 }))
 
@@ -90,7 +90,7 @@ vi.mock('../../src/module/platform/bilibili/index', () => ({
   getBilibiliID: doubles.getBilibiliID
 }))
 
-vi.mock('../../src/module/platform/bilibili/live-stream', () => ({
+vi.mock('../../src/module/platform/bilibili/parse/live-stream', () => ({
   fetchBilibiliLiveStream: doubles.fetchBilibiliLiveStream
 }))
 
@@ -99,7 +99,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { LIVE_RECORD_MAX_DURATION_MS, recordLiveRoom } =
-  await import('../../src/module/platform/common/liveRecord')
+  await import('../../src/module/platform/live/record')
 const { DEFAULT_PARSE_TIMEOUT_MS } = await import('../../src/module/utils/ParseCoordinator')
 const { runWithMediaMetrics } = await import('../../src/module/utils/media-metrics')
 const DOUYIN_URL = 'https://live.douyin.com/26139686'

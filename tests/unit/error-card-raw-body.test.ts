@@ -19,7 +19,7 @@ vi.mock('../../src/module/utils/Version', () => ({
   default: { pluginPath: 'E:\\Yunzai\\plugins\\kkkkkk-10086', pluginName: 'kkkkkk-10086', version: 'test' }
 }))
 
-vi.mock('../../src/module/platform/bilibili/riskVoucher', () => ({ readRiskVoucher: vi.fn(() => undefined) }))
+vi.mock('../../src/module/platform/bilibili/risk-voucher', () => ({ readRiskVoucher: vi.fn(() => undefined) }))
 
 const { collectRawBody } = await import('../../src/module/utils/ErrorHandler/diagnostics')
 

@@ -269,7 +269,7 @@ export default [
       // 斜杠字符，逃过分词，new RegExp 又会把它解回 '/'（见下面 strip-types 那条）。
       // 这里仍然选择「禁掉一切相对动态导入」而不是只拦含 .. 段的：一律走 "@/"，
       // tsc-alias 会把动态导入里的别名连相对路径带扩展名一起补好
-      // （已在 lib/module/platform/douyin/danmaku.js 里核对过）。
+      // （已在 lib/module/platform/douyin/parse/danmaku.js 里核对过）。
       // 点号写成 [.] 是为了绕开 esquery 对反斜杠转义的处理。
       'no-restricted-syntax': ['error', {
         selector: 'ImportExpression > Literal[value=/^[.]/]',

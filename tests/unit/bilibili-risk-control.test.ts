@@ -44,7 +44,7 @@ globalThis.logger = {
   debug: vi.fn()
 } as unknown as typeof logger
 
-const { bilibiliRiskControlStrategy } = await import('../../src/module/platform/bilibili/riskControl')
+const { bilibiliRiskControlStrategy } = await import('../../src/module/platform/bilibili/risk-control')
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -255,7 +255,7 @@ describe('bilibiliRiskControlStrategy without an event', () => {
 })
 
 /**
- * voucher 的候选路径现在只有一份，在 `platform/bilibili/riskVoucher.ts`。
+ * voucher 的候选路径现在只有一份，在 `platform/bilibili/risk-voucher.ts`。
  *
  * 合并前这里认 4 条、`utils/Base.ts` 的闸门只认 2 条，落在差集上的 voucher 会让用户
  * 先收一张「接口失败」卡再被要求扫码。两侧同源之后，这张表和

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { RawKuaishouComment } from '../../src/module/platform/kuaishou/comments'
+import type { RawKuaishouComment } from '../../src/module/platform/kuaishou/parse/comments'
 
 /*
   `comments()` 不再自己读配置：条数由调用点用 `kuaishouCommentLimit()` 算好传进来，
   所以这份用例里也没有 Config 替身了。键的新旧兜底（numcomment / kuaishounumcomments）
   改由 `kuaishou-action.test.ts` 在真正的闸门那一侧钉。
 */
-const { default: comments, buildKuaishouRichText } = await import('../../src/module/platform/kuaishou/comments')
+const { default: comments, buildKuaishouRichText } = await import('../../src/module/platform/kuaishou/parse/comments')
 
 /** 大多数用例不关心条数，给一个不会截断的值 */
 const NO_TRUNCATION = 30

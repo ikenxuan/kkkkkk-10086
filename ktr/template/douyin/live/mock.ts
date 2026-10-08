@@ -1,7 +1,7 @@
 /**
  * 「抖音直播状态」(`douyin/live`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/douyin/live.ts 的 buildDouyinLivePayload 输出：
+ * 值照抄 src/module/platform/douyin/shared/live.ts 的 buildDouyinLivePayload 输出：
  * 计数字段都已经过 displayCount，是「5.3万」「1234」这种展示文本，模板不再格式化。
  */
 import { mockAvatar, mockCover } from '../../_mock/media'

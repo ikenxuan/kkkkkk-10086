@@ -102,25 +102,25 @@ vi.mock('../../src/module/db/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/platform/bilibili/dynamic-card', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/dynamic-card', () => ({
   buildBilibiliAdditionalCard: vi.fn(),
   cover: vi.fn(() => []),
   generateDecorationCard: vi.fn(() => null),
   replacetext: vi.fn((text: string) => text)
 }))
 
-vi.mock('../../src/module/platform/bilibili/stream', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/stream', () => ({
   getBilibiliDash: mocks.getBilibiliDash,
   getBilibiliPayload: mocks.getBilibiliPayload,
   dedupeBilibiliVideoStreams: mocks.dedupeBilibiliVideoStreams
 }))
 
-vi.mock('../../src/module/platform/bilibili/videoQuality', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/video-quality', () => ({
   bilibiliProcessVideos: mocks.bilibiliProcessVideos,
   getvideosize: mocks.getvideosize
 }))
 
-vi.mock('../../src/module/platform/bilibili/dynamic-images', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/dynamic-images', () => ({
   buildDynamicImageMessages: mocks.buildDynamicImageMessages
 }))
 
@@ -131,12 +131,12 @@ vi.mock('../../src/module/platform/common/livePhoto', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/bilibili/article-loader', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/article-loader', () => ({
   loadBilibiliArticle: mocks.loadArticle,
   buildArticleCardPayload: mocks.buildArticleCardPayload
 }))
 
-vi.mock('../../src/module/platform/bilibili/richtext-message', () => ({
+vi.mock('../../src/module/platform/bilibili/shared/richtext-message', () => ({
   createBilibiliRichTextForwardMessage: mocks.createForwardMessage
 }))
 
@@ -152,7 +152,7 @@ vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { Bilibilipush } from '../../src/module/platform/bilibili/push'
+import { Bilibilipush } from '../../src/module/platform/bilibili/push/push'
 
 /** 合并产物要被真的 renameSync / statSync 处理，所以给 `Common.tempDri.video` 一个真目录，省掉打桩 node:fs */
 const videoTempRoot = mkdtempSync(`${tmpdir()}/kkk-bili-push-`)

@@ -1,10 +1,10 @@
 // 导入即注册 B 站风控（-352）错误处理策略
-import './riskControl'
+import './risk-control'
 
 export * from './types'
-export * from './bilibili'
+export * from '@/module/platform/bilibili/parse/bilibili'
 export * from './login'
 export * from './getid'
-export * from './genParams'
-export * from './comments'
-export * from './push'
+export * from './gen-params'
+export * from '@/module/platform/bilibili/parse/comments'
+export * from '@/module/platform/bilibili/push/push'

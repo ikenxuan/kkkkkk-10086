@@ -1,7 +1,7 @@
 /**
  * 「抖音推送列表」(`#抖音推送列表`) 的开发面板 mock。
  *
- * 数值照抄 src/module/platform/douyin/push.ts 的 renderPushList：粉丝/获赞/关注都过了
+ * 数值照抄 src/module/platform/douyin/push/push.ts 的 renderPushList：粉丝/获赞/关注都过了
  * Common.count，超过一万是 `1.2万` 这种一位小数加「万」，不进位到「亿」，为 0 时是 `'0'`，只有取不到时才是 `无法获取`。
  * pushTypes 是原始类型键（post / favorite / recommend / live），不是中文标签。
  */

@@ -21,7 +21,7 @@ import { formatSpeed, MB } from './units'
 export const SAMPLE_INTERVAL_MS = 2000
 
 /**
- * 设在冷握手最坏情况之上（`platform/douyin/workType.ts` 记过自己拼
+ * 设在冷握手最坏情况之上（`platform/douyin/work-type.ts` 记过自己拼
  * `aweme.snssdk.com` 冷握手要 5.7 秒），才不会把「还在握手」当成「被限速」。
  */
 export const DEFAULT_GRACE_MS = 8000

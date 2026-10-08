@@ -46,7 +46,7 @@ vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: removeF
 vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: processImageUrlMock }))
 vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: makeForwardMsgMock } }))
 
-vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: buildLivePhotoMessagesBatchMock,
   buildLivePhotoTipMessage: buildLivePhotoTipMessageMock,
@@ -107,7 +107,7 @@ const {
   MIN_MEDIA_TASK_TIMEOUT_MS,
   VIDEO_DOWNLOAD_TIMEOUT_MS
 } = await import('../../src/module/utils/MediaTasks')
-const { Xiaohongshu } = await import('../../src/module/platform/xiaohongshu/xiaohongshu')
+const { Xiaohongshu } = await import('../../src/module/platform/xiaohongshu/parse/xiaohongshu')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */
 const touchedApiMethods = (): XiaohongshuApiMethod[] => {

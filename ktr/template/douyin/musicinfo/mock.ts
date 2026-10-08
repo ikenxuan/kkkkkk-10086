@@ -1,7 +1,7 @@
 /**
  * 「抖音原声/音乐信息」卡片的开发面板 mock。
  *
- * 值的格式照抄 src/module/platform/douyin/music-work.ts 里构造 payload 的那一处：
+ * 值的格式照抄 src/module/platform/douyin/parse/music-work.ts 里构造 payload 的那一处：
  * `create_time` 是文件内 `Time(0)` 的产物（月份不补零的 `2026/9/24 21:40:07`），
  * `user_count` 走 `Common.count`（过万才变成 `12.3万`），而获赞/关注/粉丝三项是裸数字、模板原样印。
  */

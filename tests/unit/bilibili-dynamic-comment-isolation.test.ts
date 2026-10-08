@@ -102,7 +102,7 @@ vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: mocks.makeForwardMsg }
 }))
 
-import { Bilibili } from '../../src/module/platform/bilibili/bilibili'
+import { Bilibili } from '../../src/module/platform/bilibili/parse/bilibili'
 
 const userProfile = {
   data: {

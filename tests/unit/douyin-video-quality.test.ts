@@ -15,7 +15,7 @@ const {
   formatDouyinQualityLabel,
   getDouyinQualityLevel,
   isDouyinHdrStream
-} = await import('../../src/module/platform/douyin/videoQuality')
+} = await import('../../src/module/platform/douyin/shared/video-quality')
 
 /**
  * 造一条 bit_rate 源。字段形状照抄实测样本：`definition` 埋在 `video_extra` 的 JSON 字符串里，

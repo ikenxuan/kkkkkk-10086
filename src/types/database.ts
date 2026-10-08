@@ -342,7 +342,7 @@ export interface SumResult {
  * 直播预览队列的落盘行：一个订阅者一行。
  *
  * 同一个直播间被多个会话要过时会有多行同 `roomKey`，录制仍然只跑一次
- * （见 `platform/common/livePreview.ts`），录完按 `roomKey` 把这些行全部取出来逐个发。
+ * （见 `platform/live/preview.ts`），录完按 `roomKey` 把这些行全部取出来逐个发。
  *
  * 落盘的唯一目的是活过进程重启：运行期的队列持的是事件对象，序列化不了，
  * 所以这里存的是「重启后重新发一次消息所需的最小信息」——

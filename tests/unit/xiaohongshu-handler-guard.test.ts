@@ -69,7 +69,7 @@ vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
 }))
 
-vi.mock('../../src/module/platform/xiaohongshu/livePhoto', () => ({
+vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
@@ -116,8 +116,8 @@ const failedSend = () => ({ message_id: [], data: [], error: [new Error('发送�
 /** 适配器汇报发送成功的形状，见 tests/unit/upload-send-result.test.ts */
 const sentOk = () => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
 
-const { Xiaohongshu, fetchConfiguredNoteComments } = await import('../../src/module/platform/xiaohongshu/xiaohongshu')
-const { getCommentLimit } = await import('../../src/module/platform/xiaohongshu/comments')
+const { Xiaohongshu, fetchConfiguredNoteComments } = await import('../../src/module/platform/xiaohongshu/parse/xiaohongshu')
+const { getCommentLimit } = await import('../../src/module/platform/xiaohongshu/parse/comments')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */
 const touchedApiMethods = (): XiaohongshuApiMethod[] => {

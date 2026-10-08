@@ -1,8 +1,8 @@
 /**
  * HTML 转义。
  *
- * 合并前有三份：`platform/bilibili/article.ts`、`platform/bilibili/dynamicText.ts`
- * （两者逐字节相同）和 `platform/douyin/danmaku.ts`（函数体相同，签名窄一档，
+ * 合并前有三份：`platform/bilibili/parse/article.ts`、`platform/bilibili/shared/dynamic-text.ts`
+ * （两者逐字节相同）和 `platform/douyin/parse/danmaku.ts`（函数体相同，签名窄一档，
  * 只收 string）。取宽签名那版 —— `String(value ?? '')` 对字符串是恒等的，
  * 所以窄签名那批调用点行为不变。
  *

@@ -58,7 +58,7 @@ vi.mock('../../src/module/loader/host-loader-patch', () => ({
   也是顺序断言的一部分：恢复出来的项会立刻录制并**主动**发消息，而主动发消息要
   `Bot[self_id]` 已经就位，所以它必须排在 apps 之后。
 */
-vi.mock('../../src/module/platform/common/livePreview', () => ({
+vi.mock('../../src/module/platform/live/preview', () => ({
   restoreLivePreviewQueue: spies.restoreLivePreviewQueue.mockImplementation(async () => {
     state.calls.push('livePreview')
     return 0

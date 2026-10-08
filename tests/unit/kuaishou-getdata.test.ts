@@ -4,7 +4,7 @@ import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-ou
 
 import type { KuaishouFetcher } from '@ikenxuan/amagi'
 
-import type { KuaishouDataType } from '../../src/module/platform/kuaishou/getdata'
+import type { KuaishouDataType } from '../../src/module/platform/kuaishou/parse/getdata'
 
 /**
  * `kuaishou/getdata.ts` 的取数与剥壳，外加它产出的 payload 被 `KuaiShou.parse`
@@ -102,8 +102,8 @@ globalThis.logger = {
   debug: vi.fn(), error: vi.fn(), info: vi.fn(), mark: vi.fn(), warn: vi.fn()
 } as unknown as typeof logger
 
-const { default: KuaishouData, fetchKuaishouEmojiList } = await import('../../src/module/platform/kuaishou/getdata')
-const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/kuaishou')
+const { default: KuaishouData, fetchKuaishouEmojiList } = await import('../../src/module/platform/kuaishou/parse/getdata')
+const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/parse/kuaishou')
 
 /**
  * 方法名从 amagi 的 fetcher 类型上取，下面的期望序列都用 `satisfies` 钉在它上面。

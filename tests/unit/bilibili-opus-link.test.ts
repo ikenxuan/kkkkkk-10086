@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { RichTextDocument } from '@kkk/richtext'
 import { createOpusLinkNode, extractRichTextPlainText } from '../../src/richtext/parse/index'
 import { renderRichTextToReact } from '../../ktr/richtext/react/index'
-import * as dynamicTextModule from '../../src/module/platform/bilibili/dynamicText'
+import * as dynamicTextModule from '../../src/module/platform/bilibili/shared/dynamic-text'
 
 /**
  * 站内图文链接节点（`opusLink`，上游 f9932f8）。

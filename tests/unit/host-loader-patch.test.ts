@@ -97,7 +97,7 @@ describe('host loader patch', () => {
       default: { tempDri: { images: 'images', video: 'video' }, mkdir: vi.fn() }
     }))
     vi.doMock('../../src/module/utils/Config', () => ({ default: { app: { APIServer: false } } }))
-    vi.doMock('../../src/module/platform/common/livePreview', () => ({
+    vi.doMock('../../src/module/platform/live/preview', () => ({
       restoreLivePreviewQueue: vi.fn(async () => 0)
     }))
     vi.doMock('../../src/module/loader/host-loader-patch', () => ({

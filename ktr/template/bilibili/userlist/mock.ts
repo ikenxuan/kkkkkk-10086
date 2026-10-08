@@ -1,7 +1,7 @@
 /**
  * 「B站推送列表」(`#B站推送列表`) 的开发面板 mock。
  *
- * 粉丝/获赞/关注三格照抄 src/module/platform/bilibili/push.ts 的 renderPushList，
+ * 粉丝/获赞/关注三格照抄 src/module/platform/bilibili/push/push.ts 的 renderPushList，
  * 走的是 Common.count：过万才换算成 `123.4万`，没有「亿」档，0 是 `'0'`，只有缺值才是 `无法获取`。
  * 模板不做二次格式化，拿到就直接排版。
  */

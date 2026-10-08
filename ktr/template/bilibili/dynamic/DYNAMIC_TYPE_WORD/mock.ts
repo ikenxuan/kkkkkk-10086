@@ -1,7 +1,7 @@
 /**
  * B站「纯文动态」(`bilibili/dynamic/DYNAMIC_TYPE_WORD`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/bilibili/dynamic-parse.ts 纯文分支与 buildDynamicAuthorFields 的产物：
+ * 值照抄 src/module/platform/bilibili/parse/dynamic-parse.ts 纯文分支与 buildDynamicAuthorFields 的产物：
  * 计数走 `Common.count`（过万才变 `x.x万`，否则是裸数字串），`render_time` 走 `Common.getCurrentTime`
  * 的 `yyyy-MM-dd HH:mm:ss`，`create_time` 是接口原样的 `pub_time`。
  */

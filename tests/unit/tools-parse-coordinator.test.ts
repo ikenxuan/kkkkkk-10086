@@ -88,7 +88,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
  */
 const recordLiveRoomMock = vi.hoisted(() => vi.fn(async () => true))
 
-vi.mock('../../src/module/platform/common/liveRecord', () => ({
+vi.mock('../../src/module/platform/live/record', () => ({
   recordLiveRoom: recordLiveRoomMock
 }))
 

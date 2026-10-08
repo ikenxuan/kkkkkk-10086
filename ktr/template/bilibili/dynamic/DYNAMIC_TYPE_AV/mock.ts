@@ -1,7 +1,7 @@
 /**
  * B站「视频动态」(`bilibili/dynamic/DYNAMIC_TYPE_AV`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/bilibili/dynamic-parse.ts 视频分支的产物：计数走 `Common.count`
+ * 值照抄 src/module/platform/bilibili/parse/dynamic-parse.ts 视频分支的产物：计数走 `Common.count`
  * （过万才变 `x.x万`，否则是裸数字串），`create_time` 走 `convertTimestampToDateTime` 的
  * `yyyy-MM-dd HH:mm`，`render_time` 走 `getCurrentTime` 的 `yyyy-MM-dd HH:mm:ss`，
  * `duration_text` 是接口原样的 `mm:ss` / `h:mm:ss`。

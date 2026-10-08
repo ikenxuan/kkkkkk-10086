@@ -32,7 +32,7 @@ vi.mock('../../src/module/db/index', () => ({
 }))
 
 const resolveLiveSource = vi.hoisted(() => vi.fn())
-vi.mock('../../src/module/platform/common/liveRecord', () => ({ resolveLiveSource }))
+vi.mock('../../src/module/platform/live/record', () => ({ resolveLiveSource }))
 
 const recordLiveStream = vi.hoisted(() => vi.fn())
 vi.mock('../../src/module/utils/FFmpeg', () => ({ recordLiveStream }))
@@ -61,7 +61,7 @@ const {
   enqueueLivePreview,
   livePreviewRoomKey,
   restoreLivePreviewQueue
-} = await import('../../src/module/platform/common/livePreview')
+} = await import('../../src/module/platform/live/preview')
 
 /** 一个够用的事件替身：会话三件套 + reply */
 const event = (options: { selfId?: string, groupId?: string, userId?: string } = {}) => ({

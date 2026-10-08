@@ -117,12 +117,12 @@ globalThis.logger = {
   mark: vi.fn()
 } as unknown as typeof logger
 
-const { Bilibili } = await import('../../src/module/platform/bilibili/bilibili')
-const { dedupeBilibiliVideoStreams, pickFirstBilibiliStreamUrl } = await import('../../src/module/platform/bilibili/stream')
+const { Bilibili } = await import('../../src/module/platform/bilibili/parse/bilibili')
+const { dedupeBilibiliVideoStreams, pickFirstBilibiliStreamUrl } = await import('../../src/module/platform/bilibili/shared/stream')
 const {
   bilibiliProcessVideos,
   getvideosize
-} = await import('../../src/module/platform/bilibili/videoQuality')
+} = await import('../../src/module/platform/bilibili/shared/video-quality')
 const { Render, downloadVideo } = await import('../../src/module/utils/index')
 const { checkCk } = await import('../../src/module/platform/bilibili/index')
 

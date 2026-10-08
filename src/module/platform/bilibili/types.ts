@@ -6,8 +6,8 @@
  * 改叫 `BilibiliResource*`，因为 barrel 里 `getid.js` 的那份才是规范定义。
  */
 
-import type { bilibiliComments } from './comments'
-import type { BilibiliArticleCategoryInput, BilibiliDescV2Item, buildBilibiliArticleRichText, formatBilibiliVideoDescRichText } from './dynamicText'
+import type { bilibiliComments } from '@/module/platform/bilibili/parse/comments'
+import type { BilibiliArticleCategoryInput, BilibiliDescV2Item, buildBilibiliArticleRichText, formatBilibiliVideoDescRichText } from '@/module/platform/bilibili/shared/dynamic-text'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
 import type { Render } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/types'

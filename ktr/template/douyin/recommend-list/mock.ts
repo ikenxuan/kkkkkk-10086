@@ -1,7 +1,7 @@
 /**
  * 「抖音推荐列表推送」(`douyin/recommend-list`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/douyin/listCard.ts 的 buildDouyinRecommendPayload 输出：
+ * 值照抄 src/module/platform/douyin/push/list-card.ts 的 buildDouyinRecommendPayload 输出：
  * 五个互动数走 Common.count（过万为 `1.2万`，缺值为 `无法获取`），
  * create_time 走 Common.convertTimestampToDateTime（`2026-09-23 20:15`，模板只取空格前的日期）。
  * 语义是「订阅者（recommender）推荐了作者（author）的作品」。

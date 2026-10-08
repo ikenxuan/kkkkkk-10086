@@ -1,7 +1,7 @@
 /**
  * B站「直播动态」(`bilibili/dynamic/DYNAMIC_TYPE_LIVE_RCMD`) 的开发面板 mock。
  *
- * 值照抄 src/module/platform/bilibili/dynamic-payload.ts 的 `buildLiveRcmdPayload`：
+ * 值照抄 src/module/platform/bilibili/shared/dynamic-payload.ts 的 `buildLiveRcmdPayload`：
  * `liveinf` 是 `分区 | 房间号: xxx` 拼串，`fans` / `online` 走 `Common.count`（过万才变 `x.x万`），
  * `create_time` 走 `convertTimestampToDateTime` 的 `yyyy-MM-dd HH:mm`，
  * `now_time` 走 `getCurrentTime` 的 `yyyy-MM-dd HH:mm:ss`，`share_url` 是直播间短链。
