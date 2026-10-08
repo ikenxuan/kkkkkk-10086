@@ -1,9 +1,9 @@
 /**
  * B站转发动态（DYNAMIC_TYPE_FORWARD）推送时，原动态类型决定 `original_content` 挂哪个键。
  *
- * 这张卡最绕的一段是那个 IIFE：四个分支各自 return 一个只含自己那个键的对象，剩下的一律
- * `{}` + warn。挂错键时模板读不到任何内容，卡片照样渲染出来、只是空着，所以断言对象必须是
- * `Render` 的实参，不能是截图产物。
+ * 这张卡最绕的一段是 `buildForwardOriginalContent`：四个分支各自 return 一个只含自己那个键的
+ * 对象，剩下的一律 `{}` + warn。挂错键时模板读不到任何内容，卡片照样渲染出来、只是空着，所以
+ * 断言对象必须是 `Render` 的实参，不能是截图产物。
  */
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
@@ -122,7 +122,7 @@ const origAuthor = {
   pub_ts: 1_723_800_000
 }
 
-/** 原动态 `major` 的四种形状，各对应 IIFE 里的一条分支 */
+/** 原动态 `major` 的四种形状，各对应 `buildForwardOriginalContent` 里的一条分支 */
 const origMajors = {
   DYNAMIC_TYPE_AV: {
     type: 'MAJOR_TYPE_ARCHIVE',
@@ -254,6 +254,16 @@ describe('B站转发动态的原动态分支', () => {
       danmaku: '22',
       title: '原视频标题'
     }))
+  })
+
+  it('原动态只给 view 没给 play 时，播放量回落到 view', async () => {
+    expect(await push('DYNAMIC_TYPE_AV', {
+      type: 'MAJOR_TYPE_ARCHIVE',
+      archive: { ...origMajors.DYNAMIC_TYPE_AV.archive, stat: { view: 222, danmaku: 22 } }
+    })).toBe(true)
+
+    const { original_content: originalContent } = renderPayload()
+    expect(originalContent.DYNAMIC_TYPE_AV).toEqual(expect.objectContaining({ play: '222' }))
   })
 
   it('原动态是图文时挂 DYNAMIC_TYPE_DRAW', async () => {

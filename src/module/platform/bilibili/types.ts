@@ -530,7 +530,7 @@ export interface PushDynamicMajor {
     bvid?: string
     cover?: string
     duration_text?: string
-    stat?: { danmaku?: number, play?: number }
+    stat?: { danmaku?: number, play?: number, view?: number }
     title?: string
   }
   article?: { id?: string | number, title?: string }

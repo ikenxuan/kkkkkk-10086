@@ -1,8 +1,11 @@
 import { Common } from '@/module/utils/index'
-import { generateDecorationCard, replacetext } from './dynamic-card'
+import { loadAmagiEnums } from '@/module/utils/amagiClient'
+import { cover, generateDecorationCard, replacetext } from './dynamic-card'
 import { getUsernameMetadata } from './dynamic-text'
 import { kkkLogger } from '@/module/utils/logger'
-import type { DynamicDecoration, LiveCardData, UserCard } from '@/module/platform/bilibili/types'
+import type { DynamicDecoration, DynamicPicture, LiveCardData, UserCard } from '@/module/platform/bilibili/types'
+
+const { DynamicType } = loadAmagiEnums()
 
 /**
  * 动态卡片作者块：解析与推送两条链路、五种动态类型共 10 份手抄的公共部分。
@@ -88,7 +91,7 @@ export const buildForwardAuthorBase = (author: {
  * @param missingContentWarning - 缺 `content` 时的 warn 文案，由调用方按各自的 UP 主字段拼好
  * @returns 直播卡片数据，缺 `content` 时是空对象
  */
-export const buildForwardLiveContent = (
+const buildForwardLiveContent = (
   authorBase: ReturnType<typeof buildForwardAuthorBase>,
   content: string | undefined,
   missingContentWarning: string
@@ -107,6 +110,101 @@ export const buildForwardLiveContent = (
       online: Common.count(liveData.live_play_info.online),
       // 同 AV：模板对 title 走 renderRichTextToReact
       title: replacetext(liveData.live_play_info.title, [])
+    }
+  }
+}
+
+/**
+ * 原动态的 `module_dynamic.major`，字段全可选。
+ *
+ * 两侧的既有类型都套不上：解析侧 `DynamicMajor` 的 `archive` 字段全必填、推送侧 `PushDynamicMajor`
+ * 全可选，想同时收下两边只能另声明一个全可选的形状。
+ */
+interface ForwardOriginalMajor {
+  archive?: {
+    cover?: string
+    duration_text?: string
+    title?: string
+    stat?: { danmaku?: number, play?: number, view?: number }
+  }
+  opus?: {
+    pics?: DynamicPicture[]
+    summary?: { text?: string, rich_text_nodes?: Parameters<typeof replacetext>[1] }
+  }
+  draw?: { items?: DynamicPicture[] }
+  live_rcmd?: { content?: string }
+}
+
+/**
+ * 转发动态里「原动态内容」的那一格：解析与推送两条链路各自手抄过一份，这里合成一份。
+ *
+ * 用 switch 逐分支 return 而不是 `let param = {}` 逐分支赋值：后者漏字段拦不住，前者让 TS 按
+ * 联合类型逐个校验每个分支的必填字段。本函数**不写返回类型**，模板契约校验落在两侧的
+ * `Render()` 调用点上。
+ *
+ * 两条 warn 文案由调用方传进来：UP 主名在解析侧取 `userProfileData` 的名片、推送侧取订阅备注，
+ * 本就不是同一个字段。
+ *
+ * @param input.origType - 原动态类型，决定走哪条分支
+ * @param input.authorBase - `buildForwardAuthorBase` 的结果
+ * @param input.major - 原动态的 `module_dynamic.major`
+ * @param input.desc - 原动态的 `module_dynamic.desc`，只有 AV 分支读它
+ * @param input.unsupportedTypeWarning - 原动态类型不支持时的 warn 文案
+ * @param input.missingLiveContentWarning - 原动态是直播但缺 `content` 时的 warn 文案
+ */
+export const buildForwardOriginalContent = (input: {
+  origType: string
+  authorBase: ReturnType<typeof buildForwardAuthorBase>
+  major: ForwardOriginalMajor | undefined
+  desc: { text?: string, rich_text_nodes?: Parameters<typeof replacetext>[1] } | undefined
+  unsupportedTypeWarning: string
+  missingLiveContentWarning: string
+}) => {
+  const { origType, authorBase, major, desc, unsupportedTypeWarning, missingLiveContentWarning } = input
+  switch (origType) {
+    case DynamicType.AV: {
+      const archive = major?.archive
+      return {
+        DYNAMIC_TYPE_AV: {
+          ...authorBase,
+          cover: archive?.cover ?? '',
+          duration_text: archive?.duration_text ?? '',
+          // 契约要 string，模板直接拼在「{play}观看 {danmaku}弹幕」里
+          play: Common.count(archive?.stat?.play ?? archive?.stat?.view ?? 0),
+          danmaku: Common.count(archive?.stat?.danmaku ?? 0),
+          // 模板对 title 走 renderRichTextToReact，必须是富文本
+          title: replacetext(archive?.title ?? '', []),
+          // 模板读 `content.text.nodes.length` 没有短路，text 必须传
+          text: replacetext(desc?.text || '', desc?.rich_text_nodes || [])
+        }
+      }
+    }
+    case DynamicType.DRAW: {
+      const summary = major?.opus?.summary
+      return {
+        DYNAMIC_TYPE_DRAW: {
+          ...authorBase,
+          text: replacetext(summary?.text || '', summary?.rich_text_nodes || []),
+          image_url: cover(major?.opus?.pics || major?.draw?.items || [])
+        }
+      }
+    }
+    case DynamicType.WORD: {
+      const summary = major?.opus?.summary
+      return {
+        DYNAMIC_TYPE_WORD: {
+          ...authorBase,
+          text: replacetext(summary?.text || '', summary?.rich_text_nodes || [])
+        }
+      }
+    }
+    case DynamicType.LIVE_RCMD: {
+      return buildForwardLiveContent(authorBase, major?.live_rcmd?.content, missingLiveContentWarning)
+    }
+    case DynamicType.FORWARD:
+    default: {
+      kkkLogger.warn(unsupportedTypeWarning)
+      return {}
     }
   }
 }

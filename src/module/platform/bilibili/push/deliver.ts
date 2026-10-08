@@ -1,6 +1,6 @@
 import { baseHeaders, Common, Config, downloadFile, mergeFile, Render, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
 import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
-import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardLiveContent } from '@/module/platform/bilibili/shared/dynamic-info'
+import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardOriginalContent } from '@/module/platform/bilibili/shared/dynamic-info'
 import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bilibili/shared/dynamic-payload'
 import { dedupeBilibiliVideoStreams, getBilibiliDash, getBilibiliPayload } from '@/module/platform/bilibili/shared/stream'
 import { bilibiliProcessVideos, getvideosize } from '@/module/platform/bilibili/shared/video-quality'
@@ -266,62 +266,15 @@ const renderLiveRcmdCard: BilibiliCardRenderer = async scope => {
 const renderForwardCard: BilibiliCardRenderer = async scope => {
   const { ctx, dynamicItem, userINFO } = scope
   const text = replacetext(dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.text || '', dynamicItem.Dynamic_Data.modules.module_dynamic.desc?.rich_text_nodes || [])
-  const originalMajor = dynamicItem.Dynamic_Data.orig.modules.module_dynamic.major
-  const originalAuthor = dynamicItem.Dynamic_Data.orig.modules.module_author
-  // 同 bilibili.ts：用 IIFE 让每个分支直接 return 对应的键，TS 按联合类型逐个校验；`let param = {}` 逐分支赋值时漏字段拦不住
-  const originalContent = (() => {
-    const authorBase = buildForwardAuthorBase(originalAuthor)
-    switch (dynamicItem.Dynamic_Data.orig.type) {
-      case DynamicType.AV: {
-        const origDesc = dynamicItem.Dynamic_Data.orig.modules.module_dynamic.desc
-        return {
-          DYNAMIC_TYPE_AV: {
-            ...authorBase,
-            cover: originalMajor?.archive?.cover ?? '',
-            duration_text: originalMajor?.archive?.duration_text ?? '',
-            // 契约要 string，模板直接拼在「{play}观看 {danmaku}弹幕」里
-            play: Common.count(originalMajor?.archive?.stat?.play ?? 0),
-            danmaku: Common.count(originalMajor?.archive?.stat?.danmaku ?? 0),
-            // 模板对 title 走 renderRichTextToReact，必须是富文本
-            title: replacetext(originalMajor?.archive?.title ?? '', []),
-            // 模板读 `content.text.nodes.length` 没有短路，text 必须传
-            text: replacetext(origDesc?.text || '', origDesc?.rich_text_nodes || [])
-          }
-        }
-      }
-      case DynamicType.DRAW: {
-        const summary = originalMajor?.opus?.summary
-        return {
-          DYNAMIC_TYPE_DRAW: {
-            ...authorBase,
-            text: replacetext(summary?.text || '', summary?.rich_text_nodes || []),
-            image_url: cover(originalMajor?.opus?.pics || originalMajor?.draw?.items || [])
-          }
-        }
-      }
-      case DynamicType.WORD: {
-        const summary = originalMajor?.opus?.summary
-        return {
-          DYNAMIC_TYPE_WORD: {
-            ...authorBase,
-            text: replacetext(summary?.text || '', summary?.rich_text_nodes || [])
-          }
-        }
-      }
-      case DynamicType.LIVE_RCMD: {
-        return buildForwardLiveContent(
-          authorBase,
-          originalMajor?.live_rcmd?.content,
-          `UP主：${dynamicItem.remark}的转发直播动态缺少直播卡片数据`
-        )
-      }
-      case DynamicType.FORWARD:
-      default: {
-        kkkLogger.warn(`UP主：${dynamicItem.remark}的${logger.green('转发动态')}转发的原动态类型为「${logger.yellow(dynamicItem.Dynamic_Data.orig.type)}」暂未支持解析`)
-        return {}
-      }
-    }
-  })()
+  // 两条 warn 文案由调用方传：UP 主名推送侧取订阅备注、解析侧取名片，不是同一个字段
+  const originalContent = buildForwardOriginalContent({
+    origType: dynamicItem.Dynamic_Data.orig.type,
+    authorBase: buildForwardAuthorBase(dynamicItem.Dynamic_Data.orig.modules.module_author),
+    major: dynamicItem.Dynamic_Data.orig.modules.module_dynamic.major,
+    desc: dynamicItem.Dynamic_Data.orig.modules.module_dynamic.desc,
+    unsupportedTypeWarning: `UP主：${dynamicItem.remark}的${logger.green('转发动态')}转发的原动态类型为「${logger.yellow(dynamicItem.Dynamic_Data.orig.type)}」暂未支持解析`,
+    missingLiveContentWarning: `UP主：${dynamicItem.remark}的转发直播动态缺少直播卡片数据`
+  })
   ctx.img = await Render('bilibili/dynamic/DYNAMIC_TYPE_FORWARD', buildForwardPayload({
     text,
     dynamicId: dynamicItem.Dynamic_Data.id_str,
