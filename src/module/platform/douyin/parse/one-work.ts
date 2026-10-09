@@ -13,7 +13,7 @@ import { douyinCommentLimit } from '@/module/platform/common/commentLimit'
 import { douyinComments } from './comments'
 import { renderWorkImage } from './render'
 import { isDouyinArticle, isDouyinVideo } from '@/module/platform/douyin/work-type'
-import { buildDouyinPlayUrl, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
+import { buildDouyinPlayUrl, collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
 import fs from 'fs'
 import { at, firstUrl } from '@/module/utils/record'
 import type { CommentsPayload, DanmakuList, DanmakuResponse, DouyinAweme, DouyinConstructorData, DouyinRuntimeEvent, DouyinUser, DouyinVideo, DyVideo, EmojiResponse, NullableWorkResponse, UserInfoResponse, WorkResponse } from '@/module/platform/douyin/types'
@@ -383,12 +383,7 @@ const pickWorkVideoSource = (ctx: DouyinOneWorkContext): void => {
         video.bit_rate = [source.selected]
         ctx.selectedVideo = source.selected
       }
-      // 候选 = play_addr 全部签名直链 + 垫底的 snssdk 兜底；后者要过负载均衡再 302，慢且常落坏 CDN，只能排最后
-      const primaryAddr = ctx.selectedVideo?.play_addr ?? video.play_addr_h264
-      ctx.g_video_candidates = [
-        ...(primaryAddr?.url_list ?? []).filter(Boolean),
-        buildDouyinPlayUrl(primaryAddr)
-      ].filter(Boolean)
+      ctx.g_video_candidates = collectDouyinVideoCandidates(source.playAddr)
       ctx.cover = firstUrl(video.animated_cover) || firstUrl(video.dynamic_cover) || firstUrl(video.cover_original_scale) || firstUrl(video.cover) || firstUrl(video.origin_cover)
 
       // 体积优先取选中那一路，其次真正下载的 h264，最后才是接口第一条，卡片上印的才是发出去的那条

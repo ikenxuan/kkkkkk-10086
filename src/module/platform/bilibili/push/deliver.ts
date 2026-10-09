@@ -2,7 +2,7 @@ import { baseHeaders, Common, Config, downloadFile, mergeFile, Render, sanitizeF
 import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
 import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardOriginalContent } from '@/module/platform/bilibili/shared/dynamic-info'
 import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bilibili/shared/dynamic-payload'
-import { dedupeBilibiliVideoStreams, getBilibiliDash, getBilibiliPayload } from '@/module/platform/bilibili/shared/stream'
+import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliDash, getBilibiliPayload } from '@/module/platform/bilibili/shared/stream'
 import { bilibiliProcessVideos, getvideosize } from '@/module/platform/bilibili/shared/video-quality'
 import {
   applyBilibiliEmojiTable,
@@ -516,18 +516,30 @@ const parseDynamicMedia = async (
           }
           kkkLogger.mark(`当前处于自动推送状态，解析到的视频大小为 ${logger.yellow(Number(videoSize))} MB`)
           const infoData = asAmagiResponse<{ data: BilibiliVideoInfo }>(await io.amagi.bilibili.fetchVideoInfo({ bvid: ctx.dycrad.bvid }, buildAmagiRequestConfig()))
+          // 首位不再是裸 base_url：它可能就是本机解析不了的 PCDN，候选清单把它排到了最后
+          const videoCandidates = collectBilibiliStreamUrls(playUrlDash.video?.[0])
+          const audioCandidates = collectBilibiliStreamUrls(playUrlDash.audio?.[0])
+          // 流地址自带鉴权参数，再带 Cookie 反而会被判风控（与解析侧 downloadMergedStream 同一条）
+          const streamHeaders = { ...bilibiliBaseHeaders, Cookie: '' }
+          const probeCdn = Config.bilibili.bilibiliCdnProbe === true
           const mp4File = await downloadFile(
-            playUrlDash.video?.[0]?.base_url || '',
+            videoCandidates[0] ?? '',
             {
               title: `Bil_V_${infoData.data.data.bvid}.mp4`,
-              headers: bilibiliBaseHeaders
+              headers: streamHeaders,
+              candidates: videoCandidates,
+              resource: `bili:${infoData.data.data.bvid}:video`,
+              probeCdn
             }
           )
           const mp3File = await downloadFile(
-            playUrlDash.audio?.[0]?.base_url || '',
+            audioCandidates[0] ?? '',
             {
               title: `Bil_A_${infoData.data.data.bvid}.mp3`,
-              headers: bilibiliBaseHeaders
+              headers: streamHeaders,
+              candidates: audioCandidates,
+              resource: `bili:${infoData.data.data.bvid}:audio`,
+              probeCdn
             }
           )
 

@@ -107,6 +107,17 @@ export const buildDouyinPlayUrl = (playAddr?: DouyinPlayAddrLike | null): string
 }
 
 /**
+ * 一路 `play_addr` 的完整候选清单：全部签名直链在前，`snssdk` 兜底垫在最后。
+ *
+ * 解析与推送两条链路都要把这份清单交给下载层 —— 只给一条地址的话，节点 403 或限速时
+ * 换无可换，几次重试全打在同一个坏节点上，与重试预算一起白费。
+ * @param playAddr - `bit_rate[]` 项或 `play_addr_h264` 的 play_addr 对象
+ * @returns 候选地址；一条都取不到时返回空数组
+ */
+export const collectDouyinVideoCandidates = (playAddr?: DouyinPlayAddrLike | null): string[] =>
+  [...(playAddr?.url_list ?? []).filter(Boolean), buildDouyinPlayUrl(playAddr)].filter(Boolean)
+
+/**
  * 从包装地址的 query 里取 `file_id`。
  *
  * 不写死下标 2：实测 `url_list` 的长度在 2~3 之间浮动，写死会在只有两条时漏掉。
@@ -353,6 +364,8 @@ export interface DouyinVideoSourceResult<T extends DouyinBitRateItem> {
   url: string
   /** 自动挑选选中的那一路；没进自动挑选时是 `undefined` */
   selected?: T
+  /** `url` 取自哪个 play_addr：候选清单必须从它生成，拿别的 play_addr 凑会让主地址与备胎指向不同转码结果 */
+  playAddr?: DouyinPlayAddrLike
 }
 
 /**
@@ -363,7 +376,7 @@ export interface DouyinVideoSourceResult<T extends DouyinBitRateItem> {
  * 那是调用点的副作用，不下沉进来。
  * @param video - `aweme_detail.video`，只读 `bit_rate` 与 `play_addr_h264`
  * @param options - 两条链路的差异都在这里
- * @returns 下载地址与选中的那一路视频源
+ * @returns 下载地址、它来自的 play_addr，以及自动挑选选中的那一路视频源
  * @throws 自动挑选内部抛出的错误原样向上抛，由调用方的 try/catch 接住
  */
 export const pickDouyinVideoSource = <T extends DouyinBitRateItem> (
@@ -379,11 +392,12 @@ export const pickDouyinVideoSource = <T extends DouyinBitRateItem> (
       maxAutoVideoSize: options.maxAutoVideoSize,
       filelimit: options.filelimit
     })
-    return { url: pickDouyinPlayUrl(picked.play_addr), selected: picked }
+    return { url: pickDouyinPlayUrl(picked.play_addr), selected: picked, playAddr: picked.play_addr }
   }
   for (const addr of options.fallbackOrder) {
-    const url = pickDouyinPlayUrl(addr === 'firstBitRate' ? at(bitRates)?.play_addr : video.play_addr_h264)
-    if (url) return { url }
+    const playAddr = addr === 'firstBitRate' ? at(bitRates)?.play_addr : video.play_addr_h264
+    const url = pickDouyinPlayUrl(playAddr)
+    if (url) return { url, playAddr }
   }
   return { url: '' }
 }

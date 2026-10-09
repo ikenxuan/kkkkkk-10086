@@ -11,10 +11,12 @@ globalThis.logger = {
 const {
   buildDouyinPlayUrl,
   buildDouyinResolutionInfo,
+  collectDouyinVideoCandidates,
   douyinProcessVideos,
   formatDouyinQualityLabel,
   getDouyinQualityLevel,
-  isDouyinHdrStream
+  isDouyinHdrStream,
+  pickDouyinVideoSource
 } = await import('../../src/module/platform/douyin/shared/video-quality')
 
 /**
@@ -430,21 +432,11 @@ describe('buildDouyinPlayUrl', () => {
   候选清单的顺序就是尝试顺序（`orderCdnCandidates` 只把近期失败过的主机往后挪，
   刻意保留调用方给的相对次序）。签名直链必须在前、snssdk 兜底必须垫最后：
   那个域名要先过一次抖音侧负载均衡再 302，实测冷握手比直链多约 5.7 秒。
-  这里把 douyin.ts 里那段拼法照搬过来，锁住顺序不被人「优化」回去。
+  解析与推送两条链路都从 collectDouyinVideoCandidates 拿这份清单，顺序锁在这里。
 */
-describe('下载候选清单的排序', () => {
-  /**
-   * 复刻 `douyin.ts` 里组候选清单的那一行。
-   * @param playAddr - 选中那一路的 play_addr
-   * @returns 候选地址清单，顺序即优先级
-   */
-  const buildCandidates = (playAddr: { uri?: string, url_list?: string[] }): string[] => [
-    ...(playAddr.url_list ?? []).filter(Boolean),
-    buildDouyinPlayUrl(playAddr)
-  ].filter(Boolean)
-
+describe('collectDouyinVideoCandidates 的排序', () => {
   it('拼出来的 snssdk 地址排在最后，不顶掉 url_list[0]', () => {
-    const candidates = buildCandidates({
+    const candidates = collectDouyinVideoCandidates({
       uri: 'v1',
       url_list: [
         'https://v3-web.douyinvod.com/signed-a.mp4',
@@ -462,13 +454,62 @@ describe('下载候选清单的排序', () => {
   })
 
   it('url_list 为空时兜底地址才成为唯一候选', () => {
-    expect(buildCandidates({ uri: 'v1' })).toEqual([
+    expect(collectDouyinVideoCandidates({ uri: 'v1' })).toEqual([
       'https://aweme.snssdk.com/aweme/v1/play/?video_id=v1'
     ])
   })
 
   it('uri 也缺失时清单为空，不会塞进一条空串地址', () => {
-    expect(buildCandidates({ url_list: [] })).toEqual([])
+    expect(collectDouyinVideoCandidates({ url_list: [] })).toEqual([])
+  })
+
+  it('url_list 里的空串被剔掉，play_addr 缺失时返回空数组', () => {
+    expect(collectDouyinVideoCandidates({ url_list: ['', 'https://v3-web.douyinvod.com/a.mp4', ''] }))
+      .toEqual(['https://v3-web.douyinvod.com/a.mp4'])
+    expect(collectDouyinVideoCandidates(undefined)).toEqual([])
+    expect(collectDouyinVideoCandidates(null)).toEqual([])
+  })
+})
+
+// 候选清单必须从 url 来自的那个 play_addr 生成：推送侧回退顺序是 firstBitRate → h264，不回报来源的话调用点只能猜，猜错就是主地址与备胎指向不同转码结果
+describe('pickDouyinVideoSource 回报 url 来自的 play_addr', () => {
+  const h264 = { uri: 'h264-uri', url_list: ['https://v.example.com/h264.mp4'] }
+  const first = { ...src({ definition: '720p', sizeMB: 30 }), play_addr: { data_size: 30 * 1024 * 1024, uri: 'first-uri', url_list: ['https://v.example.com/720.mp4'] } }
+
+  it('自动挑选时 playAddr 就是选中那一路的 play_addr', () => {
+    const result = pickDouyinVideoSource({ bit_rate: [first], play_addr_h264: h264 }, {
+      autoResolution: true,
+      fallbackOrder: ['h264']
+    })
+    expect(result.selected).toBe(first)
+    expect(result.playAddr).toBe(first.play_addr)
+    expect(result.url).toBe('https://v.example.com/720.mp4')
+  })
+
+  it('回退到 firstBitRate 时 playAddr 是 bit_rate[0] 的，不是 h264 的', () => {
+    const result = pickDouyinVideoSource({ bit_rate: [first], play_addr_h264: h264 }, {
+      autoResolution: false,
+      fallbackOrder: ['firstBitRate', 'h264']
+    })
+    expect(result.selected).toBeUndefined()
+    expect(result.playAddr).toBe(first.play_addr)
+  })
+
+  it('bit_rate 为空回退到 h264 时 playAddr 跟着是 h264', () => {
+    const result = pickDouyinVideoSource({ bit_rate: [], play_addr_h264: h264 }, {
+      autoResolution: false,
+      fallbackOrder: ['firstBitRate', 'h264']
+    })
+    expect(result.url).toBe('https://v.example.com/h264.mp4')
+    expect(result.playAddr).toBe(h264)
+  })
+
+  it('一条地址都取不到时 url 为空串、playAddr 为 undefined', () => {
+    const result = pickDouyinVideoSource({ bit_rate: [], play_addr_h264: { uri: 'only-uri' } }, {
+      autoResolution: false,
+      fallbackOrder: ['firstBitRate', 'h264']
+    })
+    expect(result).toEqual({ url: '' })
   })
 })
 

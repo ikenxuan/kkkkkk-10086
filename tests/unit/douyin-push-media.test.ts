@@ -294,7 +294,7 @@ describe('视频作品的二次解析', () => {
     expectDownloadedFrom(URL_720)
   })
 
-  it('下载请求逐项：时间戳文件名、desc 文件名、清空 Cookie 的请求头', async () => {
+  it('下载请求逐项：时间戳文件名、desc 文件名、清空 Cookie 的请求头、候选与 resource 键', async () => {
     await runWork(workDetail())
 
     expect(mocks.downloadVideo).toHaveBeenCalledExactlyOnceWith(
@@ -303,10 +303,42 @@ describe('视频作品的二次解析', () => {
         video_url: URL_720,
         title: { timestampTitle: expect.stringMatching(/^tmp_\d+\.mp4$/), originTitle: '作品描述.mp4' },
         // douyinBaseHeaders 自带 ck，下载这一跳被显式覆盖成空串
-        headers: { ...baseHeadersMock, Referer: URL_720, Cookie: '' }
+        headers: { ...baseHeadersMock, Referer: URL_720, Cookie: '' },
+        candidates: [URL_720, `${URL_720}?backup`],
+        // 与解析侧同一格式，两条链路共用一本 CDN 地址簿
+        resource: 'douyin:work-1:video'
       },
       expect.anything()
     )
+  })
+
+  // 推送侧回退顺序是 firstBitRate → h264：主地址取自 bit_rate[0] 时，候选也必须从它来，拿 h264 凑会让主地址与备胎指向不同转码结果
+  it('autoResolution 关闭时候选与主地址同源于 bit_rate[0]，不混进 h264', async () => {
+    await runWork(workDetail())
+
+    const [, options] = mocks.downloadVideo.mock.calls[0] as [unknown, { video_url: string, candidates: string[] }]
+    expect(options.candidates).toEqual([URL_720, `${URL_720}?backup`])
+    expect(options.candidates).not.toContain(URL_H264)
+  })
+
+  it('bit_rate 为空回退 h264 时，候选同样来自 h264', async () => {
+    await runWork(workDetail({ video: videoField([]) }))
+
+    expect(mocks.downloadVideo).toHaveBeenCalledExactlyOnceWith(
+      undefined,
+      expect.objectContaining({ video_url: URL_H264, candidates: [URL_H264] }),
+      expect.anything()
+    )
+  })
+
+  it('autoResolution 开启时候选来自选中那一路，带 uri 时 snssdk 兜底垫在末位', async () => {
+    configMock.douyin.autoResolution = true
+    const picked = { ...bitRate('1080p', 150, URL_1080), play_addr: { data_size: 150 * MB, uri: 'v1080-uri', url_list: [URL_1080, `${URL_1080}?backup`] } }
+    await runWork(workDetail({ video: videoField([bitRate('720p', 30, URL_720), picked]) }))
+
+    const [, options] = mocks.downloadVideo.mock.calls[0] as [unknown, { video_url: string, candidates: string[] }]
+    expect(options.video_url).toBe(URL_1080)
+    expect(options.candidates).toEqual([URL_1080, `${URL_1080}?backup`, 'https://aweme.snssdk.com/aweme/v1/play/?video_id=v1080-uri'])
   })
 
   it('下载走主动发送，目标是当前 target 的 bot 与群', async () => {

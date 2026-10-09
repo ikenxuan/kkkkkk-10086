@@ -5,7 +5,7 @@ import type { DouyinPushType } from '@/types/database'
 import type { DouyinIdData } from '@/module/platform/douyin/getid'
 // 不从 '@/module/platform/douyin/index' 取：那个 barrel 在单测里被整体替身掉，漏导出一个符号就静默变成 undefined
 import { getDouyinID } from '@/module/platform/douyin/getid'
-import { buildDouyinPlayUrl, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
+import { buildDouyinPlayUrl, collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
 import { buildDouyinWorkImageMessages } from '@/module/platform/douyin/shared/work-images'
 import type { FileInfo } from '@/types/platform'
 import { buildDouyinFavoritePayload, buildDouyinRecommendPayload } from './list-card'
@@ -246,7 +246,7 @@ const parsePushMedia = async (target: PushTarget, card: DouyinPushCard, e: Douyi
          * 跟随跳转有两个代价：一是 302 会落到 cjjd14.com 这类 CDN，返回非 MP4 字节，下下来放不出来；
          * 二是 `getLongLink()` 用的是完整 GET，为了拿最终 URL 把整条视频缓冲了一遍。
          */
-        const downloadUrl = workData.video && pickDouyinVideoSource(workData.video, {
+        const source = workData.video && pickDouyinVideoSource(workData.video, {
           autoResolution: Config.douyin.autoResolution,
           // 读 .length 不是守卫：bit_rate 缺失时这行日志自己就抛，而且抛在下面把它交给 douyinProcessVideos 之前
           skipAutoWhenEmptyBitRate: false,
@@ -259,8 +259,9 @@ const parsePushMedia = async (target: PushTarget, card: DouyinPushCard, e: Douyi
                       分享链接：${logger.green(workData.share_url)}
                       `,
           fallbackOrder: ['firstBitRate', 'h264']
-        }).url
-        if (!downloadUrl) throw new Error('取不到可用的视频下载地址')
+        })
+        if (!source?.url) throw new Error('取不到可用的视频下载地址')
+        const downloadUrl = source.url
         await downloadVideo(e as BaseEvent, {
           video_url: downloadUrl,
           title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${workData.desc}.mp4` },
@@ -268,7 +269,10 @@ const parsePushMedia = async (target: PushTarget, card: DouyinPushCard, e: Douyi
             ...douyinBaseHeaders(),
             Referer: downloadUrl,
             Cookie: ''
-          }
+          },
+          // resource 键与解析侧同一格式，两条链路共用一本地址簿
+          candidates: collectDouyinVideoCandidates(source.playAddr),
+          resource: `douyin:${workData.aweme_id}:video`
         }, { active: true, activeOption: { uin: botId, group_id: groupId } })
       } catch (error) {
         kkkLogger.error(error)

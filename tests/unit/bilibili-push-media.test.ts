@@ -28,6 +28,7 @@ const commonMock = vi.hoisted(() => ({
 const configMock = vi.hoisted(() => ({
   cookies: { bilibili: 'SESSDATA=test' },
   bilibili: {
+    bilibiliCdnProbe: true as boolean | undefined,
     push: {
       parsedynamic: true,
       parseDynamicTypes: undefined as string[] | undefined,
@@ -65,6 +66,7 @@ const mocks = vi.hoisted(() => ({
   getBilibiliPayload: vi.fn(),
   getBilibiliDash: vi.fn(),
   dedupeBilibiliVideoStreams: vi.fn(),
+  collectBilibiliStreamUrls: vi.fn(),
   bilibiliProcessVideos: vi.fn(),
   getvideosize: vi.fn(),
   /** 阶段一 AV 的视频详情走模块级 fetcher（匿名取数），与阶段二的 io.amagi 不是同一个入口 */
@@ -112,7 +114,8 @@ vi.mock('../../src/module/platform/bilibili/shared/dynamic-card', () => ({
 vi.mock('../../src/module/platform/bilibili/shared/stream', () => ({
   getBilibiliDash: mocks.getBilibiliDash,
   getBilibiliPayload: mocks.getBilibiliPayload,
-  dedupeBilibiliVideoStreams: mocks.dedupeBilibiliVideoStreams
+  dedupeBilibiliVideoStreams: mocks.dedupeBilibiliVideoStreams,
+  collectBilibiliStreamUrls: mocks.collectBilibiliStreamUrls
 }))
 
 vi.mock('../../src/module/platform/bilibili/shared/video-quality', () => ({
@@ -163,8 +166,10 @@ afterAll(() => {
   rmSync(videoTempRoot, { recursive: true, force: true })
 })
 
-/** `bilibiliBaseHeaders`：推送侧下载与普通图都用它 */
+/** `bilibiliBaseHeaders`：推送侧普通图下载用它 */
 const apiHeaders = { Referer: 'https://api.bilibili.com/', Cookie: 'SESSDATA=test' }
+/** 视频 / 音频流下载在 apiHeaders 之上清空 Cookie：流地址自带鉴权参数，再带 Cookie 反而会被判风控 */
+const streamHeaders = { Referer: 'https://api.bilibili.com/', Cookie: '' }
 /** 实况图另走 www 域，与 apiHeaders 的 Referer 故意不同 */
 const livePhotoHeaders = { Referer: 'https://www.bilibili.com/', Cookie: 'SESSDATA=test' }
 
@@ -357,6 +362,7 @@ beforeEach(() => {
   installBot()
 
   versionMock.BotName = 'TRSS-Yunzai'
+  configMock.bilibili.bilibiliCdnProbe = true
   configMock.bilibili.push.parsedynamic = true
   configMock.bilibili.push.parseDynamicTypes = undefined
   configMock.bilibili.push.pushVideoQuality = 80
@@ -376,6 +382,8 @@ beforeEach(() => {
     audio: [{ base_url: 'https://cdn.example.com/a.m4s' }]
   })
   mocks.dedupeBilibiliVideoStreams.mockImplementation((streams: unknown[]) => streams ?? [])
+  // 默认原样透传 base_url；候选重排的用例自己改写
+  mocks.collectBilibiliStreamUrls.mockImplementation((stream?: { base_url?: string }) => stream?.base_url ? [stream.base_url] : [])
   mocks.bilibiliProcessVideos.mockResolvedValue({
     videoList: [{ id: 80, base_url: 'https://cdn.example.com/v-picked.m4s' }],
     accept_description: ['高清 1080P'],
@@ -442,13 +450,20 @@ describe('B站视频动态的二次解析', () => {
     )
 
     expect(mocks.downloadFile).toHaveBeenCalledTimes(2)
+    // 候选与 resource 键的形状都对齐解析侧 downloadMergedStream：`bili:<bvid>:video` / `:audio`
     expect(mocks.downloadFile).toHaveBeenNthCalledWith(1, 'https://cdn.example.com/v-picked.m4s', {
       title: `Bil_V_${STAGE2_BVID}.mp4`,
-      headers: apiHeaders
+      headers: streamHeaders,
+      candidates: ['https://cdn.example.com/v-picked.m4s'],
+      resource: `bili:${STAGE2_BVID}:video`,
+      probeCdn: true
     })
     expect(mocks.downloadFile).toHaveBeenNthCalledWith(2, 'https://cdn.example.com/a.m4s', {
       title: `Bil_A_${STAGE2_BVID}.mp3`,
-      headers: apiHeaders
+      headers: streamHeaders,
+      candidates: ['https://cdn.example.com/a.m4s'],
+      resource: `bili:${STAGE2_BVID}:audio`,
+      probeCdn: true
     })
 
     expect(mocks.mergeFile).toHaveBeenCalledExactlyOnceWith('二合一（视频 + 音频）', {
@@ -460,6 +475,33 @@ describe('B站视频动态的二次解析', () => {
     // 默认的 mergeFile 替身不回调，上传只在回调里发生
     expect(mocks.uploadFile).not.toHaveBeenCalled()
     expect(sendMsg).toHaveBeenCalledExactlyOnceWith({ type: 'poster' })
+  })
+
+  // 裸 base_url 可能就是本机解析不了的 PCDN；首位必须取候选清单的 [0]，整份清单交给下载层换地址
+  it('下载首位取候选清单的首项而不是裸 base_url，整份清单一并传给下载层', async () => {
+    const videoCandidates = ['https://upos-sz-mirrorcos.bilivideo.com/v.m4s', 'https://xy1x2x3x4xy.mcdn.bilivideo.cn:4483/v.m4s']
+    const audioCandidates = ['https://upos-sz-mirrorcos.bilivideo.com/a.m4s', 'https://cdn.example.com/a.m4s']
+    mocks.collectBilibiliStreamUrls.mockImplementation((stream?: { base_url?: string }) =>
+      stream?.base_url === 'https://cdn.example.com/a.m4s' ? audioCandidates : videoCandidates
+    )
+
+    expect(await newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)).toBe(true)
+
+    // 入参是挑完画质后留下的那一路（v-picked）与原音频流，不是接口给的第一条
+    expect(mocks.collectBilibiliStreamUrls).toHaveBeenCalledWith({ id: 80, base_url: 'https://cdn.example.com/v-picked.m4s' })
+    expect(mocks.collectBilibiliStreamUrls).toHaveBeenCalledWith({ base_url: 'https://cdn.example.com/a.m4s' })
+    expect(mocks.downloadFile).toHaveBeenNthCalledWith(1, videoCandidates[0], expect.objectContaining({ candidates: videoCandidates }))
+    expect(mocks.downloadFile).toHaveBeenNthCalledWith(2, audioCandidates[0], expect.objectContaining({ candidates: audioCandidates }))
+  })
+
+  it('bilibiliCdnProbe 关掉时 probeCdn 传 false', async () => {
+    configMock.bilibili.bilibiliCdnProbe = false
+
+    await newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)
+
+    expect(mocks.downloadFile).toHaveBeenCalledTimes(2)
+    expect(mocks.downloadFile).toHaveBeenNthCalledWith(1, expect.any(String), expect.objectContaining({ probeCdn: false }))
+    expect(mocks.downloadFile).toHaveBeenNthCalledWith(2, expect.any(String), expect.objectContaining({ probeCdn: false }))
   })
 
   it('超出上传上限时发提示并整条放弃下载', async () => {
