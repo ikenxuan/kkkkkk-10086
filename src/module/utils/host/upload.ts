@@ -62,17 +62,21 @@ export const wasMessageSent = (status: unknown): boolean => {
 }
 
 /**
- * 读取宿主返回的原始 message_id，缺少返回结果时抛出。
+ * 读取首个发送结果的原始 message_id，拿不到可引用的 id 时返回 `undefined`。
  *
  * 必须拆数组：QQBot（wind-trace/Yunzai-QQBot-Plugin index.js:807）的 message_id
- * 是数组，当标量塞给 segment.reply 会拼出坏的引用。
+ * 是数组，当标量塞进引用元素会拼出坏的引用。
  * 取到的值原样返回、不做 String() 转换——宿主自己也是原样传的
- * （lib/plugins/loader.js:465），OneBot 的 message_id 是数字。
+ * （lib/plugins/loader.js:486），OneBot 的 message_id 是数字，所以数字 0 也算有效。
+ *
+ * @param value 宿主 `sendMsg` / `e.reply` 的原样返回值
+ * @returns 可放进引用元素的 id；缺失、空串或拿不到返回值时为 `undefined`
  */
-const readMessageId = (value: unknown): string => {
-  const messageId = (value as { message_id: string | string[] }).message_id
-  // 空数组取到的是 undefined，与 message_id 字段缺失时一样按原样交给 segment.reply —— 宿主对拿不到 id 的引用段本来就是这个行为，这里不额外改动
-  return (Array.isArray(messageId) ? messageId[0] : messageId) as string
+export const readMessageId = (value: unknown): string | number | undefined => {
+  const result = Array.isArray(value) ? value[0] : value
+  const messageId = isRecord(result) ? result.message_id : undefined
+  const id = Array.isArray(messageId) ? messageId[0] : messageId
+  return (typeof id === 'string' && id !== '') || typeof id === 'number' ? id : undefined
 }
 
 /**
@@ -187,12 +191,21 @@ export const uploadFile = async (
 
     kkkLogger.debug(`压缩完成: ${file.totalBytes.toFixed(1)}MB → ${newFileSize.toFixed(1)}MB`)
 
-    // 发送压缩结果消息，引用的是那条压缩提示。id 原样传给 segment.reply，不能 String() 包一层：宿主自己就是原样传的（lib/plugins/loader.js:465 `segment.reply(e.message_id)`），OneBot 的 message_id 是数字，包成字符串会拼出对不上的引用
-    const resultMsg = [`压缩完成: ${newFileSize.toFixed(1)}MB，耗时: ${compressTime}秒`, segment.reply(readMessageId(msg1))]
-    if (isActiveMessage && options?.activeOption) {
-      await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(resultMsg)
-    } else {
-      await e.reply!(resultMsg)
+    // ICQQ 的 segment 没有 reply 工厂，所以直接构造标准引用元素；这条通知只是附带提示，发不出去也不能拦住后面的视频上传
+    try {
+      const messageId = readMessageId(msg1)
+      const resultMsg = [
+        `压缩完成: ${newFileSize.toFixed(1)}MB，耗时: ${compressTime}秒`,
+        // 宿主类型只声明了字符串 id；这里的断言不做转换，OneBot 的数字 id 原样进引用元素，String() 包一层反而对不上
+        ...(messageId !== undefined ? [{ type: 'reply' as const, id: messageId as string }] : [])
+      ]
+      if (isActiveMessage && options?.activeOption) {
+        await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(resultMsg)
+      } else {
+        await e.reply!(resultMsg)
+      }
+    } catch (error) {
+      kkkLogger.warn(`压缩完成通知发送失败，继续上传视频: ${getErrorMessage(error)}`)
     }
   }
 

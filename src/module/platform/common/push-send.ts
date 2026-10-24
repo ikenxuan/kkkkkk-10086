@@ -1,7 +1,7 @@
 /**
  * 抖音与 B站 推送共用的发送兜底与批处理骨架。
  *
- * bot 或群不存在时要 warn 一条、并返回 `{ message_id: '1' }` 让调用方当成已送达（否则 bot
+ * bot 或群不存在时要 warn 一条、并返回 `PUSH_HANDLED_WITHOUT_SEND` 让调用方当成已处理（否则 bot
  * 一上线就把攒下的历史卡片全补发一遍）；「何时写已推」的判据同样两边一致。这几处散着抄时
  * 漏掉任何一环都不会报错，只会在线上表现成刷屏或静默丢消息，所以收在这里只写一份。
  */
@@ -11,15 +11,30 @@ import { isRecord } from '@/module/utils/primitives/record'
 import common from '@/runtime/common'
 
 /**
+ * 「已处理但没有发出消息」的投递结果：bot/群不存在、或者这条本来就没有卡片要发。
+ *
+ * 不用假的 `{ message_id: '1' }`：它会被当成真回执，二次解析里的超限提示拿它拼引用元素，
+ * 引用的是一条根本不存在的消息。
+ */
+export const PUSH_HANDLED_WITHOUT_SEND = Symbol('kkk.push.handledWithoutSend')
+
+/**
+ * @param status 投递钩子的原样返回值
+ * @returns 宿主回执带真值 `message_id`，或者是 `PUSH_HANDLED_WITHOUT_SEND` 时为 true
+ */
+export const isPushDelivered = (status: unknown): boolean =>
+  status === PUSH_HANDLED_WITHOUT_SEND || (isRecord(status) && Boolean(status.message_id))
+
+/**
  * @param botId 机器人账号
  * @param groupId 目标群号
  * @param message 要发送的消息
- * @returns 宿主 `sendMsg` 的原样返回值；bot/群不存在时返回 `{ message_id: '1' }`
+ * @returns 宿主 `sendMsg` 的原样返回值；bot/群不存在时返回 `PUSH_HANDLED_WITHOUT_SEND`
  */
 export const sendToGroup = async (botId: string, groupId: string, message: unknown): Promise<unknown> =>
   Bot?.[botId]?.pickGroup(groupId)
     ? await Bot[botId].pickGroup(groupId).sendMsg(message as never)
-    : (kkkLogger.warn(`bot${botId}不存在或群${groupId}不存在`), { message_id: '1' })
+    : (kkkLogger.warn(`bot${botId}不存在或群${groupId}不存在`), PUSH_HANDLED_WITHOUT_SEND)
 
 /**
  * 两个分支的入参形状本来就不同：Miao-Yunzai 版自己把每条消息包成固定节点、拿整个数组，
@@ -64,7 +79,7 @@ export interface PushBatchHooks<Item extends { targets: readonly PushBatchTarget
   render: (key: string, item: Item) => Promise<Card | null>
   /**
    * @param entry 本次投递的上下文
-   * @returns 宿主 `sendMsg` 的原样返回值，`message_id` 为真才算送达
+   * @returns 宿主 `sendMsg` 的原样返回值或 `PUSH_HANDLED_WITHOUT_SEND`，按 `isPushDelivered` 判送达
    */
   deliver: (entry: PushBatchEntry<Item, Card>) => Promise<unknown>
   /**
@@ -86,7 +101,7 @@ export interface PushBatchHooks<Item extends { targets: readonly PushBatchTarget
  * 推送批处理：逐条渲染一次，再逐个目标群投递、二次解析、写已推。
  *
  * 只有确实送达（或被过滤跳过）才写已推标记：无条件写会在发送抛错（风控、网络抖动、图片上传
- * 失败、消息过长）时把这条永久吞掉，而 bot/群不存在已由 `{ message_id: '1' }` 兜底成送达。
+ * 失败、消息过长）时把这条永久吞掉，而 bot/群不存在已由 `PUSH_HANDLED_WITHOUT_SEND` 兜底成已处理。
  * 二次解析失败不改变它 —— 卡片已经出去了，重发只会让群里看到两遍。
  *
  * @param items 待推送条目，键是作品/动态 ID
@@ -109,7 +124,7 @@ export const runPushBatch = async <Item extends { targets: readonly PushBatchTar
       try {
         if (!card.skip) {
           const status = await hooks.deliver(entry)
-          delivered = isRecord(status) && Boolean(status.message_id)
+          delivered = isPushDelivered(status)
           await hooks.afterDeliver(entry, { delivered, status })
         }
       } catch (error) {

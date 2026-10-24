@@ -36,8 +36,12 @@ interface HostPuppeteerBase {
 
 type DealTemplate = (name: string, data: Record<string, unknown>) => string | false
 
-interface YunzaiPuppeteer extends HostPuppeteerBase {
+interface TemplateRenderer {
   dealTpl?: DealTemplate
+}
+
+interface YunzaiPuppeteer extends HostPuppeteerBase, TemplateRenderer {
+  renderers?: Map<string, TemplateRenderer>
 }
 
 const { default: hostPuppeteer } = await importHost<HostPuppeteerModule>('lib', 'puppeteer', 'puppeteer.js')
@@ -45,7 +49,7 @@ const { default: hostPuppeteer } = await importHost<HostPuppeteerModule>('lib', 
     kkkLogger.error('[puppeteer] 宿主渲染器 lib/puppeteer/puppeteer.js 加载失败，KKK 的截图功能完全不可用', error)
     throw error
   })
-// 宿主 `getRenderer()` 取不到后端时返回空对象（lib/renderer/loader.js 的 `|| {}`），截图接口会整个缺失
+// 宿主 `getRenderer()` 取不到具名后端时的回落值随版本变（lib/renderer/loader.js，2d1652a 前是 `|| {}`，之后是调度器本身 `|| this`），不能假定拿到的就是带截图接口的后端
 const yunzaiPuppeteer = hostPuppeteer as YunzaiPuppeteer | undefined
 if (typeof yunzaiPuppeteer?.screenshot !== 'function' || typeof yunzaiPuppeteer.screenshots !== 'function') {
   kkkLogger.error('[puppeteer] 宿主渲染后端没有 screenshot/screenshots 接口，截图会在调用时报错。常见成因：renderers/ 下的后端加载失败，或配置里 renderer.name 和实际后端对不上')
@@ -56,9 +60,17 @@ if (typeof yunzaiPuppeteer?.screenshot !== 'function' || typeof yunzaiPuppeteer.
  * 这里只拦 KKK 显式标记过的独立文档，原样返回相对渲染器的路径；
  * 普通 Yunzai 模板仍走宿主自己的 `dealTpl`。
  */
-const originalDealTemplate = yunzaiPuppeteer?.dealTpl
-if (yunzaiPuppeteer && originalDealTemplate) {
-  yunzaiPuppeteer.dealTpl = (name, data) => {
+// 调度模式下拿到的调度器自己没有 dealTpl（宿主 lib/renderer/loader.js 的 `|| this`），真正预处理模板的是 renderers 里的每个后端，所以两层都要装
+const templateRenderers = new Set<TemplateRenderer>([
+  ...(yunzaiPuppeteer ? [yunzaiPuppeteer] : []),
+  ...(yunzaiPuppeteer?.renderers?.values() ?? [])
+])
+let staticHtmlBypassInstalled = false
+for (const renderer of templateRenderers) {
+  const originalDealTemplate = renderer.dealTpl
+  if (typeof originalDealTemplate !== 'function') continue
+  staticHtmlBypassInstalled = true
+  renderer.dealTpl = (name, data) => {
     const staticHtmlPath = data[STATIC_HTML_FILE_KEY]
     if (typeof staticHtmlPath === 'string') {
       const relativePath = relative(process.cwd(), staticHtmlPath)
@@ -70,9 +82,10 @@ if (yunzaiPuppeteer && originalDealTemplate) {
       }
       return false
     }
-    return originalDealTemplate.call(yunzaiPuppeteer, name, data)
+    return originalDealTemplate.call(renderer, name, data)
   }
-} else {
+}
+if (!staticHtmlBypassInstalled) {
   kkkLogger.error('[puppeteer] 宿主渲染后端缺少 dealTpl，KKK 的静态文档拦截没能装上：截图会被宿主 art-template 重新编译并另存到 temp/html/<name>/ 下，相对路径的样式表与字体随之失效，成图没有样式')
 }
 

@@ -9,7 +9,7 @@ vi.mock('../../src/module/utils/render/Render', () => ({
   Render: vi.fn()
 }))
 
-import { wasMessageSent } from '../../src/module/utils/host/upload'
+import { readMessageId, wasMessageSent } from '../../src/module/utils/host/upload'
 
 /**
  * 回归：视频被发了两遍。
@@ -66,5 +66,27 @@ describe('wasMessageSent', () => {
   it('适配器返回了对象但什么都不报告时算已发送', () => {
     // 宁可少回退一次，也不能把视频再发一遍
     expect(wasMessageSent({})).toBe(true)
+  })
+})
+
+describe('readMessageId', () => {
+  it('标量 id 原样返回，数字 0 也算有效', () => {
+    expect(readMessageId({ message_id: 123 })).toBe(123)
+    expect(readMessageId({ message_id: 0 })).toBe(0)
+    expect(readMessageId({ message_id: 'abc' })).toBe('abc')
+  })
+
+  it('QQBot 的数组 id 取首个，多条发送结果取首条', () => {
+    expect(readMessageId({ message_id: ['first', 'second'], data: [], error: [] })).toBe('first')
+    expect(readMessageId([{ message_id: 'a' }, { message_id: 'b' }])).toBe('a')
+  })
+
+  it('拿不到可引用的 id 时返回 undefined，而不是抛错或交出空串', () => {
+    expect(readMessageId(undefined)).toBeUndefined()
+    expect(readMessageId(false)).toBeUndefined()
+    expect(readMessageId({})).toBeUndefined()
+    expect(readMessageId({ message_id: '' })).toBeUndefined()
+    expect(readMessageId({ message_id: [] })).toBeUndefined()
+    expect(readMessageId(Symbol('handled'))).toBeUndefined()
   })
 })

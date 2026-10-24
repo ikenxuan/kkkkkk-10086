@@ -92,6 +92,13 @@ vi.mock('../../src/module/utils/index', () => ({
   mergeFile: mocks.mergeFile,
   uploadFile: mocks.uploadFile,
   processImageUrl: vi.fn(),
+  // 镜像 host/upload.ts 的 readMessageId（真实语义由 upload-send-result.test.ts 直接测）；漏掉它，超限提示那条会在 runPushBatch 的 catch 里静默变成一条 error
+  readMessageId: (value: unknown): string | number | undefined => {
+    const result = Array.isArray(value) ? value[0] : value
+    const messageId = typeof result === 'object' && result !== null ? (result as { message_id?: unknown }).message_id : undefined
+    const id = Array.isArray(messageId) ? messageId[0] : messageId
+    return (typeof id === 'string' && id !== '') || typeof id === 'number' ? id : undefined
+  },
   sanitizeFilenameSegment: (value: string) => value,
   Version: versionMock
 }))
@@ -354,10 +361,10 @@ beforeEach(() => {
     red: (value: unknown) => String(value),
     yellow: (value: unknown) => String(value)
   })
+  // 不给 reply：ICQQ 的 segment 就没有这个工厂，超限提示必须自己构造引用元素
   vi.stubGlobal('segment', {
     text: vi.fn((text: string) => ({ type: 'text', text })),
-    image: vi.fn((url: string) => ({ type: 'image', url })),
-    reply: vi.fn((id: string) => ({ type: 'reply', id }))
+    image: vi.fn((url: string) => ({ type: 'image', url }))
   })
   installBot()
 
@@ -519,6 +526,25 @@ describe('B站视频动态的二次解析', () => {
     expect(mocks.bilibiliApi.fetchVideoInfo).not.toHaveBeenCalled()
     // 卡片已经送达，超限只放弃视频，已推标记照写
     expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-av-1', 10086, 'group-1', 'DYNAMIC_TYPE_AV')
+    expect(hostLogger().error).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['OneBot 数字 id 原样引用，不转成字符串', { message_id: 123 }, [{ type: 'reply', id: 123 }]],
+    ['QQBot 数组 id 取首个', { message_id: ['qq-1'], data: [{ id: 'qq-1' }], error: [] }, [{ type: 'reply', id: 'qq-1' }]],
+    ['QQBot 发出但没给 id：只发提示，不带引用', { message_id: [], data: [{ ok: true }], error: [] }, []]
+  ])('超限提示引用卡片回执：%s', async (_label, receipt, quote) => {
+    configMock.upload = { usefilelimit: true, filelimit: 10, compress: false, groupfilevalue: 100 }
+    sendMsg.mockResolvedValueOnce(receipt)
+
+    expect(await newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)).toBe(true)
+
+    expect(sendMsg).toHaveBeenCalledTimes(2)
+    expect(sendMsg.mock.calls[1]?.[0]).toEqual([
+      '设定的最大上传大小为 10MB\n当前解析到的视频大小为 12.34MB\n视频太大了，还是去B站看吧~',
+      ...quote
+    ])
+    expect(hostLogger().error).not.toHaveBeenCalled()
   })
 
   it('开了压缩时即便超限也照常下载', async () => {

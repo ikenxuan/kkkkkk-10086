@@ -1,4 +1,4 @@
-import { baseHeaders, Common, Config, downloadFile, mergeFile, Render, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
+import { baseHeaders, Common, Config, downloadFile, mergeFile, readMessageId, Render, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
 import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
 import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardOriginalContent } from '@/module/platform/bilibili/shared/dynamic-info'
 import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bilibili/shared/dynamic-payload'
@@ -16,7 +16,7 @@ import { bilibiliFetcher, buildAmagiRequestConfig, loadAmagiEnums } from '@/modu
 import { buildDynamicImageMessages } from '@/module/platform/bilibili/shared/dynamic-images'
 import { getBilibiliDB } from '@/module/db/index'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
-import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/push-send'
+import { makeGroupForwardMsg, PUSH_HANDLED_WITHOUT_SEND, runPushBatch, sendToGroup } from '@/module/platform/common/push-send'
 import fs from 'node:fs'
 import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import type { AmagiResponse, BiliUserProfile, BilibiliArticleContent, BilibiliArticleInfo, BilibiliLiveCard, BilibiliPushEntry, BilibiliPushEvent, BilibiliPushTarget, BilibiliVideoInfo, RenderResult, WillBePushList } from '@/module/platform/bilibili/types'
@@ -417,7 +417,7 @@ const renderDynamicCard = async (dynamicId: string, dynamicItem: BilibiliPushEnt
     }
   }
 
-  // Render 返回 false（截图超时、模板报错）时不能落到下面的假 message_id 兜底：那会写已推缓存，这条动态永远不再重试
+  // Render 返回 false（截图超时、模板报错）时不能落到下面「没有卡片要发」的已处理分支：那会写已推缓存，这条动态永远不再重试
   if (!ctx.skip && ctx.img === false) {
     kkkLogger.warn(`[Bilibili 推送] 动态 ${dynamicId} 渲染失败，保留未推送状态等待下一轮重试`)
     return null
@@ -431,14 +431,14 @@ const renderDynamicCard = async (dynamicId: string, dynamicItem: BilibiliPushEnt
  * @param target - 目标群与机器人账号
  * @param dynamicItem - 待推送动态
  * @param ctx - 阶段一产出的上下文
- * @returns 宿主 sendMsg 的原样返回值；bot/群不存在时为 `{ message_id: '1' }`
+ * @returns 宿主 sendMsg 的原样返回值；bot/群不存在或没有卡片要发时为 `PUSH_HANDLED_WITHOUT_SEND`
  */
 const deliverDynamicCard = async (target: BilibiliPushTarget, dynamicItem: BilibiliPushEntry, ctx: BilibiliDynamicPushContext): Promise<unknown> => {
   const { groupId, botId } = target
-  // 发送消息,如果bot不存在或群组不存在,则默认message_id为1,防止bot上线发一堆消息
+  // bot/群不存在时仍记为已处理，防止 bot 上线后补发堆积的动态，但不虚构引用 id
   if (!Bot?.[botId]?.pickGroup(groupId)) {
     kkkLogger.warn(`bot${botId}不存在或群${groupId}不存在`)
-    return { message_id: '1' }
+    return PUSH_HANDLED_WITHOUT_SEND
   }
   if (dynamicItem.dynamic_type === DynamicType.ARTICLE && ctx.articleForwardPayload) {
     const forwardMessage = await createBilibiliRichTextForwardMessage(
@@ -454,7 +454,7 @@ const deliverDynamicCard = async (target: BilibiliPushTarget, dynamicItem: Bilib
     )
     if (forwardMessage) await sendToGroup(botId, groupId, forwardMessage)
   }
-  return ctx.img ? await sendToGroup(botId, groupId, ctx.img) : { message_id: '1' }
+  return ctx.img ? await sendToGroup(botId, groupId, ctx.img) : PUSH_HANDLED_WITHOUT_SEND
 }
 
 /**
@@ -505,13 +505,11 @@ const parseDynamicMedia = async (
             ctx.dycrad.bvid || ''
           )
           if ((Config.upload.usefilelimit && Number(videoSize) > Number(Config.upload.filelimit)) && !Config.upload.compress) {
+            const messageId = readMessageId(status)
             await sendToGroup(botId, groupId, [
               `设定的最大上传大小为 ${Config.upload.filelimit}MB\n当前解析到的视频大小为 ${Number(videoSize)}MB\n视频太大了，还是去B站看吧~`,
-              segment.reply(
-                status && typeof status === 'object' && 'message_id' in status
-                  ? String(status.message_id)
-                  : '1'
-              )
+              // ICQQ 的 segment 没有 reply 工厂，直接构造标准引用元素；卡片回执里拿不到 id 就只发提示、不带引用
+              ...(messageId !== undefined ? [{ type: 'reply', id: messageId }] : [])
             ])
             break
           }

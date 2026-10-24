@@ -11,8 +11,7 @@ import type { FileInfo } from '@/types/platform'
 import { buildDouyinFavoritePayload, buildDouyinRecommendPayload } from './list-card'
 import { buildDouyinLivePayload } from '@/module/platform/douyin/shared/live'
 import { getDouyinWorkCoverUrl, isDouyinArticle, isDouyinImage, isDouyinVideo } from '@/module/platform/douyin/work-type'
-import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/push-send'
-import { isRecord } from '@/module/utils/primitives/record'
+import { isPushDelivered, makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/push-send'
 import type { DouyinPushEvent, DouyinPushItem, DouyinSkipCheckItem, DouyinWorkDetailData, PushTarget, WillBePushList } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
@@ -211,15 +210,14 @@ const renderPushCard = async (awemeId: string, pushItem: DouyinPushItem): Promis
  * @param target - 目标群与机器人账号
  * @param pushItem - 待推送条目
  * @param card - 渲染产物
- * @returns 宿主 sendMsg 的原样返回值；bot/群不存在时为 `{ message_id: '1' }`
+ * @returns 宿主 sendMsg 的原样返回值；bot/群不存在时为 `PUSH_HANDLED_WITHOUT_SEND`
  */
 const deliverPushCard = async (target: PushTarget, pushItem: DouyinPushItem, card: DouyinPushCard): Promise<unknown> => {
   const { groupId, botId } = target
-  // 发送消息,如果bot不存在或群组不存在,则默认message_id为1,防止bot上线发一堆消息
+  // bot/群不存在时 sendToGroup 记为已处理，直播状态照记，防止 bot 上线后补发；但不虚构引用 id
   const status = await sendToGroup(botId, groupId, card.img)
-  const messageId = isRecord(status) ? status.message_id : undefined
 
-  if (pushItem.living && 'room_data' in pushItem.Detail_Data && messageId) {
+  if (pushItem.living && 'room_data' in pushItem.Detail_Data && isPushDelivered(status)) {
     const douyinDB = await getDouyinDB()
     await douyinDB.updateLiveStatus(pushItem.sec_uid, true)
   }

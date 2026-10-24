@@ -142,8 +142,7 @@ const defaultLogger = {
 }
 const defaultSegment = {
   file: vi.fn(file => ({ type: 'file', file })),
-  video: vi.fn(file => ({ type: 'video', file })),
-  reply: vi.fn(messageId => ({ type: 'reply', messageId }))
+  video: vi.fn(file => ({ type: 'video', file }))
 }
 
 globalThis.logger = defaultLogger as unknown as typeof logger
@@ -160,7 +159,6 @@ afterEach(() => {
   defaultLogger.info.mockClear()
   defaultSegment.file.mockClear()
   defaultSegment.video.mockClear()
-  defaultSegment.reply.mockClear()
   configMock.cookies = {}
   configMock.request = {}
   configMock.pushlist = {}
@@ -260,12 +258,12 @@ describe('Base compatibility', () => {
       uploadDependencies
     )
 
-    expect(defaultSegment.reply).toHaveBeenCalledWith(123)
+    expect(reply.mock.calls[1]?.[0]).toEqual([expect.any(String), { type: 'reply', id: 123 }])
   })
 
   it('unwraps QQBot array message IDs before quoting the compression notice', async () => {
     // QQBot（wind-trace/Yunzai-QQBot-Plugin index.js:807）的 message_id 是数组，
-    // 直接当标量塞给 segment.reply 会拼出坏引用
+    // 引用元素应取首个 ID，不能直接传入整个数组
     configMock.upload = {
       compress: true,
       compresstrigger: 1,
@@ -288,7 +286,61 @@ describe('Base compatibility', () => {
       uploadDependencies
     )
 
-    expect(defaultSegment.reply).toHaveBeenCalledWith('notice-id')
+    expect(reply.mock.calls[1]?.[0]).toEqual([expect.any(String), { type: 'reply', id: 'notice-id' }])
+  })
+
+  it('omits the quote when the compression notice has no usable message ID', async () => {
+    configMock.upload = {
+      compress: true,
+      compresstrigger: 1,
+      compressvalue: 1,
+      videoSendMode: 'url'
+    }
+    mergeFileMock
+      .mockResolvedValueOnce(10)
+      .mockResolvedValueOnce('compressed.mp4')
+    const reply = vi.fn()
+      .mockResolvedValueOnce({ message_id: [], data: [], error: [] })
+      .mockResolvedValueOnce({ message_id: 'compression-result' })
+      .mockResolvedValueOnce({ message_id: 'video-result' })
+
+    await expect(uploadFile(
+      createUploadEvent(reply, {}),
+      { filepath: 'preview.mp4', totalBytes: 2 },
+      '',
+      undefined,
+      uploadDependencies
+    )).resolves.toBe(true)
+
+    expect(reply.mock.calls[1]?.[0]).toEqual([expect.any(String)])
+  })
+
+  it('keeps uploading the video when the compression-done notice fails', async () => {
+    configMock.upload = {
+      compress: true,
+      compresstrigger: 1,
+      compressvalue: 1,
+      videoSendMode: 'url'
+    }
+    mergeFileMock
+      .mockResolvedValueOnce(10)
+      .mockResolvedValueOnce('compressed.mp4')
+    const reply = vi.fn()
+      .mockResolvedValueOnce({ message_id: 123 })
+      .mockRejectedValueOnce(new Error('notice rejected'))
+      .mockResolvedValueOnce({ message_id: 'video-result' })
+
+    await expect(uploadFile(
+      createUploadEvent(reply, {}),
+      { filepath: 'preview.mp4', totalBytes: 2 },
+      '',
+      undefined,
+      uploadDependencies
+    )).resolves.toBe(true)
+
+    expect(reply).toHaveBeenCalledTimes(3)
+    expect(reply.mock.calls[2]?.[0]).toEqual({ type: 'video', file: 'file://compressed.mp4' })
+    expect(loggerWarn).toHaveBeenCalledWith('压缩完成通知发送失败，继续上传视频: notice rejected')
   })
 
   it('keeps compression notice reply failures observable', async () => {

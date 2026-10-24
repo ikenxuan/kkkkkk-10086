@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type PushBatchHooks, type PushBatchTarget, runPushBatch } from '../../src/module/platform/common/push-send'
+import { PUSH_HANDLED_WITHOUT_SEND, type PushBatchHooks, type PushBatchTarget, runPushBatch, sendToGroup } from '../../src/module/platform/common/push-send'
 
 // pushSend 顶层引的这两个模块会连到宿主 lib/，批处理骨架本身用不到它们
 vi.mock('../../src/module/utils/index', () => ({ Version: { BotName: 'TRSS-Yunzai' } }))
@@ -197,5 +197,33 @@ describe('runPushBatch', () => {
 
     expect(hooks.deliver).toHaveBeenCalledOnce()
     expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('投递返回 PUSH_HANDLED_WITHOUT_SEND 时算已处理：二次解析拿到 delivered=true 与原样哨兵，并写已推', async () => {
+    hooks.deliver.mockResolvedValueOnce(PUSH_HANDLED_WITHOUT_SEND)
+
+    await runPushBatch({ a: { name: 'A', targets: [g1] } }, hooks)
+
+    expect(hooks.afterDeliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: 'a', target: g1 }),
+      { delivered: true, status: PUSH_HANDLED_WITHOUT_SEND }
+    )
+    expect(hooks.markPushed).toHaveBeenCalledOnce()
+  })
+})
+
+describe('sendToGroup', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('logger', hostLogger)
+  })
+
+  it('bot 不存在时 warn 一条并返回哨兵，不虚构 message_id', async () => {
+    vi.stubGlobal('Bot', {})
+
+    const status = await sendToGroup('b1', 'g1', 'card')
+
+    expect(status).toBe(PUSH_HANDLED_WITHOUT_SEND)
+    expect(hostLogger.warn).toHaveBeenCalledExactlyOnceWith('botb1不存在或群g1不存在')
   })
 })

@@ -516,8 +516,8 @@ describe('发卡门禁与已推标记', () => {
     expect(mocks.addAwemeCache).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', 'group-1', 'post')
   })
 
-  // 现状：sendToGroup 的兜底 message_id '1' 也算送达，所以二次解析照跑
-  it('bot 不存在：兜底算送达，照样下载并写标记', async () => {
+  // 现状：sendToGroup 对 bot/群不存在返回 PUSH_HANDLED_WITHOUT_SEND，算已处理，所以二次解析照跑
+  it('bot 不存在：兜底算已处理，照样下载并写标记', async () => {
     vi.stubGlobal('Bot', { makeForwardMsg: mocks.botMakeForwardMsg })
 
     expect(await runWork(workDetail())).toBe(true)
@@ -802,7 +802,7 @@ describe('文章与直播', () => {
     expect(mocks.updateLiveStatus).not.toHaveBeenCalled()
   })
 
-  it('直播且 bot 不存在：兜底 message_id 也算送达，照记直播状态', async () => {
+  it('直播且 bot 不存在：兜底算已处理，照记直播状态', async () => {
     vi.stubGlobal('Bot', { makeForwardMsg: mocks.botMakeForwardMsg })
 
     await run({ 'live_sec-1': liveItem() })
