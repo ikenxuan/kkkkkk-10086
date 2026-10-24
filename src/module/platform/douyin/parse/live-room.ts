@@ -1,6 +1,5 @@
 import { isRecord } from '@/module/utils/primitives/record'
-import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/shared/live'
-import type { DouyinUser, LivePartition, LiveResponse, UserInfoResponse } from '@/module/platform/douyin/types'
+import type { DouyinLiveItem, DouyinRoomData, DouyinUser, LivePartition, LiveResponse, UserInfoResponse } from '@/module/platform/douyin/types'
 
 /** 单独声明而不是 `Parameters<DouyinLiveApiFetcher>[0]` 反推：`Parameters<>` 对重载类型只取最后一条签名，会把联合塌成单个方法名 */
 export type DouyinLiveApiMethod = 'fetchLiveRoomInfo' | 'fetchUserProfile'

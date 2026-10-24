@@ -14,6 +14,14 @@ import {
   type RichTextInlineStyle,
   type RichTextNode
 } from '@kkk/richtext'
+import type {
+  BilibiliArticleCategoryInput,
+  BilibiliArticleOpus,
+  BilibiliArticleOpusParagraph,
+  BilibiliArticleOpusTextNode,
+  BilibiliArticleOpusWord,
+  BilibiliDescV2Item
+} from '@/module/platform/bilibili/types'
 import {
   articleImageFallbackText,
   articleTextNode,
@@ -39,12 +47,6 @@ export interface BilibiliRichTextNode {
   text?: string
   orig_text?: string
   emoji?: BilibiliRichTextEmoji
-}
-
-/** 视频简介 desc_v2 节点，仅声明本文件读取的字段 */
-export interface BilibiliDescV2Item {
-  type?: number
-  raw_text?: string
 }
 
 /** 弹幕条目，仅声明本文件读取的字段 */
@@ -250,11 +252,6 @@ export const applyBilibiliEmojiTable = (
   return createRichTextDocument(nodes, { platform: document.platform })
 }
 
-/** 专栏分类原始条目，B站 `viewinfo` 给的是对象，老代码也可能拿到裸字符串 */
-export type BilibiliArticleCategoryInput =
-  | { id?: number | string, name?: string, parent_id?: number | string }
-  | string
-
 /** 专栏分类，`DYNAMIC_TYPE_ARTICLE` 契约要的形状 */
 export interface BilibiliArticleCategory {
   id: number
@@ -307,67 +304,6 @@ export const getHotBilibiliDanmaku = (
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
     .slice(0, limit)
     .map(([content, count]) => ({ content, count }))
-}
-
-/** 专栏解析用的富文本类型直接取自 `@kkk/richtext` 核心，不另留一族平行声明：两族之间没有编译期约束，核心加节点时平台侧不会跟着改 */
-
-/** B 站 opus 文字样式；只声明解析层会读取的字段。 */
-export interface BilibiliArticleOpusWordStyle extends RichTextInlineStyle {
-  list?: string | number | boolean
-  header?: number | boolean
-}
-
-/** B 站 opus 文字节点；保持结构宽松以兼容接口字段增减。 */
-export interface BilibiliArticleOpusWord {
-  words?: string
-  style?: BilibiliArticleOpusWordStyle
-  color?: string
-  dark_color?: string
-  font_size?: number | string
-  font_level?: string
-  [key: string]: unknown
-}
-
-export interface BilibiliArticleOpusTextNode {
-  node_type?: number
-  word?: BilibiliArticleOpusWord
-  /** `node_type` 为 4 时的高亮链接：站内图文 */
-  link?: {
-    show_text?: string
-    link?: string
-  }
-  [key: string]: unknown
-}
-
-export interface BilibiliArticleOpusPic {
-  url?: string
-  alt?: string
-  comment?: string
-  [key: string]: unknown
-}
-
-export interface BilibiliArticleOpusParagraph {
-  para_type?: number
-  pic?: { pics?: BilibiliArticleOpusPic[] }
-  link_card?: {
-    default_text?: string
-    card?: {
-      link?: string
-      show_text?: string
-      link_type?: string | number
-      biz_id?: unknown
-      content_card?: unknown
-    }
-  }
-  code?: { content?: string, lang?: string }
-  text?: { nodes?: BilibiliArticleOpusTextNode[] }
-  format?: { heading_type?: number }
-  [key: string]: unknown
-}
-
-export interface BilibiliArticleOpus {
-  content?: { paragraphs?: BilibiliArticleOpusParagraph[] }
-  [key: string]: unknown
 }
 
 /** 主代理可直接映射为 segment.text / segment.image 的消息节点。 */

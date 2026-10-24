@@ -5,14 +5,12 @@
  * push 侧统一加 `Push` 前缀区分。
  */
 
-import type { douyinComments } from '@/module/platform/douyin/parse/comments'
-import type { DouyinDanmakuElem } from '@/module/platform/douyin/parse/danmaku'
 import type { DouyinDataType, DouyinIdData } from './getid'
-import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/shared/live'
 import type { DouyinAweme as WorkTypeDouyinAweme, DouyinLiveImageVideo } from './work-type'
 import type { DouyinFilterPushItem } from '@/module/db/douyin'
 import type { Base, UploadRecord } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/primitives/types'
+import type { RawTextExtra } from '@/module/utils/template-contracts'
 import type { DouyinPushType } from '@/types/database'
 import type { MessageEvent } from '@/types/message'
 import type { DyEmojiList } from '@ikenxuan/amagi'
@@ -185,7 +183,46 @@ export type DouyinRuntimeEvent = DouyinEvent & Required<Pick<BaseEvent, 'reply'>
 
 export type DouyinConstructorData = Omit<DouyinIdData, 'type'> & { type: string }
 
-export type CommentsPayload = Parameters<typeof douyinComments>[0]
+export interface RawDouyinComment {
+  cid?: string
+  aweme_id?: string
+  user: { nickname?: string, avatar_thumb?: { url_list?: string[] } }
+  text: string
+  ip_label?: string
+  create_time: number
+  label_type?: number
+  label_text?: string
+  sticker?: { animate_url?: { url_list?: string[] } }
+  digg_count: number
+  image_list?: Array<{ origin_url?: { url_list?: string[] } }>
+  label_list?: Array<{ text?: string }>
+  text_extra?: RawTextExtra[]
+  reply_comment_total?: number
+  reply_to_reply_id?: string
+  reply_to_username?: string
+  is_author_digged?: boolean
+}
+
+/** 评论接口返回结构 */
+export interface DouyinCommentsPayload {
+  data: { comments: RawDouyinComment[] | null }
+}
+
+export type CommentsPayload = DouyinCommentsPayload
+
+/** 单条抖音弹幕 */
+export interface DouyinDanmakuElem {
+  /** 弹幕 ID */
+  danmaku_id: string
+  /** 出现时间，毫秒 */
+  offset_time: number
+  /** 弹幕原文 */
+  text: string
+  /** 平台侧的弹幕类型 */
+  danmaku_type?: number
+  /** 点赞数 */
+  digg_count?: number
+}
 
 export type DanmakuList = readonly DouyinDanmakuElem[]
 
@@ -338,6 +375,51 @@ export interface PushDouyinAweme {
   }
   music?: PushDouyinMusic
   images?: PushDouyinLiveImageItem[]
+}
+
+/**
+ * 直播间信息数据里的房间项，字段名与 amagi 的 `Datum` / `Room` 对齐。
+ * 各调用点统一引这一份而不是各自抄一个窄接口：`like_count`、`has_commerce_goods`、`stream_url` 都是卡片要用的，抄窄了就会漏在外面。
+ */
+export interface DouyinLiveItem {
+  cover?: { url_list?: string[] }
+  has_commerce_goods?: boolean
+  id_str?: string
+  like_count?: number
+  owner?: { web_rid?: string }
+  room_view_stats?: { display_value?: number | string }
+  stats?: {
+    like_count?: number
+    total_user_str?: number | string
+    user_count_str?: number | string
+  }
+  stream_url?: {
+    default_resolution?: string
+    extra?: { height?: number, width?: number }
+    /**
+     * 档位名 -> flv 拉流地址。
+     *
+     * 这里**不**直接 import amagi 的 `DatumStreamurl`：那个类型把 `resolution_name`
+     * 挂在 `AdditionalStreamurl` 上而不是 `DatumStreamurl` 上（d.ts:19673 vs 19401），
+     * 换过去会让下面 `liveResolution()` 的画质名兜底分支变成读一个「类型上不存在」的字段，
+     * 等于悄悄改掉那条兜底的含义。所以这里是纯加字段。
+     */
+    flv_pull_url?: Record<string, string>
+    /** 单条 hls 地址，与 `hls_pull_url_map` 是同一份流的两种给法 */
+    hls_pull_url?: string
+    /** 档位名 -> hls 拉流地址，键集合与 `flv_pull_url` 对齐 */
+    hls_pull_url_map?: Record<string, string>
+    /** SDK 拉流描述，本仓暂不解析，声明出来是为了不再被窄接口丢掉 */
+    live_core_sdk_data?: Record<string, unknown>
+    resolution_name?: Record<string, string>
+  }
+  title?: string
+  user_count_str?: number | string
+}
+
+/** 用户主页数据里 `room_data` 反序列化后的形状 */
+export interface DouyinRoomData {
+  owner?: { web_rid?: string }
 }
 
 export interface DouyinLiveInfo {

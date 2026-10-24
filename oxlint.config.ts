@@ -1,25 +1,23 @@
 import { defineConfig } from 'oxlint'
 
-// oxlint 共存过渡期的配置：eslint 没有被替掉（它留着守那 9 条 warning 基线），
-// 这里只把本仓那三条导入护栏翻译过来，让 oxlint 也能挡住同样的写法。
-//
-// 两处必须降级，都是「静默失效」型，改完只能靠 fixture 自检证明还活着：
-// 1. oxlint 走 Rust regex，不支持负向前瞻。写了 (?!...) 的 pattern 整条被静默忽略
-//    —— 不报错、不生效、EXIT 照样 0。所以下面凡是 eslint 侧用前瞻表达「除了这几个都拦」
-//    的地方，都反过来写成「只拦这几个」的枚举。
-// 2. oxlint 没有 no-restricted-syntax，「相对动态 import() 一律禁」只能靠 alpha 阶段的
-//    jsPlugins（./scripts/oxlint-plugin.ts）。
+// eslint 留着守那 9 条 warning 基线；Rust regex 不支持负向前瞻，扩展名规则必须枚举。
 
-// 三条消息与 eslint.config.js 逐字相同：同一段代码在两个 linter 下必须给出同一句提示。
+// 共享消息与 eslint.config.js 逐字相同，避免两套 linter 给出相反提示。
 const ALIAS_MESSAGE = '不要使用跳出当前目录的相对导入（"./../x.js" 这种等价写法也算）。请使用以 src/ 为根的 "@/" 别名，例如 "@/module/utils/index"，不带扩展名。'
 
 const EXTENSION_MESSAGE = '同目录相对导入一律不带扩展名（"./x"），".js" 与 ".ts" 都不许写。扩展名由构建链末端的 tsc-alias resolveFullPaths（tsconfig.json 的 "tsc-alias" 段）在 lib/ 里补成 .js，`pnpm test:dist` 的契约测试守着这条链（resolveFullPaths 开关与 ./record 说明符）。'
+
+const DESCENDANT_IMPORT_MESSAGE = '跨目录导入不要使用 "./子目录/模块"，请使用以 src/ 为根的 "@/" 别名；同目录仍使用不带扩展名的 "./模块"。'
 
 const STRIP_TYPES_MESSAGE = '该文件由 `node --experimental-strip-types` 运行，无法解析 tsconfig "paths"。请使用带 ".ts" 扩展名的显式相对导入。'
 
 const PLATFORM_BARREL_MESSAGE = 'src/module/platform/** 内部不许引任何平台的 barrel（"@/module/platform/<平台>/index"），自引和跨平台都算。请直接引具体模块。自引会在 lib/ 里绕成环，而且那几个 barrel 被大量单测按字面量整体替身掉：真实现从 barrel 进来的那条路在测试里是死的，替身漏导出一个符号就静默变成 undefined。'
 
 const PLATFORM_LAYER_MESSAGE = 'src/module/platform/<平台>/ 下 parse、push、shared 三层单向依赖：parse 不引 push，push 不引 parse，shared 两边都不引。两边都要的东西放 shared，平台根目录（getid、login 这些）不受此限。'
+
+const PLATFORM_CROSS_IMPORT_MESSAGE = '四个平台之间不许互相导入或转出类型和值；跨平台编排请放在 live/common 等平台外模块。'
+
+const PLATFORM_ROOT_IMPORT_MESSAGE = '平台根目录只有 index.ts 可以导入或转出本平台 parse/push/shared 的模块，type 与值同样受限；公共类型请放在根 types.ts。'
 
 /**
  * 与 eslint.config.js 的 PLATFORMS_WITH_BARREL 必须逐条一致，改一边就要改另一边。
@@ -40,18 +38,14 @@ const PLATFORM_BARREL_PATTERN = `^@/module/platform/(${PLATFORMS_WITH_BARREL.joi
 const platformLayerPattern = (layers: string[]) => `^@/module/platform/[^/]+/(${layers.join('|')})/`
 
 /**
- * src/ 下通用的两条导入护栏。oxlint 的 overrides 对同名规则是整条替换而不是合并，
- * 所以平台那几个 override 必须把这两条原样带上，否则在平台目录里它们整片消失。
+ * overrides 对同名规则整条替换，平台专属区块必须完整带上通用护栏。
  */
 const SRC_IMPORT_PATTERNS = [
-  // 与 eslint 侧逐字相同：用 regex 不用 group，group 是 gitignore 风格字面量匹配，
-  // './../x.js'、'..'、'../' 会从旁边溜过去。
+  // group 漏掉 ./../x.js 等等价写法，regex 才能识别任意位置的 .. 段。
   { regex: '(^|/)\\.\\.(/|$)', message: ALIAS_MESSAGE },
-  // eslint 侧是 ^\.(?!.*\.(mjs|cjs|json)$).*/[^/]*\.[^/]*$ —— 「除了这三个扩展名都拦」。
-  // 前瞻在这里会让整条规则被静默忽略，所以反过来枚举「要拦的」，
-  // .mjs/.cjs/.json 靠不在枚举里自然放行。代价：将来新增一种要拦的扩展名，
-  // eslint 侧自动覆盖，这里不会 —— 必须手动加进枚举并重跑 fixture。
-  { regex: '^\\..*/[^/]*\\.(js|jsx|ts|tsx|mts|cts)$', message: EXTENSION_MESSAGE }
+  // Rust regex 不支持前瞻；扩展名只能枚举，新增种类时必须与 eslint 一起更新并重跑 fixture。
+  { regex: '^\\..*/[^/]*\\.(js|jsx|ts|tsx|mts|cts)$', message: EXTENSION_MESSAGE },
+  { regex: '^\\./[^/]+/', message: DESCENDANT_IMPORT_MESSAGE }
 ]
 
 /**
@@ -70,6 +64,29 @@ const STRIP_TYPES_ENTRYPOINTS = [
   'scripts/react-template/registry-generator.ts',
   'scripts/react-template/path-safety.ts'
 ]
+
+/**
+ * override 整条替换规则，每个源平台区块必须同时带上通用与平台护栏。
+ * @param platform 当前源平台
+ * @param layers 当前层禁止导入的层
+ * @param isRoot 是否为排除 index.ts 的根模块
+ * @returns 原生导入规则及既有相对动态导入护栏
+ */
+const platformImportRules = (platform: string, layers: string[] = [], isRoot = false): NonNullable<Parameters<typeof defineConfig>[0]['rules']> => ({
+  'no-restricted-imports': ['error', {
+    patterns: [
+      ...SRC_IMPORT_PATTERNS,
+      { regex: PLATFORM_BARREL_PATTERN, message: PLATFORM_BARREL_MESSAGE },
+      {
+        regex: `^@/module/platform/(${PLATFORMS_WITH_BARREL.filter(name => name !== platform).join('|')})(/|$)`,
+        message: PLATFORM_CROSS_IMPORT_MESSAGE
+      },
+      ...(layers.length > 0 ? [{ regex: platformLayerPattern(layers), message: PLATFORM_LAYER_MESSAGE }] : []),
+      ...(isRoot ? [{ regex: `^@/module/platform/${platform}/(parse|push|shared)(/|$)`, message: PLATFORM_ROOT_IMPORT_MESSAGE }] : [])
+    ]
+  }],
+  'kkk/no-relative-dynamic-import': 'error'
+})
 
 export default defineConfig({
   plugins: ['typescript', 'react'],
@@ -102,19 +119,11 @@ export default defineConfig({
       excludeFiles: STRIP_TYPES_ENTRYPOINTS,
       rules: {
         'no-restricted-imports': ['error', { patterns: SRC_IMPORT_PATTERNS }],
-        // 补 no-restricted-syntax 的缺口。oxlint 的 no-restricted-imports 会访问 ImportExpression
-        // （eslint 的不会），上面两条 regex 已经顺带覆盖了动态导入里带 .. 和带扩展名的写法，
-        // 这条规则真正独占的是 import('./x') 这一种。
+        // 原生规则的动态访问行为不替代这条相对 import() 护栏。
         'kkk/no-relative-dynamic-import': 'error'
       }
     },
-    // 下面四个区块是平台目录的额外护栏，与 eslint.config.js 里那四个一一对应。
-    // eslint 侧的 barrel / 分层各要配两条（no-restricted-imports 看不见 ImportExpression，
-    // 动态导入得另挂 no-restricted-syntax）；这边 no-restricted-imports 本来就访问
-    // ImportExpression，所以一条正则同时管静态和动态两种写法。
-    //
-    // 顺序有讲究：overrides 对同名规则是后来者整条覆盖，通用的 platform/** 必须排在
-    // 三层区块之前，否则它会把分层那条规则冲掉；同理三层区块各自都要把 barrel 那条带上。
+    // 通用 platform 与三层规则继续覆盖名单外目录；后面的四平台区块必须带齐这些规则。
     {
       files: ['src/module/platform/**/*.ts'],
       rules: {
@@ -166,6 +175,29 @@ export default defineConfig({
         'kkk/no-relative-dynamic-import': 'error'
       }
     },
+    ...PLATFORMS_WITH_BARREL.flatMap(platform => [
+      {
+        files: [`src/module/platform/${platform}/**/*.ts`, `src/module/platform/${platform}/**/*.tsx`],
+        rules: platformImportRules(platform)
+      },
+      {
+        files: [`src/module/platform/${platform}/*.ts`],
+        excludeFiles: [`src/module/platform/${platform}/index.ts`],
+        rules: platformImportRules(platform, [], true)
+      },
+      {
+        files: [`src/module/platform/${platform}/parse/**/*.ts`],
+        rules: platformImportRules(platform, ['push'])
+      },
+      {
+        files: [`src/module/platform/${platform}/push/**/*.ts`],
+        rules: platformImportRules(platform, ['parse'])
+      },
+      {
+        files: [`src/module/platform/${platform}/shared/**/*.ts`],
+        rules: platformImportRules(platform, ['parse', 'push'])
+      }
+    ]),
     {
       // 反过来的一组：这些文件由 node --experimental-strip-types 直接跑，解析不了 tsconfig 的 paths，
       // 必须写带 .ts 的相对导入。

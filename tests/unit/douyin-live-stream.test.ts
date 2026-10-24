@@ -13,7 +13,7 @@ const {
   listDouyinLiveStreams,
   pickDouyinLiveStream
 } = await import('../../src/module/platform/douyin/shared/live')
-type DouyinLiveItem = import('../../src/module/platform/douyin/shared/live').DouyinLiveItem
+type DouyinLiveItem = import('../../src/module/platform/douyin/types').DouyinLiveItem
 
 /** 只造 `stream_url`，其余字段与档位挑选无关 */
 const liveItem = (streamUrl: DouyinLiveItem['stream_url']): DouyinLiveItem => ({

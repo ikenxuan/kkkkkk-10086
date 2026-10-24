@@ -6,8 +6,7 @@
  * 改叫 `BilibiliResource*`，因为 barrel 里 `getid.js` 的那份才是规范定义。
  */
 
-import type { bilibiliComments } from '@/module/platform/bilibili/parse/comments'
-import type { BilibiliArticleCategoryInput, BilibiliDescV2Item, buildBilibiliArticleRichText, formatBilibiliVideoDescRichText } from '@/module/platform/bilibili/shared/dynamic-text'
+import type { RichTextInlineStyle } from '@kkk/richtext'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
 import type { Render } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/primitives/types'
@@ -106,6 +105,12 @@ export interface VideoStat {
   [key: string]: unknown
 }
 
+/** 视频简介 desc_v2 节点，仅声明本文件读取的字段 */
+export interface BilibiliDescV2Item {
+  type?: number
+  raw_text?: string
+}
+
 export interface VideoInfoData {
   aid: number
   bvid: string
@@ -117,7 +122,7 @@ export interface VideoInfoData {
   title: string
   stat: VideoStat
   desc: string
-  desc_v2?: Parameters<typeof formatBilibiliVideoDescRichText>[0]
+  desc_v2?: BilibiliDescV2Item[] | undefined
   ctime: number
 }
 
@@ -142,7 +147,61 @@ export interface UserProfileData {
 
 export type UserProfileResponse = ApiEnvelope<{ data: UserProfileData, card: UserCard }>
 
-export type CommentsPayload = NonNullable<Parameters<typeof bilibiliComments>[0]>
+export interface BilibiliCommentEmote {
+  url: string
+}
+
+/** 评论用户信息，非可选字段即原实现直接取值、不做保护的字段 */
+export interface BilibiliCommentMember {
+  mid?: string | number
+  uname: string
+  avatar: string
+  pendant: { image: string }
+  level_info: { current_level: number }
+  vip: {
+    /** 本文件沿用 vipStatus 判断大会员，与 dynamicText.ts 使用的 status 不同 */
+    vipStatus?: number
+    status: number
+    nickname_color?: string
+  }
+}
+
+export interface BilibiliCommentAtMember {
+  mid?: string | number
+  uname: string
+}
+
+export interface BilibiliCommentContent {
+  message: string
+  emote?: Record<string, BilibiliCommentEmote>
+  pictures?: Array<{ img_src: string }>
+  members?: BilibiliCommentAtMember[]
+}
+
+/** 单条评论 */
+export interface BilibiliCommentReply {
+  mid?: string | number
+  ctime: number
+  content: BilibiliCommentContent
+  member: BilibiliCommentMember
+  like: number
+  rcount: number
+  reply_control?: { location?: string, is_up_top?: boolean }
+  /** 二级评论，接口最多带回三条 */
+  replies?: BilibiliCommentReply[] | null
+}
+
+/** 评论接口响应，仅声明本文件读取的字段 */
+export interface BilibiliCommentsData {
+  code?: number
+  data: {
+    replies: BilibiliCommentReply[]
+    /** UP 主信息，用来判断哪条评论顶着「UP主」标 */
+    upper?: { mid?: string | number }
+  }
+}
+
+export type CommentsPayload = BilibiliCommentsData
 
 export type CommentsResponse = ApiEnvelope<CommentsPayload>
 
@@ -403,6 +462,11 @@ export interface LiveCardData {
   }
 }
 
+/** 专栏分类原始条目，B站 `viewinfo` 给的是对象，老代码也可能拿到裸字符串 */
+export type BilibiliArticleCategoryInput =
+  | { id?: number | string, name?: string, parent_id?: number | string }
+  | string
+
 export interface ArticleStats {
   view?: number
   like?: number
@@ -423,8 +487,69 @@ export interface ArticleData {
   stats?: ArticleStats
 }
 
+/** 专栏解析用的富文本类型直接取自 `@kkk/richtext` 核心，不另留一族平行声明：两族之间没有编译期约束，核心加节点时平台侧不会跟着改 */
+
+/** B 站 opus 文字样式；只声明解析层会读取的字段。 */
+export interface BilibiliArticleOpusWordStyle extends RichTextInlineStyle {
+  list?: string | number | boolean
+  header?: number | boolean
+}
+
+/** B 站 opus 文字节点；保持结构宽松以兼容接口字段增减。 */
+export interface BilibiliArticleOpusWord {
+  words?: string
+  style?: BilibiliArticleOpusWordStyle
+  color?: string
+  dark_color?: string
+  font_size?: number | string
+  font_level?: string
+  [key: string]: unknown
+}
+
+export interface BilibiliArticleOpusTextNode {
+  node_type?: number
+  word?: BilibiliArticleOpusWord
+  /** `node_type` 为 4 时的高亮链接：站内图文 */
+  link?: {
+    show_text?: string
+    link?: string
+  }
+  [key: string]: unknown
+}
+
+export interface BilibiliArticleOpusPic {
+  url?: string
+  alt?: string
+  comment?: string
+  [key: string]: unknown
+}
+
+export interface BilibiliArticleOpusParagraph {
+  para_type?: number
+  pic?: { pics?: BilibiliArticleOpusPic[] }
+  link_card?: {
+    default_text?: string
+    card?: {
+      link?: string
+      show_text?: string
+      link_type?: string | number
+      biz_id?: unknown
+      content_card?: unknown
+    }
+  }
+  code?: { content?: string, lang?: string }
+  text?: { nodes?: BilibiliArticleOpusTextNode[] }
+  format?: { heading_type?: number }
+  [key: string]: unknown
+}
+
+export interface BilibiliArticleOpus {
+  content?: { paragraphs?: BilibiliArticleOpusParagraph[] }
+  [key: string]: unknown
+}
+
 export type ArticleContent = {
-  opus?: NonNullable<Parameters<typeof buildBilibiliArticleRichText>[0]>
+  opus?: BilibiliArticleOpus
   content?: string
   dyn_id_str?: string
   id?: number | string
@@ -698,7 +823,7 @@ export interface BilibiliArticleInfo {
 }
 
 export type BilibiliArticleContent = {
-  opus?: Parameters<typeof buildBilibiliArticleRichText>[0]
+  opus?: BilibiliArticleOpus | null | undefined
   content?: string
   dyn_id_str?: string
   id?: string | number

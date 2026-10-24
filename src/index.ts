@@ -1,6 +1,6 @@
-import { loadApps } from './module/loader/index'
-import Common from './module/utils/host/Common'
-import Config from './module/utils/config/Config'
+import { loadApps } from '@/module/loader/index'
+import Common from '@/module/utils/host/Common'
+import Config from '@/module/utils/config/Config'
 import { currentGeneration, installGenerationHooks, registerDisposer } from '@/module/hot-reload/index'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 

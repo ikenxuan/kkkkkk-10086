@@ -115,6 +115,11 @@ export default defineConfig({
         {
           find: '@kkk/richtext',
           replacement: resolve(root, 'ktr/richtext/index.ts')
+        },
+        // vite 默认不读 tsconfig paths，ktr dev 面板解析不了 src/richtext 内部的 `@/` 互引；锚在 ^@\/ 是为了放过 @kkk/、@karinjs/ 等 scoped 包
+        {
+          find: /^@\//,
+          replacement: `${resolve(root, 'src').split(sep).join('/')}/`
         }
       ]
     }

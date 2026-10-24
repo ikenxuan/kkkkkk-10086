@@ -13,5 +13,5 @@
  * `tsconfig.json` 指向本文件，`tsconfig.template.json` 与 vite 指向 ktr 的 barrel。
  * 两边的 import 写法因此和上游完全一致。
  */
-export * from './parse/index'
+export * from '@/richtext/parse/index'
 export * from './types'

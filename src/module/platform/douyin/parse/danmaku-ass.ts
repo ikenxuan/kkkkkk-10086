@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { isRecord } from '@/module/utils/primitives/record'
 import { escapeHtml } from '@/module/utils/primitives/html'
+import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
 import type {
   DanmakuLayout,
   DanmakuOverlay,
   DanmakuStrip,
   DouyinAssResult,
-  DouyinDanmakuElem,
   DouyinDanmakuFontSize,
   DouyinDanmakuOptions,
   DouyinEmojiFetcher,

@@ -36,10 +36,10 @@ import {
   burnDouyinDanmaku,
   type DanmakuOverlay,
   type DouyinCommandOptions,
-  type DouyinDanmakuElem,
   type DouyinEmojiInfo,
   type DouyinStripRenderRequest
 } from '@/module/platform/douyin/parse/danmaku'
+import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
 import {
   fetchDouyinEmojiList,
   formatLikeCount,

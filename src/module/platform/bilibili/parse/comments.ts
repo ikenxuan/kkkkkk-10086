@@ -7,61 +7,15 @@ import {
   type RichTextDocument,
   type RichTextNode
 } from '@kkk/richtext'
-import type { DynamicOidData } from '@/module/platform/bilibili/types'
-
-interface BilibiliCommentEmote {
-  url: string
-}
-
-/** 评论用户信息，非可选字段即原实现直接取值、不做保护的字段 */
-interface BilibiliCommentMember {
-  mid?: string | number
-  uname: string
-  avatar: string
-  pendant: { image: string }
-  level_info: { current_level: number }
-  vip: {
-    /** 本文件沿用 vipStatus 判断大会员，与 dynamicText.ts 使用的 status 不同 */
-    vipStatus?: number
-    status: number
-    nickname_color?: string
-  }
-}
-
-interface BilibiliCommentAtMember {
-  mid?: string | number
-  uname: string
-}
-
-interface BilibiliCommentContent {
-  message: string
-  emote?: Record<string, BilibiliCommentEmote>
-  pictures?: Array<{ img_src: string }>
-  members?: BilibiliCommentAtMember[]
-}
-
-/** 单条评论 */
-interface BilibiliCommentReply {
-  mid?: string | number
-  ctime: number
-  content: BilibiliCommentContent
-  member: BilibiliCommentMember
-  like: number
-  rcount: number
-  reply_control?: { location?: string, is_up_top?: boolean }
-  /** 二级评论，接口最多带回三条 */
-  replies?: BilibiliCommentReply[] | null
-}
-
-/** 评论接口响应，仅声明本文件读取的字段 */
-export interface BilibiliCommentsData {
-  code?: number
-  data: {
-    replies: BilibiliCommentReply[]
-    /** UP 主信息，用来判断哪条评论顶着「UP主」标 */
-    upper?: { mid?: string | number }
-  }
-}
+import type {
+  BilibiliCommentAtMember,
+  BilibiliCommentContent,
+  BilibiliCommentEmote,
+  BilibiliCommentMember,
+  BilibiliCommentReply,
+  BilibiliCommentsData,
+  DynamicOidData
+} from '@/module/platform/bilibili/types'
 
 /** 按 `content.emote` 的键（`[笑哭]` 字面量）把正文切成 emoji 节点与文本；模板走 `renderRichTextToReact`，拼 `<img>` 字符串只会被当纯文本印出 */
 const splitByEmote = (text: string, emote: Record<string, BilibiliCommentEmote> | undefined): RichTextNode[] => {

@@ -138,6 +138,8 @@ const ALIAS_MESSAGE = '不要使用跳出当前目录的相对导入（"./../x.j
 
 const EXTENSION_MESSAGE = '同目录相对导入一律不带扩展名（"./x"），".js" 与 ".ts" 都不许写。扩展名由构建链末端的 tsc-alias resolveFullPaths（tsconfig.json 的 "tsc-alias" 段）在 lib/ 里补成 .js，`pnpm test:dist` 的契约测试守着这条链（resolveFullPaths 开关与 ./record 说明符）。'
 
+const DESCENDANT_IMPORT_MESSAGE = '跨目录导入不要使用 "./子目录/模块"，请使用以 src/ 为根的 "@/" 别名；同目录仍使用不带扩展名的 "./模块"。'
+
 const DYNAMIC_IMPORT_MESSAGE = '动态 import() 不要写相对路径，一律用 "@/" 别名（不带扩展名）。tsc-alias 会把动态导入里的别名连相对路径带扩展名一起补好。'
 
 const STRIP_TYPES_MESSAGE = '该文件由 `node --experimental-strip-types` 运行，无法解析 tsconfig "paths"。请使用带 ".ts" 扩展名的显式相对导入。'
@@ -204,20 +206,14 @@ const assertStripTypesListIsCurrent = entrypoints => {
 assertStripTypesListIsCurrent(STRIP_TYPES_ENTRYPOINTS)
 
 /**
- * src/ 下通用的两条导入护栏。
- *
- * 抽成常量是因为 flat config 的规则项是整体替换而不是合并：下面那几个 platform 专属区块
- * 一旦自己写了 no-restricted-imports，这两条就从那些文件上整片消失。平台目录恰好是
- * 相对导入最密的地方，漏带等于在最需要的位置关掉门禁。
- *
- * 两条都用 regex 而不是 group。group 走的是 gitignore 风格的字面量匹配，'../*' / '../**'
- * 只认「以 ../ 开头」的字符串，于是 './../x.js'、'..'、'../' 全都从旁边溜过去——
- * 而 './../x.js' 归一化之后和 '../x.js' 完全等价，是一条能正常工作的绕过写法。
+ * flat config 对同名规则整条替换，平台专属区块必须完整带上通用护栏。
+ * ALIAS 用 regex 识别任意位置的 .. 段，避免 group 漏掉 ./../x.js 等等价写法。
  */
 const SRC_IMPORT_PATTERNS = [
   { regex: '(^|/)\\.\\.(/|$)', message: ALIAS_MESSAGE },
   // 拦「末段带了扩展名」的相对导入（.js 也拦），只放行 .mjs/.cjs/.json；扩展名由 tsc-alias resolveFullPaths 补。
-  { regex: '^\\.(?!.*\\.(mjs|cjs|json)$).*/[^/]*\\.[^/]*$', message: EXTENSION_MESSAGE }
+  { regex: '^\\.(?!.*\\.(mjs|cjs|json)$).*/[^/]*\\.[^/]*$', message: EXTENSION_MESSAGE },
+  { regex: '^\\./[^/]+/', message: DESCENDANT_IMPORT_MESSAGE }
 ]
 
 /**
@@ -241,8 +237,12 @@ const PLATFORM_BARREL_MESSAGE = 'src/module/platform/** 内部不许引任何平
 
 const PLATFORM_LAYER_MESSAGE = 'src/module/platform/<平台>/ 下 parse、push、shared 三层单向依赖：parse 不引 push，push 不引 parse，shared 两边都不引。两边都要的东西放 shared，平台根目录（getid、login 这些）不受此限。'
 
+const PLATFORM_CROSS_IMPORT_MESSAGE = '四个平台之间不许互相导入或转出类型和值；跨平台编排请放在 live/common 等平台外模块。'
+
+const PLATFORM_ROOT_IMPORT_MESSAGE = '平台根目录只有 index.ts 可以导入或转出本平台 parse/push/shared 的模块，type 与值同样受限；公共类型请放在根 types.ts。'
+
 /**
- * 有 barrel 的平台目录名。两条新护栏的正则都按这份名单枚举。
+ * 有 barrel 的平台目录名，barrel、跨平台与根目录护栏都按这份名单枚举。
  *
  * 不写成 `@/module/platform/[^/]+` 那种通配：platform 根目录下还有 supported-links.ts
  * 这类单段路径的普通模块，通配会把它一起拦掉；而「单段路径」本身分不出是目录 barrel
@@ -296,16 +296,37 @@ const PLATFORM_BARREL_SELECTOR_PATTERN = PLATFORM_BARREL_PATTERN.replaceAll('/',
  */
 const platformLayerPattern = layers => `^@/module/platform/[^/]+/(${layers.join('|')})/`
 
-// oxlint 共存过渡：三条导入护栏已经翻译进 oxlint.config.ts，但 eslint 这一侧本批不改行为。
-// eslint-plugin-oxlint 还没装（本仓在宿主 workspace 里，不能 pnpm install），现在写 import
-// 会让 pnpm lint 在配置加载期就 ERR_MODULE_NOT_FOUND。装完包后往下面这个数组末尾追加：
-//
-//   import oxlint from 'eslint-plugin-oxlint'        // 顶部
-//   ...oxlint.configs['flat/recommended']            // 数组，必须展开
-//
-// 只能用 'flat/recommended'（oxlint 的 correctness 分类，249 条）。'flat/all'（897 条）会把
-// no-restricted-imports 一起关掉——那是下面三条导入护栏的载体，等于 eslint 侧门禁整片清空；
-// 它还关 no-new-func，会把 tests/ 那 9 条 warning 基线打成 8 条。
+/**
+ * override 整条替换规则，每个源平台区块必须同时带上通用与平台护栏。
+ * @param {string} platform 当前源平台
+ * @param {string[]} layers 当前层禁止导入的层
+ * @param {boolean} isRoot 是否为排除 index.ts 的根模块
+ * @returns {object} 静态与动态导入的完整规则
+ */
+const platformImportRules = (platform, layers = [], isRoot = false) => {
+  const platformPatterns = [
+    { regex: PLATFORM_BARREL_PATTERN, message: PLATFORM_BARREL_MESSAGE },
+    {
+      regex: `^@/module/platform/(${PLATFORMS_WITH_BARREL.filter(name => name !== platform).join('|')})(/|$)`,
+      message: PLATFORM_CROSS_IMPORT_MESSAGE
+    },
+    ...(layers.length > 0 ? [{ regex: platformLayerPattern(layers), message: PLATFORM_LAYER_MESSAGE }] : []),
+    ...(isRoot ? [{ regex: `^@/module/platform/${platform}/(parse|push|shared)(/|$)`, message: PLATFORM_ROOT_IMPORT_MESSAGE }] : [])
+  ]
+
+  return {
+    'no-restricted-imports': ['error', { patterns: [...SRC_IMPORT_PATTERNS, ...platformPatterns] }],
+    'no-restricted-syntax': ['error',
+      RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+      ...platformPatterns.map(({ regex, message }) => ({
+        selector: `ImportExpression > Literal[value=/${regex.replaceAll('/', '\\x2f')}/]`,
+        message
+      }))
+    ]
+  }
+}
+
+// eslint-plugin-oxlint 会关闭守着那 9 条 warning 的规则，双 lint 共存时不接入。
 export default [
   ...neostandard({ ts: true, globals, ignores }),
   {
@@ -339,7 +360,7 @@ export default [
   },
   {
     // 强制 src/ 内部用 "@/" 别名而不是 "../" 相对导入。
-    // 必须是 'error'：`pnpm lint` 是裸 eslint，遇到 warning 仍然退出 0，起不到门禁作用。
+    // 必须是 'error'：两套 linter 遇到 warning 都仍退出 0，起不到门禁作用。
     // 注意：若以后引入 eslint-plugin-import-x / perfectionist 或打开 n/no-missing-import，
     // 需要额外给它们配置能解析 "@/" 的 resolver（eslint-import-resolver-typescript）。
     files: ['src/**/*.{ts,tsx}'],
@@ -352,10 +373,7 @@ export default [
       'no-restricted-syntax': ['error', RELATIVE_DYNAMIC_IMPORT_RESTRICTION]
     }
   },
-  // 下面四个区块是平台目录的额外护栏。都排在 src 区块之后：flat config 后来者覆盖同名规则，
-  // 所以每个区块都把 SRC_IMPORT_PATTERNS 和 RELATIVE_DYNAMIC_IMPORT_RESTRICTION 原样带上。
-  // 分层那三条只约束 parse/push/shared 三层，平台根目录（getid、login、work-type 这些）
-  // 刻意不限 —— 根目录的模块两层都可能要用，限了只会逼出 shared 里的转发层。
+  // 通用 platform 与三层规则继续覆盖名单外目录；后面的四平台区块必须带齐这些规则。
   {
     files: ['src/module/platform/**/*.ts'],
     rules: {
@@ -444,6 +462,29 @@ export default [
       ]
     }
   },
+  ...PLATFORMS_WITH_BARREL.flatMap(platform => [
+    {
+      files: [`src/module/platform/${platform}/**/*.{ts,tsx}`],
+      rules: platformImportRules(platform)
+    },
+    {
+      files: [`src/module/platform/${platform}/*.ts`],
+      ignores: [`src/module/platform/${platform}/index.ts`],
+      rules: platformImportRules(platform, [], true)
+    },
+    {
+      files: [`src/module/platform/${platform}/parse/**/*.ts`],
+      rules: platformImportRules(platform, ['push'])
+    },
+    {
+      files: [`src/module/platform/${platform}/push/**/*.ts`],
+      rules: platformImportRules(platform, ['parse'])
+    },
+    {
+      files: [`src/module/platform/${platform}/shared/**/*.ts`],
+      rules: platformImportRules(platform, ['parse', 'push'])
+    }
+  ]),
   {
     files: STRIP_TYPES_ENTRYPOINTS,
     rules: {

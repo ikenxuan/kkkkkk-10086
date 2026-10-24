@@ -1,6 +1,7 @@
 import { Base, Common, Render } from '@/module/utils/index'
 import { getDouyinID } from '@/module/platform/douyin/getid'
-import { buildDouyinLivePayload, type DouyinLiveItem, type DouyinRoomData } from '@/module/platform/douyin/shared/live'
+import { buildDouyinLivePayload } from '@/module/platform/douyin/shared/live'
+import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/types'
 import { getDouyinWorkCoverUrl, type DouyinAweme } from '@/module/platform/douyin/work-type'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'

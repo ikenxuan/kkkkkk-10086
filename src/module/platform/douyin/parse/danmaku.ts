@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
 import { generateDouyinASS } from './danmaku-ass'
 import {
   buildDouyinFfmpegPlan,
@@ -12,20 +13,6 @@ import {
   selectCommandCwd,
   toCommandPath
 } from './danmaku-ffmpeg'
-
-/** 单条抖音弹幕 */
-export interface DouyinDanmakuElem {
-  /** 弹幕 ID */
-  danmaku_id: string
-  /** 出现时间，毫秒 */
-  offset_time: number
-  /** 弹幕原文 */
-  text: string
-  /** 平台侧的弹幕类型 */
-  danmaku_type?: number
-  /** 点赞数 */
-  digg_count?: number
-}
 
 /** 一个抖音表情占位符及其图片地址 */
 export interface DouyinEmojiInfo {

@@ -1,44 +1,5 @@
 import { Common } from '@/module/utils/index'
-
-/**
- * 直播间信息数据里的房间项，字段名与 amagi 的 `Datum` / `Room` 对齐。
- * 各调用点统一引这一份而不是各自抄一个窄接口：`like_count`、`has_commerce_goods`、`stream_url` 都是卡片要用的，抄窄了就会漏在外面。
- */
-export interface DouyinLiveItem {
-  cover?: { url_list?: string[] }
-  has_commerce_goods?: boolean
-  id_str?: string
-  like_count?: number
-  owner?: { web_rid?: string }
-  room_view_stats?: { display_value?: number | string }
-  stats?: {
-    like_count?: number
-    total_user_str?: number | string
-    user_count_str?: number | string
-  }
-  stream_url?: {
-    default_resolution?: string
-    extra?: { height?: number, width?: number }
-    /**
-     * 档位名 -> flv 拉流地址。
-     *
-     * 这里**不**直接 import amagi 的 `DatumStreamurl`：那个类型把 `resolution_name`
-     * 挂在 `AdditionalStreamurl` 上而不是 `DatumStreamurl` 上（d.ts:19673 vs 19401），
-     * 换过去会让下面 `liveResolution()` 的画质名兜底分支变成读一个「类型上不存在」的字段，
-     * 等于悄悄改掉那条兜底的含义。所以这里是纯加字段。
-     */
-    flv_pull_url?: Record<string, string>
-    /** 单条 hls 地址，与 `hls_pull_url_map` 是同一份流的两种给法 */
-    hls_pull_url?: string
-    /** 档位名 -> hls 拉流地址，键集合与 `flv_pull_url` 对齐 */
-    hls_pull_url_map?: Record<string, string>
-    /** SDK 拉流描述，本仓暂不解析，声明出来是为了不再被窄接口丢掉 */
-    live_core_sdk_data?: Record<string, unknown>
-    resolution_name?: Record<string, string>
-  }
-  title?: string
-  user_count_str?: number | string
-}
+import type { DouyinLiveItem } from '@/module/platform/douyin/types'
 
 /**
  * flv 档位的偏好顺序。
@@ -195,11 +156,6 @@ const isStringMap = (value: unknown): value is Record<string, string> =>
 /** 「存在但是空串」是抖音的常态，判据只能是非空字符串 */
 const usableUrl = (value: unknown): string =>
   typeof value === 'string' && value.trim() !== '' ? value : ''
-
-/** 用户主页数据里 `room_data` 反序列化后的形状 */
-export interface DouyinRoomData {
-  owner?: { web_rid?: string }
-}
 
 /** 直播卡片正文与页脚用到的主播字段 */
 export interface DouyinLiveAnchor {

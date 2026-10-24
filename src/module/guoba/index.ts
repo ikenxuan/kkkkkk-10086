@@ -13,7 +13,7 @@
  * 加载 app 或启动 API 服务，面板一打开就会重复执行插件的启动副作用。
  * 下面的 barrel 转发受同一条约束——只能挂纯声明式的表单模块。
  */
-import * as sections from './schemas/index'
+import * as sections from '@/module/guoba/schemas/index'
 import Config from '@/module/utils/config/Config'
 import { isRecord as isPlainRecord } from '@/module/utils/primitives/record'
 
@@ -23,7 +23,7 @@ import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export * from './helpers'
 export * from './shared'
-export * from './schemas/index'
+export * from '@/module/guoba/schemas/index'
 
 /** 锅巴只允许写入 `getConfigData()` 暴露的九个配置域。 */
 const CONFIG_NAMES = [

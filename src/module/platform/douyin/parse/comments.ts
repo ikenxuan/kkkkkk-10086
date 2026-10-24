@@ -10,6 +10,7 @@ import {
   type RichTextEmojiDefinition,
   type RichTextMatcher
 } from '@kkk/richtext'
+import type { DouyinCommentsPayload, RawDouyinComment } from '@/module/platform/douyin/types'
 import { Config, Networks, baseHeaders } from '@/module/utils/index'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { firstUrl } from '@/module/utils/primitives/record'
@@ -26,31 +27,6 @@ export interface DouyinEmoji {
 /** 评论中的 @ 用户扩展 */
 export interface ExtraSecUid {
   sec_uid: string
-}
-
-interface RawDouyinComment {
-  cid?: string
-  aweme_id?: string
-  user: { nickname?: string, avatar_thumb?: { url_list?: string[] } }
-  text: string
-  ip_label?: string
-  create_time: number
-  label_type?: number
-  label_text?: string
-  sticker?: { animate_url?: { url_list?: string[] } }
-  digg_count: number
-  image_list?: Array<{ origin_url?: { url_list?: string[] } }>
-  label_list?: Array<{ text?: string }>
-  text_extra?: RawTextExtra[]
-  reply_comment_total?: number
-  reply_to_reply_id?: string
-  reply_to_username?: string
-  is_author_digged?: boolean
-}
-
-/** 评论接口返回结构 */
-export interface DouyinCommentsPayload {
-  data: { comments: RawDouyinComment[] | null }
 }
 
 /**
