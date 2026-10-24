@@ -3,19 +3,13 @@ import { ffmpeg, ffprobe } from '@/module/utils/media/ffmpeg'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 弹幕来源平台 */
-export type DanmakuSource = 'bilibili' | 'douyin'
+export type DanmakuSource = 'bilibili'
 
-/**
- * 各平台弹幕原始条目。B站使用 `progress`/`content`/`mode`，
- * 抖音使用 `offset_time`/`time`/`text`，故字段均为可选。
- */
+/** B站弹幕原始条目 */
 export interface DanmakuItem {
   progress?: number | string
   content?: string
   mode?: number | string
-  offset_time?: number | string
-  time?: number | string
-  text?: string
 }
 
 /** 弹幕烧录选项 */
@@ -89,24 +83,15 @@ const getVideoResolution = async (filepath: string): Promise<VideoResolution> =>
   return { width: 1920, height: 1080 }
 }
 
-const normalizeDanmaku = (source: DanmakuSource, item: DanmakuItem): NormalizedDanmaku => {
-  if (source === 'bilibili') {
-    return {
-      time: Number(item.progress || 0) / 1000,
-      text: item.content,
-      mode: Number(item.mode || 1)
-    }
-  }
-
+const normalizeDanmaku = (item: DanmakuItem): NormalizedDanmaku => {
   return {
-    time: Number(item.offset_time || item.time || 0) / 1000,
-    text: item.text,
-    mode: 1
+    time: Number(item.progress || 0) / 1000,
+    text: item.content,
+    mode: Number(item.mode || 1)
   }
 }
 
 const generateAss = (
-  source: DanmakuSource,
   danmakuList: DanmakuItem[],
   width: number,
   height: number,
@@ -137,7 +122,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`
 
   const lines: string[] = []
   const items = danmakuList
-    .map(item => normalizeDanmaku(source, item))
+    .map(normalizeDanmaku)
     .filter(item => item.text && item.time >= 0)
     .sort((a, b) => a.time - b.time)
 
@@ -151,9 +136,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`
     const end = secondsToAssTime(item.time + scrollTime)
     const text = escapeAss(item.text)
 
-    if (source === 'bilibili' && item.mode === 5) {
+    if (item.mode === 5) {
       lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,{\\an8\\pos(${Math.floor(width / 2)},${y + font.size})}${text}`)
-    } else if (source === 'bilibili' && item.mode === 4) {
+    } else if (item.mode === 4) {
       lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,{\\an2\\pos(${Math.floor(width / 2)},${height - y})}${text}`)
     } else {
       const textWidth = Math.max(font.size * 4, text.length * font.size)
@@ -182,7 +167,7 @@ export const burnDanmaku = async (
   if (!danmakuList?.length) return false
   const resolution = await getVideoResolution(videoPath)
   const assPath = videoPath.replace(/\.[^.]+$/, `_${source}_danmaku.ass`)
-  await fs.promises.writeFile(assPath, generateAss(source, danmakuList, resolution.width, resolution.height, options), 'utf8')
+  await fs.promises.writeFile(assPath, generateAss(danmakuList, resolution.width, resolution.height, options), 'utf8')
 
   try {
     const assFilterPath = normalizeFilterPath(assPath)
