@@ -24,7 +24,8 @@
  * - **样本吞吐**：读完这 N 字节花了多久。限速是吞吐问题不是延迟问题
  *   （被限在 0.1 MB/s 的节点握手可能很快），所以光测延迟抓不到用户遇到的那个毛病。
  *
- * 排序以吞吐为主、TTFB 为辅：吞吐才是决定 32MB 要下多久的量。
+ * 排序以吞吐为主、TTFB 为辅：吞吐才是决定 32MB 要下多久的量。吞吐先分桶再比，
+ * 理由见 `THROUGHPUT_BUCKET_BYTES_PER_SECOND`。
  *
  * ## 成本与缓存
  *
@@ -46,6 +47,16 @@ export const DEFAULT_PROBE_TIMEOUT_MS = 5000
 /** 探测结果的缓存时长 */
 export const PROBE_TTL_MS = 10 * 60 * 1000
 
+/**
+ * 吞吐比较的桶宽：128KB/s。
+ *
+ * 样本固定 64KB，读数只能是「64KB ÷ 整数毫秒」—— 21ms 上差 1ms 就是 4.8%，相邻两档
+ * 之间根本没有中间值，比到这个精度等于让取整误差决定赢家（实测同一批候选隔几分钟
+ * 跑两次会选出不同的第一名）。桶宽沿用 BiliPai `scoreCdnCandidate` 的
+ * `speedScore = kbps / 128`，它同样是刻意把瞬时速度做粗。
+ */
+export const THROUGHPUT_BUCKET_BYTES_PER_SECOND = 128 * 1024
+
 /** 防止长期运行的实例无界增长。 */
 const PROBE_CAPACITY = 128
 
@@ -60,6 +71,8 @@ export interface CdnProbeResult {
   ttfbMs: number
   /** 样本吞吐，字节/秒；没读到字节时为 0 */
   bytesPerSecond: number
+  /** 吞吐可不可信：body 在 1ms 内读完时分母被钳到 1，算出来的值误差没有上界 */
+  throughputTrusted: boolean
   /** HTTP 状态码，拿不到时 undefined */
   status?: number
   /** 失败原因，成功时 undefined */
@@ -148,7 +161,7 @@ export const probeCdnUrl = async (url: string, options: ProbeOptions = {}): Prom
     // 4xx/5xx 直接判失败：这条地址现在就是不能用，读不读它的响应体都一样。
     if (status >= 400) {
       response.data.destroy?.()
-      return { url, host, ok: false, ttfbMs, bytesPerSecond: 0, status, error: `HTTP ${status}` }
+      return { url, host, ok: false, ttfbMs, bytesPerSecond: 0, throughputTrusted: false, status, error: `HTTP ${status}` }
     }
 
     let received = 0
@@ -165,15 +178,17 @@ export const probeCdnUrl = async (url: string, options: ProbeOptions = {}): Prom
       response.data.on('error', reject)
     })
 
-    const totalMs = Math.max(1, Date.now() - startedAt)
     // 吞吐只按「读 body 的那段时间」算，把握手摘出去：握手是一次性成本，要预测的是接下来几十兆的持续速率
-    const bodyMs = Math.max(1, totalMs - ttfbMs)
+    const rawBodyMs = Date.now() - startedAt - ttfbMs
+    const bodyMs = Math.max(1, rawBodyMs)
     return {
       url,
       host,
       ok: received > 0,
       ttfbMs,
       bytesPerSecond: received > 0 ? received / (bodyMs / 1000) : 0,
+      // 分母落在钳位上说明「快到测不出」，不是一个可比的速度
+      throughputTrusted: received > 0 && rawBodyMs >= 1,
       status
     }
   } catch (error: unknown) {
@@ -184,6 +199,7 @@ export const probeCdnUrl = async (url: string, options: ProbeOptions = {}): Prom
       ok: false,
       ttfbMs: Date.now() - startedAt,
       bytesPerSecond: 0,
+      throughputTrusted: false,
       error: typeof code === 'string' ? code : String(error)
     }
   } finally {
@@ -192,16 +208,18 @@ export const probeCdnUrl = async (url: string, options: ProbeOptions = {}): Prom
 }
 
 /**
- * 成功的一律排在失败的前面；成功者之间比吞吐（高的在前），吞吐打平（差在 5% 以内，
- * 属于测量噪声）时比 TTFB。失败者之间比 TTFB —— 快速失败的（比如立刻 403）
- * 比慢慢超时的更不值得再试，所以慢的反而排前面。
+ * 成功的一律排在失败的前面；成功者之间比吞吐桶（高的在前），同桶时比 TTFB。
+ * 失败者之间比 TTFB —— 快速失败的（比如立刻 403）比慢慢超时的更不值得再试，
+ * 所以慢的反而排前面。
  */
 const compareProbes = (a: CdnProbeResult, b: CdnProbeResult): number => {
   if (a.ok !== b.ok) return a.ok ? -1 : 1
   if (!a.ok) return b.ttfbMs - a.ttfbMs
-  const faster = Math.max(a.bytesPerSecond, b.bytesPerSecond)
-  const gap = Math.abs(a.bytesPerSecond - b.bytesPerSecond)
-  if (faster > 0 && gap / faster > 0.05) return b.bytesPerSecond - a.bytesPerSecond
+  // 钳位产物（64KB / 1ms = 64MB/s）跟真实读数同场比必然赢，而它恰恰是误差没有上界的那个
+  if (!a.throughputTrusted || !b.throughputTrusted) return a.ttfbMs - b.ttfbMs
+  const bucketA = Math.floor(a.bytesPerSecond / THROUGHPUT_BUCKET_BYTES_PER_SECOND)
+  const bucketB = Math.floor(b.bytesPerSecond / THROUGHPUT_BUCKET_BYTES_PER_SECOND)
+  if (bucketA !== bucketB) return bucketB - bucketA
   return a.ttfbMs - b.ttfbMs
 }
 
@@ -236,7 +254,7 @@ export const probeAndOrderCdnUrls = async (
 
   const results = await Promise.all(head.map(async url => {
     const host = readHost(url)
-    if (host === null) return { url, host: '', ok: false, ttfbMs: 0, bytesPerSecond: 0, error: 'bad url' }
+    if (host === null) return { url, host: '', ok: false, ttfbMs: 0, bytesPerSecond: 0, throughputTrusted: false, error: 'bad url' }
     const cached = recall(host, now)
     if (cached) return { ...cached, url }
     const result = await probeCdnUrl(url, options)
@@ -252,7 +270,8 @@ export const probeAndOrderCdnUrls = async (
   const ordered = [...results].sort(compareProbes)
   const best = ordered[0]
   if (best?.ok) {
-    const speed = `${(best.bytesPerSecond / 1024).toFixed(0)}KB/s`
+    // 测不准那条别报具体数字：日志里一个「64000KB/s」会让人去查根本不存在的限速
+    const speed = best.throughputTrusted ? `${(best.bytesPerSecond / 1024).toFixed(0)}KB/s` : '吞吐测不准'
     kkkLogger.debug(`[CDN测速] ${results.length} 个节点，选中 ${best.host}（${speed}, TTFB ${best.ttfbMs}ms）`)
   }
   return [...ordered.map(result => result.url), ...tail]

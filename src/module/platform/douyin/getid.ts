@@ -134,12 +134,13 @@ export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData
           sec_uid: url.match(/user\/([a-zA-Z0-9_-]+)\b/)?.[1]
         })
       ],
+      // 排在最后，所以 query 里的 music_id 只会接管别的模式都不认的链接（对口型挑战分享的 share/trends 就只有这一种形式）
       [
         'music',
-        url => /music\/\d+/.test(url),
+        url => /music\/\d+/.test(url) || /[?&]music_id=\d+/.test(url),
         url => ({
           type: 'music_work',
-          music_id: url.match(/music\/(\d+)/)?.[1]
+          music_id: (/music\/(\d+)/.exec(url) ?? /[?&]music_id=(\d+)/.exec(url))?.[1]
         })
       ]
     ]

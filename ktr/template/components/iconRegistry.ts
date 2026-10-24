@@ -10,20 +10,38 @@ import {
   SiVivo,
   SiXiaomi
 } from '@icons-pack/react-simple-icons'
-import { Play as PhPlay, Question } from '@phosphor-icons/react'
 import {
-  AlertCircle,
-  AlertTriangle,
-  BarChart3,
+  ArrowsClockwise,
+  Bell,
+  ChartBar,
+  ChartLineUp,
+  Link,
+  ListChecks,
+  MagicWand,
+  Monitor as PhMonitor,
+  PaperPlaneRight,
+  Play as PhPlay,
+  Question,
+  // Record 与 TS 内置的 Record 工具类型同名，不重命名会遮住下面 iconRegistry 的类型标注
+  Record as PhRecord,
+  Robot,
+  RocketLaunch,
+  Scroll,
+  SlidersHorizontal,
+  ToggleRight
+} from '@phosphor-icons/react'
+import {
   BellRing,
   Bookmark,
   Bot,
   Box,
   Calendar,
   Camera,
+  ChartColumn,
   Check,
-  CheckCircle,
-  CheckCircle2,
+  CircleAlert,
+  CircleCheck,
+  CircleCheckBig,
   CircleEllipsis,
   CircleFadingArrowUp,
   Clock,
@@ -33,12 +51,11 @@ import {
   Cpu,
   Crown,
   Download,
-  Edit,
   ExternalLink,
   Eye,
   EyeOff,
+  FilePlay,
   FileText,
-  FileVideo,
   Gamepad2,
   Gift,
   GitBranch,
@@ -48,7 +65,7 @@ import {
   Image,
   Info,
   LayoutTemplate,
-  Loader2,
+  LoaderCircle,
   MapPin,
   Maximize,
   Menu,
@@ -77,10 +94,12 @@ import {
   Smartphone,
   Sparkles,
   Square,
+  SquarePen,
   Star,
   Sun,
   Terminal,
-  Trash2,
+  Trash,
+  TriangleAlert,
   Upload,
   User,
   UserPlus,
@@ -122,17 +141,17 @@ import {
  * Help.tsx 拿插件配置里的图标名动态查这张表。
  */
 export const iconRegistry: Record<string, ComponentType<any>> = {
-  // === lucide (62 icons) ===
-  'lucide:alert-circle': AlertCircle,
-  'lucide:alert-triangle': AlertTriangle,
+  // === lucide (68 icons) ===
+  'lucide:alert-circle': CircleAlert,
+  'lucide:alert-triangle': TriangleAlert,
   'lucide:bookmark': Bookmark,
   'lucide:bot': Bot,
   'lucide:box': Box,
   'lucide:calendar': Calendar,
   'lucide:camera': Camera,
   'lucide:check': Check,
-  'lucide:check-circle': CheckCircle,
-  'lucide:check-circle-2': CheckCircle2,
+  'lucide:check-circle': CircleCheckBig,
+  'lucide:check-circle-2': CircleCheck,
   'lucide:circle-ellipsis': CircleEllipsis,
   'lucide:circle-fading-arrow-up': CircleFadingArrowUp,
   'lucide:clock': Clock,
@@ -142,18 +161,18 @@ export const iconRegistry: Record<string, ComponentType<any>> = {
   'lucide:cpu': Cpu,
   'lucide:crown': Crown,
   'lucide:download': Download,
-  'lucide:edit': Edit,
+  'lucide:edit': SquarePen,
   'lucide:external-link': ExternalLink,
   'lucide:eye': Eye,
   'lucide:eye-off': EyeOff,
   'lucide:file-text': FileText,
-  'lucide:file-video': FileVideo,
+  'lucide:file-video': FilePlay,
   'lucide:git-branch': GitBranch,
   'lucide:hash': Hash,
   'lucide:heart': Heart,
   'lucide:info': Info,
   'lucide:layout-template': LayoutTemplate,
-  'lucide:loader-2': Loader2,
+  'lucide:loader-2': LoaderCircle,
   'lucide:map-pin': MapPin,
   'lucide:maximize': Maximize,
   'lucide:message-circle': MessageCircle,
@@ -183,7 +202,7 @@ export const iconRegistry: Record<string, ComponentType<any>> = {
   'lucide:star': Star,
   'lucide:sun': Sun,
   'lucide:terminal': Terminal,
-  'lucide:trash-2': Trash2,
+  'lucide:trash-2': Trash,
   'lucide:upload': Upload,
   'lucide:user': User,
   'lucide:user-plus': UserPlus,
@@ -196,7 +215,7 @@ export const iconRegistry: Record<string, ComponentType<any>> = {
   'mingcute:article-line': FileText,
   'mingcute:bell-ringing-fill': BellRing,
   'mingcute:bookmark-fill': Bookmark,
-  'mingcute:chart-bar-fill': BarChart3,
+  'mingcute:chart-bar-fill': ChartColumn,
   'mingcute:comment-2-fill': MessageCircle,
   'mingcute:eye-fill': Eye,
   'mingcute:file-text-line': FileText,
@@ -273,9 +292,24 @@ export const iconRegistry: Record<string, ComponentType<any>> = {
   'tabler:message-circle': MessageCircle,
   'tabler:scan': ScanLine,
 
-  // === ph / phosphor (2 icons) ===
+  // === ph / phosphor (17 icons) ===
+  'ph:arrows-clockwise-fill': ArrowsClockwise,
+  'ph:bell-fill': Bell,
+  'ph:chart-bar-fill': ChartBar,
+  'ph:chart-line-up-fill': ChartLineUp,
+  'ph:link-fill': Link,
+  'ph:list-checks-fill': ListChecks,
+  'ph:magic-wand-fill': MagicWand,
+  'ph:monitor-fill': PhMonitor,
+  'ph:paper-plane-right-fill': PaperPlaneRight,
   'ph:play-fill': PhPlay,
   'ph:question-fill': Question,
+  'ph:record-fill': PhRecord,
+  'ph:robot-fill': Robot,
+  'ph:rocket-launch-fill': RocketLaunch,
+  'ph:scroll-fill': Scroll,
+  'ph:sliders-horizontal-fill': SlidersHorizontal,
+  'ph:toggle-right-fill': ToggleRight,
 
   // === solar (1 icon) mapped to lucide-react ===
   'solar:calendar-linear': Calendar,
@@ -284,7 +318,13 @@ export const iconRegistry: Record<string, ComponentType<any>> = {
   'heroicons-outline:menu-alt-2': Menu,
 
   // === bi (1 icon) ===
-  'bi:image': BiImage
+  'bi:image': BiImage,
+
+  // === logos (1 icon) mapped to react-icons ===
+  'logos:tiktok-icon': FaTiktok,
+
+  // === streamline-ultimate (1 icon) mapped to simple-icons ===
+  'streamline-ultimate:bilibili-logo-bold': SiBilibili
 }
 
 export const DEFAULT_FALLBACK_ICON = HelpCircle

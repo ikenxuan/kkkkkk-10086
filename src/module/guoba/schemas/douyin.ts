@@ -49,13 +49,15 @@ export const douyin: GuobaSchema[] = [
   sw('douyin.douyintool', '抖音解析开关（旧版键）', '受总开关影响'),
   sw('douyin.switch', '抖音解析开关', '受总开关影响'),
   select('douyin.douyinTip', '抖音解析选项（旧版键）', [
-    option('提示信息'),
-    option('背景音乐'),
-    option('评论图'),
-    option('视频'),
-    option('图集')
-  ], '抖音解析可选。已被「发送内容」取代，保留以兼容旧配置；可多选', true),
-  select('douyin.sendContent', '发送内容', sendContentOptions.filter(item => item.value !== 'image'), `解析时发送的内容，可选值：info、comment、video${PARSE_GATE}`, true),
+    option('提示信息', 'tip'),
+    option('背景音乐', 'music'),
+    option('评论图', 'comment'),
+    option('视频', 'video'),
+    option('图集', 'image'),
+    option('直播', 'live')
+  ], '抖音解析可选。面板上选的是中文、落盘存的是英文值（tip / music / comment / video / image / live），旧配置里的中文值读取时自动归一化；已被「发送内容」取代，保留以兼容旧配置，可多选', true),
+  select('douyin.sendContent', '发送内容', sendContentOptions.filter(item => item.value !== 'image'), `解析时发送的内容，可选值：info、comment、video、live${PARSE_GATE}`, true),
+  sw('douyin.liveStreamForward', '直播地址清单转发消息', `直播解析时在直播间信息卡之外另发一条合并转发，一条节点一个拉流地址（FLV / M3U8 各档），方便长按复制到播放器里看。地址来自那张卡已经拉到的数据，开着也不多发请求；关掉只剩信息卡。与「抖音直播录制」无关${PARSE_GATE}，且「发送内容」里要勾上「直播」`),
   num('douyin.numcomments', '评论解析数量（旧版键）', 0, 9999, '条', '抖音评论数量，范围1~无限条。已被「评论解析数量」取代，保留以兼容旧配置'),
   num('douyin.numcomment', '评论解析数量', 0, 9999, '条', `抖音评论数量（新项目配置名，兼容 numcomments）${COMMENT_GATE}`),
   num('douyin.subCommentLimit', '次级评论请求数量', 0, 100, '条', `次级评论请求数量${COMMENT_GATE}`),
@@ -77,6 +79,7 @@ export const douyin: GuobaSchema[] = [
     option('图片', 'image')
   ], `视频信息返回形式，可选值：text、image${PARSE_GATE}`),
   select('douyin.displayContent', '视频信息内容', displayContentOptions.filter(item => item.value !== 'desc'), `视频信息的内容，可选值：cover、title、author、stats${PARSE_GATE}，且「视频信息返回形式」要选「文本」`, true),
+  sw('douyin.douyinCdnProbe', 'CDN 测速自动选路', '下载前实测各候选地址再挑快的那个。测的是「首字节 + 一小段实际传输」而不是 ping：被限速的节点握手往往很快，只有真拉一段数据才分得出 0.1MB/s 和 10MB/s。每个地址最多 5 秒、只下 64KB，多个地址并发测，所以总耗时约等于最慢那个；结果按主机名缓存 10 分钟，接下来十分钟内的其它作品都直接复用。抖音这边确实有的可挑：一条视频源的 url_list 恒给 3 个地址且是 3 个不同主机（v26-weba / v26-web / www.douyin.com），加上 snssdk 兜底共 4 个，实测速度能差出一个数量级，snssdk 那条尤其不稳。默认开：关掉之后「随机撞到被限速的节点」只能靠一次真实失败换来经验，而那次失败在用户那边就是一次解析失败。代价是碰到没测过的主机时多等最多 5 秒，同一台主机只付一次'),
   ...danmakuSchemas('douyin'),
 
   divider('抖音直播录制'),

@@ -98,7 +98,7 @@ describe('highlightStack', () => {
   it('CJK 段落套上正文字体', () => {
     const html = highlightStack('Error: 平台返回了反爬页面', true)
 
-    expect(html).toContain('<span class="font-sans">平台返回了反爬页面</span>')
+    expect(html).toContain('<span class="font-[HarmonyOS_Sans_SC]">平台返回了反爬页面</span>')
   })
 })
 

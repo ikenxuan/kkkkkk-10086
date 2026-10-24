@@ -24,8 +24,8 @@ const temporaryDirectories: string[] = []
 const configurations: Cfg[] = []
 
 vi.mock('../../src/module/db/index', () => ({
-  getDouyinDB: async () => null,
-  getBilibiliDB: async () => null
+  getDouyinDB: async () => ({ syncConfigSubscriptions: vi.fn() }),
+  getBilibiliDB: async () => ({ syncConfigSubscriptions: vi.fn() })
 }))
 
 /** 两个博主、两个群，够覆盖「删一个群」「删空整条」「并发写不同条目」三种情况 */

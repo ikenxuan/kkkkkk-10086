@@ -1,24 +1,13 @@
 import { Config } from '@/module/utils/index'
 import { isRecord } from '@/module/utils/record'
 import { kkkLogger } from '@/module/utils/logger'
-import { expandBilibiliCdnCandidates, isUposMirrorUrl } from './cdn'
+import { expandBilibiliCdnCandidates, isBilibiliPcdnUrl, isUposMirrorUrl } from './cdn'
 import type { BilibiliDash, BilibiliPayload, BilibiliStreamUrls, BilibiliVideoStream } from '@/module/platform/bilibili/types'
-
-/** B站 PCDN 主机名（IP 编进域名的 mcdn.bilivideo.cn 与 szbdyd.com）：只有国内运营商 DNS 解析得出，其余环境下载必失败 */
-const BILIBILI_PCDN_HOST = /(^|\.)(mcdn\.bilivideo\.cn|szbdyd\.com)$/i
 
 /** 一路流上的全部地址，按「主地址在前」排好。两种流的键名不同，见 {@link BilibiliStreamUrls.url}。 */
 const readStreamUrls = (stream: BilibiliStreamUrls | undefined): string[] =>
   [stream?.base_url, stream?.url, ...(stream?.backup_url ?? [])]
     .filter((url): url is string => typeof url === 'string' && url.length > 0)
-
-const isPcdnUrl = (url: string): boolean => {
-  try {
-    return BILIBILI_PCDN_HOST.test(new URL(url).hostname)
-  } catch {
-    return false
-  }
-}
 
 /**
  * 按 `[base_url, ...backup_url]` 挑第一个非 PCDN 的地址；全是 PCDN 才退回 base_url。
@@ -28,7 +17,7 @@ const isPcdnUrl = (url: string): boolean => {
 export const pickBilibiliStreamUrl = (stream: BilibiliStreamUrls | undefined): string => {
   const candidates = readStreamUrls(stream)
   if (candidates.length === 0) return ''
-  const direct = candidates.find(url => !isPcdnUrl(url))
+  const direct = candidates.find(url => !isBilibiliPcdnUrl(url))
   if (direct) return direct
   kkkLogger.warn('[Bilibili] 播放地址只给到 PCDN 节点，本机若解析不了该域名下载会失败：' + candidates[0])
   return candidates[0]!

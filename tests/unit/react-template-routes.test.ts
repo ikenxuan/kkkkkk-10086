@@ -38,6 +38,7 @@ const expectedRoutes = [
   'other/live-photo-tip',
   'other/qrlogin',
   'other/runtime',
+  'other/updateHelp',
   'other/version_warning',
   'statistics/global',
   'statistics/group',
@@ -66,7 +67,7 @@ const discoverTemplateRoutes = (directory: string): string[] => readdirSync(dire
 describe('React template route registry', () => {
   it('freezes the complete upstream route set in deterministic order', () => {
     expect(REACT_TEMPLATE_ROUTES).toEqual(expectedRoutes)
-    expect(REACT_TEMPLATE_ROUTES).toHaveLength(35)
+    expect(REACT_TEMPLATE_ROUTES).toHaveLength(36)
     expect([...REACT_TEMPLATE_ROUTES].sort((left, right) => left.localeCompare(right, 'en')))
       .toEqual(REACT_TEMPLATE_ROUTES)
   })

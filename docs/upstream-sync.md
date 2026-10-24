@@ -4,21 +4,38 @@
 
 按平台分行而不是记一个全局 sha：各平台进度天然不一致。
 
-「上游 sha」指**上游该平台目录最后一次改动的 commit**，不是上游 HEAD。对齐时以它为准，因为该平台在那之后没有新变化。
+「上游 sha」指**本仓已对齐到的那个上游 commit**，不是上游 HEAD。对齐时以它为准：这一列只回答「已对齐到此」，不保证它同时就是上游该平台目录最后一次改动。
 
 ## 对齐表
 
 | 平台 | 上游 sha | 上游日期 | 上游版本 | 本仓 commit | 对齐范围 |
 |---|---|---|---|---|---|
-| bilibili | `f9932f8d` | 2026-09-03 | 2.42.4 | `3be55569` `2669ab0d` +本次 | 调用形态已对齐：中文方法名映射删除，全部调用点改走 amagi v6 英文 fetcher。`-352` voucher 提取已合并成一处、路径扩到 8 条（见下），但真实 voucher 位置仍未确证。opus `node_type: 4` 站内图文链接已跟进 |
-| douyin | `3cf285ae` | 2026-09-01 | 2.42.3 | `3be55569` `097807a0` `6d348d8c` | 调用形态已对齐。**扫码登录已跟到 passport 接口**（见下）。`live-room.ts` 的两步补号时序是本仓设施，上游无对应物 |
-| kuaishou | `f4b0c23e` | 2026-08-17 | 2.42.3 | `3be55569` | 调用形态已对齐，同上。`getdata.ts` 的 `KUAISHOU_METHODS` 常量表是本仓设施 |
-| xiaohongshu | `da7bfd2d` | 2026-08-18 | 2.42.3 | `3be55569` | 调用形态已对齐，同上。上一次同步（`docs/superpowers/plans/2026-08-19-xiaohongshu-v2421-sync.md`）只记了版本号 `v2.42.1` 没记 sha，无法判定同步到了哪一刻，这份表从本次起补上 |
-| 渲染 / 模板 | `ac96199` `e498c5f` | 2026-09-03 | 2.42.4 | 本次 | 隐水印整套删除、页脚版本信息强制常显；登录二维码中心嵌触发者头像 |
+| bilibili | `f9932f8d` | 2026-09-03 | 2.42.4 | `3be55569` `2669ab0d` +本次 | 调用形态已对齐：中文方法名映射删除，全部调用点改走 amagi 英文 fetcher（现为 v7 实例制）。`-352` voucher 提取已合并成一处、路径扩到 8 条（见下），但真实 voucher 位置仍未确证。opus `node_type: 4` 站内图文链接已跟进 |
+| douyin | `840ce1a9` | 2026-10-02 | 2.44.0 | `3be55569` `097807a0` `6d348d8c` | 调用形态已对齐。**扫码登录已跟到 passport 接口**（见下）。`live-room.ts` 的两步补号时序是本仓设施，上游无对应物。2026-10-14 清账：`3e13d29f`（剧集视频类型）与 `840ce1a9`（评论图二维码改走 `www.douyin.com` 规范短链）已移植，`ff54ba57` 与 `f4b53125` 判不移植，理由见「刻意不跟上游的地方」第 7 条 |
+| kuaishou | `592ef877` | 2026-09-04 | 2.42.4 | `3be55569` | 调用形态已对齐，同上。`getdata.ts` 的 `KUAISHOU_METHODS` 常量表是本仓设施。amagi 的 H5 迁移（`592ef877`）已移植，2026-10-05 核实：三个方法信封完全一致，剥壳只剥一层，表情表**故意**留在 GraphQL 形状（里面那层 `data` 留给调用点） |
+| xiaohongshu | `0659c2be` | 2026-09-20 | 2.43.1 | `3be55569` | 调用形态已对齐，同上。评论形状（`0659c2be`）已核实无需移植：本仓在边界用 `pickPictureUrl` 同时吃下两种 `pictures` 形状，amagi 的类型改名也没引进来。免 CK 的 Cookie 硬闸已否决，理由见「刻意不跟上游的地方」第 7 条 |
+| 渲染 / 模板 | `ac96199` `e498c5f` | 2026-09-03 | 2.42.4 | 本次 | 隐水印整套删除、页脚版本信息强制常显；登录二维码中心嵌触发者头像。2026-10-14 清账另确认已对齐：`4f62fdea`（字体改走 npm 包）、`e0f9212e`（两个统计模板重写）、`ee224747`（LivePhotoTip）、`0e8f4798`（emoji）、`fc27e29c`（changelog 版式）、`a232c689`（`rawBody`） |
+| 工具 / 错误处理 | `a232c689` | 2026-10-05 | 2.44.0 | — | v7 分层错误、调用栈高亮（`6b7a9555`）、`rawBody` 均已对齐，本仓的 `rawBody` 还额外过了脱敏链。**请求轨迹刻意不移植** —— trace 里每条 URL 都带签名参数，而错误卡片要发回群里；信封里的结构化字段走 `ErrorHandler/diagnostics.ts` 的 `collectApiDiagnostics` 已经够用 |
+| 帮助 / 命令 | `2ed7335d` | 2026-10-07 | 2.44.1 | 本次 | `#kkk更新帮助` 与 `other/updateHelp` 面板已移植成简化版：只展示 `tooling/release-channel.ts` 已有的数据（分支、通道、本地版本）加上 `utils/update-check.ts` 落盘的远端版本，**不查 npm dist-tag**（用户 2026-10-15 拍板）。另有**明确不跟一条**：`7ac86556`（上游移除 `#kkk设置推送机器人`，本仓没有 Web 面板可替代，跟着删是净减功能） |
 
-上游基准：HEAD `f9932f8d`（2026-09-03，v2.42.4），分支 `main`。
+上游基准：分支 `main`，**上游 HEAD** 是 `6f55f750`（2026-10-12，v2.45.1-beta.1）。各平台对齐点按上表逐行记，不记全局 sha —— 把「本仓对齐到哪」和「上游 HEAD 是什么」写成一句会误导，这里曾经就是那样写的，而两者之间差了 112 条提交。
 
-### 本轮扫描：`c5512ace..f9932f8d` 共 5 个提交，3 个已移植
+### 清账：`f9932f8d..6f55f750` 共 112 条（2026-10-14）
+
+`f9932f8d`（上一轮写在这里的全局基准）到上游 HEAD 之间的 112 条提交已逐条清账：
+
+| 桶 | 条数 | 含义 |
+|---|---|---|
+| 已拍板 / 已移植 / 前两轮已扫 | 63 | 命中已有拍板，或已完成迁移 |
+| 功能性候选（已深挖） | 9 | 动了平台解析 / 推送 / 模板 / 错误处理 / 工具 |
+| 上游专属 | 10 | `packages/web` 面板、docs、构建配置、pkg.pr.new |
+| 发版 / CI 噪声 | 30 | `chore: release`、`fix: ci`、`deps: update` |
+
+条数按 `compare/f9932f8d...main` 的 `total_commits` 取 112：上游 v7 迁移走长命 PR 分支（#359），分支上把 main 合回来过一次再 revert，于是 `6b64a9c1`/`68b9f0bf` 与 `ac5d3c29`/`2f5319b7` 各在历史里出现两遍，另有一个空 merge 和一个 revert —— 按 `--first-parent` 数会少 7 条。
+
+清账结论：**缺口集中在模板与工具层，不在平台解析层**。这也是上面对齐表补出「工具 / 错误处理」与「帮助 / 命令」两行的原因。
+
+### 上一轮扫描：`c5512ace..f9932f8d` 共 5 个提交，3 个已移植
 
 | 提交 | 处置 |
 |---|---|
@@ -63,7 +80,7 @@
 
 **两处刻意不照抄上游**：
 
-1. 四个 passport 方法走本仓包过的 `douyinFetcher`，不是上游那样直接引模块级裸函数。上游的 fetcher 取自 `Client({ cookies })` 建出来的实例，本仓是模块级裸导出 + 自己的包装层（见「amagi 本体版本」一节）。照抄的后果是失败从「抛 `AmagiError`」退化成「返回 `success: false`」，不显式检查就静默拿到 undefined。
+1. 四个 passport 方法走本仓包过的 `douyinFetcher`，不是上游那样直接引模块级裸函数。本仓的 fetcher 取自 `createClient()` 实例再过 `wrapAmagiClient` 一层（见「amagi 本体版本」一节）。照抄的后果是失败从「抛 `AmagiError`」退化成「返回 `success: false`」，不显式检查就静默拿到 undefined。
 2. `isSmsCodeVerifyWay` 经 `amagiClient` 惰性转口。直接 `import { isSmsCodeVerifyWay } from '@ikenxuan/amagi'` 会让整个测试文件在 **Vite 解析阶段**就 `packageEntryFailure`（amagi 的 exports map 里 `development` 条件指向未发布的 `src/index.ts`），`vi.mock` 根本来不及生效——实测「Tests no tests」。
 
 **顺带删掉四个死依赖**：`puppeteer` 与 `fingerprint-injector` 随本次移植失效；`sequelize` 源码里从未出现过；`simple-git` 在 `f54ed6d8` 删 art-template 时连代码一起删了、`package.json` 漏跟。
@@ -87,9 +104,13 @@
 | | 形态 |
 |---|---|
 | 上游 | git submodule `packages/amagi`，pin `6996c48a`，`workspace:*` 链进去（**该 submodule 本地未 checkout**，读不到上游在用的源码） |
-| 本仓 | 发布版 `^6.5.0`，实装 6.5.0 |
+| 本仓 | 钉在 `pkg.pr.new` 的 v7 预览构建（PR #203 未合并），实装 `7.1.0-alpha.203` |
 
 所以能对齐的是**调用形态与错误语义**，不是 amagi 本体版本。
+
+调用形态已经是 v7 的实例制：`utils/amagiClient.ts` 的 `currentClient()` 按 `[cookies, request]` 签名缓存 `createClient({ cookies, request, debug: true })`，四平台 fetcher 取 `client.<平台>.fetcher` 再过 `wrapAmagiClient` 把失败信封抛成 `AmagiError`，于是调用点只剩成功分支（`Success*Fetcher`）。cookie 与 UA 都是**构造期快照**，配置变了只能换实例 —— 所以签名里必须带 `request`，`sec-ch-ua` 是从构造期 UA 派生的。
+
+**URL 形式的 pin 发版前必须换成 registry 版本**：`package.json` 在 `files` 里、发版流程从不改写依赖，而 lockfile 对它记成 `resolution: {tarball: …}` 且没有 `integrity` 字段，`--frozen-lockfile` 照样 EXIT=0，所以 CI 全绿证明不了内容一致。预览包还会过期，过期后用户的全新安装直接装不上。
 
 ### 3. `softFetch` 白名单
 
@@ -127,43 +148,34 @@
 
 下一轮同步不要把这一支也删掉。
 
-也不要顺势把 `Base` 改成上游的 `class Base extends AmagiBase`：那个基类是为「持有 `Client({ cookies })` 实例」而存在的，而本仓的 fetcher 是模块级裸导出、cookie 由调用点显式传（见上面那节），没有实例状态可继承。反过来，保留下来的推送出卡口需要 `self.e` 与 `self.pushContext` 两样**每实例**的东西（发给谁、印不印群号），它们进不了模块级单例 —— 所以那层包装只能待在构造函数里。
+也不要顺势把 `Base` 改成上游的 `class Base extends AmagiBase`：本仓的客户端实例由 `amagiClient.ts` 按配置签名统一缓存复用，继承一个「每个 Base 子类各持一份实例」的基类等于把那层缓存拆掉。反过来，保留下来的推送出卡口需要 `self.e` 与 `self.pushContext` 两样**每实例**的东西（发给谁、印不印群号），它们进不了模块级单例 —— 所以那层包装只能待在构造函数里。
 
-## 待查：推送路径的空 cookie（本仓与上游的一处语义分叉）
+### 7. 清账确认不跟的上游提交（2026-10-14）
 
-`platform/bilibili/push.ts` 的 `getdata()` 里，拉视频动态稿件信息的 `fetchVideoInfo` 第二个实参是 `''`，也就是**不带 cookie**：
+这几条都已拍板不做。每条都记了**为什么**不做 —— 只有结论没有理由的记录，下一轮还是会被重新调研一遍。
 
-```ts
-await bilibiliFetcher.fetchVideoInfo({ bvid, typeMode: 'strict' }, '', buildAmagiRequestConfig())
-```
+- **TS 7 迁移**（`57af9206` `2362a4ba`）：本仓天花板是 TS 6.0.3。`typescript-eslint` 加载即抛 `does not support TS 7.0`，`pnpm lint` 整个崩掉；连它 canary 的 peer 区间都还是 `<6.1.0`，所以升 TS 7 的前置条件是换掉或绕开 typescript-eslint，不是改本仓代码。
+- **发布渠道整簇**（26 条，2026-10-05 → 10-08）：只移植显示层（`src/module/tooling/release-channel.ts`）与简化版 `other/updateHelp` 面板（2026-10-15 用户拍板，见对齐表「帮助 / 命令」一行）。dist-tag 那套、逐渠道订阅配置都不做 —— 本仓三个分支的版本号相同，分不出渠道；而上游 `7d639f14` 还顺带删掉了 release-please，本仓的 `CHANGELOG.md` 正由它生成。
+- **`packages/web` 全部**：本仓用锅巴（`src/module/guoba/schemas/`，按配置文件分），没有 Web 面板这个对应物。唯一要跟的是配置语义，已逐条查过。
+- **免 CK 小红书解析**（`fc730d96` / `f764ca7a` 的 Cookie 硬闸）：amagi 的实测记录写明游客 CK 下 `xsec_token` 与「笔记 + 发放它的会话」双重绑定、跨会话必 461，而本仓的 token 来自用户转发的分享链 —— 那是**别人会话**发出来的，免 CK 路径对本仓的主要使用场景可能压根不通。上游自己也是把硬闸注释掉而不是删掉，说明对稳定性没把握。
+- **`f4b53125` 的 `.data.user` → `.user`**：上游修的是他们自己两端不一致（组装端丢了信封、读取端还在剥）。`Detail_Data` 是插件自己组装的推送项、不是 amagi 的裸响应，形状取决于各自的组装代码；本仓组装（`douyin/push/fetch.ts` 的 `user_info`）与读取（`douyin/push/deliver.ts`）两端都带信封，照抄会把本仓改坏。
+- **`0659c2be` 的子评论 `pictures` 结构化**：本仓刻意保持 `string[]`，在边界把结构化对象扁平成 URL，两种形状都吃得下；父级评论本来就是结构化的、契约与上游新版逐字相同。子评论的 `pictures` 在模板里压根没渲染，照抄只会让契约多携带四个用不到的字段。
+- **`ff54ba57` 的 `touchAwemeCache`**：本仓 `KEEP_PER_TARGET` 保证每个订阅目标最新 100 条永远受保护，与清理跑在续期之前还是之后无关，免疫上游那个顺序陷阱，还多覆盖 B站直播场次。两套都上只会把陷阱引进来。
+- **axios 换回官方包**：`axios` 是别名 `npm:@karinjs/axios`，官方发布的版本号在本仓没有意义。别名是宿主 TRSS-Yunzai 生态的统一选择（`sqlite3` 同款），换回官方等于单方面脱队、可能和宿主及其他插件的 axios 行为分叉，而在装的这版没有已知影响本仓的缺陷（用户 2026-09-18 裁决）。
 
-上游同一处（`packages/core/src/platform/bilibili/push.ts:470`）是：
+## 已决：三处 B站 调用刻意匿名取（本仓与上游的一处语义分叉）
 
-```ts
-await bilibiliFetcher.fetchVideoInfo({ bvid, typeMode: 'strict' })
-```
+v7 下 cookie 由 `createClient({ cookies, request })` 实例自带，调用点不传就走实例 cookie，这一点本仓与上游一致。
+分叉在三处显式匿名的调用上，它们用 `buildAmagiRequestConfig('')` 写出 `Cookie: ''`：
 
-看着只是少传两个参数，实际语义相反，因为两边的 `bilibiliFetcher` 不是同一个东西：
+- `bilibili/push/deliver.ts` 的 `fetchVideoInfo`（推送路径）：推送量大，带登录态更容易把 ck 推上风控。
+- `bilibili/parse/bilibili.ts` 与 `bilibili/parse/dynamic-parse.ts` 的 `fetchComments`：评论接口本来不需要身份，带上只会多一层风控交叉校验。
 
-| | `bilibiliFetcher` 是什么 | cookie 从哪来 |
-|---|---|---|
-| 上游 | `amagiClientInstance.amagi.bilibili.fetcher`，取自用 `Client({ cookies })` 建出来的实例 | **实例自带**，调用点不传 |
-| 本仓 | `require('@ikenxuan/amagi').bilibiliFetcher`，模块级裸导出，没有绑定任何实例 | **只能由调用点显式传**，不传就是没有 |
+三处调用点都有注释写明是有意为之（这里刻意不写行号，按方法名找）。上游同一处（`packages/core/src/platform/bilibili/push.ts` 的 `fetchVideoInfo`）不传参，发的是配置里的 B站 cookie。
 
-所以上游那一行发的是配置里的 B站 cookie，本仓这一行发的是空 cookie。
+**为什么 `''` 真能匿名**：amagi 的 `resolveBoundRequest` 取 `headers.get("cookie") ?? boundCookie`，空串不是 nullish，所以会覆盖实例 cookie；不带参的 `buildAmagiRequestConfig()` 不写 `Cookie` 头，走实例 cookie。升 amagi 时要重核这条 `??`，它一旦改成 `||`，三处会静默变回带 ck。
 
-本仓其余 B站 调用点都显式传了 `Config.cookies.bilibili`，只有三处是 `''`：
-`push.ts` 的 `fetchVideoInfo`（推送路径），以及 `bilibili.ts` 里 one_video 与 dynamic_info 两条支线的 `fetchComments`。
-
-（这里刻意不写行号：先前写死的 `:390` / `:485` / `:644` 在几轮注释清理后已经全部漂掉。按方法名找。）
-
-**这不是 `3be55569` 改出来的**：`''` 从最初的云崽移植（`0471487d`）就在，那次移植把上游的
-「实例带 cookie」换成了「裸 fetcher + 显式传参」，而这几处没有跟着补上 cookie。
-
-**为什么值得记而不是直接改**：真机证据里撞 `-352` 的正是推送路径，而未登录请求本就是 gaia 风控
-盯的形状。但 `fetchVideoInfo` 带不带 ck 可能影响返回的画质档位，同一处还留着一行注释掉的
-「无 ck 对照」代码（紧跟在 `fetchVideoInfo` 下面那行 `noCkData`），说明当初可能是有意为之。**没有测试覆盖「带不带 ck」的差异**，
-所以改之前需要先确认，不能顺手加。
+`''` 从最初的云崽移植（`0471487d`）就在，不是 `3be55569` 改出来的。**没有测试覆盖「带不带 ck」的差异**（包括画质档位是否受影响），要改成带 ck 得先补对照。
 
 ## `-352` voucher：已做与未决
 

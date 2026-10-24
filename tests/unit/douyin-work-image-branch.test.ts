@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
       autoResolution: false,
       commentImageCollection: false,
       displayContent: ['cover'],
-      // 图集没有新键，`hasDouyinContent('图集')` 只读这个旧数组
+      // 图集没有新键，`hasDouyinContent('image')` 只读这个旧数组；中文值是迁移前的形态，归一化后仍然命中
       douyinTip: ['图集', '背景音乐'] as string[],
       liveImageMergeMode: 'independent',
       numcomment: 1,

@@ -15,6 +15,22 @@
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** 按路径读取嵌套字段，任意一层缺失时返回 undefined */
+export const readPath = (value: unknown, path: string[]): unknown => {
+  let current = value
+  for (const key of path) {
+    if (!isRecord(current)) return undefined
+    current = current[key]
+  }
+  return current
+}
+
+/** 读取指定路径上的非空字符串 */
+export const readString = (value: unknown, path: string[]): string | undefined => {
+  const found = readPath(value, path)
+  return typeof found === 'string' && found ? found : undefined
+}
+
 /**
  * `noUncheckedIndexedAccess` 对元组不生效，`[T, ...T[]]` 的 0 号位永远不带 `undefined`，
  * `list[0].x` 能穿过全部 typecheck 只在线上炸。放宽入参、收紧返回值，

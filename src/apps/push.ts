@@ -1,4 +1,4 @@
-import { bilibiliDB, douyinDB } from '@/module/db/index'
+import { getBilibiliDB, getDouyinDB } from '@/module/db/index'
 import { Bilibilipush, getBilibiliID } from '@/module/platform/bilibili/index'
 import { bilibiliFetcher, buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { DouYinpush, getDouyinID } from '@/module/platform/douyin/index'
@@ -8,27 +8,13 @@ import type { PluginRule, PluginTask } from 'trss-yunzai'
 import type { BilibiliPushItem, DouyinPushItem } from '@/types/config'
 import type { CommandEvent } from '@/types/message'
 import type { Platform } from '@/types/platform'
-import { isRecord } from '@/module/utils/record'
+import { isRecord, readPath, readString } from '@/module/utils/record'
 import { isDefaultTool } from '@/module/utils/app-config'
 
 // 沿用「取不到就抛」，不静默把 undefined 传给下游
 const requireData = (response: unknown, label: string): unknown => {
   if (!isRecord(response)) throw new TypeError(`${label}返回结构异常`)
   return response.data
-}
-
-const readPath = (value: unknown, path: string[]): unknown => {
-  let current = value
-  for (const key of path) {
-    if (!isRecord(current)) return undefined
-    current = current[key]
-  }
-  return current
-}
-
-const readString = (value: unknown, path: string[]): string | undefined => {
-  const found = readPath(value, path)
-  return typeof found === 'string' && found ? found : undefined
 }
 
 // 宿主 `filtPermission` 只特判 master / owner / admin，其余取值（含锅巴的 group.owner 和 undefined）都直接放行，等价于 all
@@ -257,8 +243,9 @@ export class kkkPush extends plugin<'message'> {
     }
 
     const groupIds = toGroupIds(subscribedItem.group_id)
+    const douyinDB = await getDouyinDB()
     for (const groupId of groupIds) {
-      await douyinDB?.addAwemeCache(idData.aweme_id, secUid, groupId, 'post')
+      await douyinDB.addAwemeCache(idData.aweme_id, secUid, groupId, 'post')
     }
 
     await e.reply!(`已忽略抖音作品 ${idData.aweme_id}，共 ${groupIds.length} 个群组标记为已处理`)
@@ -288,8 +275,9 @@ export class kkkPush extends plugin<'message'> {
 
     const itemType = readPath(item, ['type'])
     const groupIds = toGroupIds(subscribedItem.group_id)
+    const bilibiliDB = await getBilibiliDB()
     for (const groupId of groupIds) {
-      await bilibiliDB?.addDynamicCache(idData.dynamic_id, hostMid, groupId, typeof itemType === 'string' ? itemType : '')
+      await bilibiliDB.addDynamicCache(idData.dynamic_id, hostMid, groupId, typeof itemType === 'string' ? itemType : '')
     }
 
     await e.reply!(`已忽略B站动态 ${idData.dynamic_id}，共 ${groupIds.length} 个群组标记为已处理`)

@@ -26,7 +26,8 @@ const escapeHtmlText = (str: string): string =>
 const withCjkFont = (str: string): string =>
   escapeHtmlText(str).replace(
     /([\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]+)/g,
-    '<span class="font-sans">$1</span>'
+    // 必须下划线形：带空格的任意值 Tailwind 扫不出候选，就算生成了 class 属性也会按空白切词
+    '<span class="font-[HarmonyOS_Sans_SC]">$1</span>'
   )
 
 /**

@@ -82,7 +82,7 @@ vi.mock('../../src/module/utils/index', () => ({
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
-  douyinDB: {
+  getDouyinDB: async () => ({
     shouldFilter: shouldFilterMock,
     addAwemeCache: addAwemeCacheMock,
     hasHistory: hasHistoryMock,
@@ -90,7 +90,7 @@ vi.mock('../../src/module/db/index', () => ({
     getLiveStatus: vi.fn(),
     updateLiveStatus: vi.fn(),
     syncConfigSubscriptions: vi.fn()
-  }
+  })
 }))
 
 vi.mock('../../src/module/platform/douyin/getid', () => ({

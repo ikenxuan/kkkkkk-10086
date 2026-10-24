@@ -3,7 +3,7 @@ import { asAmagiResponse, runBilibiliDynamicPush } from './deliver'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
 import { withDownloadBucket } from '@/module/utils/Network/DownloadBudget'
 import { buildPushListGroupInfo, matchesGroup } from '@/module/platform/common/pushList'
-import { bilibiliDB, cleanOldDynamicCache } from '@/module/db/index'
+import { cleanOldDynamicCache, getBilibiliDB } from '@/module/db/index'
 import type { BilibiliPushItem as BilibiliPushConfigItem } from '@/types/config'
 import type { BiliUserProfile, BilibiliPushEvent, WillBePushList } from '@/module/platform/bilibili/types'
 import { kkkLogger } from '@/module/utils/logger'
@@ -86,7 +86,8 @@ export class Bilibilipush extends Base {
     const groupId = String(event.group_id ?? '')
     const botId = String(event.self_id ?? '')
 
-    const isSubscribed = await bilibiliDB?.isSubscribed(host_mid, groupId)
+    const bilibiliDB = await getBilibiliDB()
+    const isSubscribed = await bilibiliDB.isSubscribed(host_mid, groupId)
 
     // 开关式命令：群里已订阅就取消，没订阅就添加；判断用快照够了，落盘时会拿磁盘最新值重新定位一次
     const snapshotItem = (Config.pushlist.bilibili ?? []).find(item => item.host_mid === host_mid)
@@ -95,11 +96,11 @@ export class Bilibilipush extends Base {
     // 顺序执行数据库操作和消息发送
     if (isRemove) {
       if (isSubscribed) {
-        await bilibiliDB?.unsubscribeBilibiliUser(groupId, host_mid)
+        await bilibiliDB.unsubscribeBilibiliUser(groupId, host_mid)
       }
       await event.reply?.(`群：${event.group_name ?? ''}(${groupId})\n删除成功！${data.data.card.name}\nUID：${host_mid}`)
     } else {
-      await bilibiliDB?.subscribeBilibiliUser(groupId, botId, host_mid, data.data.card.name)
+      await bilibiliDB.subscribeBilibiliUser(groupId, botId, host_mid, data.data.card.name)
       await event.reply?.(`群：${event.group_name ?? ''}(${groupId})\n添加成功！${data.data.card.name}\nUID：${host_mid}`)
 
       if (Config.bilibili?.push?.switch === false) {
@@ -155,8 +156,9 @@ export class Bilibilipush extends Base {
     const currentBotId = String(event.self_id || '')
 
     if (!(event.msg ?? '').includes('全部')) {
-      const subscriptions = await bilibiliDB?.getGroupSubscriptions(currentGroupId)
-      const subscribedUids = subscriptions?.map(sub => sub.host_mid) || []
+      const bilibiliDB = await getBilibiliDB()
+      const subscriptions = await bilibiliDB.getGroupSubscriptions(currentGroupId)
+      const subscribedUids = subscriptions.map(sub => sub.host_mid)
 
       const filteredData: WillBePushList = {}
 
@@ -183,7 +185,8 @@ export class Bilibilipush extends Base {
     const event = this.e
     if (!event) return
     await syncConfigToDatabase()
-    const subscriptions = await bilibiliDB?.getGroupSubscriptions(String(event.group_id ?? ''))
+    const bilibiliDB = await getBilibiliDB()
+    const subscriptions = await bilibiliDB.getGroupSubscriptions(String(event.group_id ?? ''))
 
     if (!subscriptions || subscriptions.length === 0) {
       await event.reply?.(`当前群：${event.group_name ?? ''}(${event.group_id ?? ''})\n没有设置任何B站UP推送！\n可使用「#设置B站推送 + UP主UID」进行设置`)

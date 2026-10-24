@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createLogContext,
   parseLogsToStructured
-} from '../src/module/utils/ErrorHandler/log-context'
+} from '../../src/module/utils/ErrorHandler/log-context'
 import {
   getAdapterInfo,
   getAdapterLogoPath
-} from '../src/module/utils/ErrorHandler/adapter'
-import { kkkLogger } from '../src/module/utils/logger'
-import { formatBuildTime } from '../src/module/tooling/build-metadata'
+} from '../../src/module/utils/ErrorHandler/adapter'
+import { kkkLogger } from '../../src/module/utils/logger'
+import { formatBuildTime } from '../../src/module/tooling/build-metadata'
 
 // globalThis.logger 在全局声明里是必填的 Logger，所以只能先转成 unknown 再转成
 // 带可选 logger 的形状，否则塞部分实现的 mock 会报 TS2740。

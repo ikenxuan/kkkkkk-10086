@@ -110,6 +110,8 @@ export const attemptDownloadStream = async (
   // abort 时限同理由归一化统一给出，录制路径想录更久就传 `liveStreamMaxDurationMs`
   const liveStreamMaxDurationMs = normalized.liveStreamMaxDurationMs
   const throttle = normalized.throttle
+  // 重试预算用尽的那一次不判低速：低速算节点失败、会换地址，而换地址就丢弃已下字节从 0 重来，于是真实带宽长期低于地板速的线路每次尝试都被判死、下载永远完不成
+  const judgeSlow = normalized.slowGuard.enabled && retryCount < maxRetries
   const filepath = context.filepath
   if (!filepath) throw new TypeError('下载文件路径不能为空')
 
@@ -197,7 +199,7 @@ export const attemptDownloadStream = async (
         maxRetries,
         maxSpeed: throttle.enabled ? throttle.currentSpeed : 0,
         // 低速阈值和另外几条路同源，判的是所有分片的合计速率 —— 细节见 MultipartDownloader。
-        slowFloorBytesPerSecond: normalized.slowGuard.enabled ? normalized.slowGuard.floorBytesPerSecond : 0,
+        slowFloorBytesPerSecond: judgeSlow ? normalized.slowGuard.floorBytesPerSecond : 0,
         slowSustainMs: normalized.slowGuard.sustainMs,
         onProgress: progressCallback
       })
@@ -226,6 +228,7 @@ export const attemptDownloadStream = async (
           proxy,
           connectTimeoutMs: connectTimeout,
           // 低速阈值原样交下去，各条下载路的判定口径才一致；curl 上它变成 --speed-limit 由 curl 自己在 C 代码里判，wget 没有等价物，那条路由 ExternalDownloader 里的看守盯着
+          // 这条路不套上面那道重试预算门控：curl 刻意不设 --max-time，--speed-limit 同时兼着「连接彻底卡死」的看守，关掉它等于这次下载一个时限都没有
           slowFloorBytesPerSecond: normalized.slowGuard.enabled ? normalized.slowGuard.floorBytesPerSecond : 0,
           slowSustainMs: normalized.slowGuard.sustainMs,
           maxSpeedBytesPerSecond: throttle.enabled ? throttle.currentSpeed : 0,
@@ -332,7 +335,7 @@ export const attemptDownloadStream = async (
 
     // 和上面的断流看守并存：断流盯「连接死了」，低速盯「连接活着但被掐着脖子」，后者数据一直在来、断流看守永远不会响；直播一律不判，那种下载的速率就是对端推流码率，本来就可能低于任何地板速
     const { floorBytesPerSecond, sustainMs } = normalized.slowGuard
-    const slowGuard = normalized.slowGuard.enabled && !isLiveStream
+    const slowGuard = judgeSlow && !isLiveStream
       ? createSlowSpeedGuard({ floorBytesPerSecond, sustainMs })
       : undefined
     let slowCheckInterval: NodeJS.Timeout | undefined

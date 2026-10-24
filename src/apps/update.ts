@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
 
 import { PluginPath } from '@/dir'
-import { getInstallState, resolveChannel } from '@/module/tooling/release-channel'
+import { getInstallState, getReleaseChannel, resolveChannel } from '@/module/tooling/release-channel'
 import { Config, Render } from '@/module/utils/index'
 import { kkkLogger } from '@/module/utils/logger'
-import { checkRemoteVersion, type UpdateCheckResult } from '@/module/utils/update-check'
+import { checkRemoteVersion, getUpdateState, type UpdateCheckResult } from '@/module/utils/update-check'
 import Version from '@/module/utils/Version'
 // 宿主导出的类名是小写的 update，这里改名以便与本文件的 update 方法区分
 import { update as HostUpdate } from '@/runtime/update'
@@ -142,6 +142,47 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
 }
 
 /**
+ * `#kkk更新帮助` 的面板数据。
+ *
+ * 远端版本走 `getUpdateState()` 而不是 `checkRemoteVersion()`：后者要 `git fetch`，
+ * 一条纯展示的命令不该挂在 30 秒的网络超时上。前者只读上一次检查落盘的状态，
+ * 同步、不走网络，没查过就如实写「尚未检查」，不编版本号。
+ *
+ * 不写返回类型：靠推断让 `Render('other/updateHelp', ...)` 真拿模板契约校验。
+ */
+const buildUpdateHelpData = () => {
+  const install = getInstallState()
+  const remote = getUpdateState()
+  const status: 'update' | 'latest' | 'unknown' = remote.remoteVersion === null
+    ? 'unknown'
+    : remote.hasUpdate ? 'update' : 'latest'
+  return {
+    currentVersion: Version.version,
+    releaseType: getReleaseChannel(),
+    install: {
+      branch: install.branch,
+      dirty: install.dirty,
+      ahead: install.ahead,
+      source: install.source
+    },
+    remote: {
+      status,
+      version: remote.remoteVersion,
+      checkedAt: remote.checkedAt === null
+        ? null
+        : new Intl.DateTimeFormat('zh-CN', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        }).format(new Date(remote.checkedAt))
+    }
+  }
+}
+
+/**
  * 私聊主人。
  *
  * 没复用 `utils/masterMessage.ts` 的 `sendMasterMessage`：它的文案是硬编码的
@@ -163,10 +204,16 @@ const sendToMaster = async (segments: unknown[]): Promise<void> => {
 export class kkkUpdate extends plugin<'message'> {
   constructor () {
     super({
-      name: '更新',
+      // 必须带 kkk 前缀：宿主 `plugins/other/update.js` 的 name 也是「更新」，而群级 disable/enable 按 name 查，裸着会和它共用同一个开关
+      name: 'kkk更新',
       event: 'message',
       priority: 1000,
       rule: [
+        {
+          // 排在 `#kkk更新` 前面：那条规则一旦哪天丢了 `$`，长命令会被它当前缀吃掉，顺序能兜住这一跳。
+          reg: /^#kkk更新帮助$/,
+          fnc: 'updateHelp'
+        },
         {
           // 结尾锚点不能少：宿主按 rule 数组顺序逐条试，没有 `$` 时 `#kkk更新日志` 会被这条先吃掉，下面那条出卡片的规则就永远进不去。
           reg: /^#kkk(插件)?(强制)?更新$/,
@@ -282,6 +329,18 @@ export class kkkUpdate extends plugin<'message'> {
       remoteVersion: Version.version
     })
     await e.reply!(img)
+    return true
+  }
+
+  /**
+   * `#kkk更新帮助`：出更新渠道面板，列清当前分支、发布通道与本地/远端版本。
+   *
+   * 只给主人：面板把安装目录的 git 状态（分支、是否有未提交改动、领先多少提交）都摊开了，
+   * 那是部署信息，不该发给群成员。非主人返回 `false` 交还宿主，让后面的插件有机会处理。
+   */
+  async updateHelp (e: CommandEvent): Promise<boolean> {
+    if (!e.isMaster) return false
+    await e.reply!(await Render('other/updateHelp', buildUpdateHelpData()))
     return true
   }
 }

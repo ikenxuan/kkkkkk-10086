@@ -77,8 +77,8 @@ vi.mock('../../src/module/utils/Version', () => ({
 }))
 
 vi.mock('../../src/module/db/index', () => ({
-  bilibiliDB: {},
-  douyinDB: {},
+  getBilibiliDB: async () => ({}),
+  getDouyinDB: async () => ({}),
   getStatisticsDB: vi.fn()
 }))
 
@@ -260,6 +260,16 @@ describe('app 契约的结构约束', () => {
       expect(Object.keys(appModule), fileName).toEqual([baseline[fileName]!.className])
       expect(getPluginConstructor(appModule, `${fileName}.js`), fileName)
         .toBe(apps[fileName as keyof typeof apps])
+    }
+  })
+
+  // 群级 disable/enable 按 name 查（宿主 `loader.js:676-677`），裸名会和同名插件共用开关：`update` 的 `更新` 曾和宿主 `plugins/other/update.js` 逼字撞名
+  it('每个 app 的 name 互不相同，且都带 kkk 标识', () => {
+    const names = Object.entries(contract).map(([fileName, app]) => [fileName, String(app.name)] as const)
+    const unique = new Set(names.map(([, name]) => name))
+    expect(unique.size, names.map(([fileName, name]) => `${fileName}=${name}`).join(' / ')).toBe(names.length)
+    for (const [fileName, name] of names) {
+      expect(name, `${fileName}: name 必须带 kkk 标识，否则会和宿主自带插件共用群级开关`).toContain('kkk')
     }
   })
 

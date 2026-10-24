@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { XiaohongshuStreamData } from '../../src/module/platform/xiaohongshu/types'
 
 const configMock = vi.hoisted(() => ({
   cookies: { xiaohongshu: 'xhs-cookie' },
@@ -125,5 +126,46 @@ describe('selectVideoStream 固定画质模式不受影响', () => {
 
     expect(selectVideoStream({})).toBeNull()
     expect(selectVideoStream(undefined)).toBeNull()
+  })
+})
+
+/**
+ * 编码优先级表是收集视频流的唯一入口：表里没有的编码键，整组流会被静默丢掉。
+ *
+ * 所以「只给 EF4-EF7 这几档」等于一条流都收不到、直接返回 null —— 对只提供自有编码的笔记就是解析失败。
+ * 用 XiaohongshuStreamData 标注用例数据，让类型侧的编码键一起被钉住。
+ */
+describe('selectVideoStream 覆盖全部编码档位', () => {
+  beforeEach(() => {
+    configMock.xiaohongshu = { videoQuality: '1080p' }
+  })
+
+  it('EF4-EF7 各自单独出现时都能选出流', () => {
+    const cases: XiaohongshuStreamData[] = [
+      { EF4: [s1080p(30)] },
+      { EF5: [s1080p(30)] },
+      { EF6: [s1080p(30)] },
+      { EF7: [s1080p(30)] }
+    ]
+
+    expect(cases.map(data => selectVideoStream(data)?.master_url)).toEqual([
+      'https://example.com/1080p.mp4',
+      'https://example.com/1080p.mp4',
+      'https://example.com/1080p.mp4',
+      'https://example.com/1080p.mp4'
+    ])
+  })
+
+  it('同画质同体积时标准编码排在 EF 档之前', () => {
+    // 体积相同 => 排序稳定，命中顺序就是编码优先级表的顺序
+    const data: XiaohongshuStreamData = {
+      EF4: [s1080p(30, 'ef4')],
+      h265: [s1080p(30, 'h265')],
+      h266: [s1080p(30, 'h266')]
+    }
+
+    expect(selectVideoStream(data)?.master_url).toBe('https://example.com/h265.mp4')
+    expect(selectVideoStream({ EF4: [s1080p(30, 'ef4')], h266: [s1080p(30, 'h266')] })?.master_url)
+      .toBe('https://example.com/h266.mp4')
   })
 })

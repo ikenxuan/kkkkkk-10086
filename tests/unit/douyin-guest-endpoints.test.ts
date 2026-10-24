@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   fetchGuestUserInfo: vi.fn(),
   fetchGuestMusicInfo: vi.fn(),
   fetchGuestMusicAwemeList: vi.fn(),
+  fetchMusicAwemeList: vi.fn(),
   fetchEmojiResourceMeta: vi.fn(),
   buildAmagiRequestConfig: vi.fn(() => ({ timeout: 1 }))
 }))
@@ -23,13 +24,14 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
     fetchGuestUserInfo: mocks.fetchGuestUserInfo,
     fetchGuestMusicInfo: mocks.fetchGuestMusicInfo,
     fetchGuestMusicAwemeList: mocks.fetchGuestMusicAwemeList,
+    fetchMusicAwemeList: mocks.fetchMusicAwemeList,
     fetchEmojiResourceMeta: mocks.fetchEmojiResourceMeta
   },
   buildAmagiRequestConfig: mocks.buildAmagiRequestConfig
 }))
 
 import { syncDouyinEmojiResource } from '../../src/module/platform/douyin/parse/emoji-res'
-import { fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/parse/music-info'
+import { fetchDouyinMusicPlayUrl, fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/parse/music-info'
 import { resolveDouyinUserByShortId } from '../../src/module/platform/douyin/push/resolve-user'
 
 /** `wrapAmagiClient` 把失败信封抛成 AmagiError；这里只需要「会抛」这一点 */
@@ -105,6 +107,65 @@ describe('原声走 fetchGuestMusicInfo / fetchGuestMusicAwemeList', () => {
   it('amagi 抛错时给空数组，不影响原声本体那一半', async () => {
     mocks.fetchGuestMusicAwemeList.mockRejectedValue(new FakeAmagiError('风控'))
     await expect(fetchGuestDouyinMusicAwemeIds('762')).resolves.toEqual([])
+  })
+})
+
+/**
+ * `music/detail` 对个别原声回 `status_code: 0` 却不下发 `play_url`（实测
+ * `7615190032671902464`，游客本体也没有），两条腿因此都交出 0 条候选、原声整条消失。
+ * 签名版 `music/aweme` 列表里每条作品的 `music` 都带完整 `play_url`，这里钉的就是那条兜底。
+ */
+describe('本体缺 play_url 时走 fetchMusicAwemeList 补 mp3', () => {
+  const playUrl = { uri: 'https://a/x.mp3', url_list: ['https://a/x.mp3', 'https://b/x.mp3'] }
+
+  it('从 data.aweme_list[].music.play_url 捞第一条，默认取 10 条', async () => {
+    mocks.fetchMusicAwemeList.mockResolvedValue({
+      data: { aweme_list: [{ aweme_id: 'a1', music: { mid: '762', play_url: playUrl } }] }
+    })
+
+    await expect(fetchDouyinMusicPlayUrl('762')).resolves.toEqual(playUrl)
+    expect(mocks.fetchMusicAwemeList).toHaveBeenCalledWith({ music_id: '762', number: 10 }, { timeout: 1 })
+  })
+
+  it('count 传了就按它取', async () => {
+    mocks.fetchMusicAwemeList.mockResolvedValue({
+      data: { aweme_list: [{ music: { play_url: playUrl } }] }
+    })
+
+    await expect(fetchDouyinMusicPlayUrl('762', { count: 3 })).resolves.toEqual(playUrl)
+    expect(mocks.fetchMusicAwemeList).toHaveBeenCalledWith({ music_id: '762', number: 3 }, { timeout: 1 })
+  })
+
+  it('有 play_url 键但地址全是空串的条目要跳过，不能当成拿到了', async () => {
+    mocks.fetchMusicAwemeList.mockResolvedValue({
+      data: {
+        aweme_list: [
+          { music: {} },
+          { music: { play_url: { uri: '', url_list: ['', '  '] } } },
+          { music: { play_url: playUrl } }
+        ]
+      }
+    })
+
+    await expect(fetchDouyinMusicPlayUrl('762')).resolves.toEqual(playUrl)
+  })
+
+  it('整张列表一条地址都没有就给 undefined', async () => {
+    mocks.fetchMusicAwemeList.mockResolvedValue({
+      data: { aweme_list: [{ music: { play_url: { url_list: [] } } }, {}] }
+    })
+
+    await expect(fetchDouyinMusicPlayUrl('762')).resolves.toBeUndefined()
+  })
+
+  it('空 music_id 一个请求都不发', async () => {
+    await expect(fetchDouyinMusicPlayUrl('')).resolves.toBeUndefined()
+    expect(mocks.fetchMusicAwemeList).not.toHaveBeenCalled()
+  })
+
+  it('这条要登录态，没 cookie 时抛错——吞掉给 undefined，卡片照出', async () => {
+    mocks.fetchMusicAwemeList.mockRejectedValue(new FakeAmagiError('风控'))
+    await expect(fetchDouyinMusicPlayUrl('762')).resolves.toBeUndefined()
   })
 })
 

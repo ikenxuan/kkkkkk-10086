@@ -5,21 +5,21 @@ const networkCtor = vi.hoisted(() => vi.fn())
 
 vi.stubGlobal('logger', { debug: vi.fn(), warn: vi.fn() })
 vi.mock('@ikenxuan/qrcode', () => ({ scan: vi.fn(async (image: Buffer) => image.toString()) }))
-vi.mock('../src/module/utils/Base', () => ({ Base: class Base {} }))
-vi.mock('../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/Base', () => ({ Base: class Base {} }))
+vi.mock('../../src/module/utils/Config', () => ({
   default: { app: { removeCache: false, Theme: 0 } }
 }))
-vi.mock('../src/module/utils/Network/index', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class Networks {
     constructor (options: unknown) { networkCtor(options) }
     async getData () { return new TextEncoder().encode('fetched').buffer }
   }
 }))
-vi.mock('../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/Version', () => ({
   default: { clientPath: process.cwd(), pluginName: 'kkkkkk-10086' }
 }))
 
-const { default: Common } = await import('../src/module/utils/Common')
+const { default: Common } = await import('../../src/module/utils/Common')
 
 describe('Yunzai message payload compatibility', () => {
   it('extracts a link from a single message segment', async () => {

@@ -130,7 +130,8 @@ export const fetchConfiguredNoteComments = async (
   })
 
 const collectVideoStreams = (streamData: XiaohongshuStreamData | undefined): XiaohongshuLiveVideo[] => {
-  const codecPriority = ['h265', 'h264', 'av1', 'h266'] as const
+  // 顺序即兼容性优先级，EF4-EF7 是小红书自有编码标签，排在标准编码之后
+  const codecPriority = ['h265', 'h264', 'av1', 'h266', 'EF4', 'EF5', 'EF6', 'EF7'] as const
   const streams: XiaohongshuLiveVideo[] = []
   for (const codec of codecPriority) {
     const codecStreams = streamData?.[codec]

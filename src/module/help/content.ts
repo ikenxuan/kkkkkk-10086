@@ -216,6 +216,12 @@ export const buildHelpGroups = (): HelpGroup[] => [
         description: '拉取并安装插件更新',
         icon: 'ph:arrows-clockwise-fill',
         roles: ['master']
+      },
+      {
+        title: '#kkk更新帮助',
+        description: '查看更新渠道面板：当前分支、发布通道、本地与远端版本一览',
+        icon: 'ph:rocket-launch-fill',
+        roles: ['master']
       }
     ]
   }

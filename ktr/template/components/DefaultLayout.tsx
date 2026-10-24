@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle, CircleFadingArrowUp, Info, Palette, Zap } from 'lucide-react'
+import { CircleCheckBig, CircleFadingArrowUp, Info, Palette, TriangleAlert, Zap } from 'lucide-react'
 import React from 'react'
 
 import type { PosterContext } from '../types/ctx'
@@ -44,7 +44,7 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
     <div
       className={cn(
         // 圆角/裁剪/relative 都落在模板根元素：根元素当绝对定位包含块，模板里 inset-0 的氛围层才锚在卡片矩形上并被圆角裁掉，而不是锚到视口逃逸出去；圆角外那圈透明像素只有 png 留得住，宿主一见 multiPage 为真就强制转 jpeg（renderers/puppeteer/lib/puppeteer.js:212-215）把它合成成纯白，所以本仓一律单张元素截图、超高再自己用 sharp 切
-        'relative w-360 shrink-0 overflow-hidden rounded-[5rem] bg-background bg-clip-padding text-foreground font-sans',
+        'relative w-360 shrink-0 overflow-hidden rounded-[5rem] bg-background bg-clip-padding text-foreground',
         className
       )}
       style={{
@@ -78,9 +78,9 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
             <div className="flex flex-col items-start opacity-90">
               <div className="flex items-center mb-1 space-x-2 text-sm font-bold tracking-widest uppercase text-foreground/80">
                 {version.hasUpdate && <CircleFadingArrowUp strokeWidth={3} className="w-4 h-4 text-success" />}
-                {!version.hasUpdate && version.releaseType === 'Stable' && <CheckCircle strokeWidth={3} className="w-4 h-4" />}
+                {!version.hasUpdate && version.releaseType === 'Stable' && <CircleCheckBig strokeWidth={3} className="w-4 h-4" />}
                 {!version.hasUpdate && version.releaseType === 'Preview' && (
-                  <AlertTriangle strokeWidth={3} className="w-4 h-4 text-warning" />
+                  <TriangleAlert strokeWidth={3} className="w-4 h-4 text-warning" />
                 )}
                 {!version.hasUpdate && version.releaseType !== 'Stable' && version.releaseType !== 'Preview' && (
                   <Info strokeWidth={3} className="w-4 h-4" />
@@ -132,7 +132,7 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
                 </div>
                 <div className="flex items-end space-x-2">
                   {/* nowrap + 降一档字号是相对上游的必要偏离：这里渲染的是 `TRSS-Yunzai`（11 字），上游那边是 `Karin`（5 字），照上游 text-5xl 在 Stable 档（右边还要挤进署名与构建工具一整块）会顶过 1440 被 flex 压成两行 */}
-                  <span className="text-4xl font-black leading-none whitespace-nowrap opacity-90">{version.poweredBy}</span>
+                  <span className="text-4xl font-bold leading-none whitespace-nowrap opacity-90">{version.poweredBy}</span>
                   {/* tabular-nums 同上，理由见插件版本号那处 */}
                   <span className="pb-1 text-2xl font-bold leading-none tabular-nums opacity-90">v{version.frameworkVersion}</span>
                 </div>

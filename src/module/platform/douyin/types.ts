@@ -191,9 +191,10 @@ export type DanmakuList = readonly DouyinDanmakuElem[]
 
 export type UploadRecordEvent = Parameters<typeof UploadRecord>[0]
 
-export type LegacyContent = '提示信息' | '评论图' | '视频' | '背景音乐' | '图集'
+/** `douyinTip` 的值。旧配置里的中文值由 `content-guard` 归一化成这些 */
+export type LegacyContent = 'tip' | 'comment' | 'video' | 'music' | 'image' | 'live'
 
-export type ModernContent = 'info' | 'comment' | 'video'
+export type ModernContent = 'info' | 'comment' | 'video' | 'live'
 
 export interface WorkResponse {
   data: { aweme_detail: DouyinAweme }

@@ -21,6 +21,12 @@ const ctx = { scale: 1, theme: { mode: 'light' } } as unknown as PosterContext
 
 const render = (data: RuntimeReportData) => renderToStaticMarkup(createElement(RuntimeReport, { data, ctx }))
 
+/** 取英雄位版本号那格的行内字号：-0.08em 的字距整张卡只此一处，用它定位就不依赖 style 里两条声明的先后 */
+const heroFontSize = (html: string): number => {
+  const style = html.match(/style="[^"]*letter-spacing:-0\.08em[^"]*"/)?.[0] ?? ''
+  return Number(style.match(/font-size:(\d+)px/)?.[1] ?? -1)
+}
+
 describe('运行诊断卡的配置告警', () => {
   it('一份配置都没坏时整段不画', () => {
     const html = render(runtimeStable)
@@ -57,5 +63,28 @@ describe('运行诊断卡的配置告警', () => {
     const html = render(runtimeConfigDegraded)
 
     expect(html).toContain('不会自动覆盖')
+  })
+})
+
+/**
+ * 英雄位版本号的字号自适应。
+ *
+ * 钉的是「负字距要算进宽度估算」：这一格印着 -0.08em 的负字距，漏算它就把实占 1144px 的
+ * 11 字预发布版本号估成 1320px、判成顶破 1200px 的格子，于是白降一档字号 —— 图上没有任何
+ * 报错，只是版本号莫名比该有的小一圈，光看渲染结果看不出来，所以只能在这里按像素钉死。
+ */
+describe('运行诊断卡的版本号字号', () => {
+  const withVersion = (pluginVersion: string): RuntimeReportData => ({
+    ...runtimeStable,
+    identity: { ...runtimeStable.identity, pluginVersion }
+  })
+
+  it('11 字的预发布版本号算上负字距仍放得下，不许降档', () => {
+    expect(heroFontSize(render(withVersion('2.46.0-rc.1')))).toBe(200)
+  })
+
+  it('真放不下时按带字距的宽度缩，不多缩一截', () => {
+    // 19 字：带字距估 1976px 缩到 121px；漏算字距会估成 2280px，一路多缩到 105px
+    expect(heroFontSize(render(withVersion('2.46.0-rc.1+build.7')))).toBe(121)
   })
 })

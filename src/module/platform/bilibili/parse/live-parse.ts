@@ -1,8 +1,9 @@
-import { Common, Render } from '@/module/utils/index'
+import { Common, Config, Render } from '@/module/utils/index'
 import { buildAmagiRequestConfig } from '@/module/utils/amagiClient'
 import { getUsernameMetadata } from '@/module/platform/bilibili/shared/dynamic-text'
 import { replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
 import { listBilibiliLiveStreams } from './live-stream'
+import { hasBilibiliContent } from './content-guard'
 import { buildLiveStreamForward } from '@/module/platform/common/liveStreamForward'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
 import type { AmagiFetchers } from '@/module/utils/types'
@@ -24,6 +25,7 @@ export interface LiveParseContext {
  * @returns `ParseAttempt` 等价于原来的提前 return；`undefined` 等价于原来的 `break`，调用点继续走 `sentContent` 收口
  */
 export const parseLiveRoomDetail = async (ctx: LiveParseContext, iddata: BilibiliIdData): Promise<ParseAttempt | undefined> => {
+  if (!hasBilibiliContent('live', 'live')) return parseUnresolved('B站直播解析已关闭')
   // getid 只用 includes('live.bilibili.com') 判型，没有房间号的分区页也会走到这里
   if (!iddata.room_id) {
     await ctx.e.reply('该直播间链接缺少房间号，无法解析')
@@ -56,24 +58,26 @@ export const parseLiveRoomDetail = async (ctx: LiveParseContext, iddata: Bilibil
   await ctx.e.reply(img)
 
   // 卡片装不下地址清单，另发一条；房间号沿用 iddata.room_id，与录制路径同源
-  const streamForward = await buildLiveStreamForward(
-    ctx.e,
-    {
-      imageUrl: liveInfo.data.data.user_cover || userProfileData.data.data.card.face,
-      title: liveInfo.data.data.title,
-      author: userProfileData.data.data.card.name,
-      online: `${Common.count(liveInfo.data.data.online)}人正在观看`,
-      // live-activity-player 是内嵌播放器页，不像 live.bilibili.com/<room_id> 那样要求登录；enterTheRoom=0 只播不进房
-      shareUrl: `https://www.bilibili.com/blackboard/live/live-activity-player.html?enterTheRoom=0&cid=${liveInfo.data.data.room_id}`
-    },
-    (await listBilibiliLiveStreams(iddata.room_id)).map(entry => ({
-      quality: entry.qn,
-      qualityName: entry.qualityName,
-      protocol: entry.protocol,
-      url: entry.url
-    }))
-  )
-  if (streamForward) await ctx.e.reply(streamForward)
+  if (Config.bilibili.liveStreamForward === true) {
+    const streamForward = await buildLiveStreamForward(
+      ctx.e,
+      {
+        imageUrl: liveInfo.data.data.user_cover || userProfileData.data.data.card.face,
+        title: liveInfo.data.data.title,
+        author: userProfileData.data.data.card.name,
+        online: `${Common.count(liveInfo.data.data.online)}人正在观看`,
+        // live-activity-player 是内嵌播放器页，不像 live.bilibili.com/<room_id> 那样要求登录；enterTheRoom=0 只播不进房
+        shareUrl: `https://www.bilibili.com/blackboard/live/live-activity-player.html?enterTheRoom=0&cid=${liveInfo.data.data.room_id}`
+      },
+      (await listBilibiliLiveStreams(iddata.room_id)).map(entry => ({
+        quality: entry.qn,
+        qualityName: entry.qualityName,
+        protocol: entry.protocol,
+        url: entry.url
+      }))
+    )
+    if (streamForward) await ctx.e.reply(streamForward)
+  }
 
   // 15 秒预览排进独立队列；动态 import 是因为 livePreview 静态依赖 db 层与 FFmpeg
   const { enqueueLivePreview } = await import('@/module/platform/live/preview')

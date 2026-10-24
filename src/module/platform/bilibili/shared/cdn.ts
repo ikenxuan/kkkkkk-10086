@@ -23,17 +23,29 @@ export const BILIBILI_UPOS_MIRRORS: readonly string[] = Object.freeze([
   upos('08c')
 ])
 
-/** PCDN 主机名：把节点 IP 编进域名，只在国内运营商 DNS 下解析得出来。 */
+/** PCDN 专用域：节点 IP 编进域名，只在国内运营商 DNS 下解析得出来。`szbdyd.com` 是本仓独有的一条，上游只拦 mcdn */
 const PCDN_HOST = /(^|\.)(mcdn\.bilivideo\.cn|szbdyd\.com)$/i
 
-const UPOS_HOST = /^upos-[a-z]{2}-(mirror|estgoss)/i
+/** `pcdn` / `gotcha` 落在主机名任何位置都算：`d1--cn-gotcha204.bilivideo.com` 不在点边界上，按后缀匹配会漏掉 */
+const PCDN_KEYWORD_HOST = /pcdn|gotcha/i
+
+/** 节点 IP 直接当主机名。必须整条主机名都是 IP —— `1.2.3.4.bilivideo.com` 是普通域名，不是裸 IP */
+const BARE_IPV4_HOST = /^\d{1,3}(\.\d{1,3}){3}$/
+
+/** upos 公网镜像前缀。`all-` 那支是 `upos-tf-all-hw` 这类主机名里不带 `mirror` 的镜像 */
+const UPOS_HOST = /^upos-[a-z]{2}-(mirror|estgoss|all-)/i
 
 /** 运营商直连节点（`cn-jsnt-ct-01-07.bilivideo.com`）：公网可达但常被限速，不剔掉，只在排序上靠后 */
 const PROVINCIAL_HOST = /^cn(-[a-z]+){2}(-\d{2}){2}\.bilivideo\.com$/i
 
+/** bcache 边缘节点（`cn-hk-eq-bcache-01.bilivideo.com`）：公网可达，排序上与省级节点同级 */
+const BCACHE_HOST = /^cn(-[a-z]+)+-bcache(-\d+)?\.bilivideo\.com$/i
+
+/** 这个地址是否指向 PCDN：两个专用域、主机名里带 `pcdn`/`gotcha`、或整条主机名就是裸 IP。 */
 export const isBilibiliPcdnUrl = (url: string): boolean => {
   try {
-    return PCDN_HOST.test(new URL(url).hostname)
+    const { hostname } = new URL(url)
+    return PCDN_HOST.test(hostname) || PCDN_KEYWORD_HOST.test(hostname) || BARE_IPV4_HOST.test(hostname)
   } catch {
     return false
   }
@@ -42,7 +54,8 @@ export const isBilibiliPcdnUrl = (url: string): boolean => {
 /** 这个地址是省级直连节点吗（公网可达但容易被限速）。 */
 export const isBilibiliProvincialUrl = (url: string): boolean => {
   try {
-    return PROVINCIAL_HOST.test(new URL(url).hostname)
+    const { hostname } = new URL(url)
+    return PROVINCIAL_HOST.test(hostname) || BCACHE_HOST.test(hostname)
   } catch {
     return false
   }

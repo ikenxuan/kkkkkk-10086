@@ -121,10 +121,10 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
-  bilibiliDB: {
+  getBilibiliDB: async () => ({
     shouldFilter: handles.shouldFilter,
     addDynamicCache: handles.addDynamicCache
-  }
+  })
 }))
 
 vi.mock('../../src/module/platform/bilibili/gen-params', () => ({

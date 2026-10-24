@@ -1,5 +1,5 @@
 import { Config } from '@/module/utils/index'
-import { bilibiliDB } from '@/module/db/index'
+import { getBilibiliDB } from '@/module/db/index'
 import type { BilibiliPushItem as BilibiliPushConfigItem } from '@/types/config'
 
 export const DEFAULT_BILIBILI_PUSH_TYPES = ['video', 'draw', 'word', 'live', 'forward', 'article'] as const
@@ -23,7 +23,8 @@ export const syncConfigToDatabase = async (): Promise<void> => {
     return
   }
 
-  await bilibiliDB?.syncConfigSubscriptions(Config.pushlist.bilibili)
+  const bilibiliDB = await getBilibiliDB()
+  await bilibiliDB.syncConfigSubscriptions(Config.pushlist.bilibili)
 }
 
 /**

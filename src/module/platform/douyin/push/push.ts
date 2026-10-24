@@ -1,6 +1,6 @@
 import { Base, Render, Config, Common } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/types'
-import { cleanOldDynamicCache, douyinDB } from '@/module/db/index'
+import { cleanOldDynamicCache, getDouyinDB } from '@/module/db/index'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
 import { buildAmagiRequestConfig } from '@/module/utils/amagiClient'
 import { withDownloadBucket } from '@/module/utils/Network/DownloadBudget'
@@ -120,7 +120,6 @@ export class DouYinpush extends Base {
     const botId = String(event.self_id)
 
     const UserInfoData = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
-    const isSubscribed = await douyinDB?.isSubscribed(sec_uid, groupId)
 
     if (!UserInfoData?.data?.user) {
       throw new Error('获取用户信息失败')
@@ -131,18 +130,21 @@ export class DouYinpush extends Base {
       throw new Error('无法获取用户抖音号')
     }
 
+    const douyinDB = await getDouyinDB()
+    const isSubscribed = await douyinDB.isSubscribed(sec_uid, groupId)
+
     // 这条命令是开关式的：群里已经订阅了就取消，没订阅就添加。判断用快照就够 —— 真正落盘时会拿磁盘上的最新值重新定位一次，所以快照过期不影响写入的正确性
     const snapshotItem = (Config.pushlist.douyin ?? []).find(item => item.sec_uid === sec_uid)
     const isRemove = Boolean(snapshotItem?.group_id.some(entry => matchesGroup(entry, groupId)))
 
     if (isRemove) {
       if (isSubscribed) {
-        await douyinDB?.unsubscribeDouyinUser(groupId, sec_uid)
+        await douyinDB.unsubscribeDouyinUser(groupId, sec_uid)
       }
       await event.reply(`群：${event.group_name}(${groupId})\n删除成功！${UserInfoData.data.user.nickname}\n抖音号：${user_shortid}`)
     } else {
       if (!isSubscribed) {
-        await douyinDB?.subscribeDouyinUser(groupId, botId, sec_uid, user_shortid, UserInfoData.data.user.nickname)
+        await douyinDB.subscribeDouyinUser(groupId, botId, sec_uid, user_shortid, UserInfoData.data.user.nickname)
       }
       await event.reply(`群：${event.group_name}(${groupId})\n添加成功！${UserInfoData.data.user.nickname}\n抖音号：${user_shortid}`)
 
@@ -197,7 +199,8 @@ export class DouYinpush extends Base {
     await syncConfigToDatabase()
     const groupId = String(event.group_id)
 
-    const subscriptions = await douyinDB?.getGroupSubscriptions(groupId)
+    const douyinDB = await getDouyinDB()
+    const subscriptions = await douyinDB.getGroupSubscriptions(groupId)
 
     if (!subscriptions || subscriptions.length === 0) {
       await event.reply(`当前群：${event.group_name}(${groupId})\n没有设置任何抖音博主推送！\n可使用「#设置抖音推送 + 抖音号」进行设置`)
@@ -241,8 +244,9 @@ export class DouYinpush extends Base {
     const currentBotId = String(event.self_id || '')
 
     if (!event.msg?.includes('全部')) {
-      const subscriptions = await douyinDB?.getGroupSubscriptions(currentGroupId)
-      const subscribedUids = subscriptions?.map(sub => sub.sec_uid) || []
+      const douyinDB = await getDouyinDB()
+      const subscriptions = await douyinDB.getGroupSubscriptions(currentGroupId)
+      const subscribedUids = subscriptions.map(sub => sub.sec_uid)
 
       const filteredData: WillBePushList = {}
 

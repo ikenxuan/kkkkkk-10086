@@ -277,11 +277,17 @@
   },
   "update": {
     "className": "kkkUpdate",
-    "name": "更新",
+    "name": "kkk更新",
     "dsc": null,
     "event": "message",
     "priority": "1000",
     "rule": [
+      {
+        "reg": "/^#kkk更新帮助$/",
+        "regType": "RegExp",
+        "fnc": "updateHelp",
+        "permission": null
+      },
       {
         "reg": "/^#kkk(插件)?(强制)?更新$/",
         "regType": "RegExp",

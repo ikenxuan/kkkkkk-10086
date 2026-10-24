@@ -87,13 +87,15 @@ export const bilibili: GuobaSchema[] = [
   sw('bilibili.bilibilitool', 'B站解析开关（旧版键）', '受总开关影响'),
   sw('bilibili.switch', 'B站解析开关', '受总开关影响'),
   select('bilibili.bilibiliTip', 'B站解析选项（旧版键）', [
-    option('提示信息'),
-    option('简介'),
-    option('评论图'),
-    option('视频'),
-    option('动态')
-  ], 'B站解析可选列表。已被「发送内容」取代，保留以兼容旧配置；可多选', true),
-  select('bilibili.sendContent', '发送内容', sendContentOptions.filter(item => item.value !== 'image'), `解析时发送的内容，可选值：info、comment、video${PARSE_GATE}`, true),
+    option('提示信息', 'tip'),
+    option('简介', 'info'),
+    option('评论图', 'comment'),
+    option('视频', 'video'),
+    option('动态', 'dynamic'),
+    option('直播', 'live')
+  ], 'B站解析可选列表。面板上选的是中文、落盘存的是英文值（tip / info / comment / video / dynamic / live），旧配置里的中文值读取时自动归一化；已被「发送内容」取代，保留以兼容旧配置，可多选', true),
+  select('bilibili.sendContent', '发送内容', sendContentOptions.filter(item => item.value !== 'image'), `解析时发送的内容，可选值：info、comment、video、live${PARSE_GATE}`, true),
+  sw('bilibili.liveStreamForward', '直播地址清单转发消息', `直播解析时在直播间信息卡之外另发一条合并转发，一条节点一个拉流地址（各画质 × FLV / M3U8），方便长按复制到播放器里看。关掉只剩信息卡，还省下一次 getRoomPlayInfo 请求。与「B站直播录制」无关${PARSE_GATE}，且「发送内容」里要勾上「直播」`),
   select('bilibili.displayContent', '简介显示内容', displayContentOptions, `视频解析时简介显示的内容，可选值：cover(封面)、title(标题)、author(作者)、stats(视频统计信息)、desc(简介)，数组为空则不显示任何内容${PARSE_GATE}`, true),
   sw('bilibili.videopriority', '优先保内容', '开启后优先保证上传成功，可能降低分辨率'),
   radio('bilibili.videoQuality', '视频画质偏好', bilibiliQualityOptions, `B站视频画质偏好设置${PARSE_GATE}`),

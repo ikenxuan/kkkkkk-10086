@@ -28,6 +28,7 @@ const {
   DEFAULT_PROBE_TIMEOUT_MS,
   DEFAULT_SAMPLE_BYTES,
   PROBE_TTL_MS,
+  THROUGHPUT_BUCKET_BYTES_PER_SECOND,
   getCdnProbeSnapshot,
   probeAndOrderCdnUrls,
   probeCdnUrl,
@@ -204,6 +205,7 @@ describe('probeCdnUrl 的结论', () => {
       // 吞吐只按读 body 的 100ms 算，握手那 200ms 摘出去了：
       // 握手是一次性成本，要预测的是接下来几十兆的持续速率
       bytesPerSecond: DEFAULT_SAMPLE_BYTES / 0.1,
+      throughputTrusted: true,
       status: 206
     })
   })
@@ -217,6 +219,7 @@ describe('probeCdnUrl 的结论', () => {
       ok: false,
       ttfbMs: 30,
       bytesPerSecond: 0,
+      throughputTrusted: false,
       status: 403,
       error: 'HTTP 403'
     })
@@ -248,6 +251,8 @@ describe('probeCdnUrl 的结论', () => {
 
     expect(result.ok).toBe(false)
     expect(result.bytesPerSecond).toBe(0)
+    // 没读到字节就谈不上「测过吞吐」，这个 0 不是「快到测不出」
+    expect(result.throughputTrusted).toBe(false)
     expect(result.status).toBe(206)
   })
 
@@ -256,6 +261,24 @@ describe('probeCdnUrl 的结论', () => {
 
     expect(result.ok).toBe(true)
     expect(result.bytesPerSecond).toBe(8192 / 0.1)
+  })
+
+  it('body 在同一毫秒内读完时吞吐判为不可信', async () => {
+    const result = await probeCdnUrl(respond(urlOn(HOST_A), { ttfbMs: 30, bodyMs: 0 }))
+
+    // 节点本身是好的，只是 64KB 太小、分母被钳到 1ms，算出来是 64MB/s —— 误差没有上界
+    expect(result.ok).toBe(true)
+    expect(result.throughputTrusted).toBe(false)
+    // 读数照样给出来：排序不看它，运行诊断卡那边还要显示
+    expect(result.bytesPerSecond).toBe(DEFAULT_SAMPLE_BYTES * 1000)
+  })
+
+  it('body 耗时够一毫秒就算可信 —— 钳位只发生在 0ms 上', async () => {
+    const result = await probeCdnUrl(respond(urlOn(HOST_A), { ttfbMs: 30, bodyMs: 1 }))
+
+    expect(result.throughputTrusted).toBe(true)
+    // 读数跟上一条一模一样，只有这个标志分得开「真的 1ms」和「被钳到 1ms」
+    expect(result.bytesPerSecond).toBe(DEFAULT_SAMPLE_BYTES * 1000)
   })
 
   it('永不抛错：连接层失败变成一条带 code 的结论', async () => {
@@ -270,6 +293,7 @@ describe('probeCdnUrl 的结论', () => {
       ok: false,
       ttfbMs: 40,
       bytesPerSecond: 0,
+      throughputTrusted: false,
       error: 'ENOTFOUND'
     })
   })
@@ -378,25 +402,73 @@ describe('probeAndOrderCdnUrls 的排序', () => {
     expect(axiosSend).not.toHaveBeenCalled()
   })
 
-  it('吞吐差在 5% 以内算测量噪声，改比 TTFB', async () => {
-    // 655360 vs 630153 B/s，差 3.8%
+  it('吞吐落在同一个 128KB 桶里就不比吞吐，改比 TTFB', async () => {
+    // 218453 vs 163840 B/s —— 名义上差 33%，但都在第 1 桶内，这个差额是 64KB ÷ 整数毫秒的取整误差造出来的
     const nominallyFaster = urlOn(HOST_A)
     const lowerLatency = urlOn(HOST_B)
-    await seedProbe(nominallyFaster, { bodyMs: 100, ttfbMs: 200 })
-    await seedProbe(lowerLatency, { bodyMs: 104, ttfbMs: 20 })
+    await seedProbe(nominallyFaster, { bodyMs: 300, ttfbMs: 200 })
+    await seedProbe(lowerLatency, { bodyMs: 400, ttfbMs: 20 })
 
     expect(await probeAndOrderCdnUrls([nominallyFaster, lowerLatency], { now: T0 }))
       .toEqual([lowerLatency, nominallyFaster])
   })
 
-  it('吞吐差超过 5% 时不看 TTFB', async () => {
+  it('吞吐跨桶时不看 TTFB', async () => {
+    // 273067（第 2 桶）vs 218453（第 1 桶）
     const highThroughput = urlOn(HOST_A)
     const lowLatency = urlOn(HOST_B)
-    await seedProbe(highThroughput, { bodyMs: 100, ttfbMs: 900 })
-    await seedProbe(lowLatency, { bodyMs: 400, ttfbMs: 10 })
+    await seedProbe(highThroughput, { bodyMs: 240, ttfbMs: 900 })
+    await seedProbe(lowLatency, { bodyMs: 300, ttfbMs: 10 })
 
     expect(await probeAndOrderCdnUrls([highThroughput, lowLatency], { now: T0 }))
       .toEqual([highThroughput, lowLatency])
+  })
+
+  it('桶宽 128KB/s，沿用 BiliPai 的 speedScore', () => {
+    expect(THROUGHPUT_BUCKET_BYTES_PER_SECOND).toBe(128 * 1024)
+  })
+
+  it('吞吐测不准的那条不靠「速度最高」胜出 —— 比的是 TTFB', async () => {
+    const unmeasurable = urlOn(HOST_A)
+    const measured = urlOn(HOST_B)
+    // 名义吞吐 64MB/s（第 500 桶），真实读数 640KB/s（第 5 桶）；按原始值比，钳位那条永远赢
+    await seedProbe(unmeasurable, { bodyMs: 0, ttfbMs: 200 })
+    await seedProbe(measured, { bodyMs: 100, ttfbMs: 20 })
+
+    expect(await probeAndOrderCdnUrls([unmeasurable, measured], { now: T0 }))
+      .toEqual([measured, unmeasurable])
+  })
+
+  it('测不准也不被罚 —— TTFB 更低时照样排前面', async () => {
+    const unmeasurable = urlOn(HOST_A)
+    const measured = urlOn(HOST_B)
+    await seedProbe(unmeasurable, { bodyMs: 0, ttfbMs: 5 })
+    await seedProbe(measured, { bodyMs: 100, ttfbMs: 50 })
+
+    expect(await probeAndOrderCdnUrls([unmeasurable, measured], { now: T0 }))
+      .toEqual([unmeasurable, measured])
+  })
+
+  it('「测不准」和「真的失败」分得开：前者仍排在失败节点前面', async () => {
+    const unmeasurable = urlOn(HOST_A)
+    const refused = urlOn(HOST_B)
+    // 403 那条 TTFB 低得多：要是测不准就退化成纯比 TTFB，失败节点会被排到前面去
+    await seedProbe(unmeasurable, { bodyMs: 0, ttfbMs: 300 })
+    await seedProbe(refused, { status: 403, ttfbMs: 5 })
+
+    expect(await probeAndOrderCdnUrls([refused, unmeasurable], { now: T0 }))
+      .toEqual([unmeasurable, refused])
+  })
+
+  it('读不到字节的 0 不会被当成「快到测不出」', async () => {
+    const empty = urlOn(HOST_A)
+    const unmeasurable = urlOn(HOST_B)
+    // 两条的 throughputTrusted 都是 false，但前者 ok 为假，ok 这一关先于吞吐
+    await seedProbe(empty, { bytes: 0, bodyMs: 50, ttfbMs: 5 })
+    await seedProbe(unmeasurable, { bodyMs: 0, ttfbMs: 400 })
+
+    expect(await probeAndOrderCdnUrls([empty, unmeasurable], { now: T0 }))
+      .toEqual([unmeasurable, empty])
   })
 
   it('成功的一律排在失败的前面', async () => {
@@ -441,6 +513,20 @@ describe('probeAndOrderCdnUrls 的排序', () => {
 
     expect(loggerMock.debug).toHaveBeenCalledWith(expect.stringContaining(HOST_B))
     expect(loggerMock.debug).toHaveBeenCalledWith(expect.stringContaining('640KB/s'))
+  })
+
+  it('选中的那条吞吐测不准时日志不报那个假数字', async () => {
+    const unmeasurable = urlOn(HOST_A)
+    const measured = urlOn(HOST_B)
+    await seedProbe(unmeasurable, { bodyMs: 0, ttfbMs: 3 })
+    await seedProbe(measured, { bodyMs: 100, ttfbMs: 400 })
+    loggerMock.debug.mockClear()
+
+    await probeAndOrderCdnUrls([measured, unmeasurable], { now: T0 })
+
+    expect(loggerMock.debug).toHaveBeenCalledWith(expect.stringContaining('吞吐测不准'))
+    // 64000KB/s 会让人去查一条根本不存在的限速
+    expect(loggerMock.debug).not.toHaveBeenCalledWith(expect.stringContaining('KB/s'))
   })
 })
 

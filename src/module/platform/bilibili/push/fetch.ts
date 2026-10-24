@@ -3,7 +3,7 @@ import type { AmagiFetchers } from '@/module/utils/types'
 import { buildBilibiliLiveSessionId, parseBilibiliLiveStartedAt } from './live-status'
 import { asAmagiResponse } from './deliver'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
-import { bilibiliDB } from '@/module/db/index'
+import { getBilibiliDB } from '@/module/db/index'
 import type { BilibiliPushItem as BilibiliPushConfigItem } from '@/types/config'
 import { getErrorMessage } from '@/module/utils/error-message'
 import type { BiliUserDynamic, BilibiliDynamicItem, BilibiliDynamicPayload, BilibiliLiveCard, BilibiliLiveRoomInfo, BilibiliPushTarget, BilibiliUserLiveStatus, WillBePushList } from '@/module/platform/bilibili/types'
@@ -295,13 +295,14 @@ export const fetchBilibiliPushList = async (
  * @returns 更新后的推送列表
  */
 export const excludeAlreadyPushed = async (willBePushList: WillBePushList): Promise<WillBePushList> => {
+  const bilibiliDB = await getBilibiliDB()
   for (const dynamicId in willBePushList) {
     const pushItem = willBePushList[dynamicId]
     if (!pushItem) continue
     const newTargets: BilibiliPushTarget[] = []
 
     for (const target of pushItem.targets) {
-      const isPushed = await bilibiliDB?.isDynamicPushed(dynamicId, pushItem.host_mid, target.groupId)
+      const isPushed = await bilibiliDB.isDynamicPushed(dynamicId, pushItem.host_mid, target.groupId)
 
       if (!isPushed) {
         newTargets.push(target)

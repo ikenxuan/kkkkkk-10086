@@ -18,13 +18,21 @@ const configurations: Cfg[] = []
 const dbMocks = vi.hoisted(() => ({
   getFilterWords: vi.fn(),
   getFilterTags: vi.fn(),
-  getDouyinUser: vi.fn()
+  getDouyinUser: vi.fn(),
+  syncConfigSubscriptions: vi.fn()
+}))
+const bilibiliDbMocks = vi.hoisted(() => ({
+  getFilterWords: vi.fn(async () => []),
+  getFilterTags: vi.fn(async () => []),
+  getOrCreateBilibiliUser: vi.fn(async () => ({})),
+  syncConfigSubscriptions: vi.fn()
+}))
+const dbGetters = vi.hoisted(() => ({
+  getDouyinDB: vi.fn(),
+  getBilibiliDB: vi.fn()
 }))
 
-vi.mock('../../src/module/db/index', () => ({
-  getDouyinDB: async () => dbMocks,
-  getBilibiliDB: async () => null
-}))
+vi.mock('../../src/module/db/index', () => dbGetters)
 
 async function createConfigRoot (): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'kkkkkk-config-'))
@@ -35,6 +43,8 @@ async function createConfigRoot (): Promise<string> {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  dbGetters.getDouyinDB.mockReset().mockResolvedValue(dbMocks)
+  dbGetters.getBilibiliDB.mockReset().mockResolvedValue(bilibiliDbMocks)
   // 登记表是模块级的，本文件有好几个用例故意写坏 yaml，不清就会串到别人的断言里
   resetConfigHealth()
   globalThis.logger = {
@@ -260,6 +270,52 @@ describe('Cfg', () => {
     expect(dbMocks.getFilterWords).toHaveBeenCalledWith(undefined)
     expect(dbMocks.getFilterTags).toHaveBeenCalledWith(undefined)
     expect(dbMocks.getDouyinUser).toHaveBeenCalledWith(undefined)
+  })
+
+  // 共享 fixture 没有 pushlist.yaml，而 writeModuleConfig 遇到不存在的文件直接返回 false
+  const createPushlistRoot = async (): Promise<string> => {
+    const root = await createConfigRoot()
+    for (const type of ['config', 'default_config']) {
+      await writeFile(join(root, 'config', type, 'pushlist.yaml'), 'douyin: []\nbilibili: []\n')
+    }
+    return root
+  }
+
+  it.each(['douyin', 'bilibili'] as const)('%s 最后一条订阅删除后仍将空列表同步给数据库', async (platform) => {
+    const root = await createPushlistRoot()
+    const cfg = createCfg(root)
+    const pushlist: PushlistConfig = platform === 'douyin'
+      ? { douyin: [{ switch: true, sec_uid: 'sec-1', short_id: '123', group_id: ['group-1:bot-1'], remark: '博主' }], bilibili: [] }
+      : { douyin: [], bilibili: [{ switch: true, host_mid: 42, group_id: ['group-1:bot-1'], remark: 'UP主' }] }
+    // 展开成字面量再传：ModifyPro 收 Record<string, unknown>，而 interface 不带隐式索引签名
+    expect(cfg.ModifyPro('pushlist', { ...pushlist })).toBe(true)
+    const getter = platform === 'douyin' ? dbGetters.getDouyinDB : dbGetters.getBilibiliDB
+    const database = platform === 'douyin' ? dbMocks : bilibiliDbMocks
+    await cfg.syncConfigToDatabase()
+    expect(getter).toHaveBeenCalledTimes(1)
+    expect(database.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith(pushlist[platform])
+
+    expect(cfg.modify('pushlist', platform, [])).toBe(true)
+    getter.mockClear()
+    database.syncConfigSubscriptions.mockClear()
+    await cfg.syncConfigToDatabase()
+
+    expect(cfg.pushlist[platform]).toEqual([])
+    expect(getter).toHaveBeenCalledTimes(1)
+    expect(database.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith([])
+  })
+
+  it('All 将 getter 初始化失败直接抛出，不当成空数据库', async () => {
+    const root = await createPushlistRoot()
+    const cfg = createCfg(root)
+    expect(cfg.ModifyPro('pushlist', { douyin: [], bilibili: [] })).toBe(true)
+    const failure = new Error('SQLITE_CANTOPEN')
+    dbGetters.getDouyinDB.mockRejectedValueOnce(failure)
+
+    await expect(cfg.All()).rejects.toBe(failure)
+
+    expect(dbGetters.getDouyinDB).toHaveBeenCalledTimes(1)
+    expect(dbGetters.getBilibiliDB).not.toHaveBeenCalled()
   })
 
   it('modifies nested values and invalidates the cache', async () => {

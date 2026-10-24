@@ -91,6 +91,13 @@ describe('getDouyinID link patterns', () => {
       name: 'a music work link',
       longLink: 'https://www.douyin.com/music/7412345678901234571',
       expected: { type: 'music_work', music_id: '7412345678901234571' }
+    },
+    {
+      // 对口型挑战的分享链接（实测 v.douyin.com/8369PqNjPGo）：music_id 只在 query 里，
+      // 路径是 share/trends/，`music/\d+` 够不着，旧实现整条链接报「无法识别」
+      name: 'a lip-sync trends link carrying music_id in the query',
+      longLink: 'https://www.iesdouyin.com/share/trends/?music_id=7610344979031821066&trends_id=7635599546831388715&utm_source=copy',
+      expected: { type: 'music_work', music_id: '7610344979031821066' }
     }
   ]
 
@@ -105,6 +112,15 @@ describe('getDouyinID link patterns', () => {
 
   it('matches the video pattern before the modal pattern', async () => {
     getLongLink.mockResolvedValue('https://www.douyin.com/video/111?modal_id=222')
+
+    expect(await getDouyinID('https://v.douyin.com/share')).toEqual({
+      type: 'one_work',
+      aweme_id: '111'
+    })
+  })
+
+  it('keeps the work pattern ahead of a music_id query parameter', async () => {
+    getLongLink.mockResolvedValue('https://www.douyin.com/video/111?music_id=7610344979031821066')
 
     expect(await getDouyinID('https://v.douyin.com/share')).toEqual({
       type: 'one_work',

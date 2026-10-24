@@ -48,8 +48,8 @@ const versionMock = vi.hoisted(() => ({ pluginPath: '', pluginName: 'kkkkkk-1008
 vi.mock('../../src/module/utils/Version', () => ({ default: versionMock }))
 
 vi.mock('../../src/module/db/index', () => ({
-  getDouyinDB: async () => null,
-  getBilibiliDB: async () => null
+  getDouyinDB: async () => ({ syncConfigSubscriptions: vi.fn() }),
+  getBilibiliDB: async () => ({ syncConfigSubscriptions: vi.fn() })
 }))
 
 const { Cfg } = await import('../../src/module/utils/Config')

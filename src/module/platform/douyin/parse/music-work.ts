@@ -1,7 +1,7 @@
 import { Common, Config, Render, UploadRecord } from '@/module/utils/index'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { getDouyinMusicId, getDouyinMusicUrl, getDouyinMusicUrlCandidates, pickReachableMusicUrl } from '@/module/platform/douyin/shared/music-url'
-import { fetchDouyinMusicDetail, getDouyinMusicianName, resolveDouyinMusicInfo } from './music-info'
+import { fetchDouyinMusicDetail, fetchDouyinMusicPlayUrl, getDouyinMusicianName, resolveDouyinMusicInfo } from './music-info'
 import { getUploadRecordEvent, narrowApiResponse } from './content-guard'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
 import { firstUrl } from '@/module/utils/record'
@@ -42,6 +42,11 @@ export const runDouyinMusicWork = async (
     music = MusicData.data.music_info
   }
   if (!music) throw new Error('音乐数据缺少 music_info')
+  // 前两条腿都可能交出没有 play_url 的本体，那时整条原声会静默消失；细节见 musicInfo.ts
+  if (getDouyinMusicUrlCandidates(music).length === 0) {
+    const play_url = await fetchDouyinMusicPlayUrl(getDouyinMusicId(music) || musicId)
+    if (play_url) music = { ...music, play_url }
+  }
   const sec_uid = music.sec_uid
   const UserData = narrowApiResponse<UserInfoResponse>(await io.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()), '用户主页数据')
   // 探活先于渲染：卡片上那个「音乐文件」按钮和后面真正上传的必须是同一条，否则按钮可能指向一个已经打不开的镜像

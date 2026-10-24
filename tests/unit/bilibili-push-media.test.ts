@@ -98,10 +98,10 @@ vi.mock('../../src/module/utils/index', () => ({
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
-  bilibiliDB: {
+  getBilibiliDB: async () => ({
     shouldFilter: vi.fn(async () => false),
     addDynamicCache: mocks.addDynamicCache
-  }
+  })
 }))
 
 vi.mock('../../src/module/platform/bilibili/shared/dynamic-card', () => ({

@@ -2,7 +2,7 @@ import { Common, Config, Networks, Render, UploadRecord, baseHeaders, downloadFi
 import { buildAmagiRequestConfig } from '@/module/utils/amagiClient'
 import { getDouyinMusicUrl, getDouyinMusicUrlCandidates, pickReachableMusicUrl } from '@/module/platform/douyin/shared/music-url'
 import { Emoji, mergeDouyinEmojiList, syncDouyinEmojiResourceOnce } from './emoji-res'
-import { livePhotoBatchTimeoutMs, type MediaTaskName, runMediaTasks } from '@/module/utils/MediaTasks'
+import { livePhotoBatchTimeoutMs, type MediaTaskName, PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/MediaTasks'
 import { fromMilliseconds, reportMedia } from '@/module/utils/media-metrics'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
 import common from '@/runtime/common'
@@ -189,7 +189,7 @@ const createOneWorkContext = async (
  * @returns 视频、文章或关掉开关时返回 undefined
  */
 const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((signal: AbortSignal) => Promise<void>) | undefined =>
-  !ctx.isVideo && !ctx.isArticle && hasDouyinContent('图集')
+  !ctx.isVideo && !ctx.isArticle && hasDouyinContent('image')
     ? async (signal): Promise<void> => {
       const { VideoData } = ctx
       // 非视频且非文章时 g_title 必为字符串，`??` 只为收窄类型
@@ -304,7 +304,7 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
  * @returns 视频、关掉开关或没有 music 时返回 undefined
  */
 const buildWorkBgmTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() => Promise<void>) | undefined =>
-  !ctx.isVideo && hasDouyinContent('背景音乐') && ctx.VideoData.data.aweme_detail.music
+  !ctx.isVideo && hasDouyinContent('music') && ctx.VideoData.data.aweme_detail.music
     ? async (): Promise<void> => {
       // 实况图已把 BGM 烧进视频里，再发一条语音是重复；这个标记由图集分支写，只能在运行时读
       if (io.flags.hasProcessedLiveImage) return
@@ -403,7 +403,7 @@ const pickWorkVideoSource = (ctx: DouyinOneWorkContext): void => {
  * @returns 关掉开关时返回 undefined
  */
 const buildVideoInfoTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() => Promise<void>) | undefined =>
-  hasDouyinContent('视频', 'info')
+  hasDouyinContent('video', 'info')
     ? async (): Promise<void> => {
       const aweme = ctx.VideoData.data.aweme_detail
       const statistics = aweme.statistics || {}
@@ -471,11 +471,13 @@ const buildVideoTask = (
   io: DouyinOneWorkIo
 ): (() => Promise<void>) | undefined =>
   // g_video_url 空只有一种来路：上面那层 try/catch 兜住了视频源挑选失败。没地址可下就别启动这条支线，让封面和评论安静发完
-  ctx.isVideo && Boolean(ctx.g_video_url) && hasDouyinContent('视频', 'video')
+  ctx.isVideo && Boolean(ctx.g_video_url) && hasDouyinContent('video', 'video')
     ? async (): Promise<void> => {
       // 媒体度量只记一次，原视频与烧弹幕发的是同一条；video.duration 是毫秒
       reportMedia({ kind: 'video', durationMs: fromMilliseconds(ctx.video?.duration) })
       let danmakuList: DanmakuList = []
+      // 原视频与烧弹幕下的是同一条，共用一次读取：测速结果按主机名缓存，先走哪条都只付一次开销
+      const probeCdn = Config.douyin.douyinCdnProbe === true
       const sendOriginalVideo = async (): Promise<void> => {
         ctx.videoSent = await downloadVideo(
           io.e,
@@ -491,7 +493,8 @@ const buildVideoTask = (
               Cookies: ''
             },
             candidates: ctx.g_video_candidates,
-            resource: `douyin:${data.aweme_id}:video`
+            resource: `douyin:${data.aweme_id}:video`,
+            probeCdn
           },
           {
             message_id: io.e.message_id === undefined ? undefined : String(io.e.message_id)
@@ -523,7 +526,8 @@ const buildVideoTask = (
               Referer: 'https://www.douyin.com'
             },
             candidates: ctx.g_video_candidates,
-            resource: `douyin:${data.aweme_id}:video`
+            resource: `douyin:${data.aweme_id}:video`,
+            probeCdn
           })
           downloadedVideoPath = videoFile.filepath
           if (downloadedVideoPath) {
@@ -568,7 +572,7 @@ const buildCommentTask = (
   ctx: DouyinOneWorkContext,
   io: DouyinOneWorkIo
 ): (() => Promise<void>) | undefined =>
-  hasDouyinContent('评论图', 'comment')
+  hasDouyinContent('comment', 'comment')
     ? async (): Promise<void> => {
       // 取数留在闭包里：评论接口挂掉只记一条支线错误，视频照发；排在表情表之前省掉一次没用的请求
       const CommentsData = narrowApiResponse<CommentsPayload>(await io.amagi.douyin.fetchWorkComments({
@@ -666,8 +670,11 @@ export const runDouyinOneWork = async (
     image: sendWorkImageBranch,
     comment: sendComment
   }, {
-    // 图文支线按图数放宽（下载 + ffmpeg 逐张转码，线性于图数）；视频支线不放宽，靠默认值拦卡死的上传
-    taskTimeoutMs: { image: livePhotoBatchTimeoutMs(ctx.imagenum) },
+    // 图文支线按图数放宽（下载 + ffmpeg 逐张转码，线性于图数）；视频支线放宽到 180s，让低速看守的三次判定跑完后还有时间把文件下完
+    taskTimeoutMs: {
+      image: livePhotoBatchTimeoutMs(ctx.imagenum),
+      video: PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS
+    },
     onTaskFailure: ({ task, error }) => {
       const taskLabel = MEDIA_TASK_LABELS[task]
       kkkLogger.error(`[抖音] ${taskLabel}任务失败`, error)

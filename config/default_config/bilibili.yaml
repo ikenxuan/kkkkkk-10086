@@ -5,19 +5,23 @@ bilibilitool: true
 switch: true
 
 # B站解析可选列表
+# 可选值：tip（提示信息）、info（简介）、comment（评论图）、video（视频）、dynamic（动态）、live（直播）
+# 旧配置里写的中文值（提示信息 / 简介 / 评论图 / 视频 / 动态）照旧生效，读取时会归一化成上面的英文值
 bilibiliTip:
-  - 提示信息
-  - 简介
-  - 评论图
-  - 视频
-  - 动态
+  - tip
+  - info
+  - comment
+  - video
+  - dynamic
+  - live
 
 # 解析时发送的内容（新项目配置名）
-# 可选值：info、comment、video
+# 可选值：info、comment、video、live
 sendContent:
   - info
   - video
   - comment
+  - live
 
 # B站评论数量，设置接口返回的评论数量，范围1~无限条
 bilibilinumcomments: 5
@@ -116,6 +120,10 @@ bilibiliCdnMode: auto
 # 默认开。关掉之后「随机撞到被限速的节点」只能靠一次真实失败换来经验，而那次失败
 # 在用户那边就是一次解析失败。代价是碰到没测过的主机时多等最多 5 秒，只付一次。
 bilibiliCdnProbe: true
+
+# 直播解析时是否另发一条拉流地址清单的转发消息，关掉只剩直播间信息卡
+# 关掉还省下一次 getRoomPlayInfo 请求（那张卡不需要它）；与下面的「直播录制」无关
+liveStreamForward: true
 
 # 直播录制相关配置
 live:

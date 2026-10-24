@@ -41,6 +41,7 @@ import type { HelpData } from '../ktr/template/other/help/components/types'
 import type { LivePhotoTipData } from '../ktr/template/other/live-photo-tip/components/types'
 import type { QrLoginData } from '../ktr/template/other/qrlogin/components/types'
 import type { RuntimeReportData } from '../ktr/template/other/runtime/components/types'
+import type { UpdateHelpData } from '../ktr/template/other/updateHelp/components/types'
 import type { VersionWarningData } from '../ktr/template/other/version_warning/components/types'
 import type { GlobalStatisticsData } from '../ktr/template/statistics/global/components/types'
 import type { GroupStatisticsData } from '../ktr/template/statistics/group/components/types'
@@ -79,6 +80,7 @@ declare module '@/module/utils/react-template/types' {
     'other/live-photo-tip': LivePhotoTipData
     'other/qrlogin': QrLoginData
     'other/runtime': RuntimeReportData
+    'other/updateHelp': UpdateHelpData
     'other/version_warning': VersionWarningData
     'statistics/global': GlobalStatisticsData
     'statistics/group': GroupStatisticsData

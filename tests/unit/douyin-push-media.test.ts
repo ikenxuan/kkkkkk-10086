@@ -20,6 +20,8 @@ const configMock = vi.hoisted(() => ({
   douyin: {
     autoResolution: false,
     liveImageMergeMode: undefined as 'continuous' | 'independent' | undefined,
+    // 出厂默认，与 config/default_config/douyin.yaml 一致
+    douyinCdnProbe: true as unknown,
     // 解析侧同名键，推送侧不该读到它们：读到任何一个，自动画质基准那一例都会从 1080p 落到 720p
     videoQuality: '540p',
     maxAutoVideoSize: 1,
@@ -74,7 +76,7 @@ vi.mock('../../src/module/utils/index', () => ({
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
-  douyinDB: {
+  getDouyinDB: async () => ({
     shouldFilter: mocks.shouldFilter,
     addAwemeCache: mocks.addAwemeCache,
     updateLiveStatus: mocks.updateLiveStatus,
@@ -82,7 +84,7 @@ vi.mock('../../src/module/db/index', () => ({
     hasHistory: vi.fn(),
     isAwemePushed: vi.fn(),
     syncConfigSubscriptions: vi.fn()
-  }
+  })
 }))
 
 vi.mock('../../src/module/platform/douyin/getid', () => ({
@@ -255,6 +257,7 @@ beforeEach(() => {
   configMock.cookies.douyin = 'sessionid=live-cookie'
   configMock.douyin.autoResolution = false
   configMock.douyin.liveImageMergeMode = undefined
+  configMock.douyin.douyinCdnProbe = true
   configMock.douyin.push.parsedynamic = true
   configMock.douyin.push.pushVideoQuality = 'adapt'
   configMock.douyin.push.pushMaxAutoVideoSize = 0
@@ -306,10 +309,44 @@ describe('视频作品的二次解析', () => {
         headers: { ...baseHeadersMock, Referer: URL_720, Cookie: '' },
         candidates: [URL_720, `${URL_720}?backup`],
         // 与解析侧同一格式，两条链路共用一本 CDN 地址簿
-        resource: 'douyin:work-1:video'
+        resource: 'douyin:work-1:video',
+        probeCdn: true
       },
       expect.anything()
     )
+  })
+
+  describe('douyinCdnProbe 开关', () => {
+    it('开着时带 probeCdn: true', async () => {
+      await runWork(workDetail())
+
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: true })
+    })
+
+    it('关掉时带 probeCdn: false', async () => {
+      configMock.douyin.douyinCdnProbe = false
+
+      await runWork(workDetail())
+
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+    })
+
+    it('键缺失时不测速 —— 默认值写在 yaml 里，读取侧只认布尔真值', async () => {
+      configMock.douyin.douyinCdnProbe = undefined
+
+      await runWork(workDetail())
+
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+    })
+
+    // 读的是 `=== true`，所以 YAML 里被写成字符串 'true' 之类的脏值不会被当成开启
+    it('只认布尔真值，字符串不算开', async () => {
+      configMock.douyin.douyinCdnProbe = 'true'
+
+      await runWork(workDetail())
+
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+    })
   })
 
   // 推送侧回退顺序是 firstBitRate → h264：主地址取自 bit_rate[0] 时，候选也必须从它来，拿 h264 凑会让主地址与备胎指向不同转码结果

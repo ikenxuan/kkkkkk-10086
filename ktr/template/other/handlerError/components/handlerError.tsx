@@ -1,7 +1,7 @@
 import { Chip } from '@heroui/react'
 import { formatDistanceToNow, parse } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { AlertCircle, Braces, Clock, Cpu, FileText, FileWarning, GitBranch, Puzzle, QrCode, Terminal } from 'lucide-react'
+import { Braces, CircleAlert, Clock, Cpu, FileText, FileWarning, GitBranch, Puzzle, QrCode, Terminal } from 'lucide-react'
 import _ from 'lodash'
 import React from 'react'
 import { MdSchedule } from 'react-icons/md'
@@ -23,17 +23,33 @@ import type { ApiErrorData } from './types'
  * `standard.includes('onebot')`，大小写敏感，所以这个值不能为了好看去改。
  * 但 `_.upperFirst(_.camelCase('qqbot'))` 出的是 `Qqbot`：品牌名里的连续大写
  * 被 camelCase 压掉了，卡片上就成了大小写不一的 `Qqbot`。
- * 有正规写法的值在这里显式列出，其余仍走 camelCase 兜底（`onebot11` → `Onebot11`）。
+ * 有正规写法的值在这里显式列出，其余仍走 camelCase 兜底（`milky` → `Milky`）。
+ * OneBot 两条带 `v`：`v11` / `v12` 是协议版本的正式写法，也与上游的说法一致。
  */
 const STANDARD_DISPLAY_NAMES: Record<string, string> = {
   qqbot: 'QQBot',
-  onebot11: 'OneBot11',
-  onebot12: 'OneBot12'
+  onebot11: 'OneBot v11',
+  onebot12: 'OneBot v12'
 }
 
 const formatStandard = (standard: unknown): string => {
   const text = String(standard)
   return STANDARD_DISPLAY_NAMES[text.toLowerCase()] || _.upperFirst(_.camelCase(text))
+}
+
+/**
+ * 把协议标准印成一句话。
+ *
+ * 出字仍走 `formatStandard`：`ErrorHandler/adapter.ts` 的 `getStandard` 把「出字归模板的
+ * formatStandard 管」写进了自己的 JSDoc，这里另起一张表会让那句话失效，也会遮掉上面那张表。
+ * @param standard 适配器声明的协议标准，取值一律小写（同上 `getStandard`）
+ * @returns 形如「符合 OneBot11 标准」；认不出标准时改说它没声明
+ */
+const standardSentenceOf = (standard: unknown): string => {
+  const key = String(standard ?? '').toLowerCase()
+  // `unknown` 是 getStandard 认不出标准时的兜底、`other` 是 Karin 枚举里的同义值，两者都不能印成「符合 Unknown 标准」
+  if (key === '' || key === 'unknown' || key === 'other') return '未声明通用标准'
+  return `符合 ${formatStandard(standard)} 标准`
 }
 
 /**
@@ -105,7 +121,7 @@ const convertAnsiToHtml = (text: string): string => {
   const formatLogContent = (content: string) =>
     escapeHtml(content).replace(
       /([\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]+)/g,
-      '<span class="font-sans">$1</span>'
+      '<span class="font-[HarmonyOS_Sans_SC]">$1</span>'
     )
   const makeSpan = (content: string) => {
     const hasClass = currentStyles.classes.length > 0,
@@ -297,6 +313,20 @@ const getAdapterLogo = (adapterInfo: AdapterInfo): React.ReactNode => {
   if (logoPath) return <img src={logoPath} className="h-20 w-auto object-contain" alt={adapterInfo.name} />
   return <Puzzle size={64} className="text-danger/80" />
 }
+
+/**
+ * 适配器卡片格内的徽标，作为文字块的 flex 兄弟节点排版。
+ *
+ * 只定高不定宽：徽标长宽比由调用点决定，定宽会把非方图压扁。
+ * 高度卡在 56px 是为了和两行文字块等高（text-sm 20 + mb-1 4 + text-2xl 32）——
+ * 徽标更高会把整行撑高，且本格标签被 flex 居中后比同行其它格低几像素。
+ * 不能换成 `h-full`：高度会先喂给宽度、再反过来撑开行高，格子直接涨到 600px。
+ * @param src 徽标资源路径
+ * @param alt 徽标替代文本
+ */
+const CardLogo: React.FC<{ src: string; alt: string }> = ({ src, alt }) => (
+  <img src={src} alt={alt} className="h-14 w-auto object-contain shrink-0" />
+)
 
 const SectionTitle: React.FC<{ icon: React.ReactNode; en: string; zh: string; color: string }> = ({ icon, en, zh, color }) => (
   <div className="flex items-center gap-5 mb-6">
@@ -620,7 +650,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
         {hasFailureDetail && (
           <div className="mb-14">
             <SectionTitle
-              icon={<AlertCircle size={36} style={{ color: mutedColor }} />}
+              icon={<CircleAlert size={36} style={{ color: mutedColor }} />}
               en={diagnostics.length > 0 ? 'Failure Details' : 'Stack Trace'}
               zh={diagnostics.length > 0 ? '故障详情' : businessError?.dump ? '调用栈（对象转储见下）' : '错误堆栈'}
               color={mutedColor}
@@ -836,7 +866,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                     事件信息来源
                   </p>
                 </div>
-                <div className="grid grid-cols-4 gap-4 text-lg" style={{ color: secondaryColor }}>
+                <div className="grid grid-cols-2 gap-4 text-lg" style={{ color: secondaryColor }}>
                   <div
                     className="rounded-2xl px-4 py-3"
                     style={{ backgroundColor: isDark ? 'rgba(248,113,113,0.08)' : 'rgba(220,38,38,0.05)' }}
@@ -845,52 +875,21 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                     <p className="font-semibold break-all text-2xl">{String(data.adapterInfo.platform)}</p>
                   </div>
                   <div
-                    className="rounded-2xl px-4 py-3 relative overflow-hidden"
+                    className="rounded-2xl px-4 py-3 flex items-center justify-between gap-4"
                     style={{ backgroundColor: isDark ? 'rgba(248,113,113,0.08)' : 'rgba(220,38,38,0.05)' }}
                   >
-                    <p className="text-sm mb-1 opacity-75">Standard / 协议标准</p>
-                    <p className="font-semibold break-all text-2xl">{formatStandard(data.adapterInfo.standard)}</p>
+                    <div className="min-w-0">
+                      <p className="text-sm mb-1 opacity-75">Standard / 协议标准</p>
+                      <p className="font-semibold break-all text-2xl">{standardSentenceOf(data.adapterInfo.standard)}</p>
+                    </div>
                     {String(data.adapterInfo.standard).toLowerCase() === 'milky' && (
-                      <div className="absolute inset-0 pointer-events-none">
-                        <img
-                          src="/image/other/handlerError/Milky.png"
-                          alt="Milky"
-                          className="absolute -right-2 -bottom-3 w-24 h-24 object-contain"
-                          style={{
-                            WebkitMaskImage: 'linear-gradient(to top left, transparent 0%, rgba(0,0,0,1) 60%)',
-                            maskImage: 'linear-gradient(to top left, transparent 0%, rgba(0,0,0,1) 60%)',
-                            opacity: 1
-                          }}
-                        />
-                      </div>
+                      <CardLogo src="/image/other/handlerError/Milky.png" alt="Milky" />
                     )}
                     {String(data.adapterInfo.standard).toLowerCase() === 'satori' && (
-                      <div className="absolute inset-0 pointer-events-none">
-                        <img
-                          src="/image/other/handlerError/satori.png"
-                          alt="Satori"
-                          className="absolute -right-2 -bottom-3 w-24 h-24 object-contain"
-                          style={{
-                            WebkitMaskImage: 'linear-gradient(to top left, transparent 0%, rgba(0,0,0,1) 60%)',
-                            maskImage: 'linear-gradient(to top left, transparent 0%, rgba(0,0,0,1) 60%)',
-                            opacity: 1
-                          }}
-                        />
-                      </div>
+                      <CardLogo src="/image/other/handlerError/satori.png" alt="Satori" />
                     )}
                     {String(data.adapterInfo.standard).includes('onebot') && (
-                      <div className="absolute inset-0 pointer-events-none">
-                        <img
-                          src="/image/other/handlerError/onebot.png"
-                          alt="OneBot"
-                          className="absolute -right-2 -bottom-3 w-24 h-24 object-contain"
-                          style={{
-                            WebkitMaskImage: 'linear-gradient(to top left, transparent 0%, rgba(0,0,0,1) 60%)',
-                            maskImage: 'linear-gradient(to top left, transparent 0%, rgba(0,0,0,1) 60%)',
-                            opacity: 1
-                          }}
-                        />
-                      </div>
+                      <CardLogo src="/image/other/handlerError/onebot.png" alt="OneBot" />
                     )}
                   </div>
                   <div

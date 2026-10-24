@@ -33,9 +33,23 @@ export const MAX_MEDIA_TASK_TIMEOUT_MS = 600_000
 
 /**
  * 只给「本仓自己下载并发送整条视频」的支线用（快手、小红书）。
- * 不要加到 douyin / bilibili：那两家正靠 60s 默认值拦卡死的上传。
+ * douyin / bilibili 的解析路径走 {@link PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS}，不吃这 10 分钟。
  */
 export const VIDEO_DOWNLOAD_TIMEOUT_MS = MAX_MEDIA_TASK_TIMEOUT_MS
+
+/**
+ * douyin / bilibili 解析路径视频支线的预算。
+ *
+ * 卡死已经有两道专门的闸：断流看守（`Network/download-pipeline.ts` 的 30 秒零字节）
+ * 和低速看守（`Network/DownloadWatchdog.ts`，单次判定 26s、三次 26/52/78s，单地址还要
+ * 叠上退避约 82.5s）。支线预算这把钝刀原来同时砍掉了合法的慢下载 —— 60s 落在最后一次
+ * 判定之前，于是「重试预算用尽的那一次不再判低速、让它慢慢下完」那条让步在解析路径上
+ * 压根跑不到，两处文案都成了空话。
+ *
+ * 留 180s 而不是跟快手/小红书一样给 10 分钟，是因为 `uploadFile` 卡死**不在**那两道闸的
+ * 覆盖范围内（它们只盯下载的字节流），支线预算仍是上传侧唯一的拦截手段。
+ */
+export const PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS = 180_000
 
 // 取自 `platform/common/livePhoto.ts` 单个素材下载的 `timeout: 30000`；下载按 downloadConcurrency 并发摊到每张约 4s，余下留给串行的 ffmpeg
 const LIVE_PHOTO_BUDGET_PER_IMAGE_MS = 30_000
@@ -53,7 +67,7 @@ export const livePhotoBatchTimeoutMs = (imageCount: number): number => {
 }
 
 export interface MediaTaskOptions {
-  /** 不传则 `runWithRequestGuard` 退到 60s 默认值，douyin / bilibili 靠的就是这个 */
+  /** 不传则 `runWithRequestGuard` 退到 60s 默认值，各平台的卡片与评论支线靠的就是这个 */
   timeoutMs?: number
   /** 按支线覆盖 `timeoutMs`，实现「评论卡 60s、视频下载 10 分钟」的混搭 */
   taskTimeoutMs?: Partial<Record<MediaTaskName, number>>

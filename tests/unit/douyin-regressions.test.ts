@@ -4,6 +4,7 @@ const configMock = vi.hoisted(() => {
   const douyin = {
     douyinTip: [] as string[],
     sendContent: [] as string[],
+    liveStreamForward: true as unknown,
     push: { shareType: 'download' }
   }
   return {
@@ -131,12 +132,12 @@ vi.mock('../../src/module/platform/douyin/parse/emoji-res', async (importOrigina
 vi.mock('../../src/module/db/index', () => ({
   addAwemeCache: addAwemeCacheMock,
   cleanOldDynamicCache: vi.fn(),
-  douyinDB: {
+  getDouyinDB: async () => ({
     addAwemeCache: addAwemeCacheMock,
     shouldFilter: shouldFilterMock,
     getLiveStatus: vi.fn(),
     updateLiveStatus: vi.fn()
-  }
+  })
 }))
 vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: getDouyinIdMock
@@ -145,6 +146,8 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   douyinFetcher: bareDouyinFetcherStub,
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
+
+globalThis.segment = { image: (file: unknown) => ({ type: 'image', file }) } as unknown as typeof segment
 
 globalThis.logger = {
   debug: vi.fn(),
@@ -170,6 +173,7 @@ beforeEach(() => {
   configMock.app.parseTip = true
   configMock.douyin.douyinTip = []
   configMock.douyin.sendContent = []
+  configMock.douyin.liveStreamForward = true
   configMock.douyin.push.shareType = 'download'
   configMock.getConfig.mockClear()
   douyinDataMock.mockReset()
@@ -315,6 +319,7 @@ describe('Douyin migration regressions', () => {
   })
 
   it('does not send or count false live room renders', async () => {
+    configMock.douyin.douyinTip = ['live']
     douyinDataMock.mockImplementation(async (method: string) => {
       if (method === 'fetchLiveRoomInfo') {
         return { data: { data: { data: [{ title: 'Live', cover: { url_list: ['cover'] } }] } } }
@@ -564,6 +569,7 @@ describe('Douyin migration regressions', () => {
 
   // 直链只有 web_rid：先探直播间拿 sec_uid，反查主页，再带 room_id_str 取正式直播间信息
   it('resolves a live room from a web_rid-only direct link', async () => {
+    configMock.douyin.douyinTip = ['live']
     renderMock.mockResolvedValue(['rendered'])
     // 直播间卡片发出去了才算解析成功，reply 给适配器汇报成功的形状
     const reply = vi.fn().mockResolvedValue(sentOk())
@@ -633,6 +639,7 @@ describe('Douyin migration regressions', () => {
   // webcast 分享链接（抖音 App「复制链接」的真实形态）给的是 sec_uid，
   // 这条确认它不再多探一次直播间，直接走主页 -> 直播间信息。
   it('resolves a live room from a sec_uid-only webcast link', async () => {
+    configMock.douyin.douyinTip = ['live']
     renderMock.mockResolvedValue(['rendered'])
     const reply = vi.fn().mockResolvedValue(sentOk())
 
@@ -667,6 +674,7 @@ describe('Douyin migration regressions', () => {
   })
 
   it('tells the user the anchor is offline instead of rendering a card', async () => {
+    configMock.douyin.douyinTip = ['live']
     // 「未开播」是这条支线唯一的产出，发出去了才算解析有结果
     const reply = vi.fn().mockResolvedValue(sentOk())
     douyinDataMock.mockResolvedValue({ data: { user: { live_status: 0, nickname: '主播' } } })
@@ -677,6 +685,121 @@ describe('Douyin migration regressions', () => {
     expect(reply).toHaveBeenCalledWith('「主播」\n未开播，正在休息中~')
     expect(renderMock).not.toHaveBeenCalled()
   })
+
+  // 直播以前完全不看配置，这五条钉的是它现在真受「解析可选」里那一项控制
+  /**
+   * 一个在播直播间的最小响应：`fetchLiveRoomInfo` 给直播项，其余方法给主播主页。
+   * @param liveItem 直播项，只有要地址清单的用例才需要往里塞 `stream_url`
+   */
+  const mockLiveRoom = (liveItem: Record<string, unknown>): void => {
+    douyinDataMock.mockImplementation(async (method: string) => {
+      if (method === 'fetchLiveRoomInfo') {
+        return { data: { data: { data: [liveItem] } } }
+      }
+      return {
+        data: {
+          user: {
+            live_status: 1,
+            nickname: '主播',
+            sec_uid: 'sec-live',
+            room_id_str: 'room-1',
+            room_data: JSON.stringify({ owner: { web_rid: '26139686' } })
+          }
+        }
+      }
+    })
+  }
+  const liveItemWithStream = {
+    title: 'Live',
+    cover: { url_list: ['cover'] },
+    stream_url: { flv_pull_url: { FULL_HD1: 'https://live.test/full.flv' } }
+  }
+
+  it('关掉直播时直接早退，一个接口都不打', async () => {
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const data = { type: 'live_room_detail', room_id: '26139686' }
+
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({
+      outcome: 'unresolved',
+      reason: '抖音直播解析已关闭'
+    })
+    expect(douyinDataMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
+  })
+
+  it('旧配置里的中文「直播」也能打开它', async () => {
+    configMock.douyin.douyinTip = ['直播']
+    renderMock.mockResolvedValue(['rendered'])
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    mockLiveRoom({ title: 'Live', cover: { url_list: ['cover'] } })
+
+    const data = { type: 'live_room_detail', sec_uid: 'sec-live' }
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
+    expect(renderMock).toHaveBeenCalledOnce()
+  })
+
+  it('新键勾了别的内容但没勾 live 时早退', async () => {
+    configMock.douyin.sendContent = ['info', 'comment', 'video']
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const data = { type: 'live_room_detail', room_id: '26139686' }
+
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({
+      outcome: 'unresolved',
+      reason: '抖音直播解析已关闭'
+    })
+    expect(douyinDataMock).not.toHaveBeenCalled()
+  })
+
+  it('关掉地址清单转发时只发直播间信息卡', async () => {
+    configMock.douyin.sendContent = ['live']
+    configMock.douyin.liveStreamForward = false
+    configMock.app.parseTip = false
+    renderMock.mockResolvedValue(['rendered'])
+    makeForwardMsgMock.mockResolvedValue({ type: 'forward' })
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    mockLiveRoom(liveItemWithStream)
+
+    const data = { type: 'live_room_detail', sec_uid: 'sec-live' }
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
+
+    expect(reply).toHaveBeenCalledExactlyOnceWith(['rendered'])
+    expect(makeForwardMsgMock).not.toHaveBeenCalled()
+  })
+
+  it('开着地址清单转发时信息卡之后再发一条转发', async () => {
+    configMock.douyin.sendContent = ['live']
+    configMock.douyin.liveStreamForward = true
+    configMock.app.parseTip = false
+    renderMock.mockResolvedValue(['rendered'])
+    makeForwardMsgMock.mockResolvedValue({ type: 'forward' })
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    mockLiveRoom(liveItemWithStream)
+
+    const data = { type: 'live_room_detail', sec_uid: 'sec-live' }
+    expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
+
+    expect(makeForwardMsgMock).toHaveBeenCalledOnce()
+    expect(reply).toHaveBeenCalledWith({ type: 'forward' })
+  })
+
+  // 读的是 `=== true`：键缺失（默认值只写在 yaml 里）和 YAML 里的字符串脏值都不算开
+  for (const [label, value] of [['键缺失', undefined], ['字符串 true', 'true']] as const) {
+    it(`liveStreamForward 为${label}时只发直播间信息卡`, async () => {
+      configMock.douyin.sendContent = ['live']
+      configMock.douyin.liveStreamForward = value
+      configMock.app.parseTip = false
+      renderMock.mockResolvedValue(['rendered'])
+      makeForwardMsgMock.mockResolvedValue({ type: 'forward' })
+      const reply = vi.fn().mockResolvedValue(sentOk())
+      mockLiveRoom(liveItemWithStream)
+
+      const data = { type: 'live_room_detail', sec_uid: 'sec-live' }
+      expect(await new DouYin({ reply }, data).parse(data)).toEqual({ outcome: 'succeeded', value: undefined })
+
+      expect(reply).toHaveBeenCalledExactlyOnceWith(['rendered'])
+      expect(makeForwardMsgMock).not.toHaveBeenCalled()
+    })
+  }
 
   it('fetches live room details through the guarded API wrapper', async () => {
     const liveData = { data: { data: [{ title: 'Live' }] } }

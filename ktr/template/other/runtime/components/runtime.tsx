@@ -1,4 +1,4 @@
-import { CheckCircle2, TriangleAlert } from 'lucide-react'
+import { CircleCheck, TriangleAlert } from 'lucide-react'
 import React from 'react'
 import ReactMarkdown from 'react-markdown'
 
@@ -31,6 +31,49 @@ const bucketWidth = (running: number, limit: number): string => {
   if (!(limit > 0)) return '0%'
   return `${Math.min(100, Math.max(0, (running / limit) * 100))}%`
 }
+
+/** 两栏参数面板每格的宽度：正文整宽 1264（1440 画布减 main 的 px-22 两侧）按 gap-x-18 均分 */
+const SPEC_CELL_WIDTH = 596
+
+/** 版本号那行留给数字的宽度：正文整宽扣掉前缀 `v` 与它的 mr-4，再留一点余量 */
+const HERO_VALUE_WIDTH = 1200
+
+/** 版本号那行的负字距：同一个常量既写进 `letterSpacing` 又喂给字宽估算，调字距不可能漏调估算 */
+const HERO_VALUE_TRACKING = -0.08
+
+/** 两栏参数格数值的负字距：与它那格的 `letterSpacing` 同源，理由同 {@link HERO_VALUE_TRACKING} */
+const SPEC_VALUE_TRACKING = -0.02
+
+/** 字宽估算：拉丁按 Geist Mono 实测的 0.6em 定宽，CJK 占满 1em，`trackingEm` 的字距按每字一份计入 */
+const estimateUnits = (text: string, trackingEm: number): number => {
+  let units = 0
+  for (const ch of text) units += (ch.charCodeAt(0) > 0x2e80 ? 1 : 0.6) + trackingEm
+  return units
+}
+
+/**
+ * 数值字号自适应：估算宽度超出这一格可用宽度就按比例缩小，到 `min` 为止。
+ *
+ * 只给 `whitespace-nowrap` 且没有 truncate / line-clamp 的数值位用：那种格子长内容既不
+ * 换行也不截断，不缩就会顶出 1440 画布被根元素的 overflow-hidden 剪掉，或压到相邻那一栏上。
+ *
+ * 负字距必须计入，否则放得下的版本号会被白降一档：11 字的 `2.46.0-rc.1` 在 -0.08em 下实占
+ * 1144px，不算字距估成 1320px，1200px 的格子里 200px 就白缩成 181px。em 制字距随字号等比缩放，
+ * 折进 em 字宽后按比例缩那一步仍精确；字距与 `letterSpacing` 取调用点同一个常量，不在这里写死。
+ *
+ * @param text 要排的文本，必须和真正渲染出去的那一串逐字一致
+ * @param base 排得下时用的基准字号
+ * @param min 缩到这里就不再缩，再小手机上直接读不出来
+ * @param width 这一格能用的宽度
+ * @param trackingEm 这一格的字距（em），必须和同一元素上生效的 `letterSpacing` 同源
+ * @returns 可直接写进行内 `fontSize` 的像素数
+ */
+const fitValueSize = (text: string, base: number, min: number, width: number, trackingEm: number): number => {
+  const estimated = estimateUnits(text, trackingEm) * base
+  if (estimated <= width) return base
+  return Math.max(min, Math.floor((width / estimated) * base))
+}
+
 export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.memo((props) => {
   const { data } = props
   const isDark = isDarkMode(props.ctx)
@@ -40,9 +83,11 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
   const parse = data.concurrency.parse
   const configHealth = data.configHealth
   const releaseLabel = RELEASE_TYPE_LABEL[data.identity.releaseType]
+  // 这格印的是宿主名 + 宿主版本，不是单纯一个版本号，所以长度跟着宿主走
+  const hostVersion = `v${data.identity.karinVersion}`
   const buildStatus =
     data.build.state === 'matched'
-      ? { label: '构建信息一致', icon: <CheckCircle2 className="h-8 w-8" />, color: '#22c55e' }
+      ? { label: '构建信息一致', icon: <CircleCheck className="h-8 w-8" />, color: '#22c55e' }
       : data.build.state === 'mismatched'
         ? { label: '构建信息不一致', icon: <TriangleAlert className="h-8 w-8" />, color: '#f59e0b' }
         : { label: '未找到构建信息', icon: <TriangleAlert className="h-8 w-8" />, color: '#94a3b8' }
@@ -172,8 +217,16 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
               style={{ background: palette.versionGlow }}
             />
             <div className="relative text-[24px] font-bold tracking-[0.2em] text-foreground/36">插件版本</div>
-            <div className="relative mt-5 whitespace-nowrap font-mono text-[200px] font-bold leading-none tracking-[-0.08em]">
-              <span className="mr-4 text-[64px]" style={{ color: palette.versionAccent }}>
+            <div
+              className="relative mt-5 whitespace-nowrap font-mono font-bold leading-none"
+              style={{
+                fontSize: fitValueSize(data.identity.pluginVersion, 200, 80, HERO_VALUE_WIDTH, HERO_VALUE_TRACKING),
+                // 字距从 tracking-[] 类名改成行内：真正生效的字距和喂给字宽估算的是同一个常量，分不开
+                letterSpacing: `${HERO_VALUE_TRACKING}em`
+              }}
+            >
+              {/* 前缀跟着数字一起缩：写死 64px 的话，长版本号缩到下限时这个 v 会反过来比版本号本身还高 */}
+              <span className="mr-4 text-[0.32em]" style={{ color: palette.versionAccent }}>
                 v
               </span>
               <span style={{ color: palette.versionInk }}>{data.identity.pluginVersion}</span>
@@ -199,7 +252,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
           <section className="relative mt-25 flex items-start gap-6" style={{ color: palette.warnText }}>
             <TriangleAlert className="mt-2 h-13 w-13 shrink-0" />
             <div className="min-w-0 flex-1">
-              <div className="text-[40px] font-black leading-none">
+              <div className="text-[40px] font-bold leading-none">
                 {configHealth.files.length} 份配置正在退回默认值
               </div>
               <div className="mt-4 text-[27px] font-semibold leading-[1.55] opacity-70">
@@ -209,7 +262,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
               <div className="mt-9 space-y-6">
                 {configHealth.files.map(entry => (
                   <div key={`${entry.origin}/${entry.file}`} className="flex items-start justify-between gap-10">
-                    <span className="whitespace-nowrap font-mono text-[26px] font-black">
+                    <span className="whitespace-nowrap font-mono text-[26px] font-bold">
                       {entry.file}
                     </span>
                     {/* 原因是 YAML 解析器的英文报错，长度不可控，这一格允许换行而不 truncate：截断后剩下的半句对定位行号毫无用处，而行号往往就在被截掉的那半截里 */}
@@ -255,16 +308,26 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
 
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">Yunzai 版本</div>
-              <div className="mt-3 whitespace-nowrap font-mono text-[48px] font-bold leading-none tracking-[-0.02em] text-foreground">
-                v{data.identity.karinVersion}
+              <div
+                className="mt-3 whitespace-nowrap font-mono font-bold leading-none text-foreground"
+                style={{
+                  fontSize: fitValueSize(hostVersion, 48, 28, SPEC_CELL_WIDTH, SPEC_VALUE_TRACKING),
+                  letterSpacing: `${SPEC_VALUE_TRACKING}em`
+                }}
+              >
+                {hostVersion}
               </div>
             </div>
 
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">Node.js 版本</div>
               <div
-                className="mt-3 whitespace-nowrap font-mono text-[48px] font-bold leading-none tracking-[-0.02em]"
-                style={{ color: palette.accentText }}
+                className="mt-3 whitespace-nowrap font-mono font-bold leading-none"
+                style={{
+                  color: palette.accentText,
+                  fontSize: fitValueSize(data.runtime.nodeVersion, 48, 28, SPEC_CELL_WIDTH, SPEC_VALUE_TRACKING),
+                  letterSpacing: `${SPEC_VALUE_TRACKING}em`
+                }}
               >
                 {data.runtime.nodeVersion}
               </div>
@@ -303,7 +366,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
         <section className="relative mt-32.5">
           <div className="relative flex items-center gap-5">
             <span className="h-3 w-3 rounded-full" style={{ background: palette.statusDot }} />
-            <span className="text-[24px] font-black tracking-[0.28em]" style={{ color: palette.accentText }}>
+            <span className="text-[24px] font-bold tracking-[0.28em]" style={{ color: palette.accentText }}>
               并发与缓存
             </span>
             <span className="ml-2 h-2 w-22 rounded-full" style={{ background: palette.barAccent }} />
@@ -315,7 +378,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
               {cache.enabled && cache.sampled ? (
                 <>
                   <div className="mt-3 flex items-end gap-5">
-                    <span className="whitespace-nowrap font-mono text-[72px] font-black leading-none tracking-[-0.04em] text-foreground">
+                    <span className="whitespace-nowrap font-mono text-[72px] font-bold leading-none tracking-[-0.04em] text-foreground">
                       {cache.hitRate}
                     </span>
                     <span className="whitespace-nowrap pb-2 font-mono text-[24px] font-bold text-foreground/40">
@@ -327,7 +390,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                   </div>
                 </>
               ) : (
-                <div className="mt-3 whitespace-nowrap text-[44px] font-black leading-none text-foreground/48">
+                <div className="mt-3 whitespace-nowrap text-[44px] font-bold leading-none text-foreground/48">
                   {cache.enabled ? '尚未产生请求' : '已关闭'}
                 </div>
               )}
@@ -335,7 +398,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
 
             <div>
               <div className="text-[22px] font-bold tracking-[0.18em] text-foreground/36">缓存条目</div>
-              <div className="mt-3 whitespace-nowrap font-mono text-[48px] font-black leading-none tracking-[-0.02em] text-foreground">
+              <div className="mt-3 whitespace-nowrap font-mono text-[48px] font-bold leading-none tracking-[-0.02em] text-foreground">
                 {cache.entries} / {cache.capacity}
               </div>
               <div className="mt-4 whitespace-nowrap font-mono text-[24px] font-bold text-foreground/40">
@@ -348,12 +411,12 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
             <div className="relative mt-15 space-y-8">
               {cache.tiers.map(tier => (
                 <div key={tier.label} className="flex items-center justify-between gap-12">
-                  <span className="whitespace-nowrap text-[30px] font-black text-foreground/72">{tier.label}</span>
+                  <span className="whitespace-nowrap text-[30px] font-bold text-foreground/72">{tier.label}</span>
                   <span className="grow truncate whitespace-nowrap text-right font-mono text-[24px] font-bold text-foreground/38">
                     {tier.detail}
                   </span>
                   <span
-                    className="w-38 shrink-0 whitespace-nowrap text-right font-mono text-[32px] font-black"
+                    className="w-38 shrink-0 whitespace-nowrap text-right font-mono text-[32px] font-bold"
                     style={{ color: palette.accentText }}
                   >
                     {tier.hitRate}
@@ -370,7 +433,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
             {parse.available ? (
               <>
                 <div className="mt-3 flex items-end gap-5">
-                  <span className="whitespace-nowrap font-mono text-[48px] font-black leading-none tracking-[-0.02em] text-foreground">
+                  <span className="whitespace-nowrap font-mono text-[48px] font-bold leading-none tracking-[-0.02em] text-foreground">
                     {parse.running} / {parse.concurrency}
                   </span>
                   <span className="whitespace-nowrap pb-2 font-mono text-[24px] font-bold text-foreground/40">
@@ -385,7 +448,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                 </div>
               </>
             ) : (
-              <div className="mt-4 whitespace-nowrap text-[34px] font-black text-foreground/45">未初始化</div>
+              <div className="mt-4 whitespace-nowrap text-[34px] font-bold text-foreground/45">未初始化</div>
             )}
           </div>
 
@@ -396,7 +459,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                 {download.buckets.map(bucket => (
                   <div key={bucket.label}>
                     <div className="flex items-end justify-between gap-10">
-                      <span className="whitespace-nowrap text-[30px] font-black text-foreground/72">{bucket.label}</span>
+                      <span className="whitespace-nowrap text-[30px] font-bold text-foreground/72">{bucket.label}</span>
                       <span className="whitespace-nowrap font-mono text-[24px] font-bold text-foreground/40">
                         占用 {bucket.running} · 排队 {bucket.queued}
                       </span>
@@ -411,7 +474,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                 ))}
               </div>
             ) : (
-              <div className="mt-4 whitespace-nowrap text-[34px] font-black text-foreground/45">暂无下载任务</div>
+              <div className="mt-4 whitespace-nowrap text-[34px] font-bold text-foreground/45">暂无下载任务</div>
             )}
           </div>
 
@@ -424,7 +487,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
               <div className="mt-9 space-y-6">
                 {cdn.penalized.map(entry => (
                   <div key={entry.host} className="flex items-end justify-between gap-10">
-                    <span className="min-w-0 flex-1 truncate font-mono text-[26px] font-black text-foreground/72">
+                    <span className="min-w-0 flex-1 truncate font-mono text-[26px] font-bold text-foreground/72">
                       {entry.host}
                     </span>
                     <span className="whitespace-nowrap font-mono text-[24px] font-bold text-foreground/40">
@@ -434,7 +497,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                 ))}
               </div>
             ) : (
-              <div className="mt-4 whitespace-nowrap text-[34px] font-black text-foreground/45">没有节点在惩罚期</div>
+              <div className="mt-4 whitespace-nowrap text-[34px] font-bold text-foreground/45">没有节点在惩罚期</div>
             )}
 
             {cdn.probes.length > 0 ? (
@@ -447,7 +510,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                     <div key={probe.host} className="flex items-end justify-between gap-10">
                       <span
                         // 打底色写成 class 而不是留空：留空会去继承祖先颜色，和上面惩罚期那张表的 `text-foreground/72` 对不齐
-                        className="min-w-0 flex-1 truncate font-mono text-[26px] font-black text-foreground/72"
+                        className="min-w-0 flex-1 truncate font-mono text-[26px] font-bold text-foreground/72"
                         // 测失败的那行整体压暗：它的 speed 是「不可用」而不是一个数，同样字重会被读成「这个节点很慢」而不是「测不通」
                         style={probe.ok ? undefined : { color: 'rgba(127,127,127,0.55)' }}
                       >

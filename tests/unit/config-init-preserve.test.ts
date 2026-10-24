@@ -23,8 +23,8 @@ vi.mock('chokidar', () => ({
 }))
 
 vi.mock('../../src/module/db/index', () => ({
-  getDouyinDB: async () => null,
-  getBilibiliDB: async () => null
+  getDouyinDB: async () => ({ syncConfigSubscriptions: vi.fn() }),
+  getBilibiliDB: async () => ({ syncConfigSubscriptions: vi.fn() })
 }))
 
 const { Cfg } = await import('../../src/module/utils/Config')

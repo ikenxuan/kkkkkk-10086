@@ -34,8 +34,8 @@ const startPluginServer = vi.fn()
 vi.mock('../../src/module/db/index', () => ({
   initAllDatabases,
   getStatisticsDB: vi.fn(),
-  bilibiliDB: {},
-  douyinDB: {}
+  getBilibiliDB: async () => ({}),
+  getDouyinDB: async () => ({})
 }))
 vi.mock('../../src/module/loader/index', () => ({ loadApps }))
 vi.mock('../../src/module/server/index', () => ({ startPluginServer }))
@@ -334,6 +334,23 @@ describe('guoba config schemas', () => {
       for (const invalid of ['123456789', '123456789：987654321', ':987654321', '123456789:']) {
         expect(pattern.test(invalid), invalid).toBe(false)
       }
+    }
+  })
+
+  // 锅巴 handleRules 在 required 为真、rules 里又没有 `required` 键时会补一条拒空的 validator，清空推送目标就连子表单的「确定」都按不下去
+  it('lets a push target list be emptied', () => {
+    const appendsRejectEmpty = (target: unknown): boolean => {
+      if (!isRecord(target)) return false
+      const rules = Array.isArray(target.rules) ? target.rules : []
+      return Boolean(target.required) && !rules.some(rule => isRecord(rule) && 'required' in rule)
+    }
+
+    const targets = subFormSchemas(schemas)
+      .map(level => (Array.isArray(level) ? level : []).find(child => isRecord(child) && child.field === 'group_id'))
+    expect(targets).toHaveLength(2)
+
+    for (const target of targets) {
+      expect(appendsRejectEmpty(target)).toBe(false)
     }
   })
 

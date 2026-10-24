@@ -1,6 +1,6 @@
 import { Common } from '@/module/utils/index'
 import type { AmagiFetchers } from '@/module/utils/types'
-import { douyinDB } from '@/module/db/index'
+import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
@@ -156,8 +156,10 @@ const snapshotPushHistory = async (
   pushType: Exclude<DouyinPushType, 'live'>
 ): Promise<Map<string, boolean>> => {
   const snapshot = new Map<string, boolean>()
+  if (targets.length === 0) return snapshot
+  const douyinDB = await getDouyinDB()
   for (const target of targets) {
-    snapshot.set(target.groupId, Boolean(await douyinDB?.hasHistory(sec_uid, target.groupId, pushType)))
+    snapshot.set(target.groupId, Boolean(await douyinDB.hasHistory(sec_uid, target.groupId, pushType)))
   }
   return snapshot
 }
@@ -201,8 +203,10 @@ const getValidTargets = async (
     if (!inOneDay) return validTargets
   }
 
+  if (targets.length === 0) return validTargets
+  const douyinDB = await getDouyinDB()
   for (const target of targets) {
-    const isPushed = await douyinDB?.isAwemePushed(aweme.aweme_id, sec_uid, target.groupId, pushType)
+    const isPushed = await douyinDB.isAwemePushed(aweme.aweme_id, sec_uid, target.groupId, pushType)
     if (isPushed) continue
 
     if (pushType === 'post' || force) {
@@ -213,11 +217,11 @@ const getValidTargets = async (
     // 冷启动判定读快照而不是现查：hasHistory 与 addAwemeCache 共用 AwemeCaches，现查会把本轮刚写下的「跳过旧作品」标记误当成历史记录；快照里缺这个群时才退回现查
     const hasHistory = historySnapshot?.has(target.groupId)
       ? historySnapshot.get(target.groupId)
-      : await douyinDB?.hasHistory(sec_uid, target.groupId, pushType)
+      : await douyinDB.hasHistory(sec_uid, target.groupId, pushType)
     if (hasHistory || index === 0) {
       validTargets.push(target)
     } else {
-      await douyinDB?.addAwemeCache(aweme.aweme_id, sec_uid, target.groupId, pushType)
+      await douyinDB.addAwemeCache(aweme.aweme_id, sec_uid, target.groupId, pushType)
       kkkLogger.debug(`新订阅群组 ${target.groupId} 跳过旧${DOUYIN_PUSH_TYPE_LABELS[pushType]}作品 ${aweme.aweme_id} 并标记为已读`)
     }
   }
@@ -260,7 +264,8 @@ export const buildLivePushItem = async (
   item: DouyinPushConfigItem,
   targets: PushTarget[]
 ): Promise<DouyinPushItem | null> => {
-  const liveStatus = await douyinDB?.getLiveStatus(sec_uid)
+  const douyinDB = await getDouyinDB()
+  const liveStatus = await douyinDB.getLiveStatus(sec_uid)
 
   if (userinfo.data.user.live_status === 1) {
     if (!userinfo.data.user.room_data) {
@@ -297,7 +302,7 @@ export const buildLivePushItem = async (
       }
     }
   } else if (liveStatus?.living) {
-    await douyinDB?.updateLiveStatus(sec_uid, false)
+    await douyinDB.updateLiveStatus(sec_uid, false)
     kkkLogger.info(`用户 ${item.remark || sec_uid} 已关播，更新直播状态`)
   }
 

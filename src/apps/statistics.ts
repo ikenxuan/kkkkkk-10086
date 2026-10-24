@@ -106,7 +106,7 @@ export class kkkStatistics extends plugin<'message'> {
 
     // e.group_id 是宿主的 MessageId（string | number），下面全程按 string 用
     const gid = String(groupId)
-    const statisticsDB = await requireStatisticsDB()
+    const statisticsDB = await getStatisticsDB()
 
     // 逐条取数：sqlite3 单连接，并发发过去也是在驱动里排队，串着写异常栈还看得出是哪一条
     const groupStats = await statisticsDB.getGroupStatistics(gid)
@@ -159,7 +159,7 @@ export class kkkStatistics extends plugin<'message'> {
   }
 
   async globalStatistics (e: CommandEvent): Promise<boolean> {
-    const statisticsDB = await requireStatisticsDB()
+    const statisticsDB = await getStatisticsDB()
 
     // 逐条取数，理由同 groupStatistics
     const rawStats = await statisticsDB.getAllStatistics()
@@ -231,14 +231,4 @@ export class kkkStatistics extends plugin<'message'> {
     await e.reply!(img)
     return true
   }
-}
-
-/**
- * `getStatisticsDB()` 初始化失败时返回 null，这里换成一条能说明原因的错误，
- * 免得调用点在随后的属性访问上抛一个看不出成因的 TypeError。
- */
-const requireStatisticsDB = async (): Promise<NonNullable<Awaited<ReturnType<typeof getStatisticsDB>>>> => {
-  const statisticsDB = await getStatisticsDB()
-  if (!statisticsDB) throw new Error('解析统计数据库未初始化')
-  return statisticsDB
 }

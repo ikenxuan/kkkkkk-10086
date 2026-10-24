@@ -467,9 +467,10 @@ export interface BilibiliStreamUrls {
   backup_url?: string[]
 }
 
-export type LegacyBilibiliContent = '提示信息' | '评论图' | '视频' | '简介' | '动态'
+/** `bilibiliTip` 的值。旧配置里的中文值由 `content-guard` 归一化成这些 */
+export type LegacyBilibiliContent = 'tip' | 'comment' | 'video' | 'info' | 'dynamic' | 'live'
 
-export type ModernBilibiliContent = 'info' | 'comment' | 'video'
+export type ModernBilibiliContent = 'info' | 'comment' | 'video' | 'live'
 
 export interface DynamicOidData {
   data: {

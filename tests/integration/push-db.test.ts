@@ -402,6 +402,44 @@ describe('BilibiliDBBase', () => {
   })
 })
 
+describe('syncConfigSubscriptions 的空配置清理', () => {
+  it('抖音配置清空后取消订阅并删掉无人订阅的用户与过滤项', async () => {
+    const { db } = await createDouyinDB()
+    await db.syncConfigSubscriptions([
+      { switch: true, sec_uid: 'sec-1', short_id: '123', group_id: ['group-1:bot-1'], remark: '博主' }
+    ])
+    await db.addFilterWord('sec-1', '恰饭')
+    await db.addFilterTag('sec-1', '广告')
+    expect(await db.isSubscribed('sec-1', 'group-1')).toBe(true)
+
+    await db.syncConfigSubscriptions([])
+
+    expect(await db.isSubscribed('sec-1', 'group-1')).toBe(false)
+    expect(await db.getGroupSubscriptions('group-1')).toEqual([])
+    expect(await db.getDouyinUser('sec-1')).toBeNull()
+    expect(await db.getFilterWords('sec-1')).toEqual([])
+    expect(await db.getFilterTags('sec-1')).toEqual([])
+  })
+
+  it('B站配置清空后取消订阅并删掉无人订阅的 UP 主与过滤项', async () => {
+    const { db } = await createBilibiliDB()
+    await db.syncConfigSubscriptions([
+      { switch: true, host_mid: 42, group_id: ['group-1:bot-1'], remark: 'UP主' }
+    ])
+    await db.addFilterWord(42, '恰饭')
+    await db.addFilterTag(42, '广告')
+    expect(await db.isSubscribed(42, 'group-1')).toBe(true)
+
+    await db.syncConfigSubscriptions([])
+
+    expect(await db.isSubscribed(42, 'group-1')).toBe(false)
+    expect(await db.getGroupSubscriptions('group-1')).toEqual([])
+    expect(await db.getFilterWords(42)).toEqual([])
+    expect(await db.getFilterTags(42)).toEqual([])
+    expect(await db.getQuery('SELECT host_mid FROM BilibiliUsers WHERE host_mid = ?', [42])).toBeUndefined()
+  })
+})
+
 describe('database singletons', () => {
   it('initialises each database once across repeated getters', async () => {
     vi.resetModules()
@@ -471,9 +509,10 @@ describe('database singletons', () => {
       livePreviewDB: livePreviewA
     })
     expect(initialised.sort()).toEqual(['bilibili', 'douyin', 'livePreview', 'statistics'])
-    expect(db.douyinDB).toBe(douyinA)
-    expect(db.bilibiliDB).toBe(bilibiliA)
-    expect(db.statisticsDB).toBe(statisticsA)
+    expect(db.getDouyinDB.peek()).toBe(douyinA)
+    expect(db.getBilibiliDB.peek()).toBe(bilibiliA)
+    expect(db.getStatisticsDB.peek()).toBe(statisticsA)
+    expect(db.getLivePreviewDB.peek()).toBe(livePreviewA)
 
     vi.doUnmock('../../src/module/db/statistics')
     vi.doUnmock('../../src/module/db/douyin')

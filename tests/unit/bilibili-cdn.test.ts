@@ -131,6 +131,52 @@ const provincial = (path = SIGNED_PATH): string =>
 
 const hostOf = (url: string): string => new URL(url).host
 
+/** 任意主机名套同一条签名路径：三类判定都只看主机名，路径部分只是让地址逼真 */
+const onHost = (host: string, path = SIGNED_PATH): string => `https://${host}${path}?${SIGNED_QUERY}`
+
+/**
+ * 主机分类判定表：`[主机名, PCDN?, 省级/直连?, upos 镜像?]`，取自 B站 真实播放地址。
+ * 末行 `1.2.3.4.bilivideo.com` 是守卫行 —— 它长得像裸 IP 但是普通域名，三类都不该命中。
+ */
+const HOST_CLASSIFICATION = [
+  { host: '1.2.3.4', pcdn: true, provincial: false, upos: false },
+  { host: '123.125.1.200', pcdn: true, provincial: false, upos: false },
+  { host: 'pcdn.bilivideo.cn', pcdn: true, provincial: false, upos: false },
+  { host: 'xy123x45x67x89xy.pcdn.bilivideo.cn', pcdn: true, provincial: false, upos: false },
+  { host: 'gotcha.bilivideo.com', pcdn: true, provincial: false, upos: false },
+  { host: 'cn-gotcha208.bilivideo.com', pcdn: true, provincial: false, upos: false },
+  { host: 'd1--cn-gotcha204.bilivideo.com', pcdn: true, provincial: false, upos: false },
+  { host: 'upos-tf-all-hw.bilivideo.com', pcdn: false, provincial: false, upos: true },
+  { host: 'upos-tf-all-tx.bilivideo.com', pcdn: false, provincial: false, upos: true },
+  { host: 'cn-hk-eq-bcache-01.bilivideo.com', pcdn: false, provincial: true, upos: false },
+  { host: 'xy118x112x24x18xy.mcdn.bilivideo.cn', pcdn: true, provincial: false, upos: false },
+  { host: '443-915-1740.szbdyd.com', pcdn: true, provincial: false, upos: false },
+  { host: 'upos-sz-mirrorali.bilivideo.com', pcdn: false, provincial: false, upos: true },
+  { host: 'cn-hbyc-cmcc-01-05.bilivideo.com', pcdn: false, provincial: true, upos: false },
+  { host: '1.2.3.4.bilivideo.com', pcdn: false, provincial: false, upos: false }
+] as const
+
+describe('B站 CDN 主机分类判定表', () => {
+  for (const row of HOST_CLASSIFICATION) {
+    it(`${row.host} → PCDN=${row.pcdn} 省级=${row.provincial} 镜像=${row.upos}`, () => {
+      const url = onHost(row.host)
+
+      expect(isBilibiliPcdnUrl(url)).toBe(row.pcdn)
+      expect(isBilibiliProvincialUrl(url)).toBe(row.provincial)
+      expect(isUposMirrorUrl(url)).toBe(row.upos)
+    })
+  }
+
+  it('三类判定互斥 —— 一个主机名最多落进一类', () => {
+    for (const row of HOST_CLASSIFICATION) {
+      const url = onHost(row.host)
+      const hits = [isBilibiliPcdnUrl(url), isBilibiliProvincialUrl(url), isUposMirrorUrl(url)].filter(Boolean)
+
+      expect(hits.length, row.host).toBeLessThanOrEqual(1)
+    }
+  })
+})
+
 describe('isBilibiliPcdnUrl', () => {
   it('认出两个 PCDN 域', () => {
     expect(isBilibiliPcdnUrl(mcdn())).toBe(true)
@@ -154,6 +200,24 @@ describe('isBilibiliPcdnUrl', () => {
     expect(isBilibiliPcdnUrl('not a url')).toBe(false)
     expect(isBilibiliPcdnUrl('//protocol-relative/x.m4s')).toBe(false)
   })
+
+  it('裸 IP 带非标端口照样认出来 —— 判定取 hostname，端口不在里面', () => {
+    expect(isBilibiliPcdnUrl(`https://123.125.1.200:4483${SIGNED_PATH}`)).toBe(true)
+  })
+
+  it('裸 IP 必须整条主机名都是 IP，域名里带 IP 段的不算', () => {
+    expect(isBilibiliPcdnUrl(onHost('1.2.3.4.bilivideo.com'))).toBe(false)
+    expect(isBilibiliPcdnUrl(onHost('cn-1-2-3-4.bilivideo.com'))).toBe(false)
+  })
+
+  it('gotcha 不落在点边界上也要认出来，同族的正常节点不被误伤', () => {
+    expect(isBilibiliPcdnUrl(onHost('cn-gotcha208.bilivideo.com'))).toBe(true)
+    expect(isBilibiliPcdnUrl(onHost('d1--cn-gotcha204.bilivideo.com'))).toBe(true)
+    // 同样是 cn- 前缀的 bilivideo.com，不含 gotcha 就不是 PCDN
+    expect(isBilibiliPcdnUrl(onHost('cn-hbyc-cmcc-01-05.bilivideo.com'))).toBe(false)
+    expect(isBilibiliPcdnUrl(onHost('cn-hk-eq-bcache-01.bilivideo.com'))).toBe(false)
+    expect(isBilibiliPcdnUrl(onHost('upos-sz-mirrorcos.bilivideo.com'))).toBe(false)
+  })
 })
 
 describe('isUposMirrorUrl / isBilibiliProvincialUrl', () => {
@@ -173,6 +237,20 @@ describe('isUposMirrorUrl / isBilibiliProvincialUrl', () => {
   it('畸形地址返回 false 而不是抛错', () => {
     expect(isUposMirrorUrl('not a url')).toBe(false)
     expect(isBilibiliProvincialUrl('not a url')).toBe(false)
+  })
+
+  it('upos-tf-all-* 也是公网镜像 —— 主机名里没有 mirror 这一段', () => {
+    expect(isUposMirrorUrl(onHost('upos-tf-all-hw.bilivideo.com'))).toBe(true)
+    expect(isUposMirrorUrl(onHost('upos-tf-all-tx.bilivideo.com'))).toBe(true)
+    // `all-` 要带横杠：别的 all 开头的段不在已知镜像形状里
+    expect(isUposMirrorUrl(onHost('upos-sz-allocate.bilivideo.com'))).toBe(false)
+  })
+
+  it('bcache 边缘节点算直连节点', () => {
+    expect(isBilibiliProvincialUrl(onHost('cn-hk-eq-bcache-01.bilivideo.com'))).toBe(true)
+    // 少了 bcache 那一段就回到省级节点那条规则上，两位数字组必须成对
+    expect(isBilibiliProvincialUrl(onHost('cn-hk-eq-01.bilivideo.com'))).toBe(false)
+    expect(isBilibiliProvincialUrl(onHost('cn-hk-eq-bcache-01.example.com'))).toBe(false)
   })
 })
 
@@ -407,6 +485,59 @@ describe('expandBilibiliCdnCandidates', () => {
 
     expect(input).toEqual(snapshot)
   })
+
+  it('裸 IP 在 base_url 首位时降到末位，公网镜像提到首位', () => {
+    const bareIp = onHost('123.125.1.200')
+    const apiMirror = upos('cos')
+    const result = expandBilibiliCdnCandidates([bareIp, apiMirror])
+
+    expect(result[0]).toBe(apiMirror)
+    expect(result[result.length - 1]).toBe(bareIp)
+  })
+
+  it('pcdn / gotcha 主机同样降到末位', () => {
+    for (const host of ['xy123x45x67x89xy.pcdn.bilivideo.cn', 'd1--cn-gotcha204.bilivideo.com', 'cn-gotcha208.bilivideo.com']) {
+      const risky = onHost(host)
+      const apiMirror = upos('cos')
+      const result = expandBilibiliCdnCandidates([risky, apiMirror])
+
+      expect(result[0]).toBe(apiMirror)
+      expect(result[result.length - 1]).toBe(risky)
+    }
+  })
+
+  it('裸 IP 是唯一地址时也造得出镜像备胎', () => {
+    const bareIp = onHost('1.2.3.4')
+    const result = expandBilibiliCdnCandidates([bareIp])
+
+    expect(result.filter(url => isUposMirrorUrl(url)).map(hostOf)).toEqual([MIRROR_1, MIRROR_2])
+    expect(result[result.length - 1]).toBe(bareIp)
+  })
+
+  it('`1.2.3.4.bilivideo.com` 是普通域名，次序原样不动', () => {
+    const plain = onHost('1.2.3.4.bilivideo.com')
+    const apiMirror = upos('cos')
+
+    // 两条都归「接口给的公网地址」，没有改写源，一条镜像都不该造出来
+    expect(expandBilibiliCdnCandidates([plain, apiMirror])).toEqual([plain, apiMirror])
+  })
+
+  it('bcache 边缘节点垫在公网镜像之后', () => {
+    const bcache = onHost('cn-hk-eq-bcache-01.bilivideo.com')
+    const apiMirror = upos('cos')
+    const result = expandBilibiliCdnCandidates([bcache, apiMirror])
+
+    expect(result[0]).toBe(apiMirror)
+    expect(result.indexOf(apiMirror)).toBeLessThan(result.indexOf(bcache))
+  })
+
+  it('upos-tf-all-* 当接口给的公网地址用，不被降级也不被改写', () => {
+    const tf = onHost('upos-tf-all-hw.bilivideo.com')
+    const result = expandBilibiliCdnCandidates([mcdn(), tf])
+
+    expect(result[0]).toBe(tf)
+    expect(result[result.length - 1]).toBe(mcdn())
+  })
 })
 
 describe('BILIBILI_UPOS_MIRRORS', () => {
@@ -445,6 +576,14 @@ describe('pickBilibiliStreamUrl', () => {
     const backup = upos('bd')
 
     expect(pickBilibiliStreamUrl({ base_url: mcdn(), backup_url: [backup] })).toBe(backup)
+  })
+
+  it('裸 IP / gotcha 节点同样算 PCDN，不会被当成直连地址挑走', () => {
+    const backup = upos('bd')
+
+    expect(pickBilibiliStreamUrl({ base_url: onHost('123.125.1.200'), backup_url: [backup] })).toBe(backup)
+    expect(pickBilibiliStreamUrl({ base_url: onHost('cn-gotcha208.bilivideo.com'), backup_url: [backup] })).toBe(backup)
+    expect(pickBilibiliStreamUrl({ base_url: onHost('xy1xy.pcdn.bilivideo.cn'), backup_url: [backup] })).toBe(backup)
   })
 
   it('durl 那一路的 url 键同样认', () => {

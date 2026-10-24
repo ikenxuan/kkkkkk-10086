@@ -13,6 +13,8 @@ import type { ParseWorkType } from '@/types/database'
 interface KuaishouRepresentation {
   /** 视频直链 */
   url?: string
+  /** 同一档位的备用 CDN 直链。amagi 的 `KsRepresentation` 里就是可选的 */
+  backupUrl?: string[]
   /** 平台自己标的默认清晰度 */
   defaultSelect?: boolean
 }
@@ -25,6 +27,8 @@ interface KuaishouRepresentation {
  * 四套 typecheck 却全绿的原因。
  */
 interface KuaishouPhoto {
+  /** 作品长数字 ID（字符串形式）。请求用的短 ID 不在响应里，所以资源键只能取这一个 */
+  photoId: string
   /** `VIDEO` / `SINGLE_PICTURE` / `VERTICAL_ATLAS` / `HORIZONTAL_ATLAS`，另有 `SPHERICAL_VIDEO` / `PAY_COURSE_VIDEO` */
   photoType: string
   caption: string
@@ -98,20 +102,43 @@ const PICTURE_WORK_LABELS: Record<string, string> = {
   SINGLE_PICTURE: '单图'
 }
 
+/** HLS 播放列表地址。直链都带 query，所以按路径后缀判，`endsWith('.m3u8')` 认不出来 */
+const HLS_URL = /\.m3u8(?:[?#]|$)/i
+
 /**
- * 从作品主体里挑一条视频直链。
+ * 从作品主体里挑一条视频直链，并收集同一路流的全部候选地址。
  *
  * H5 `photo/info` 没有 PC GraphQL 那个现成的 `photo.photoUrl`，只能按 amagi `KsPhoto`
  * 写明的分发规则自己挑：优先 `manifest.adaptationSet` 里平台标了 `defaultSelect` 的档位，
  * 没有 `manifest` 再回落单档的 `mainMvUrls`。
  *
+ * **候选只收选中那一档的镜像**（`url` + `backupUrl`）和单档回落，不收其余档位：
+ * 别的档位是另一份转码结果（`qualityType` / `width` / `fileSize` 逐档不同），
+ * 混进来等于让下载层在换地址重试时悄悄改掉清晰度，而上传前那道体积闸门是按
+ * 第一个答上来的候选算的。实测主地址落在 per-session 不透明主机上、`backupUrl`
+ * 指向公网 `*.kwaicdn.com`，换路的需求选中档位自己就能满足。
+ *
+ * **HLS 地址一律剔除**：3 分钟以上的作品 manifest 只给 HLS（`url` 与 `backupUrl` 都以
+ * `.m3u8` 结尾），而下载链路（`Base` / `download-pipeline` / `MediaTasks`）不校验内容类型，
+ * 播放列表会被原样存成 `.mp4` 发出去。这些作品的 `mainMvUrls` 与选中档同为 `_b` 档，
+ * 滤空后落过去不丢清晰度。
+ *
+ * 不剔除也不降权那个不透明主机：只知道它是 per-session，没有「解析不出来就必失败」
+ * 这类实测依据（B站 PCDN 那条有），拿猜测去推翻平台自己签的主地址不如交给
+ * 下载层的失败换路 —— 那边一次失败就会把该主机压到队尾。
+ *
  * @param photo 作品主体
- * @returns 视频直链；两处都取不到时是空串
+ * @returns `url` 是下载用的直链，取不到时是空串；`candidates` 按偏好排好，`url` 排第一
  */
-const pickVideoUrl = (photo: KuaishouPhoto): string => {
+const pickVideoSource = (photo: KuaishouPhoto): { url: string, candidates: string[] } => {
   const representations = photo.manifest?.adaptationSet?.flatMap(set => set.representation ?? []) ?? []
   const preferred = representations.find(item => item.defaultSelect) ?? representations[0]
-  return preferred?.url ?? photo.mainMvUrls[0]?.url ?? ''
+  const candidates = [
+    preferred?.url,
+    ...(preferred?.backupUrl ?? []),
+    ...photo.mainMvUrls.map(item => item.url)
+  ].filter((url): url is string => typeof url === 'string' && url.length > 0 && !HLS_URL.test(url))
+  return { url: candidates[0] ?? '', candidates }
 }
 
 export default class KuaiShou extends Base {
@@ -146,7 +173,7 @@ export default class KuaiShou extends Base {
       `video_url` 两条支线都要用（评论卡的 share_url / HEAD 探测、以及视频下载本身），
       所以留在 fan-out 之前。上面两道早退和下面的解析提示同理。
     */
-    const video_url = pickVideoUrl(photo)
+    const { url: video_url, candidates: videoCandidates } = pickVideoSource(photo)
     if (!video_url) {
       await this.e!.reply!('不支持解析的视频')
       return parseUnresolved(`快手作品取不到视频直链: ${photo.photoType}`)
@@ -198,7 +225,7 @@ export default class KuaiShou extends Base {
           return { name, url: `https:${path}` }
         })
         const CommentsData = comments(commentsPayload as Parameters<typeof comments>[0], transformedData, commentLimit)
-        // 探不到体积就当未知（`0.00`）继续出卡：这一路只喂模板上的一个字段，没有候选地址可换，裸抛会连整张评论卡一起带走。`maxRetries: 0` 同理 —— getHeaders 的重试不看状态码，默认 3 次会把一次 403 放大成 4 次请求 + 6 秒退避
+        // 探不到体积就当未知（`0.00`）继续出卡：这一路只喂模板上的一个字段，裸抛会连整张评论卡一起带走。`maxRetries: 0` 同理 —— getHeaders 的重试不看状态码，默认 3 次会把一次 403 放大成 4 次请求 + 6 秒退避
         const videoheaders = await new Networks({ url: video_url, headers: kuaishouMediaHeaders(this.headers), maxRetries: 0 })
           .getHeaders()
           .catch((error: unknown) => {
@@ -234,7 +261,12 @@ export default class KuaiShou extends Base {
         title: {
           timestampTitle: `tmp_${Date.now()}.mp4`,
           originTitle: `${photo.caption || '快手作品'}.mp4`
-        }
+        },
+        candidates: videoCandidates,
+        // 键取响应里的 `photoId` 而不是 payload 上那个：后者是链接里的短 ID，同一作品的长短两种链接会各记一本地址簿
+        resource: `kuaishou:${photo.photoId}:video`,
+        // 快手默认关（主机名逐作品变化、按主机名缓存基本不命中），所以只认布尔真值，yaml 里的字符串脏值不该把它打开
+        probeCdn: Config.kuaishou.kuaishouCdnProbe === true
       })
       if (sent) {
         producedOutput = true

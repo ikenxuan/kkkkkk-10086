@@ -24,8 +24,10 @@ const config = vi.hoisted(() => ({ app: { updateCheck: true } as Record<string, 
 const doubles = vi.hoisted(() => ({
   render: vi.fn(),
   checkRemoteVersion: vi.fn(),
+  getUpdateState: vi.fn(),
   execFileSync: vi.fn(),
   getInstallState: vi.fn(),
+  getReleaseChannel: vi.fn(),
   loggerWarn: vi.fn(),
   loggerDebug: vi.fn(),
   loggerError: vi.fn()
@@ -37,13 +39,15 @@ vi.mock('../../src/module/utils/index', () => ({
 }))
 
 vi.mock('../../src/module/utils/update-check', () => ({
-  checkRemoteVersion: doubles.checkRemoteVersion
+  checkRemoteVersion: doubles.checkRemoteVersion,
+  getUpdateState: doubles.getUpdateState
 }))
 
-// 只替 getInstallState：真跑会拿上面那个 execFileSync 替身去探本机 .git，结论随跑测机器变；resolveChannel 用真的
+// getReleaseChannel 也要替：真的那份会去探本机 .git，脏工作区直接降成 Dev，结论随跑测机器变
 vi.mock('../../src/module/tooling/release-channel', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/module/tooling/release-channel')>(),
-  getInstallState: doubles.getInstallState
+  getInstallState: doubles.getInstallState,
+  getReleaseChannel: doubles.getReleaseChannel
 }))
 
 // 走 kkkLogger 而不是全局 logger：断言 warn 的那几条要能收到
@@ -110,6 +114,8 @@ beforeEach(() => {
   doubles.execFileSync.mockReturnValue(gitLog('abc1234||2026-01-02 03:04:05||feat: 新东西'))
   doubles.render.mockResolvedValue([{ type: 'image', file: 'base64://x' }])
   doubles.getInstallState.mockReturnValue({ branch: 'master', dirty: false, ahead: 0, source: 'git' })
+  doubles.getReleaseChannel.mockReturnValue('Stable')
+  doubles.getUpdateState.mockReturnValue({ hasUpdate: false, remoteVersion: null, checkedAt: null })
 })
 
 describe('更新检测定时任务', () => {
@@ -395,5 +401,90 @@ describe('#kkk检查更新 与其它命令的正则边界', () => {
     expect(fncFor('#kkk插件更新')).toEqual(['update'])
     expect(fncFor('#kkk强制更新')).toEqual(['update'])
     expect(fncFor('#kkk更新日志')).toEqual(['updateLog'])
+  })
+
+  it('#kkk更新帮助 只被自己那条规则匹配', () => {
+    const matched = rules().filter(rule => rule.reg.test('#kkk更新帮助'))
+
+    expect(matched).toHaveLength(1)
+    expect(matched[0]?.fnc).toBe('updateHelp')
+  })
+})
+
+describe('#kkk更新帮助', () => {
+  const event = (isMaster: boolean): { e: CommandEvent, reply: ReturnType<typeof vi.fn> } => {
+    const reply = vi.fn(async (_message: unknown) => undefined)
+    return { e: { isMaster, msg: '#kkk更新帮助', reply } as unknown as CommandEvent, reply }
+  }
+
+  it('非主人返回 false 交还宿主，面板一次都不渲染', async () => {
+    const { e, reply } = event(false)
+
+    // 面板摊开的是安装目录的 git 状态，属于部署信息
+    expect(await new KkkUpdate().updateHelp(e)).toBe(false)
+    expect(doubles.render).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  it('远端版本取自落盘状态，绝不真跑 git fetch', async () => {
+    doubles.getUpdateState.mockReturnValue({ hasUpdate: true, remoteVersion: '2.42.0', checkedAt: 1760000000000 })
+    const { e } = event(true)
+
+    expect(await new KkkUpdate().updateHelp(e)).toBe(true)
+    expect(doubles.checkRemoteVersion).not.toHaveBeenCalled()
+    expect(doubles.execFileSync).not.toHaveBeenCalled()
+  })
+
+  it('payload 按模板契约填，远端状态三种取值各自成对', async () => {
+    const cases = [
+      [{ hasUpdate: false, remoteVersion: null, checkedAt: null }, 'unknown'],
+      [{ hasUpdate: false, remoteVersion: '2.41.0', checkedAt: 1760000000000 }, 'latest'],
+      [{ hasUpdate: true, remoteVersion: '2.42.0', checkedAt: 1760000000000 }, 'update']
+    ] as const
+
+    for (const [state, status] of cases) {
+      doubles.render.mockClear()
+      doubles.getUpdateState.mockReturnValue(state)
+
+      await new KkkUpdate().updateHelp(event(true).e)
+
+      const [route, params] = doubles.render.mock.calls[0] as [string, Record<string, unknown>]
+      expect(route).toBe('other/updateHelp')
+      expect(params).toMatchObject({
+        currentVersion: '2.41.0',
+        releaseType: 'Stable',
+        install: { branch: 'master', dirty: false, ahead: 0, source: 'git' },
+        remote: { status, version: state.remoteVersion }
+      })
+    }
+  })
+
+  it('面板透传渠道判定结果', async () => {
+    doubles.getReleaseChannel.mockReturnValue('Dev')
+
+    await new KkkUpdate().updateHelp(event(true).e)
+
+    const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(params.releaseType).toBe('Dev')
+  })
+
+  it('没查过远端时 checkedAt 是 null，而不是编一个时间', async () => {
+    doubles.getUpdateState.mockReturnValue({ hasUpdate: false, remoteVersion: null, checkedAt: null })
+
+    await new KkkUpdate().updateHelp(event(true).e)
+
+    const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
+    expect((params.remote as Record<string, unknown>).checkedAt).toBeNull()
+  })
+
+  it('查过远端时 checkedAt 是排好版的展示文本，不是时间戳', async () => {
+    doubles.getUpdateState.mockReturnValue({ hasUpdate: false, remoteVersion: '2.41.0', checkedAt: Date.UTC(2026, 9, 15, 1, 12, 40) })
+
+    await new KkkUpdate().updateHelp(event(true).e)
+
+    const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
+    const checkedAt = String((params.remote as Record<string, unknown>).checkedAt)
+    expect(checkedAt).toMatch(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)
+    expect(checkedAt).toContain('2026')
   })
 })

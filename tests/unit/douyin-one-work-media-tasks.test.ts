@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => ({
       danmakuOpacity: 100,
       displayContent: ['cover'],
       douyinTip: [] as string[],
+      // 出厂默认，与 config/default_config/douyin.yaml 一致
+      douyinCdnProbe: true as unknown,
       numcomments: 1,
       realCommentCount: false,
       sendContent: ['info', 'comment', 'video'],
@@ -265,6 +267,7 @@ describe('Douyin one_work media tasks', () => {
     mocks.config.douyin.sendContent = ['info', 'comment', 'video']
     mocks.config.douyin.commentImageCollection = false
     mocks.config.douyin.realCommentCount = false
+    mocks.config.douyin.douyinCdnProbe = true
     mocks.parseWork.mockResolvedValue(workResponse)
     mocks.fetchWorkComments.mockResolvedValue({ data: { comments: [] } })
     mocks.fetchDanmakuList.mockResolvedValue({ data: { danmaku_list: danmakuList } })
@@ -465,5 +468,55 @@ describe('Douyin one_work media tasks', () => {
     // 用户把评论图关掉了，取数就该一次都不发（原来照发，还能炸掉整条解析）
     expect(mocks.fetchWorkComments).not.toHaveBeenCalled()
     expect(mocks.downloadVideo).toHaveBeenCalledOnce()
+  })
+
+  describe('douyinCdnProbe 开关', () => {
+    // 烧弹幕先 downloadFile 下原片、烧录失败再回落 downloadVideo，所以一次解析同时压到两个调用点
+    const runBothDownloads = async (): Promise<void> => {
+      const parser = new DouYin(
+        { reply: vi.fn().mockResolvedValue(sentOk()) },
+        { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+        { forceBurnDanmaku: true }
+      )
+
+      await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
+      expect(mocks.downloadFile).toHaveBeenCalledOnce()
+      expect(mocks.downloadVideo).toHaveBeenCalledOnce()
+    }
+
+    it('开着时原视频与烧弹幕两条下载都带 probeCdn: true', async () => {
+      await runBothDownloads()
+
+      expect(mocks.downloadFile.mock.calls[0]?.[1]).toMatchObject({ probeCdn: true })
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: true })
+    })
+
+    it('关掉时两条下载都带 probeCdn: false', async () => {
+      mocks.config.douyin.douyinCdnProbe = false
+
+      await runBothDownloads()
+
+      expect(mocks.downloadFile.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+    })
+
+    it('键缺失时不测速 —— 默认值写在 yaml 里，读取侧只认布尔真值', async () => {
+      mocks.config.douyin.douyinCdnProbe = undefined
+
+      await runBothDownloads()
+
+      expect(mocks.downloadFile.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+    })
+
+    // 读的是 `=== true`，所以 YAML 里被写成字符串 'true' 之类的脏值不会被当成开启
+    it('只认布尔真值，字符串不算开', async () => {
+      mocks.config.douyin.douyinCdnProbe = 'true'
+
+      await runBothDownloads()
+
+      expect(mocks.downloadFile.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+      expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
+    })
   })
 })

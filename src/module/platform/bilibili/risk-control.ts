@@ -4,8 +4,8 @@ import { registerErrorStrategy, renderErrorReport, sendErrorToAllMasters, sendEr
 import type { ErrorHandlerContext, ErrorStrategy, ErrorStrategyResult } from '@/module/utils/ErrorHandler/types'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
 import { getErrorMessage } from '@/module/utils/error-message'
-import { isRecord } from '@/module/utils/record'
-import { readPath, readRiskVoucher, readString } from './risk-voucher'
+import { isRecord, readPath, readString } from '@/module/utils/record'
+import { readRiskVoucher } from './risk-voucher'
 import { kkkLogger } from '@/module/utils/logger'
 
 /** amagi 返回结构不固定，逐层向下取 data 作为业务数据 */

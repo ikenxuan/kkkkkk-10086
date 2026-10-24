@@ -382,24 +382,23 @@ describe('resolveMediaTaskTimeoutMs', () => {
   })
 
   /**
-   * douyin / bilibili 的**视频**支线不许被顺手放宽 —— 它现在正靠 60s 默认值拦卡死的上传。
-   * 源码级钉死比行为级便宜也更直接。
+   * 解析路径只许按支线放宽，且视频支线只能拿那个具名常量。源码级钉死比行为级便宜也更直接。
    *
    * 这条原来是「整个文件里不许出现 timeout_?ms」的一刀切，那是因为当时两个调用点
-   * 一个覆盖都没有。抖音的图文正文支线和 B站动态的图片支线（都是整批实况图，工作量
-   * 线性于图数）之后必须按图数放宽，所以判据收紧到它真正保护的东西上：
+   * 一个覆盖都没有。三个调用点现在都按支线放宽了，判据因此收紧到它真正保护的东西上：
    *
-   * - 全局 `timeoutMs` 一律禁止 —— 它会把 video 一起放宽。用负向后视排除
-   *   `taskTimeoutMs`，这样写在同一行里也躲不过。
+   * - 全局 `timeoutMs` 一律禁止 —— 它会把 poster、comment 一起放宽，而那两条就是取数
+   *   加一次渲染，卡死时多挂几分钟没有任何收益。用负向后视排除 `taskTimeoutMs`，
+   *   这样写在同一行里也躲不过。
    * - `taskTimeoutMs` 里出现的支线名必须和白名单**逐字相等**，多一个少一个都报。
-   *   放行的只有 `image`，所以给它放宽不会顺带给 video 开门；`bilibili.ts` 的
-   *   one_video 调用点一个覆盖都不许有（B站动态那条已搬到 dynamic-parse.ts）。
+   * - 视频支线拿到的是 `PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS`，不是随手写的数字：180s 是
+   *   「低速看守三次判定跑完还有时间把文件下完」推出来的，改数字要连推导一起改。
    */
   it.each([
-    ['douyin/parse/one-work.ts', ['image']],
-    ['bilibili/parse/bilibili.ts', []],
-    ['bilibili/parse/dynamic-parse.ts', ['image']]
-  ] as const)('keeps the %s video branch on the guard default', (file, allowedOverrides) => {
+    ['douyin/parse/one-work.ts', ['image', 'video'], 'PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS'],
+    ['bilibili/parse/bilibili.ts', ['video'], 'PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS'],
+    ['bilibili/parse/dynamic-parse.ts', ['image'], null]
+  ] as const)('widens only the whitelisted branches of %s', (file, allowedOverrides, videoTimeout) => {
     const source = readFileSync(new URL(`../../src/module/platform/${file}`, import.meta.url), 'utf8')
 
     // 先确认真读到了那个调用点，别让文件改名把这条变成空断言
@@ -409,6 +408,10 @@ describe('resolveMediaTaskTimeoutMs', () => {
     const overrides = [...source.matchAll(/taskTimeoutMs:\s*\{([^}]*)\}/g)]
       .flatMap(([, body]) => [...body.matchAll(/\b(poster|video|image|comment)\s*:/g)].map(([, name]) => name))
     expect(overrides).toEqual([...allowedOverrides])
+
+    if (videoTimeout) {
+      expect(source).toMatch(new RegExp(`\\bvideo:\\s*${videoTimeout}\\b`))
+    }
   })
 })
 

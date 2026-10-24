@@ -1,6 +1,6 @@
 import { Config } from '@/module/utils/index'
 import type { AmagiFetchers } from '@/module/utils/types'
-import { douyinDB } from '@/module/db/index'
+import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
 import { resolveDouyinUserByShortId } from './resolve-user'
@@ -38,7 +38,8 @@ export const syncConfigToDatabase = async (): Promise<void> => {
     return
   }
 
-  await douyinDB?.syncConfigSubscriptions(Config.pushlist.douyin)
+  const douyinDB = await getDouyinDB()
+  await douyinDB.syncConfigSubscriptions(Config.pushlist.douyin)
 }
 
 /**

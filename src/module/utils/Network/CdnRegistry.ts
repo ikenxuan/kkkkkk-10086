@@ -170,6 +170,10 @@ export const orderCdnCandidates = (urls: readonly unknown[], now = Date.now()): 
  * 调用方拿返回值去下载即可 —— 记账和排序是同一次调用的两个产物，
  * 分成两步的写法必然有人只调其中一个。
  *
+ * 到期时刻只在首次建条目时定下，再次记账不续期：一次 `downloadVideo` 就要
+ * resolve 两次（探体积 + 下载），续期会让任何被持续解析的资源永不老化，
+ * 25 分钟前的签名还躺在清单里，正是 TTL 要避免的事。
+ *
  * @param resource 资源键，必须能唯一标识「哪个作品的哪一路流」，例如 `bili:BV1xx:video`
  * @param urls 接口给出的候选地址，按调用方的偏好排好
  * @param now 记账时刻，测试用
@@ -181,7 +185,12 @@ export const rememberCdnCandidates = (
 ): string[] => {
   const ordered = orderCdnCandidates(urls, now)
   if (resource.length === 0 || ordered.length === 0) return ordered
-  touch(candidates, resource, { urls: [...ordered], expiresAt: now + CDN_CANDIDATE_TTL_MS })
+  const existing = candidates.get(resource)
+  const alive = existing !== undefined && existing.expiresAt > now
+  touch(candidates, resource, {
+    urls: [...ordered],
+    expiresAt: alive ? existing.expiresAt : now + CDN_CANDIDATE_TTL_MS
+  })
   return ordered
 }
 

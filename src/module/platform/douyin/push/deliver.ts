@@ -1,6 +1,6 @@
 import { baseHeaders, Render, Config, Common, downloadVideo } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/types'
-import { douyinDB } from '@/module/db/index'
+import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinIdData } from '@/module/platform/douyin/getid'
 // 不从 '@/module/platform/douyin/index' 取：那个 barrel 在单测里被整体替身掉，漏导出一个符号就静默变成 undefined
@@ -73,7 +73,8 @@ export const runDouyinPush = async (data: WillBePushList, e: DouyinPushEvent | u
       markPushed: async ({ target, item, card }) => {
         // 直播不写作品缓存，它的去重走 updateLiveStatus
         if (!item.living) {
-          await douyinDB?.addAwemeCache(card.actualAwemeId, item.sec_uid, target.groupId, card.pushType)
+          const douyinDB = await getDouyinDB()
+          await douyinDB.addAwemeCache(card.actualAwemeId, item.sec_uid, target.groupId, card.pushType)
         }
       }
     })
@@ -217,7 +218,8 @@ const deliverPushCard = async (target: PushTarget, pushItem: DouyinPushItem, car
   const messageId = isRecord(status) ? status.message_id : undefined
 
   if (pushItem.living && 'room_data' in pushItem.Detail_Data && messageId) {
-    await douyinDB?.updateLiveStatus(pushItem.sec_uid, true)
+    const douyinDB = await getDouyinDB()
+    await douyinDB.updateLiveStatus(pushItem.sec_uid, true)
   }
 
   return status
@@ -272,7 +274,8 @@ const parsePushMedia = async (target: PushTarget, card: DouyinPushCard, e: Douyi
           },
           // resource 键与解析侧同一格式，两条链路共用一本地址簿
           candidates: collectDouyinVideoCandidates(source.playAddr),
-          resource: `douyin:${workData.aweme_id}:video`
+          resource: `douyin:${workData.aweme_id}:video`,
+          probeCdn: Config.douyin.douyinCdnProbe === true
         }, { active: true, activeOption: { uin: botId, group_id: groupId } })
       } catch (error) {
         kkkLogger.error(error)
@@ -345,7 +348,6 @@ export const skipDynamic = async (PushItem: DouyinSkipCheckItem): Promise<boolea
   }
 
   kkkLogger.debug(`检查作品是否需要过滤：${PushItem.Detail_Data.share_url}`)
-  // 数据库未就绪时旧实现返回 undefined 并断言成 boolean，调用方只判真假，这里补 false 与之等价
-  const shouldFilter = await douyinDB?.shouldFilter(PushItem, tags)
-  return shouldFilter ?? false
+  const douyinDB = await getDouyinDB()
+  return await douyinDB.shouldFilter(PushItem, tags)
 }

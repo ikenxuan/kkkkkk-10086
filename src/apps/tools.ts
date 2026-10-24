@@ -273,7 +273,7 @@ const recordParseStatistics = async (
   try {
     const statisticsDB = await getStatisticsDB()
     // 脏耗时在这一处堵住：resolveMetricBucket 与上游逐字一致，NaN 会落进最快那一档。
-    await statisticsDB?.recordParse(groupId, userId, platform, {
+    await statisticsDB.recordParse(groupId, userId, platform, {
       workType: stats.workType,
       ...(Number.isFinite(stats.durationMs) ? { durationMs: stats.durationMs } : {})
     })
@@ -298,7 +298,7 @@ const recordMediaMetrics = async (
 ): Promise<void> => {
   try {
     const statisticsDB = await getStatisticsDB()
-    await statisticsDB?.recordMediaMetrics(getEventGroupId(e), platform, records, outcome, processingMs)
+    await statisticsDB.recordMediaMetrics(getEventGroupId(e), platform, records, outcome, processingMs)
   } catch (error) {
     kkkLogger.error('[统计] 记录媒体度量失败', error)
   }

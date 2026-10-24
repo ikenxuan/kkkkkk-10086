@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -219,10 +220,76 @@ test('test TypeScript project covers source, tests, and Vitest configuration', (
     // strip-types 构建脚本在根 tsconfig 的 include 之外，这里不纳进来就没有任何 tsc 看着它们
     'scripts/**/*.ts',
     // 仓库根的 karin.template.ts 没有别的 tsconfig 覆盖，编辑器打开它会报假错
-    'karin.template.ts'
+    'karin.template.ts',
+    // 这份配置承载导入护栏，不能游离于类型检查之外。
+    'oxlint.config.ts'
   ])
   assert.deepStrictEqual(config.exclude, [
     'node_modules',
     'lib'
   ])
+})
+
+/**
+ * 从配置文件源码里抠出 `const PLATFORMS_WITH_BARREL = [...]` 的成员。
+ * @param path 相对仓库根的配置文件路径
+ * @returns 名单里的平台目录名，保持源码里的顺序
+ */
+const readPlatformBarrelList = (path) => {
+  const declaration = readFileSync(join(repositoryRoot, path), 'utf8')
+    .match(/const PLATFORMS_WITH_BARREL = \[([^\]]*)\]/)
+  assert.ok(declaration, `${path}: 找不到 PLATFORMS_WITH_BARREL 声明`)
+  const names = [...declaration[1].matchAll(/'([^']+)'/g)].map(match => match[1])
+  // 解析空了会让两边「空数组对空数组」照样通过，等于门禁整条失效
+  assert.ok(names.length > 0, `${path}: PLATFORMS_WITH_BARREL 解析出空名单`)
+  return names
+}
+
+test('eslint 与 oxlint 各持一份的 PLATFORMS_WITH_BARREL 必须逐条一致', () => {
+  // oxlint 侧没有 eslint 那样的加载期自检：漏改只会表现为少拦一个平台的 barrel，不会有任何东西报错
+  assert.deepStrictEqual(
+    readPlatformBarrelList('oxlint.config.ts'),
+    readPlatformBarrelList('eslint.config.js'),
+    'oxlint.config.ts 的 PLATFORMS_WITH_BARREL 与 eslint.config.js 那份脱节了，改一边就要改另一边'
+  )
+})
+
+/**
+ * git 的 text 自动检测只看内容里有没有 NUL 字节，本仓这两个真文本文件恰好含 NUL（缓存键拿 \0 当分隔符），
+ * 于是也被标成 -text。跳过名单必须把它们摘回来：ripgrep 同样会静默跳过它们，本仓「全仓共 N 处」的统计
+ * 长期少这两个文件。路径一旦改名或搬走，下面的断言会直接红，不会退化成静默少扫两个文件。
+ */
+const NUL_BEARING_TEXT_FILES = [
+  'src/module/utils/ApiCache.ts',
+  'tests/unit/douyin-danmaku.test.ts'
+]
+
+test('全仓没有写坏的中文（U+FFFD 替换符）', () => {
+  const records = execFileSync('git', ['ls-files', '--eol', '-z'], { cwd: repositoryRoot })
+    .toString('utf8')
+    .split('\0')
+    .filter(Boolean)
+
+  const tracked = []
+  const binary = new Set()
+  for (const record of records) {
+    const [meta, path] = record.split('\t')
+    tracked.push(path)
+    if (meta.split(/\s+/).some(field => field.endsWith('/-text'))) binary.add(path)
+  }
+
+  for (const path of NUL_BEARING_TEXT_FILES) {
+    assert.ok(binary.has(path), `${path}: 已不在 git 的 -text 名单里，NUL_BEARING_TEXT_FILES 该更新了`)
+  }
+
+  const replacementCharacter = Buffer.from([0xEF, 0xBF, 0xBD])
+  const broken = tracked
+    .filter(path => !binary.has(path) || NUL_BEARING_TEXT_FILES.includes(path))
+    .filter(path => readFileSync(join(repositoryRoot, path)).includes(replacementCharacter))
+
+  assert.deepStrictEqual(
+    broken,
+    [],
+    '这些文件里的中文被写坏了：一个汉字被切在流式分块边界上，两半各自解码成 2 或 3 个 U+FFFD'
+  )
 })

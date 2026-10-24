@@ -6,8 +6,7 @@
 @import '../font/bilifont/font.css';
 @import '../font/fansmedal-num/font.css';
 @theme {
-  /* 字体链只在这里定义一次，font.css 用 var() 消费；HarmonyOS Sans SC 与 Geist Mono 由 npm 包的样式表在渲染时注入，仓库内只剩 bilifont / fansmedal-num 两个子集族 */
-  --font-sans: 'HarmonyOS Sans SC', bilifont, fansmedal-num, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', Arial, sans-serif;
+  /* 正文字体链直写在 font.css 的 html body 上（同上游 body 规则），@theme 只留需要生成工具类的 token；HarmonyOS Sans SC 与 Geist Mono 由 npm 包的样式表在渲染时注入，仓库内只剩 bilifont / fansmedal-num 两个子集族 */
   /* Geist Mono 只有拉丁字形，而 font-mono 的用处大半带中文（错误卡片日志正文、抖音号、更新提示），必须插一档中文 */
   --font-mono: 'Geist Mono', 'HarmonyOS Sans SC', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   /* bilifont 只覆盖 B站专用的少量字形，不挂正文回落其余字符会缺字 */

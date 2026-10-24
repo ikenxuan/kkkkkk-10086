@@ -145,6 +145,7 @@ const amagiResult = (rawBody: unknown): unknown => ({
 const VIDEO_BODY = {
   result: 1,
   photo: {
+    photoId: '5214451755465881234',
     photoType: 'VIDEO',
     caption: '测试作品',
     viewCount: 100,

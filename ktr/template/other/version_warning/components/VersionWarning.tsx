@@ -226,7 +226,7 @@ export const VersionWarning: React.FC<PosterProps<VersionWarningData>> = (props)
                   <div className="flex items-start space-x-4">
                     <div className="w-3 h-3 rounded-full mt-3 shrink-0" style={{ backgroundColor: mutedColor }} />
                     <span className="text-[28px] leading-relaxed" style={{ color: secondaryColor }}>
-                      完成更新后，按面板提示重启 <span className="font-mono font-black">Yunzai</span>
+                      完成更新后，按面板提示重启 <span className="font-mono font-bold">Yunzai</span>
                     </span>
                   </div>
                 </div>
@@ -262,8 +262,8 @@ export const VersionWarning: React.FC<PosterProps<VersionWarningData>> = (props)
                   <div className="flex items-start space-x-4">
                     <div className="w-3 h-3 rounded-full mt-3 shrink-0" style={{ backgroundColor: mutedColor }} />
                     <span className="text-[28px] leading-relaxed" style={{ color: secondaryColor }}>
-                      <span className="font-mono font-black">Miao-Yunzai</span> 与{' '}
-                      <span className="font-mono font-black">TRSS-Yunzai</span> 的更新方式可能不同
+                      <span className="font-mono font-bold">Miao-Yunzai</span> 与{' '}
+                      <span className="font-mono font-bold">TRSS-Yunzai</span> 的更新方式可能不同
                     </span>
                   </div>
                   <div className="flex items-start space-x-4">

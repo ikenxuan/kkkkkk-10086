@@ -322,6 +322,50 @@ describe('rememberCdnCandidates', () => {
   })
 })
 
+describe('候选清单不续期', () => {
+  it('每 TTL-1 毫秒碰一次也会老化 —— 第 3 轮之后第 1 轮的签名已经不在清单里', () => {
+    // 续期版的实现在这里会让清单单调增长：被持续解析的资源永不老化，
+    // 25 分钟前的签名照旧端出去，而上游每 5 分钟就重签一份
+    const first = douyinvod('v1-web')
+    const second = douyinvod('v2-web')
+    const third = douyinvod('v3-web')
+
+    expect(resolveCdnCandidates(KEY, [first], T0)).toEqual([first])
+
+    const round2 = T0 + CDN_CANDIDATE_TTL_MS - 1
+    expect(resolveCdnCandidates(KEY, [second], round2)).toEqual([second, first])
+
+    const round3 = round2 + CDN_CANDIDATE_TTL_MS - 1
+    expect(resolveCdnCandidates(KEY, [third], round3)).toEqual([third])
+  })
+
+  it('TTL 内反复访问不把到期时刻往后推', () => {
+    rememberCdnCandidates(KEY, [A], T0)
+    getCdnCandidates(KEY, T0 + 1000)
+    rememberCdnCandidates(KEY, [A], T0 + CDN_CANDIDATE_TTL_MS - 1)
+
+    // 到期时刻还是首次建条目时定下的那个
+    expect(getCdnCandidates(KEY, T0 + CDN_CANDIDATE_TTL_MS)).toEqual([])
+    expect(getCdnRegistrySnapshot(T0 + CDN_CANDIDATE_TTL_MS).resources).toBe(0)
+  })
+
+  it('同一轮里 resolve 两次不续期 —— 一次 downloadVideo 就要探体积加下载各一次', () => {
+    resolveCdnCandidates(KEY, [A], T0)
+    resolveCdnCandidates(KEY, [A], T0 + 1)
+
+    expect(resolveCdnCandidates(KEY, [C], T0 + CDN_CANDIDATE_TTL_MS)).toEqual([C])
+  })
+
+  it('过期后再记账是重新建条目，寿命从这一刻起算', () => {
+    rememberCdnCandidates(KEY, [A], T0)
+    const rebuilt = T0 + CDN_CANDIDATE_TTL_MS
+    rememberCdnCandidates(KEY, [B], rebuilt)
+
+    expect(getCdnCandidates(KEY, rebuilt + CDN_CANDIDATE_TTL_MS - 1)).toEqual([B])
+    expect(getCdnCandidates(KEY, rebuilt + CDN_CANDIDATE_TTL_MS)).toEqual([])
+  })
+})
+
 describe('LRU 淘汰', () => {
   it('主机数不超过 CDN_REGISTRY_CAPACITY，超了淘汰最久未用的', () => {
     for (let index = 0; index < CDN_REGISTRY_CAPACITY; index += 1) {

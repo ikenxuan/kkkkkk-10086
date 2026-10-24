@@ -14,7 +14,7 @@ import { loadBilibiliArticle, buildArticleCardPayload } from '@/module/platform/
 import { createBilibiliRichTextForwardMessage } from '@/module/platform/bilibili/shared/richtext-message'
 import { bilibiliFetcher, buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
 import { buildDynamicImageMessages } from '@/module/platform/bilibili/shared/dynamic-images'
-import { bilibiliDB } from '@/module/db/index'
+import { getBilibiliDB } from '@/module/db/index'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
 import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/pushSend'
 import fs from 'node:fs'
@@ -87,7 +87,8 @@ export const runBilibiliDynamicPush = async (data: WillBePushList, io: BilibiliD
         if (delivered) await parseDynamicMedia(target, item, key, card, status, io)
       },
       markPushed: async ({ key, item, target }) => {
-        await bilibiliDB?.addDynamicCache(key, item.host_mid, target.groupId, item.dynamic_type)
+        const bilibiliDB = await getBilibiliDB()
+        await bilibiliDB.addDynamicCache(key, item.host_mid, target.groupId, item.dynamic_type)
       }
     })
   } catch (e) {
@@ -682,6 +683,6 @@ export const skipDynamic = async (PushItem: BilibiliFilterPushItem): Promise<boo
   }
 
   kkkLogger.debug(`检查动态是否需要过滤：https://t.bilibili.com/${PushItem.Dynamic_Data.id_str}`)
-  const shouldFilter = await bilibiliDB?.shouldFilter(PushItem, tags)
-  return Boolean(shouldFilter)
+  const bilibiliDB = await getBilibiliDB()
+  return await bilibiliDB.shouldFilter(PushItem, tags)
 }

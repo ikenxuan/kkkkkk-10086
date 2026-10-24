@@ -144,7 +144,10 @@ beforeEach(() => {
   getBilibiliIDMock.mockReset()
   bilibiliResourcesMock.mockReset()
   getStatisticsDBMock.mockReset()
-  getStatisticsDBMock.mockResolvedValue(null)
+  getStatisticsDBMock.mockResolvedValue({
+    recordParse: recordParseMock,
+    recordMediaMetrics: recordMediaMetricsMock
+  })
   getKuaishouIDMock.mockResolvedValue({ type: 'one_work', photoId: 'photo-1', P: '快手' })
   getKuaishouDataMock.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
   kuaishouActionMock.mockResolvedValue(parseSucceeded())
@@ -484,8 +487,8 @@ describe('kkkTools 录直播派发', () => {
 /**
  * 解析统计埋点。
  *
- * 判据一律落在 `recordParse` 的调用次数与入参上：埋点整段包在 try/catch 里、statisticsDB
- * 本身还是可选依赖，只断言「没抛错」连替身漏导出都发现不了。
+ * 判据一律落在 `recordParse` 的调用次数与入参上：埋点整段包在 try/catch 里，
+ * 只断言「没抛错」连替身漏导出都发现不了。
  */
 describe('kkkTools 解析统计埋点', () => {
   const DOUYIN_WORK_LINK = 'https://www.douyin.com/video/7112233445566778899'

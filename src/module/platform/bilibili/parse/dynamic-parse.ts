@@ -388,7 +388,7 @@ const DYNAMIC_PARSERS = new Map<string, DynamicParser>([
  * @returns `ParseAttempt` 等价于原来的提前 return；`undefined` 等价于原来的 `break`，调用点继续走 `sentContent` 收口
  */
 export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: BilibiliIdData): Promise<ParseAttempt | undefined> => {
-  if (!hasBilibiliContent('动态')) return parseUnresolved('B站动态解析已关闭')
+  if (!hasBilibiliContent('dynamic')) return parseUnresolved('B站动态解析已关闭')
   // getid 的匹配函数比提取正则宽松，能判成 dynamic_info 却提不出动态 ID
   if (!iddata.dynamic_id) {
     await ctx.e.reply('该动态链接缺少动态 ID，无法解析')
@@ -399,7 +399,7 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
   const commentLimit = bilibiliCommentLimit()
   let rawCommentsData: CommentsResponse | false = false
   if (
-    hasBilibiliContent('评论图', 'comment') &&
+    hasBilibiliContent('comment', 'comment') &&
     dynamicInfo.data.data.item.type !== DynamicType.LIVE_RCMD &&
     commentLimit > 0
   ) {

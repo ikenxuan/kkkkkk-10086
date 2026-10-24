@@ -177,11 +177,14 @@ export const Changelog: React.FC<PosterProps<ChangelogData>> = React.memo((props
               </div>
 
               <div className="flex flex-col gap-6 text-[2.8em] leading-relaxed text-foreground/80">
-                <div className="flex items-center gap-5">
+                {/* 宿主只按 rule[] 正则派发，没有「回复提醒消息触发」的钩子，所以直接把命令印出来 */}
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-4">
                   <span className="text-muted text-[1.2em]">•</span>
-                  <span>引用回复</span>
-                  <span className="inline-block text-[1.15em] font-bold text-foreground">更新</span>
-                  <span>立刻开始</span>
+                  <span className="whitespace-nowrap">发送</span>
+                  <InlineCalloutCode className="text-[0.85em] whitespace-nowrap font-mono">
+                    #kkk更新
+                  </InlineCalloutCode>
+                  <span className="whitespace-nowrap">更新到 v{props.data.remoteVersion}</span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-4">

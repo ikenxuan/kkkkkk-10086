@@ -726,6 +726,31 @@ describe('CDN 选路配置到下载层的交接', () => {
     } as never)
   }
 
+  /**
+   * 跑不需要合流的那条路：durl 单文件直链与无音轨的 dash 共用 `downloadSingleStream`。
+   * @param streams 塞进 `playUrlData.data.data` 的流清单
+   * @param danmakuList 需要烧进画面的弹幕；非空才会走烧弹幕那条支路
+   */
+  const runSingleStream = async (streams: unknown, danmakuList: unknown[] = []): Promise<void> => {
+    const { downloadVideo } = await import('../../src/module/utils/index')
+    vi.mocked(downloadVideo).mockResolvedValue(true as never)
+
+    const instance = new Bilibili({ reply: vi.fn() } as never, { type: 'one_video' })
+    instance.islogin = false
+    instance.downloadfilename = 'test-video'
+    await instance.getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: { data: { data: streams } },
+      danmakuList
+    } as never)
+  }
+
+  const DURL_STREAMS = { durl: [{ url: 'https://example.com/full.mp4', backup_url: [] }] }
+  const AUDIOLESS_DASH_STREAMS = {
+    durl: [],
+    dash: { video: [{ id: 80, base_url: 'https://example.com/v.m4s', backup_url: [] }] }
+  }
+
   it('开着测速时视频流和音频流都带 probeCdn', async () => {
     configMock.bilibili = { bilibiliCdnProbe: true }
     const { downloadFile } = await import('../../src/module/utils/index')
@@ -738,6 +763,50 @@ describe('CDN 选路配置到下载层的交接', () => {
     // 实测推翻了它：两条流是并发下的，音频开始时视频那次的探测还没回来，缓存是空的 ——
     // 而用户遇到的那次限速恰恰只掐了音频（同时视频跑在 10MB/s）。
     expect(audio?.[1]).toMatchObject({ probeCdn: true })
+  })
+
+  // 这两条路以前只传了 candidates + resource，开关开着也静默不测速
+  it('durl 单文件直链也带 probeCdn', async () => {
+    configMock.bilibili = { bilibiliCdnProbe: true }
+    const { downloadVideo } = await import('../../src/module/utils/index')
+
+    await runSingleStream(DURL_STREAMS)
+
+    expect(vi.mocked(downloadVideo).mock.calls[0]?.[1]).toMatchObject({
+      probeCdn: true,
+      resource: 'bili:BV1test:full'
+    })
+  })
+
+  it('无音轨的 dash 也带 probeCdn', async () => {
+    configMock.bilibili = { bilibiliCdnProbe: true }
+    const { downloadVideo } = await import('../../src/module/utils/index')
+
+    await runSingleStream(AUDIOLESS_DASH_STREAMS)
+
+    expect(vi.mocked(downloadVideo).mock.calls[0]?.[1]).toMatchObject({
+      probeCdn: true,
+      resource: 'bili:BV1test:video'
+    })
+  })
+
+  it('单文件流那条路也烧弹幕时，先下原片那一次同样带 probeCdn', async () => {
+    configMock.bilibili = { bilibiliCdnProbe: true, burnDanmaku: true }
+    const { downloadFile } = await import('../../src/module/utils/index')
+    vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake.mp4' } as never)
+
+    await runSingleStream(DURL_STREAMS, [{ text: '前方高能' }])
+
+    expect(vi.mocked(downloadFile).mock.calls[0]?.[1]).toMatchObject({ probeCdn: true })
+  })
+
+  it('单文件流关掉测速时传的是 false，而不是把键漏掉', async () => {
+    configMock.bilibili = {}
+    const { downloadVideo } = await import('../../src/module/utils/index')
+
+    await runSingleStream(DURL_STREAMS)
+
+    expect(vi.mocked(downloadVideo).mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
   })
 
   it('键缺失时不测速 —— 默认值写在 yaml 里，读取侧只认布尔真值', async () => {

@@ -274,11 +274,11 @@ export class Cfg {
       try {
         if (config.pushlist.douyin) {
           for (const item of config.pushlist.douyin) {
-            const filterWords = await callLegacyLookup<string[]>(douyinDB, douyinDB?.getFilterWords, item.sec_uid)
-            const filterTags = await callLegacyLookup<string[]>(douyinDB, douyinDB?.getFilterTags, item.sec_uid)
+            const filterWords = await callLegacyLookup<string[]>(douyinDB, douyinDB.getFilterWords, item.sec_uid)
+            const filterTags = await callLegacyLookup<string[]>(douyinDB, douyinDB.getFilterTags, item.sec_uid)
             const userInfo = await callLegacyLookup<{ filterMode?: 'blacklist' | 'whitelist' }>(
               douyinDB,
-              douyinDB?.getDouyinUser,
+              douyinDB.getDouyinUser,
               item.sec_uid
             )
             if (userInfo) item.filterMode = userInfo.filterMode || 'blacklist'
@@ -288,9 +288,9 @@ export class Cfg {
         }
         if (config.pushlist.bilibili) {
           for (const item of config.pushlist.bilibili) {
-            const filterWords = await bilibiliDB?.getFilterWords(item.host_mid)
-            const filterTags = await bilibiliDB?.getFilterTags(item.host_mid)
-            const userInfo = await bilibiliDB?.getOrCreateBilibiliUser(item.host_mid)
+            const filterWords = await bilibiliDB.getFilterWords(item.host_mid)
+            const filterTags = await bilibiliDB.getFilterTags(item.host_mid)
+            const userInfo = await bilibiliDB.getOrCreateBilibiliUser(item.host_mid)
             if (userInfo) item.filterMode = userInfo.filterMode || 'blacklist'
             item.Keywords = filterWords
             item.Tags = filterTags
@@ -474,10 +474,10 @@ export class Cfg {
     const { getDouyinDB, getBilibiliDB } = await import('@/module/db/index')
     try {
       const pushlistConfig = this.getDefOrConfig('pushlist')
-      if (pushlistConfig.douyin) {
+      if (pushlistConfig.douyin?.length) {
         await this.syncFilterConfigToDb(pushlistConfig.douyin, await getDouyinDB(), 'sec_uid')
       }
-      if (pushlistConfig.bilibili) {
+      if (pushlistConfig.bilibili?.length) {
         await this.syncFilterConfigToDb(pushlistConfig.bilibili, await getBilibiliDB(), 'host_mid')
       }
       kkkLogger.info('[Config] pushlist的过滤配置已同步到数据库')
@@ -598,10 +598,14 @@ export class Cfg {
     try {
       const pushCfg = this.getDefOrConfig('pushlist')
       const { getDouyinDB, getBilibiliDB } = await import('@/module/db/index')
-      const douyinDB = await getDouyinDB()
-      const bilibiliDB = await getBilibiliDB()
-      if (pushCfg.bilibili) await bilibiliDB?.syncConfigSubscriptions(pushCfg.bilibili)
-      if (pushCfg.douyin) await douyinDB?.syncConfigSubscriptions(pushCfg.douyin)
+      if (pushCfg.bilibili) {
+        const bilibiliDB = await getBilibiliDB()
+        await bilibiliDB.syncConfigSubscriptions(pushCfg.bilibili)
+      }
+      if (pushCfg.douyin) {
+        const douyinDB = await getDouyinDB()
+        await douyinDB.syncConfigSubscriptions(pushCfg.douyin)
+      }
       kkkLogger.debug('[BilibiliDB] + [DouyinDB] 配置已同步到数据库')
     } catch (error: unknown) {
       kkkLogger.error('同步配置到数据库失败:', error)

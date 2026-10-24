@@ -81,4 +81,4 @@ export interface XiaohongshuLiveVideo {
 }
 
 /** 按编码分组的视频流 */
-export type XiaohongshuStreamData = Partial<Record<'h264' | 'h265' | 'av1' | 'h266', XiaohongshuLiveVideo[]>>
+export type XiaohongshuStreamData = Partial<Record<'h264' | 'h265' | 'av1' | 'h266' | 'EF4' | 'EF5' | 'EF6' | 'EF7', XiaohongshuLiveVideo[]>>

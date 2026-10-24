@@ -12,7 +12,7 @@ import { parseDynamicInfo } from './dynamic-parse'
 import { parseLiveRoomDetail } from './live-parse'
 import { hasBilibiliContent } from './content-guard'
 import { bilibiliCommentLimit } from '@/module/platform/common/commentLimit'
-import { runMediaTasks } from '@/module/utils/MediaTasks'
+import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/MediaTasks'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
 import { isSoftFailure, softFetch, SOFT_ERROR_CODES } from '@/module/utils/softError'
 import { fromSeconds, reportMedia } from '@/module/utils/media-metrics'
@@ -99,7 +99,7 @@ export class Bilibili extends Base {
 
     try {
       if (this.Type === 'undefined') return parseUnresolved('无法识别的B站链接，getid 判为 type: undefined（原始链接见 [B站链接] 那条 warn）')
-      !iddata?.Episode && (Config.app.parseTip || hasBilibiliContent('提示信息')) && await this.e.reply('检测到B站链接，开始解析')
+      !iddata?.Episode && (Config.app.parseTip || hasBilibiliContent('tip')) && await this.e.reply('检测到B站链接，开始解析')
       businessBranchStarted = true
       switch (this.Type) {
         case 'one_video': {
@@ -197,7 +197,7 @@ export class Bilibili extends Base {
       return preparePlaybackPromise
     }
 
-    const sendVideoInfo = hasBilibiliContent('简介', 'info') && (Config.bilibili?.displayContent || []).length > 0
+    const sendVideoInfo = hasBilibiliContent('info', 'info') && (Config.bilibili?.displayContent || []).length > 0
       ? async (): Promise<void> => {
         if (Config.bilibili.videoInfoMode === 'image') {
           const userProfileData = await this.amagi.bilibili.fetchUserCard({ host_mid: Number(owner.mid) }, buildAmagiRequestConfig()) as UserProfileResponse
@@ -270,7 +270,7 @@ export class Bilibili extends Base {
       }
       : undefined
 
-    const sendVideo = hasBilibiliContent('视频', 'video')
+    const sendVideo = hasBilibiliContent('video', 'video')
       ? async (): Promise<void> => {
         await preparePlayback()
         let danmakuList: BilibiliDanmakuItem[] = []
@@ -303,7 +303,7 @@ export class Bilibili extends Base {
       : undefined
 
     /** 评论图自己取数、渲染、发送，与上面两条分支并发；preparePlayback 记忆化，三处 await 只取一次 */
-    const sendComment = hasBilibiliContent('评论图', 'comment')
+    const sendComment = hasBilibiliContent('comment', 'comment')
       ? async (): Promise<void> => {
         await preparePlayback()
         // 取值和「要不要出评论图」的判断必须来自同一个键
@@ -353,6 +353,8 @@ export class Bilibili extends Base {
       video: sendVideo,
       comment: sendComment
     }, {
+      // 只放宽视频支线：海报与评论卡就是取数加一次渲染，跟着放宽只会让卡死的渲染多挂两分钟
+      taskTimeoutMs: { video: PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS },
       onTaskFailure: ({ task, error }) => {
         const taskLabel = task === 'poster'
           ? '视频信息海报/回复'
@@ -612,12 +614,14 @@ export class Bilibili extends Base {
     videoCandidates?: readonly string[]
     resource?: string
   }): Promise<boolean> {
+    const probeCdn = Config.bilibili.bilibiliCdnProbe === true
     if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
       const videoFile = await downloadFile(videoUrl, {
         title: `Bil_V_tmp_${Date.now()}.mp4`,
         headers: this.headers,
         candidates: videoCandidates,
-        resource
+        resource,
+        probeCdn
       })
       if (videoFile.filepath) {
         const resultPath = Common.tempDri.video + `Bil_Danmaku_${Date.now()}.mp4`
@@ -637,7 +641,8 @@ export class Bilibili extends Base {
       video_url: videoUrl,
       title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` },
       candidates: videoCandidates,
-      resource
+      resource,
+      probeCdn
     })
   }
 

@@ -12,7 +12,7 @@ export * from './retention'
 
 /** 单例 getter，外挂两个不经过初始化的操作面 */
 interface SingletonGetter<T> {
-  (): Promise<T | null>
+  (): Promise<T>
   /** 读当前实例，**不触发初始化** —— disposer 只能关已经建起来的连接 */
   peek: () => T | null
   /** 丢掉当前实例，下次调用重新走一遍 factory */
@@ -27,7 +27,7 @@ const createSingletonGetter = <T>(factory: () => Promise<T>): SingletonGetter<T>
   let instance: T | null = null
   let pending: Promise<T> | null = null
 
-  const getter = async (): Promise<T | null> => {
+  const getter = async (): Promise<T> => {
     if (instance) return instance
     pending ??= factory()
       .then(value => {
@@ -91,10 +91,10 @@ registerDisposer('db:connections', async () => {
 })
 
 export const initAllDatabases = async (): Promise<{
-  douyinDB: DouyinDBBase | null
-  bilibiliDB: BilibiliDBBase | null
-  statisticsDB: StatisticsDBBase | null
-  livePreviewDB: LivePreviewDBBase | null
+  douyinDB: DouyinDBBase
+  bilibiliDB: BilibiliDBBase
+  statisticsDB: StatisticsDBBase
+  livePreviewDB: LivePreviewDBBase
 }> => {
   const [douyin, bilibili, statistics, livePreview] = await Promise.all([
     getDouyinDB(),
@@ -111,10 +111,6 @@ export const initAllDatabases = async (): Promise<{
   }
 }
 
-const douyinDBInstance = await getDouyinDB()
-const bilibiliDBInstance = await getBilibiliDB()
-const statisticsDBInstance = await getStatisticsDB()
-
 /**
  * 清理旧的动态缓存记录
  * @param platform 指定数据库，'douyin' | 'bilibili'
@@ -127,13 +123,9 @@ export const cleanOldDynamicCache = async (
 ): Promise<number> => {
   if (platform === 'douyin') {
     const db = await getDouyinDB()
-    if (db) return await db.cleanOldAwemeCache(days)
+    return await db.cleanOldAwemeCache(days)
   } else {
     const db = await getBilibiliDB()
-    if (db) return await db.cleanOldDynamicCache(days)
+    return await db.cleanOldDynamicCache(days)
   }
-  return 0
 }
-
-// 为了保持向后兼容性，保留原有的导出名称
-export { bilibiliDBInstance as bilibiliDB, douyinDBInstance as douyinDB, statisticsDBInstance as statisticsDB }

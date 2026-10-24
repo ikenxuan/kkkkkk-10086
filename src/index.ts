@@ -10,9 +10,13 @@ installGenerationHooks()
 // 静态 import 在模块体之前就求值完了，所以这里量的是模块体自身那段：建目录、补丁、loadApps、初始化数据库 —— 也就是能优化的那一半
 const loadStart = process.hrtime.bigint()
 
-// 初始化数据库
-const { initAllDatabases } = await import('@/module/db/index')
-await initAllDatabases()
+// 库文件被锁或损坏时只放弃数据库功能：这里是插件模块图的根，不包就连 #kkk帮助 和能改配置的 admin app 一起没了
+try {
+  const { initAllDatabases } = await import('@/module/db/index')
+  await initAllDatabases()
+} catch (error) {
+  kkkLogger.error('[数据库] 初始化失败，解析记录与推送订阅本次不可用', error)
+}
 
 // 定义需要创建的目录
 const dirs = [

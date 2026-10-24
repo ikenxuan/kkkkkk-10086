@@ -116,8 +116,8 @@ export type BilibiliCdnMode = 'auto' | 'origin' | 'mirror'
 export interface DouyinConfig {
   douyintool?: boolean
   switch?: boolean
-  douyinTip?: Array<'提示信息' | '评论图' | '视频' | '背景音乐' | '图集'>
-  sendContent?: Array<'info' | 'comment' | 'video'>
+  douyinTip?: Array<'tip' | 'comment' | 'video' | 'music' | 'image' | 'live' | '提示信息' | '评论图' | '视频' | '背景音乐' | '图集' | '直播'>
+  sendContent?: Array<'info' | 'comment' | 'video' | 'live'>
   numcomments?: number
   numcomment?: number
   subCommentLimit?: number
@@ -139,6 +139,15 @@ export interface DouyinConfig {
   danmakuOpacity?: number
   verticalMode?: VerticalMode
   videoCodec?: VideoCodec
+  /**
+   * 下载前实测候选地址的速度，挑快的用。默认开。
+   *
+   * 抖音一条 `bit_rate` 的 `url_list` 恒给 3 个**不同**主机，加 snssdk 兜底共 4 个，
+   * 所以按主机名缓存的测速在这里真有排序空间。见 `module/utils/Network/CdnProbe.ts`。
+   */
+  douyinCdnProbe?: boolean
+  /** 直播解析时另发一条拉流地址清单的转发消息。与 {@link DouyinLiveConfig} 的录制无关 */
+  liveStreamForward?: boolean
   /** 直播录制参数，见 {@link DouyinLiveConfig} */
   live?: DouyinLiveConfig
   push?: DouyinPushConfig
@@ -158,8 +167,8 @@ export interface BilibiliPushConfig {
 export interface BilibiliConfig {
   bilibilitool?: boolean
   switch?: boolean
-  bilibiliTip?: Array<'提示信息' | '简介' | '评论图' | '视频' | '动态'>
-  sendContent?: Array<'info' | 'comment' | 'video'>
+  bilibiliTip?: Array<'tip' | 'info' | 'comment' | 'video' | 'dynamic' | 'live' | '提示信息' | '简介' | '评论图' | '视频' | '动态' | '直播'>
+  sendContent?: Array<'info' | 'comment' | 'video' | 'live'>
   bilibilinumcomments?: number
   numcomment?: number
   realCommentCount?: boolean
@@ -195,6 +204,8 @@ export interface BilibiliConfig {
    * 见 `module/utils/Network/CdnProbe.ts`。
    */
   bilibiliCdnProbe?: boolean
+  /** 直播解析时另发一条拉流地址清单的转发消息。关掉还省下一次 `getRoomPlayInfo` 请求 */
+  liveStreamForward?: boolean
   /** 直播录制参数，见 {@link BilibiliLiveConfig} */
   live?: BilibiliLiveConfig
   push?: BilibiliPushConfig
@@ -235,6 +246,13 @@ export interface KuaishouConfig {
   kuaishoutip?: boolean
   kuaishounumcomments?: number
   numcomment?: number
+  /**
+   * 下载前实测候选地址的速度，挑快的用。默认**关**。
+   *
+   * 快手的 djvod / kwaicdn 主机名逐作品变化，按主机名缓存基本不命中；而同一文件下
+   * 主备吞吐只差约 15%，没有排序空间。见 `module/utils/Network/CdnProbe.ts`。
+   */
+  kuaishouCdnProbe?: boolean
 }
 
 export interface XiaohongshuConfig {

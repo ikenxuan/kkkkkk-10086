@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDouyinPublishTime } from '../ktr/template/douyin/video-work/components/publish-time'
+import { formatDouyinPublishTime } from '../../ktr/template/douyin/video-work/components/publish-time'
 
 describe('Douyin video poster publish time', () => {
   it('returns a fallback instead of throwing for an invalid create_time', () => {

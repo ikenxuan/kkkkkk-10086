@@ -13,7 +13,7 @@ export const xiaohongshu: GuobaSchema[] = [
   group('小红书配置'),
   divider('小红书解析'),
   sw('xiaohongshu.switch', '小红书解析开关', '受总开关影响'),
-  select('xiaohongshu.sendContent', '发送内容', sendContentOptions, `解析时发送的内容，可选值：info、comment、image、video${PARSE_GATE}`, true),
+  select('xiaohongshu.sendContent', '发送内容', sendContentOptions.filter(item => item.value !== 'live'), `解析时发送的内容，可选值：info、comment、image、video${PARSE_GATE}`, true),
   // 填 0 不是关闭：comments.ts 的 `numcomment || 5` 会把它静默换成 5
   withRules(
     num('xiaohongshu.numcomment', '评论解析数量', 1, 9999, '条', `小红书评论数量（后续评论图使用）${COMMENT_GATE}`),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 
-import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from '../src/runtime/screenshot-options'
+import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from '../../src/runtime/screenshot-options'
 
 describe('withPngScreenshot', () => {
   it('forces PNG without mutating the caller options', () => {

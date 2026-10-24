@@ -78,7 +78,7 @@ export class DouYin extends Base {
       const finish = <T> (value?: T): ParseAttempt<T | undefined> => outputCount > 0
         ? parseSucceeded(value)
         : parseUnresolved(`抖音 ${this.type} 解析未产生任何业务回复或媒体，aweme_id=${data.aweme_id ?? ''}, music_id=${data.music_id ?? ''}, sec_uid=${data.sec_uid ?? ''}, room_id=${data.room_id ?? ''}`)
-      if (Config.app.parseTip || hasDouyinContent('提示信息')) {
+      if (Config.app.parseTip || hasDouyinContent('tip')) {
         await reply('检测到抖音链接，开始解析')
       }
       switch (this.type) {
@@ -173,6 +173,7 @@ export class DouYin extends Base {
         }
         case 'live_room_detail': {
           this.workType = 'live'
+          if (!hasDouyinContent('live', 'live')) return parseUnresolved('抖音直播解析已关闭')
           // 补号 → 拉直播间的时序只在 live-room.ts 写一份（录制入口同用）；传 this.amagi 而非裸 fetcher，接口报错才出错误卡片
           const room = await resolveDouyinLiveRoom(
             { sec_uid: data.sec_uid, room_id: data.room_id },
@@ -200,19 +201,21 @@ export class DouYin extends Base {
           await send(img)
 
           // 地址清单是卡片装不下的东西，所以另发一条；地址就在上面那份已经拉到的 liveItem 里，这里不发任何新请求
-          const streamForward = await buildLiveStreamForward(
-            this.e,
-            buildDouyinLiveHeadline({
-              anchor: room.anchor,
-              liveItem: room.liveItem,
-              webRid: room.webRid,
-              // 内部房间号，不是 URL 里的 web_rid。两个都可能缺，缺了就回落到 web_rid 那条链
-              roomId: room.anchor.room_id_str || room.liveItem.id_str || '',
-              secUid: room.anchor.sec_uid ?? ''
-            }),
-            listDouyinLiveStreams(room.liveItem)
-          )
-          if (streamForward) await send(streamForward)
+          if (Config.douyin.liveStreamForward === true) {
+            const streamForward = await buildLiveStreamForward(
+              this.e,
+              buildDouyinLiveHeadline({
+                anchor: room.anchor,
+                liveItem: room.liveItem,
+                webRid: room.webRid,
+                // 内部房间号，不是 URL 里的 web_rid。两个都可能缺，缺了就回落到 web_rid 那条链
+                roomId: room.anchor.room_id_str || room.liveItem.id_str || '',
+                secUid: room.anchor.sec_uid ?? ''
+              }),
+              listDouyinLiveStreams(room.liveItem)
+            )
+            if (streamForward) await send(streamForward)
+          }
 
           // 15 秒预览排进独立队列即返回，链接按 share_url 形状重建供重启恢复；必须动态 import：livePreview 静态依赖 db 层与 FFmpeg，静态引入会炸掉一批单测
           if (room.webRid) {

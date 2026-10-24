@@ -1,5 +1,6 @@
 import { isAbsolute, relative, sep } from 'node:path'
 
+import { kkkLogger } from '@/module/utils/logger'
 import { importHost } from './import-host'
 import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from './screenshot-options'
 
@@ -40,15 +41,23 @@ interface YunzaiPuppeteer extends HostPuppeteerBase {
 }
 
 const { default: hostPuppeteer } = await importHost<HostPuppeteerModule>('lib', 'puppeteer', 'puppeteer.js')
-const yunzaiPuppeteer = hostPuppeteer as YunzaiPuppeteer
+  .catch((error: unknown) => {
+    kkkLogger.error('[puppeteer] 宿主渲染器 lib/puppeteer/puppeteer.js 加载失败，KKK 的截图功能完全不可用', error)
+    throw error
+  })
+// 宿主 `getRenderer()` 取不到后端时返回空对象（lib/renderer/loader.js 的 `|| {}`），截图接口会整个缺失
+const yunzaiPuppeteer = hostPuppeteer as YunzaiPuppeteer | undefined
+if (typeof yunzaiPuppeteer?.screenshot !== 'function' || typeof yunzaiPuppeteer.screenshots !== 'function') {
+  kkkLogger.error('[puppeteer] 宿主渲染后端没有 screenshot/screenshots 接口，截图会在调用时报错。常见成因：renderers/ 下的后端加载失败，或配置里 renderer.name 和实际后端对不上')
+}
 
 /**
  * 宿主旧渲染器会拿 art-template 预处理每一个 `tplFile`。
  * 这里只拦 KKK 显式标记过的独立文档，原样返回相对渲染器的路径；
  * 普通 Yunzai 模板仍走宿主自己的 `dealTpl`。
  */
-const originalDealTemplate = yunzaiPuppeteer.dealTpl
-if (originalDealTemplate) {
+const originalDealTemplate = yunzaiPuppeteer?.dealTpl
+if (yunzaiPuppeteer && originalDealTemplate) {
   yunzaiPuppeteer.dealTpl = (name, data) => {
     const staticHtmlPath = data[STATIC_HTML_FILE_KEY]
     if (typeof staticHtmlPath === 'string') {
@@ -63,6 +72,8 @@ if (originalDealTemplate) {
     }
     return originalDealTemplate.call(yunzaiPuppeteer, name, data)
   }
+} else {
+  kkkLogger.error('[puppeteer] 宿主渲染后端缺少 dealTpl，KKK 的静态文档拦截没能装上：截图会被宿主 art-template 重新编译并另存到 temp/html/<name>/ 下，相对路径的样式表与字体随之失效，成图没有样式')
 }
 
 const withStaticHtml = (

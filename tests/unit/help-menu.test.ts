@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PluginPath } from '../../src/dir'
 import type { CommandEvent } from '../../src/types/message'
 
 /**
@@ -8,12 +11,16 @@ import type { CommandEvent } from '../../src/types/message'
  * 起因：`#kkk录直播` 上线时忘了加进帮助卡，而当时帮助卡内容零覆盖，九步 `pnpm check`
  * 里没有一道闸会红 —— 命令能用但用户翻不到它。
  *
- * 所以这里钉两件事，都是 review 肉眼容易漏的：
+ * 所以这里钉三件事，都是 review 肉眼容易漏的：
  *
  * - **字段齐全**。`HelpItem` 的 `icon` 与 `roles` 在类型上是可选的（模板契约允许
  *   缺 icon，`filterItems` 也容忍缺 roles），于是漏写不会有任何类型错误。漏 `icon`
  *   只是掉成问号图标，漏 `roles` 却是权限问题：`filterItems` 的
  *   `!item.roles || ...` 会把没写 roles 的条目发给所有人，主人专属命令就此泄给普通成员。
+ * - **图标名真的解析得出来**。`resolveIcon` 收任意 `string`，查不到就 `??` 成
+ *   `DEFAULT_FALLBACK_ICON`（问号圈），所以写了没注册的名字全程无声：图标名是字符串，
+ *   类型上永远合法，而 `ktr/` 又不在 lint 范围内。实际发生过：17 个名字里 16 个没注册，
+ *   用户看到的帮助卡是整屏问号圈，九步 `pnpm check` 一道都没红。
  * - **录直播在卡里**。它是上面那次遗漏的回归测试，所以断言按标题子串找条目，
  *   而不是钉整条文案 —— 文案本来就该能改。
  *
@@ -73,6 +80,25 @@ const everyItem = (): Array<{ group: string, item: HelpItem }> =>
     allItems(group).map(item => ({ group: group.title, item }))
   )
 
+/** icon 允许是字符串或 `{ name, color }`，两种形状都得有个非空的图标名 */
+const iconNameOf = (item: HelpItem): string | undefined =>
+  typeof item.icon === 'string' ? item.icon : item.icon?.name
+
+/**
+ * `iconRegistry.ts` 里登记了的图标名。
+ *
+ * 文本解析而不是 import 那个模块：它顶层拉进 5 个图标包的 barrel（phosphor、lucide、
+ * react-icons 四个子路径、simple-icons），实测 28000+ 个导出、单是模块求值就 9.7s /
+ * 246MB；而且 `ktr/` 归 `tsconfig.template.json` 管，import 它等于把那套 tsconfig
+ * 的文件拖进 `tsconfig.test.json`。
+ *
+ * @returns 注册表里全部 `<前缀>:<名字>` 形式的键
+ */
+const registeredIconNames = (): Set<string> => {
+  const source = readFileSync(join(PluginPath, 'ktr', 'template', 'components', 'iconRegistry.ts'), 'utf8')
+  return new Set([...source.matchAll(/^\s+'([\w-]+:[\w-]+)'\s*:/gm)].map(match => match[1]))
+}
+
 describe('帮助卡菜单数据', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -88,13 +114,32 @@ describe('帮助卡菜单数据', () => {
       expect(item.title, `${where}: title 不能为空`).toBeTruthy()
       expect(item.description, `${where}: description 不能为空`).toBeTruthy()
 
-      // icon 允许是字符串或 { name, color }，两种形状都得有个非空的图标名
-      const iconName = typeof item.icon === 'string' ? item.icon : item.icon?.name
+      const iconName = iconNameOf(item)
       expect(iconName, `${where}: icon 不能为空`).toBeTruthy()
 
       // 漏 roles 不是显示问题而是权限问题，见文件头注释
       expect(Array.isArray(item.roles), `${where}: roles 必须是数组`).toBe(true)
       expect(item.roles?.length, `${where}: roles 不能是空数组`).toBeGreaterThan(0)
+    }
+  })
+
+  it('每个图标名都能在 iconRegistry 里解析出来', () => {
+    const registered = registeredIconNames()
+    const used = everyItem().flatMap(({ group, item }) => {
+      const name = iconNameOf(item)
+      return name ? [{ where: `${group} / ${item.title}`, name }] : []
+    })
+
+    // 两头都可能静默空掉，那样下面的循环恒不执行、测试假绿
+    expect(registered.size, 'iconRegistry.ts 里一个键都没解析出来，正则脱靶了').toBeGreaterThan(50)
+    expect(used.length, '帮助卡里一个图标名都没有，本条测试没在验东西').toBeGreaterThan(0)
+
+    for (const { where, name } of used) {
+      expect(
+        registered.has(name),
+        `${where}: 图标名 ${name} 没注册在 ktr/template/components/iconRegistry.ts，` +
+        'resolveIcon 会静默换成 DEFAULT_FALLBACK_ICON，用户看到的是问号圈'
+      ).toBe(true)
     }
   })
 
@@ -105,8 +150,7 @@ describe('帮助卡菜单数据', () => {
     const item = found[0]!.item
 
     expect(item.description).toBeTruthy()
-    const iconName = typeof item.icon === 'string' ? item.icon : item.icon?.name
-    expect(iconName).toBeTruthy()
+    expect(iconNameOf(item)).toBeTruthy()
     expect(item.roles?.length).toBeGreaterThan(0)
   })
 

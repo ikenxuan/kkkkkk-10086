@@ -24,7 +24,8 @@ export const sendContentOptions = [
   option('信息图/提示', 'info'),
   option('评论图', 'comment'),
   option('视频', 'video'),
-  option('图集/图片', 'image')
+  option('图集/图片', 'image'),
+  option('直播', 'live')
 ]
 
 export const videoQualityOptions = [
@@ -85,15 +86,16 @@ export const danmakuSchemas = (platform: DanmakuPlatform): GuobaSchema[] => [
  * 规则挂在数组元素上（`defaultField`）而不是数组本身：`pattern` 对数组值直接求值永远不过，
  * async-validator 只在 `type: 'array'` + `defaultField` 时才逐个元素套规则。
  * 只认半角冒号，因为推送侧按 `split(':')` 拆群号与机器人账号。
- * `required: true` 照旧拦空数组（rules 里没有 `required` 键时锅巴会自动补一条拒空的 validator）；
- * 这在锅巴里只卡这一条推送项的「确定」，不像上游那样卡整份配置的保存，所以没跟上游放行空数组。
+ * `required` 必须留假：rules 里没有 `required` 键时锅巴会自动补一条拒空的 validator，
+ * 而删掉最后一个推送目标是合法中间状态（推送侧对空数组按「跳过这条订阅」处理），
+ * 拦住它只会让子表单的「确定」按不下去，用户连清空都做不到。
  */
 export const pushTargetSchema: GuobaSchema = withRules({
   field: 'group_id',
   label: '推送群和推送账号',
   bottomHelpMessage: '格式：群号:机器人账号，例如 123456789:987654321',
   component: 'GTags',
-  required: true,
+  required: false,
   componentProps: {
     allowAdd: true,
     allowDel: true

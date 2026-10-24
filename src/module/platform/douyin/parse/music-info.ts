@@ -9,13 +9,15 @@
  *    别因为第 1 条好了就删掉它。缺口：本体没有 `play_url`、`user_count` 只有近似值。
  *
  * 两条都挂时不在这里发明失败提示，调用方退回带错误卡片的 `fetchMusicInfo`。
+ *
+ * 两条腿都可能交出没有 `play_url` 的本体，那时调用方再走 {@link fetchDouyinMusicPlayUrl} 单独补 mp3。
  */
 
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
 import { kkkLogger } from '@/module/utils/logger'
 import { isRecord } from '@/module/utils/record'
 
-import type { DouyinMusicInfo } from '@/module/platform/douyin/types'
+import type { DouyinMusicInfo, UrlResource } from '@/module/platform/douyin/types'
 
 export interface GuestMusicFetchOptions {
   fetchGuestMusicInfo?: (musicId: string) => Promise<unknown>
@@ -33,6 +35,13 @@ export interface ResolveDouyinMusicOptions extends GuestMusicFetchOptions {
 export interface FetchDouyinMusicDetailOptions {
   /** 打 `music/detail`，由调用方自己带 requestConfig；不传就直接返回 `null` */
   fetchMusicInfo?: (musicId: string) => Promise<unknown>
+}
+
+export interface FetchDouyinMusicPlayUrlOptions {
+  /** 打签名版 `music/aweme`，由调用方自己带 requestConfig */
+  fetchMusicAwemeList?: (musicId: string, number: number) => Promise<unknown>
+  /** 取几条作品，默认 10 —— 目的是撞到一条带 `play_url` 的，不是遍历作品 */
+  count?: number
 }
 
 export interface ResolvedDouyinMusic {
@@ -283,4 +292,50 @@ export const fetchDouyinMusicDetail = async (
     `[抖音原声] music/detail 取数成功 music_id=${id} 字段=${Object.keys(music).length} 音频=${isRecord(music.play_url) ? '有' : '无'}`
   )
   return { music_info: music as unknown as DouyinMusicInfo, source: 'music_detail', sourceAwemeId: '' }
+}
+
+/**
+ * 本体没有 `play_url` 时单独补 mp3：签名版 `music/aweme` 列表里每条作品的 `music` 都是完整对象。
+ *
+ * `music/detail` 对个别原声回 `status_code: 0` 却不下发 `play_url`、也不说原因
+ * （实测 `7615190032671902464`），而游客本体从来就没有这个字段，于是两条腿都交出
+ * 0 条候选、原声整条没了。列表里的作品用的就是这条原声，取谁的 `play_url` 都对。
+ *
+ * 只把 `play_url` 捞回去、不整个 merge 进本体：作品上的 `user_count` 恒为 0，
+ * 会把 `music/detail` 的权威值顶掉（同 {@link mergeDouyinMusicInfo} 里那条）。
+ *
+ * @param musicId 原声 id，要字符串真值（`mid` / `id_str`）
+ * @param options 取数口与条数
+ * @returns 第一条真有地址的 `play_url`；列表空或全无地址时 `undefined`
+ */
+export const fetchDouyinMusicPlayUrl = async (
+  musicId: string | undefined | null,
+  options: FetchDouyinMusicPlayUrlOptions = {}
+): Promise<UrlResource | undefined> => {
+  const id = String(musicId ?? '').trim()
+  if (!id) return undefined
+
+  const requested = options.count ?? 0
+  const count = Number.isSafeInteger(requested) && requested > 0 ? requested : 10
+  const request = options.fetchMusicAwemeList ?? (async (mid: string, number: number) =>
+    await douyinFetcher.fetchMusicAwemeList({ music_id: mid, number }, buildAmagiRequestConfig()))
+
+  try {
+    const list = readEnvelope(await request(id, count), 'aweme_list')
+    if (!Array.isArray(list)) return undefined
+    for (const item of list) {
+      const music = isRecord(item) && isRecord(item.music) ? item.music : undefined
+      const play = isRecord(music?.play_url) ? music.play_url : undefined
+      if (!play) continue
+      const urls = Array.isArray(play.url_list) ? (play.url_list as unknown[]) : []
+      // 整条都是空串的 play_url 实测存在，有键不等于有地址
+      if (firstNonEmptyString(play.uri, ...urls)) return play as UrlResource
+    }
+    kkkLogger.debug(`[抖音原声] 签名版作品列表里没有带地址的 play_url music_id=${id}`)
+    return undefined
+  } catch (error) {
+    // 这条要 cookie + secsdk 签名，没登录态时恒失败 —— 干净的失败信号，吞掉只是没 mp3
+    kkkLogger.debug(`[抖音原声] 签名版作品列表取 mp3 失败 music_id=${id}`, error)
+    return undefined
+  }
 }

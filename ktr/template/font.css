@@ -1,7 +1,8 @@
 /* 不内联 woff2：base64 会把文档撑到 5.5MB，而昵称/标题是任意汉字、CJK 没法子集化，只能让包里的 @font-face 按需取字形 */
 @layer base {
+  /* 正文链直写字面量而不是 var(--font-sans)：对齐上游 body 直写规则；@theme 里没有 sans token，font-sans 工具类会落到 Tailwind 默认链（无 CJK 档），别用它 */
   html body {
-    font-family: var(--font-sans);
+    font-family: 'HarmonyOS Sans SC', bilifont, fansmedal-num, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', Arial, sans-serif;
   }
 
   :where(code, pre, kbd, samp) {
