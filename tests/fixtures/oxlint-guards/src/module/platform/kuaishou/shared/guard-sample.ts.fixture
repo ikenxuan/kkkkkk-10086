@@ -1,0 +1,10 @@
+import '@/module/platform/kuaishou/parse/kuaishou'
+import '@/module/platform/kuaishou/push/push'
+import '@/module/platform/douyin/shared/live'
+import '@/module/platform/kuaishou/index'
+import './sibling'
+import '@/module/platform/kuaishou/shared/emoji'
+import '@/module/platform/kuaishou/getid'
+export const dynamicParse = await import('@/module/platform/kuaishou/parse/comments')
+export const dynamicPush = await import('@/module/platform/kuaishou/push/push-preview')
+const lintControl = 0

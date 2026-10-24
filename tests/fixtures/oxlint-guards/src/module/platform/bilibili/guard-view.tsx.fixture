@@ -1,0 +1,8 @@
+import '@/module/platform/douyin/push/push'
+import '@/module/platform/bilibili/index'
+import './components/card'
+import './sibling-view'
+import '@/module/utils/index'
+export const GuardView = () => <div />
+export const dynamicCross = await import('@/module/platform/kuaishou/getid')
+const lintControl = 0

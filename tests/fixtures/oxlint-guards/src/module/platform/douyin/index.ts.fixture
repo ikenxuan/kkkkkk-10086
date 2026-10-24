@@ -1,0 +1,10 @@
+export * from './types'
+export * from './getid'
+export * from '@/module/platform/douyin/parse/douyin'
+export * from '@/module/platform/douyin/push/push'
+export * from '@/module/platform/douyin/shared/video-quality'
+export type { IndexLayerType } from '@/module/platform/douyin/parse/types'
+export * from '@/module/platform/bilibili/getid'
+export * from './parse/comments'
+export * from '@/module/platform/douyin/index'
+const lintControl = 0

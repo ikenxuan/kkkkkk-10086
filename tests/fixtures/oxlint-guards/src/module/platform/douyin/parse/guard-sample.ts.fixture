@@ -1,0 +1,21 @@
+import '@/module/platform/douyin/push/push'
+import '@/module/platform/kuaishou/parse/kuaishou'
+import '@/module/platform/kuaishou/push/push'
+import '@/module/platform/bilibili/index'
+import '@/module/platform/bilibili'
+import type { CrossType } from '@/module/platform/bilibili/types'
+import '@/module/platform/douyin'
+import '@/module/platform/douyin/index'
+export * from '@/module/platform/xiaohongshu/getid'
+import './sibling'
+import '@/module/platform/douyin/parse/comments'
+import '@/module/platform/douyin/shared/video-quality'
+import '@/module/platform/douyin/getid'
+import '@/module/platform/supported-links'
+import type { SharedType } from '@/module/platform/common/types'
+export type { CrossType, SharedType }
+export const dynamicLayer = await import('@/module/platform/douyin/push/push-preview')
+export const dynamicBarrel = await import('@/module/platform/xiaohongshu')
+export const dynamicCross = await import('@/module/platform/bilibili/getid')
+export const dynamicShared = await import('@/module/platform/douyin/shared/live')
+const lintControl = 0

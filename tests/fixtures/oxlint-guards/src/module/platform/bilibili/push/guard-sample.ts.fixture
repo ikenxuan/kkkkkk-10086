@@ -1,0 +1,13 @@
+import '@/module/platform/bilibili/parse/bilibili'
+import type { ParseType } from '@/module/platform/bilibili/parse/types'
+import '@/module/platform/douyin/push/push'
+import '@/module/platform/xiaohongshu/index'
+import '@/module/platform/bilibili/index'
+import './sibling'
+import '@/module/platform/bilibili/push/push'
+import '@/module/platform/bilibili/shared/emoji'
+import '@/module/platform/bilibili/getid'
+export type { ParseType }
+export const dynamicLayer = await import('@/module/platform/bilibili/parse/video-page')
+export const dynamicShared = await import('@/module/platform/bilibili/shared/live')
+const lintControl = 0

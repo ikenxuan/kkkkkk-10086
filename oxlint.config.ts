@@ -21,8 +21,8 @@ const PLATFORM_ROOT_IMPORT_MESSAGE = '平台根目录只有 index.ts 可以导�
 
 /**
  * 与 eslint.config.js 的 PLATFORMS_WITH_BARREL 必须逐条一致，改一边就要改另一边。
- * 那边有加载期自检（名单与磁盘上真有 index.ts 的平台目录逐条比对），这份副本没有
- * —— oxlint 的配置求值环境不保证能读文件，漏改只会表现为 oxlint 侧少拦一个平台。
+ * 那边有加载期自检（名单与磁盘上真有 index.ts 的平台目录逐条比对），这份副本运行时没有，
+ * 漏改只会表现为 oxlint 侧少拦一个平台，由 migration-tooling 契约逐条比对两份名单抓出来。
  */
 const PLATFORMS_WITH_BARREL = ['bilibili', 'douyin', 'kuaishou', 'xiaohongshu']
 
@@ -51,7 +51,7 @@ const SRC_IMPORT_PATTERNS = [
 /**
  * 与 eslint.config.js 的 STRIP_TYPES_ENTRYPOINTS 必须逐条一致，改一边就要改另一边。
  * 那边有加载期自检（文件存在 + package.json 里的 --experimental-strip-types 脚本入口都已登记），
- * 这份副本没有 —— oxlint 的配置求值环境不保证能读文件，漏改只会表现为 oxlint 侧门禁方向相反。
+ * 这份副本运行时没有，漏改只会表现为 oxlint 侧门禁方向相反，由 oxlint-guards 契约逐条比对两份名单抓出来。
  */
 const STRIP_TYPES_ENTRYPOINTS = [
   'scripts/audit-runtime-deps.ts',

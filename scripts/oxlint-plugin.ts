@@ -1,13 +1,8 @@
-// oxlint 没有 no-restricted-syntax，eslint.config.js 里那条
-// `ImportExpression > Literal[value=/^[.]/]`（相对动态 import 一律禁）在 oxlint 侧没有对应规则，
-// 只能靠 jsPlugins 自写。jsPlugins 目前是 alpha，升 oxlint 版本后要重跑 fixture 自检。
-//
-// 注意 no-restricted-imports 在 oxlint 里是会访问 ImportExpression 的（eslint 的不会），
-// 所以「跨目录」「带扩展名」两条 regex 护栏已经顺带覆盖了动态导入，这里只补它们管不到的
-// 「同目录、无扩展名」那一种（`import('./x')`）——但规则本身仍然全量拦所有相对动态导入，
-// 重复命中的行会同时报两条，这比漏报安全。
-//
-// oxlint 1.83.0 不导出插件 API 的类型，下面几个接口是按实测形状手写的。
+// oxlint 没有 no-restricted-syntax，eslint 那条「相对动态 import 一律禁」只能靠 alpha 的 jsPlugins 自写，oxlint-guards 契约每次都在验。
+
+// oxlint 的 no-restricted-imports 会访问 ImportExpression，ALIAS/EXTENSION/DESCENDANT 三条已顺带拦动态导入；这里补同目录无扩展名的 import('./x')，重复命中比漏报安全。
+
+// oxlint 1.88.0 只导出配置类型与 RuleTester，不导出规则上下文与 visitor 类型，下面几个接口按实测形状手写。
 
 interface StringLiteral { type: 'Literal', value: string }
 

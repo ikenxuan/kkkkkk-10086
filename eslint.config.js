@@ -43,11 +43,9 @@ const LEGACY_RULE_BLOCK_NAMES = [
   'neostandard/style/modernization-since-standard-17'
 ]
 
-// 刻意排除的三条：neostandard/ts（.ts 专属，降级它就是自废门禁，见下面降级区块的注释）、
-// neostandard/jsx 与 neostandard/style/jsx（只作用于 jsx/tsx，本仓 lint 范围里没有这类文件）。
+// 刻意不点名 neostandard/ts（降级它就是自废门禁）与两条 jsx 区块（只配 jsx/tsx，降级区块只覆盖 js/mjs/cjs）。
 
-// 实测两个版本挑出来的规则条数一致：0.13.0 / 0.14.0-next.1 都是 159 条（去重后 155）。
-// 下限取 150，留一点上游微调的余量，同时保证「整块消失」这种脱靶必被抓到。
+// 0.14.1 实测逐块 108/2/47/2、并集 155；下限只兜大块，两条的小块掏空由 lint-warning-baseline 契约逐块断言。
 const LEGACY_RULE_COUNT_FLOOR = 150
 
 /**
@@ -60,7 +58,8 @@ const LEGACY_RULE_COUNT_FLOOR = 150
  *
  * 两道检查：
  * 1. 名单里每个 name 都还在 neostandard 的输出里（区块改名 / 拆分会被抓到）；
- * 2. 挑出来的规则总数不低于 LEGACY_RULE_COUNT_FLOOR（区块被掏空会被抓到）。
+ * 2. 挑出来的规则总数不低于 LEGACY_RULE_COUNT_FLOOR（大块被掏空会被抓到；只有 2 条规则的小块
+ *    掏空后总数仍过下限，由 lint-warning-baseline 契约逐块断言非空来守）。
  */
 const assertLegacyBlocksAreCurrent = (config, names, rules) => {
   const present = new Set(config.map(entry => entry.name))
@@ -145,8 +144,8 @@ const DYNAMIC_IMPORT_MESSAGE = '动态 import() 不要写相对路径，一律�
 const STRIP_TYPES_MESSAGE = '该文件由 `node --experimental-strip-types` 运行，无法解析 tsconfig "paths"。请使用带 ".ts" 扩展名的显式相对导入。'
 
 /**
- * 这些文件由 `node --experimental-strip-types` 直接执行（见 package.json 的
- * template:build / template:sync / template:check / clean:template）。
+ * 这些文件由 `node --experimental-strip-types` 直接执行（package.json 里带这个开关的脚本，
+ * 名单由下面的 assertStripTypesListIsCurrent 逐条核对，这里不再抄脚本名）。
  * Node 不解析 tsconfig 的 "paths"，所以它们必须保留带 ".ts" 扩展名的显式相对导入。
  *
  * 名单里既有脚本入口，也有它们导入的模块——被 strip-types 入口拖进来的文件同样跑在
@@ -246,8 +245,8 @@ const PLATFORM_ROOT_IMPORT_MESSAGE = '平台根目录只有 index.ts 可以导�
  *
  * 不写成 `@/module/platform/[^/]+` 那种通配：platform 根目录下还有 supported-links.ts
  * 这类单段路径的普通模块，通配会把它一起拦掉；而「单段路径」本身分不出是目录 barrel
- * 还是根目录文件，只能靠名单。oxlint 侧必须有一份逐字相同的副本（那边读不了文件，
- * 也就没有下面这道自检）。
+ * 还是根目录文件，只能靠名单。oxlint 侧必须有一份逐字相同的副本（那边运行时没有下面这道自检，
+ * 两份名单由 migration-tooling 契约逐条比对）。
  */
 const PLATFORMS_WITH_BARREL = ['bilibili', 'douyin', 'kuaishou', 'xiaohongshu']
 
@@ -326,7 +325,7 @@ const platformImportRules = (platform, layers = [], isRoot = false) => {
   }
 }
 
-// eslint-plugin-oxlint 会关闭守着那 9 条 warning 的规则，双 lint 共存时不接入。
+// 不接入 eslint-plugin-oxlint：它的 all/style 预设会关掉 no-new-func，那条正是证明降级区块生效的 warning。
 export default [
   ...neostandard({ ts: true, globals, ignores }),
   {
@@ -348,9 +347,9 @@ export default [
   {
     // 只覆盖纯 JS：neostandard 的 ts 配置已经给 .ts 上了同一批规则且是 error 级，
     // 而 legacyRules 把每条规则都压成 'warn'。把 .ts 并进来等于自废门禁——
-    // 实测 tests/ 的 13 条 error 会有 11 条降级成 warning，`pnpm lint` 照样退出 0。
+    // 实测 tests/*.ts 生效的 135 条 error 级规则有 127 条降成 warn，`pnpm lint` 照样退出 0。
     // 另外还会把主区块特意关掉的 camelcase 重新打开（测试 fixture 照抄接口字段，
-    // 一开就是 59 条噪声），并让基础 no-unused-vars 和 TS 版重复报同一处。
+    // 一开就是 64 条噪声），并让基础 no-unused-vars 和 TS 版在同一位置各报一次。
     files: [
       'tests/**/*.{js,mjs,cjs}',
       '*.{js,mjs,cjs}'

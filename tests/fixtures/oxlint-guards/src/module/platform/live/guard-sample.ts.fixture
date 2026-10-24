@@ -1,0 +1,12 @@
+import '@/module/platform/douyin/index'
+import '@/module/platform/bilibili'
+import '@/module/platform/douyin/getid'
+import '@/module/platform/bilibili/getid'
+import '@/module/platform/douyin/shared/live'
+import '@/module/platform/douyin/parse/live-room'
+import '@/module/platform/bilibili/parse/live-stream'
+import '@/module/platform/kuaishou/push/push'
+import '@/module/platform/common/types'
+export const dynamicBarrel = await import('@/module/platform/kuaishou')
+export const dynamicDeep = await import('@/module/platform/xiaohongshu/parse/xiaohongshu')
+const lintControl = 0

@@ -1,0 +1,18 @@
+import '../escape-parent'
+import './../escape-dotted'
+import './sibling-js.js'
+import './sibling-ts.ts'
+import './sub/descendant'
+import { descendantValue } from './sub/descendant-named'
+import './sibling'
+import './data-file.json'
+import './helper.mjs'
+import { aliasValue } from '@/module/utils/primitives/logger'
+import type { AliasType } from '@/module/utils/config/types'
+import 'node:path'
+export { descendantValue, aliasValue }
+export type { AliasType }
+export const dynamicSibling = await import('./dynamic-sibling')
+export const dynamicEscape = await import('../dynamic-escape')
+export const dynamicAlias = await import('@/module/utils/index')
+const lintControl = 0

@@ -1,0 +1,3 @@
+import '@/module/utils/primitives/logger'
+import './react-template/cli-options.ts'
+const lintControl = 0

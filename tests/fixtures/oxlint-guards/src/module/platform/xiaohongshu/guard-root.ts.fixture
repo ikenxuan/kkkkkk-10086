@@ -1,0 +1,16 @@
+import { rootValue } from '@/module/platform/xiaohongshu/parse/xiaohongshu'
+import type { RootLayerType } from '@/module/platform/xiaohongshu/shared/types'
+export type { RootPushType } from '@/module/platform/xiaohongshu/push/push'
+export * from '@/module/platform/xiaohongshu/push/push-preview'
+import '@/module/platform/xiaohongshu/parse'
+import '@/module/platform/douyin/getid'
+import './parse/comments'
+import '@/module/platform/xiaohongshu/index'
+import './sibling'
+import '@/module/platform/xiaohongshu/types'
+import '@/module/platform/xiaohongshu/login'
+import '@/module/platform/link-hosts'
+export { rootValue }
+export type { RootLayerType }
+export const dynamicRootLayer = await import('@/module/platform/xiaohongshu/shared/live')
+const lintControl = 0

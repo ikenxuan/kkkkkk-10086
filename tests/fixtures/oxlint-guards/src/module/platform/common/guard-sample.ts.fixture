@@ -1,0 +1,5 @@
+import '@/module/platform/xiaohongshu'
+import '../douyin/getid'
+import './types'
+import '@/module/platform/kuaishou/shared/emoji'
+const lintControl = 0
