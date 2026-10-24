@@ -688,3 +688,54 @@ describe('KuaiShou.parse 的 kuaishouCdnProbe 开关', () => {
     await expect(probeCdnPassed()).resolves.toBe(false)
   })
 })
+
+// 快手评论接口不收条数，必须同时钉住支线闸门、传入的整数和实际渲染切片
+describe('KuaiShou.parse 的评论条数取整', () => {
+  it('0.5 → 不调评论接口、不建评论支线，视频照发', async () => {
+    configMock.kuaishou.comment = true
+    configMock.kuaishou.numcomment = 0.5
+
+    expect(await new KuaiShou(createEvent()).parse(buildVideoData())).toEqual(parseSucceeded())
+
+    expect(fetchCommentsMock).not.toHaveBeenCalled()
+    expect(fetchEmojiMock).not.toHaveBeenCalled()
+    expect(commentsMock).not.toHaveBeenCalled()
+    expect(getHeadersMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(downloadVideoMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('2.7 → 评论处理收到 2，实际截到 2 条', async () => {
+    configMock.kuaishou.comment = true
+    configMock.kuaishou.numcomment = 2.7
+    const commentsPayload = {
+      result: 1,
+      rootComments: [
+        { comment_id: 'c0', author_name: 'u0', content: '评论零', likedCount: '3' },
+        { comment_id: 'c1', author_name: 'u1', content: '评论一', likedCount: '2' },
+        { comment_id: 'c2', author_name: 'u2', content: '评论二', likedCount: '1' }
+      ]
+    }
+    fetchCommentsMock.mockResolvedValueOnce(commentsPayload)
+    // 只接回无网络依赖的评论转换，避免让桩直接返回两条而掩盖切片失效
+    const { default: parseComments } = await vi.importActual<typeof import('@/module/platform/kuaishou/parse/comments')>(
+      '@/module/platform/kuaishou/parse/comments'
+    )
+    commentsMock.mockImplementationOnce(parseComments)
+    const event = createEvent()
+
+    expect(await new KuaiShou(event).parse(buildVideoData())).toEqual(parseSucceeded())
+
+    expect(fetchCommentsMock).toHaveBeenCalledTimes(1)
+    expect(fetchCommentsMock).toHaveBeenCalledWith('3x1')
+    expect(commentsMock).toHaveBeenCalledWith(commentsPayload, [], 2)
+    expect(renderMock).toHaveBeenCalledWith('kuaishou/comment', expect.objectContaining({
+      CommentLength: 2,
+      CommentsData: [
+        expect.objectContaining({ cid: 'c0' }),
+        expect.objectContaining({ cid: 'c1' })
+      ]
+    }))
+    expect(event.reply).toHaveBeenCalledWith(['rendered-comment-image'])
+  })
+})

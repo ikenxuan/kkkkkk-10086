@@ -471,3 +471,27 @@ describe('dynamic_info 的正文、图片、评论各自进行', () => {
     expect(mocks.bilibiliApi.fetchUserCard).toHaveBeenCalledTimes(1)
   })
 })
+
+// 动态也必须使用共用取整值，让 0.5 在评论闸门处跳过而不影响正文
+describe('dynamic_info 的评论条数取整', () => {
+  it('0.5 → 不调评论接口，正文照发', async () => {
+    mocks.config.bilibili.bilibilinumcomments = 0.5
+
+    const { rendered } = await parseDynamic(drawDynamic)
+
+    expect(rendered).not.toContain('bilibili/comment')
+    expect(rendered).toContain('bilibili/dynamic/DYNAMIC_TYPE_DRAW')
+    expect(mocks.bilibiliApi.fetchComments).not.toHaveBeenCalled()
+  })
+
+  it('2.7 → 接口收到 2', async () => {
+    mocks.config.bilibili.bilibilinumcomments = 2.7
+
+    await parseDynamic(drawDynamic)
+
+    expect(mocks.bilibiliApi.fetchComments).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 2 }),
+      expect.anything()
+    )
+  })
+})

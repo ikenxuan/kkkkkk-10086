@@ -1,10 +1,11 @@
 import {
   createEmojiNode,
-  createLineBreakNode,
   createMentionNode,
   createRichTextDocument,
-  createTextNode,
+  matchRichTextLineBreak,
+  scanRichText,
   type RichTextDocument,
+  type RichTextMatcher,
   type RichTextNode
 } from '@kkk/richtext'
 
@@ -102,9 +103,8 @@ export const buildKuaishouRichText = (
   emojiData: KuaishouEmoji[] = []
 ): RichTextDocument => {
   const raw = String(text || '')
-  const nodes: RichTextNode[] = []
-  const toDocument = (): RichTextDocument => createRichTextDocument(nodes, { platform: 'kuaishou' })
-  if (!raw) return toDocument()
+  const toDocument = (nodes: RichTextNode[]): RichTextDocument => createRichTextDocument(nodes, { platform: 'kuaishou' })
+  if (!raw) return toDocument([])
 
   // 长的排前面，避免 `[大笑]` 被 `[大]` 之类的短名抢先匹配
   const emojiTokens = emojiData
@@ -112,45 +112,23 @@ export const buildKuaishouRichText = (
     .sort((a, b) => b.name.length - a.name.length)
   const mentionTokens = collectMentionTokens(raw)
 
-  let buffer = ''
-  let index = 0
-  const pushBuffer = (): void => {
-    if (buffer) {
-      nodes.push(createTextNode(buffer))
-      buffer = ''
-    }
-  }
-
-  while (index < raw.length) {
+  // 位置型匹配：前进整段 `@昵称(用户ID)`，节点只留 `@昵称`，括号那段原文不进输出
+  const matchMention: RichTextMatcher = (source, index) => {
     const mention = mentionTokens.find(item => item.start === index)
-    if (mention) {
-      pushBuffer()
-      nodes.push(createMentionNode(mention.text, mention.userId))
-      index = mention.end
-      continue
-    }
+    if (!mention) return null
 
-    if (raw[index] === '\r' || raw[index] === '\n') {
-      pushBuffer()
-      index += raw[index] === '\r' && raw[index + 1] === '\n' ? 2 : 1
-      nodes.push(createLineBreakNode())
-      continue
-    }
-
-    const emoji = emojiTokens.find(item => raw.startsWith(item.name, index))
-    if (emoji) {
-      pushBuffer()
-      nodes.push(createEmojiNode(emoji.name, emoji.url))
-      index += emoji.name.length
-      continue
-    }
-
-    buffer += raw[index]
-    index += 1
+    return { consumed: mention.end - index, node: createMentionNode(mention.text, mention.userId) }
   }
 
-  pushBuffer()
-  return toDocument()
+  const matchEmoji: RichTextMatcher = (source, index) => {
+    const emoji = emojiTokens.find(item => source.startsWith(item.name, index))
+    if (!emoji) return null
+
+    return { consumed: emoji.name.length, node: createEmojiNode(emoji.name, emoji.url) }
+  }
+
+  // 数组顺序就是同一下标上的优先级：@ > 换行 > 表情（抖音是换行排在 @ 前，两边刻意不统一）
+  return toDocument(scanRichText(raw, [matchMention, matchRichTextLineBreak, matchEmoji]))
 }
 
 /**

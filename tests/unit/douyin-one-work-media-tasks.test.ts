@@ -519,4 +519,40 @@ describe('Douyin one_work media tasks', () => {
       expect(mocks.downloadVideo.mock.calls[0]?.[1]).toMatchObject({ probeCdn: false })
     })
   })
+
+  // 端点只接受正整数，0.5 应在建评论支线前挡掉，避免仅勾评论图时因 PARAM_INVALID 出错误卡
+  describe('评论条数取整', () => {
+    const parseCommentOnly = async (numcomment: number): Promise<unknown> => {
+      mocks.config.douyin.sendContent = ['comment']
+      mocks.config.getConfig.mockReturnValue({ sendContent: mocks.config.douyin.sendContent })
+      Object.assign(mocks.config.douyin, { numcomment })
+      try {
+        const parser = new DouYin(
+          { reply: vi.fn().mockResolvedValue(sentOk()) },
+          { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+          {}
+        )
+        return await parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })
+      } finally {
+        // 外层 beforeEach 只重置旧键 numcomments，新键不删会漏进别的用例
+        Reflect.deleteProperty(mocks.config.douyin, 'numcomment')
+      }
+    }
+
+    it('0.5 → 不调评论接口，只勾评论图时判为未产出', async () => {
+      await expect(parseCommentOnly(0.5)).resolves.toMatchObject({ outcome: 'unresolved' })
+
+      expect(mocks.fetchWorkComments).not.toHaveBeenCalled()
+      expect(mocks.render).not.toHaveBeenCalled()
+    })
+
+    it('2.7 → 接口收到 2', async () => {
+      await parseCommentOnly(2.7)
+
+      expect(mocks.fetchWorkComments).toHaveBeenCalledWith(
+        { aweme_id: 'work-1', number: 2 },
+        expect.anything()
+      )
+    })
+  })
 })

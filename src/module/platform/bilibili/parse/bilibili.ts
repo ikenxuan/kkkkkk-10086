@@ -302,12 +302,12 @@ export class Bilibili extends Base {
       }
       : undefined
 
+    // 闸门与取数共用这一次读取；0 必须在建支线前挡掉，端点的 `int().positive()` 会把它打成 PARAM_INVALID
+    const commentLimit = bilibiliCommentLimit()
     /** 评论图自己取数、渲染、发送，与上面两条分支并发；preparePlayback 记忆化，三处 await 只取一次 */
-    const sendComment = hasBilibiliContent('comment', 'comment')
+    const sendComment = hasBilibiliContent('comment', 'comment') && commentLimit > 0
       ? async (): Promise<void> => {
         await preparePlayback()
-        // 取值和「要不要出评论图」的判断必须来自同一个键
-        const commentLimit = bilibiliCommentLimit()
         // isSoftFailure 只认返回值，裸 fetcher 遇到失败信封会抛
         const commentsData = await softFetch(
           async () => await this.amagi.bilibili.fetchComments({
@@ -323,9 +323,7 @@ export class Bilibili extends Base {
           await this.e.reply('UP主已关闭评论区，无法获取评论')
           return
         }
-        const commentsdata = commentLimit > 0
-          ? bilibiliComments(commentsData.data)
-          : null
+        const commentsdata = bilibiliComments(commentsData.data)
         if (!commentsdata?.length) return
         const commentImage = await Render('bilibili/comment', {
           Type: '视频',

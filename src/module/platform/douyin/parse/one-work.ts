@@ -565,20 +565,22 @@ const buildVideoTask = (
  * @param data - getid 的解析结果，只读 aweme_id
  * @param ctx - 本次解析的可变上下文
  * @param io - 发送与判型标记
- * @returns 关掉开关时返回 undefined
+ * @returns 关掉开关、或评论条数不大于 0 时返回 undefined
  */
 const buildCommentTask = (
   data: DouyinConstructorData,
   ctx: DouyinOneWorkContext,
   io: DouyinOneWorkIo
-): (() => Promise<void>) | undefined =>
-  hasDouyinContent('comment', 'comment')
+): (() => Promise<void>) | undefined => {
+  // 闸门与取数共用这一次读取；0 必须在这里挡掉，端点的 `int().min(1)` 会把它打成 PARAM_INVALID
+  const commentLimit = douyinCommentLimit()
+  return hasDouyinContent('comment', 'comment') && commentLimit > 0
     ? async (): Promise<void> => {
       // 取数留在闭包里：评论接口挂掉只记一条支线错误，视频照发；排在表情表之前省掉一次没用的请求
       const CommentsData = narrowApiResponse<CommentsPayload>(await io.amagi.douyin.fetchWorkComments({
         aweme_id: data.aweme_id ?? '',
         // 面板写的是新键 numcomment，helper 统一「新键优先、旧键 numcomments 兜底」
-        number: douyinCommentLimit()
+        number: commentLimit
       }, buildAmagiRequestConfig()), '评论数据')
       const list = await ctx.getEmojiList()
       const commentsResult = await douyinComments(CommentsData, list)
@@ -645,6 +647,7 @@ const buildCommentTask = (
       }
     }
     : undefined
+}
 
 /**
  * 单作品支线：取数、挑视频源、各支线 fan-out、收口对账。

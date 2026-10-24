@@ -49,6 +49,11 @@ vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock
 }))
 
+// common/comment-limit 经 utils barrel 取 Config，不桩会连带加载宿主配置；必须共用上面那份 configMock，否则两条路读到不同配置、用例绿得莫名其妙
+vi.mock('../../src/module/utils/index', () => ({
+  Config: configMock
+}))
+
 vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {}
 }))
@@ -77,9 +82,7 @@ vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   pickXiaohongshuImageUrl: vi.fn()
 }))
 
-// comments.js 不打桩：分页取数的 getCommentLimit、渲染 payload 的 buildRenderComments
-// 都在里面，桩掉「置顶排在前面」这条就没在验真东西了。Config / ImageHelper 已经打过桩，
-// 真模块跑起来没有外部依赖（表情列表拿 { success: true } 时 buildXiaohongshuEmojiList 自然返回 []）。
+// comments.js 不打桩：桩掉 buildRenderComments 就验不到「置顶排在前面」；它只依赖 richtext 与类型，表情列表拿 { success: true } 时自然返回 []
 
 // 镜像 host/upload.ts 的 wasMessageSent：非对象不算发出，标量 message_id 看真假，数组非空算发出，带 error 且无发出记录算失败
 const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
@@ -119,7 +122,7 @@ const failedSend = () => ({ message_id: [], data: [], error: [new Error('发送�
 const sentOk = () => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
 
 const { Xiaohongshu, fetchConfiguredNoteComments } = await import('../../src/module/platform/xiaohongshu/parse/xiaohongshu')
-const { getCommentLimit } = await import('../../src/module/platform/xiaohongshu/parse/comments')
+const { xiaohongshuCommentLimit } = await import('../../src/module/platform/common/comment-limit')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */
 const touchedApiMethods = (): XiaohongshuApiMethod[] => {
@@ -401,6 +404,7 @@ describe('Xiaohongshu declarative comment pagination', () => {
    */
   it('asks the endpoint for the configured count in one request', async () => {
     configMock.xiaohongshu.numcomment = 3
+    expect(xiaohongshuCommentLimit()).toBe(3)
     const merged = {
       success: true,
       data: {
@@ -415,6 +419,7 @@ describe('Xiaohongshu declarative comment pagination', () => {
 
     const result = await fetchConfiguredNoteComments(
       { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
+      xiaohongshuCommentLimit(),
       fetchComments
     )
 
@@ -422,7 +427,7 @@ describe('Xiaohongshu declarative comment pagination', () => {
     expect(fetchComments).toHaveBeenCalledWith({
       note_id: 'note-1',
       xsec_token: 'token-1',
-      number: getCommentLimit()
+      number: 3
     })
     // 端点的 normalize 已经把各页并成一个信封，这里原样返回，不再二次拼装
     expect(result).toBe(merged)
@@ -439,7 +444,10 @@ describe('Xiaohongshu declarative comment pagination', () => {
       data: { data: { comments: [{ id: 'comment-1' }], has_more: false } }
     })
 
-    const result = await fetchConfiguredNoteComments({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
+    const result = await fetchConfiguredNoteComments(
+      { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
+      xiaohongshuCommentLimit()
+    )
 
     expect(api.fetcher.fetchNoteComments).toHaveBeenCalledWith(
       { note_id: 'note-1', xsec_token: 'token-1', number: 1 },
@@ -457,6 +465,7 @@ describe('Xiaohongshu declarative comment pagination', () => {
 
     const result = await fetchConfiguredNoteComments(
       { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
+      xiaohongshuCommentLimit(),
       fetchComments
     )
 
@@ -477,6 +486,7 @@ describe('Xiaohongshu declarative comment pagination', () => {
 
     const result = await fetchConfiguredNoteComments(
       { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
+      xiaohongshuCommentLimit(),
       fetchComments
     )
 
@@ -484,7 +494,7 @@ describe('Xiaohongshu declarative comment pagination', () => {
     expect(fetchComments).toHaveBeenCalledWith({
       note_id: 'note-1',
       xsec_token: 'token-1',
-      number: getCommentLimit()
+      number: 80
     })
     const ids = (result.data?.data?.comments ?? []).map(comment => comment.id)
     expect(ids).toHaveLength(50)
@@ -498,6 +508,7 @@ describe('Xiaohongshu declarative comment pagination', () => {
 
     await fetchConfiguredNoteComments(
       { type: 'note', note_id: 'note-1', xsec_token: 'token-1' },
+      xiaohongshuCommentLimit(),
       fetchComments
     )
 
@@ -572,5 +583,131 @@ describe('Xiaohongshu comment rendering after pagination', () => {
     const payload = renderMock.mock.calls.find(([template]) => template === 'xiaohongshu/comment')?.[1]
     expect(payload.CommentsData).toHaveLength(2)
     expect(payload.CommentLength).toBe(2)
+  })
+})
+
+/**
+ * 条数为 0 是面板选得出来的「不发评论图」，不是「没配置」。旧写法 `numcomment || 5` 把它换成 5
+ * 照发，所以这组用例钉的是「整条评论支线不建」：取数、渲染、回复一个都不该发生。
+ */
+describe('Xiaohongshu comment gate', () => {
+  it('skips the whole comment chain when the count is zero', async () => {
+    configMock.xiaohongshu.sendContent = ['comment']
+    configMock.xiaohongshu.numcomment = 0
+    const reply = vi.fn()
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-1；sendContent=["comment"]'))
+
+    // 只碰笔记详情：表情表也不该取，它只为评论/正文富文本服务
+    expect(touchedApiMethods()).toEqual(['fetchNoteDetail'] satisfies XiaohongshuApiMethod[])
+    expect(renderMock).not.toHaveBeenCalled()
+    // 「这个笔记没有评论 ~」属于取到 0 条的反馈，压根没取就不该冒出来
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  /** info 的富文本要表情表，所以条数为 0 只掐评论，不能顺手把表情表也掐掉 */
+  it('still loads the emoji table for info when the comment count is zero', async () => {
+    configMock.xiaohongshu.sendContent = ['info', 'comment']
+    configMock.xiaohongshu.numcomment = 0
+    renderMock.mockResolvedValue('rendered-note-card')
+    const handler = new Xiaohongshu({ reply: vi.fn().mockResolvedValue(sentOk()) } as never)
+
+    await handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
+
+    expect(touchedApiMethods()).toEqual(['fetchEmojiList', 'fetchNoteDetail'] satisfies XiaohongshuApiMethod[])
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    expect(renderMock).toHaveBeenCalledWith('xiaohongshu/noteInfo', expect.anything())
+  })
+
+  // 负数和 NaN 同样过不了 `> 0`，于是跟 0 一样整条跳过 —— 无效值到不了端点的 zod
+  it.each([
+    ['negative', -1],
+    ['NaN', Number.NaN]
+  ])('skips the comment chain for a %s count', async (_label, numcomment) => {
+    configMock.xiaohongshu.sendContent = ['comment']
+    configMock.xiaohongshu.numcomment = numcomment
+    const handler = new Xiaohongshu({ reply: vi.fn() } as never)
+
+    await handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
+
+    expect(api.fetcher.fetchNoteComments).not.toHaveBeenCalled()
+  })
+
+  /** 用户手删 numcomment 后走 DEFAULT_COMMENT_LIMIT：仍要发评论图，条数 5 */
+  it('falls back to five when the key is absent', async () => {
+    configMock.xiaohongshu.sendContent = ['comment']
+    Reflect.deleteProperty(configMock.xiaohongshu, 'numcomment')
+    api.fetcher.fetchNoteComments.mockResolvedValue({
+      success: true,
+      data: { data: { comments: [{ id: 'c0', user_info: { nickname: 'u0' }, show_tags: [] }], has_more: false } }
+    })
+    renderMock.mockResolvedValue('rendered-comment-image')
+    const handler = new Xiaohongshu({ reply: vi.fn().mockResolvedValue(sentOk()) } as never)
+
+    await handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' })
+
+    expect(api.fetcher.fetchNoteComments).toHaveBeenCalledWith(
+      { note_id: 'note-1', xsec_token: 'token-1', number: 5 },
+      api.requestConfig
+    )
+  })
+})
+
+// 小数先在共用 helper 取整，避免 PARAM_INVALID，并让仅勾评论图的 0.5 真正整条跳过
+describe('Xiaohongshu 的评论条数取整', () => {
+  it('0.5 → 不调评论接口、不建评论支线', async () => {
+    configMock.xiaohongshu.sendContent = ['comment']
+    configMock.xiaohongshu.numcomment = 0.5
+    const reply = vi.fn()
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-1；sendContent=["comment"]'))
+
+    expect(touchedApiMethods()).toEqual(['fetchNoteDetail'] satisfies XiaohongshuApiMethod[])
+    expect(api.fetcher.fetchNoteComments).not.toHaveBeenCalled()
+    expect(api.fetcher.fetchEmojiList).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  it('2.7 → 接口收到 2，评论图只含 2 条', async () => {
+    configMock.xiaohongshu.sendContent = ['comment']
+    configMock.xiaohongshu.numcomment = 2.7
+    api.fetcher.fetchNoteComments.mockResolvedValueOnce({
+      success: true,
+      data: {
+        data: {
+          comments: [
+            { id: 'c0', user_info: { nickname: 'u0' }, show_tags: [] },
+            { id: 'c1', user_info: { nickname: 'u1' }, show_tags: [] },
+            { id: 'c2', user_info: { nickname: 'u2' }, show_tags: [] }
+          ],
+          has_more: false
+        }
+      }
+    })
+    renderMock.mockResolvedValueOnce('rendered-comment-image')
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse({ type: 'note', note_id: 'note-1', xsec_token: 'token-1' }))
+      .resolves.toEqual(parseSucceeded())
+
+    expect(api.fetcher.fetchNoteComments).toHaveBeenCalledTimes(1)
+    expect(api.fetcher.fetchNoteComments).toHaveBeenCalledWith(
+      { note_id: 'note-1', xsec_token: 'token-1', number: 2 },
+      api.requestConfig
+    )
+    expect(renderMock).toHaveBeenCalledWith('xiaohongshu/comment', expect.objectContaining({
+      CommentLength: 2,
+      CommentsData: [
+        expect.objectContaining({ id: 'c0' }),
+        expect.objectContaining({ id: 'c1' })
+      ]
+    }))
+    expect(reply).toHaveBeenCalledWith('rendered-comment-image')
   })
 })

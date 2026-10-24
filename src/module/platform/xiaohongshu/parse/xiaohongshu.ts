@@ -17,9 +17,9 @@ import {
   buildRenderComments,
   buildXiaohongshuEmojiList,
   buildXiaohongshuRichText,
-  formatTime,
-  getCommentLimit
+  formatTime
 } from './comments'
+import { xiaohongshuCommentLimit } from '@/module/platform/common/comment-limit'
 import type { FileInfo } from '@/types/platform'
 import type { ParseWorkType } from '@/types/database'
 import type {
@@ -114,9 +114,14 @@ export type XiaohongshuCommentFetcher = (
  * 这里不能自己接着 `cursor` 翻 —— 端点的 zod 参数表里没有 `cursor`，外部传进去会被静默丢掉，
  * 「下一页」请求与首页逐字相同，拿回来的是同一批评论。
  * fetchComments 参数用于隔离 API wrapper，也便于在不触碰真实网络的情况下验证取数参数。
+ *
+ * @param data 笔记 ID 与 xsec_token
+ * @param limit 目标条数，由调用点用 `xiaohongshuCommentLimit()` 算好传进来，必须 > 0（0 在支线入口就已经跳过整条评论链路，不会走到这里）
+ * @param fetchComments 可注入的取数函数，默认走模块级 fetcher
  */
 export const fetchConfiguredNoteComments = async (
   data: XiaohongshuNoteId,
+  limit: number,
   fetchComments: XiaohongshuCommentFetcher = async options => {
     // 必须先落到无标注 const：直接 return 到有返回类型的位置，fetcher 的 TData 泛型会按上下文推断，等于不校验 amagi 的真实返回类型
     const result = await xiaohongshuFetcher.fetchNoteComments(options, buildAmagiRequestConfig())
@@ -127,7 +132,7 @@ export const fetchConfiguredNoteComments = async (
     note_id: data.note_id,
     xsec_token: data.xsec_token || '',
     // 端点的 zod 把 number 卡在 500，超了整条评论支线会被 PARAM_INVALID 打掉，不如截到上限还能出图
-    number: Math.min(500, getCommentLimit())
+    number: Math.min(500, limit)
   })
 
 const collectVideoStreams = (streamData: XiaohongshuStreamData | undefined): XiaohongshuLiveVideo[] => {
@@ -209,6 +214,9 @@ export class Xiaohongshu extends Base {
     }
 
     const sendContent = normalizeSendContent()
+    // 闸门、取数、截断共用这一个值：0 是面板选得出来的「不发评论图」，负数与非数字同样过不了 `> 0`，无效值到不了 API
+    const commentLimit = xiaohongshuCommentLimit()
+    const wantComment = sendContent.includes('comment') && commentLimit > 0
     const noteData = await xiaohongshuFetcher.fetchNoteDetail<NoteDetailResponse['data']>({
       note_id: data.note_id,
       xsec_token: data.xsec_token || ''
@@ -222,7 +230,7 @@ export class Xiaohongshu extends Base {
     this.workType = card.video ? 'video' : 'gallery'
 
     let emojiData: XiaohongshuEmoji[] = []
-    if (sendContent.includes('info') || sendContent.includes('comment')) {
+    if (sendContent.includes('info') || wantComment) {
       try {
         const emojiList = await xiaohongshuFetcher.fetchEmojiList({}, buildAmagiRequestConfig())
         emojiData = buildXiaohongshuEmojiList(emojiList as Parameters<typeof buildXiaohongshuEmojiList>[0])
@@ -274,16 +282,16 @@ export class Xiaohongshu extends Base {
      * `emojiData` 这个已经在上面取好的共享输入，没有别的数据依赖。
      * 「这个笔记没有评论」那句用户可见的反馈留在支线内部，别跟着挪走。
      */
-    const sendComment = sendContent.includes('comment')
+    const sendComment = wantComment
       ? async (): Promise<void> => {
-        const commentData = await fetchConfiguredNoteComments(data)
+        const commentData = await fetchConfiguredNoteComments(data, commentLimit)
         const comments = commentData?.data?.data?.comments || []
         if (!comments.length) {
           await this.e!.reply!('这个笔记没有评论 ~')
           return
         }
         // 分页取数为了凑够 numcomment 条会多抓一整页，comments 里往往比实际渲染的多；CommentLength 是模板头部那句「评论数量：N条」，要跟真正渲染出来的卡片数一致，所以取切片后的长度而不是 comments.length 这个取数过程的中间量
-        const renderComments = buildRenderComments(comments, emojiData, card.note_id || data.note_id)
+        const renderComments = buildRenderComments(comments, emojiData, card.note_id || data.note_id, commentLimit)
         const commentListImg = await Render('xiaohongshu/comment', {
           Type: card.video ? '视频' : '图文',
           CommentsData: renderComments,

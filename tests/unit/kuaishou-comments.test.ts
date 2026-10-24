@@ -170,3 +170,296 @@ describe('kuaishou comments payload', () => {
     expect(comments(legacy as unknown as Parameters<typeof comments>[0], emojiData, NO_TRUNCATION)).toEqual([])
   })
 })
+
+// 以下是内核合并前的现状快照；图源解析器是模块级状态，注册它的用例在 finally 里自己注销
+const {
+  createEmojiNode,
+  createLineBreakNode,
+  createMentionNode,
+  createTextNode,
+  setUnicodeEmojiSrcResolver
+} = await import('../../src/richtext/parse/index')
+
+describe('快手评论富文本 - 换行', () => {
+  it('单独的 \\r 也切出换行节点', () => {
+    expect(buildKuaishouRichText('a\rb').nodes).toEqual([
+      createTextNode('a'),
+      createLineBreakNode(),
+      createTextNode('b')
+    ])
+  })
+
+  it('\\r\\n 只产生一个换行节点', () => {
+    expect(buildKuaishouRichText('a\r\nb').nodes).toEqual([
+      createTextNode('a'),
+      createLineBreakNode(),
+      createTextNode('b')
+    ])
+  })
+
+  it('\\n\\r 产生两个换行节点 —— 只有 \\r\\n 这一种顺序被合并', () => {
+    expect(buildKuaishouRichText('a\n\rb').nodes.map(node => node.type))
+      .toEqual(['text', 'lineBreak', 'lineBreak', 'text'])
+  })
+
+  it('连续换行不被折叠，三个 \\n 就是三个节点', () => {
+    expect(buildKuaishouRichText('\n\n\n').nodes)
+      .toEqual([createLineBreakNode(), createLineBreakNode(), createLineBreakNode()])
+  })
+
+  it('正文首尾的换行都保留成节点，不被 trim', () => {
+    expect(buildKuaishouRichText('\n中\n').nodes)
+      .toEqual([createLineBreakNode(), createTextNode('中'), createLineBreakNode()])
+  })
+})
+
+describe('快手评论富文本 - @ 的边界', () => {
+  it('@ 嵌在正文中间时前后文本各成节点，(用户ID) 不出现在任何文本节点里', () => {
+    const doc = buildKuaishouRichText('你好@张三(12345)再见')
+
+    expect(doc.nodes).toEqual([
+      createTextNode('你好'),
+      createMentionNode('@张三', '12345'),
+      createTextNode('再见')
+    ])
+    // 前进长度是整段 `@昵称(用户ID)`，节点文本只有 `@昵称` —— 括号那段原文消失在输出里
+    expect(doc.nodes.some(node => node.type === 'text' && node.text.includes('12345'))).toBe(false)
+  })
+
+  it('没有昵称的 @(123) 不成 @，整段按纯文本渲染', () => {
+    expect(buildKuaishouRichText('@(123)').nodes).toEqual([createTextNode('@(123)')])
+  })
+
+  it('昵称 trim 后为空的 @  (123) 被丢掉，整段按纯文本渲染', () => {
+    expect(buildKuaishouRichText('@  (123)').nodes).toEqual([createTextNode('@  (123)')])
+  })
+
+  it('昵称两侧空白被 trim 掉，括号前的空格不进 @ 文本', () => {
+    expect(buildKuaishouRichText('@ 张三 (1)').nodes).toEqual([createMentionNode('@张三', '1')])
+  })
+
+  it('括号里是非 ASCII 时不成 @ —— \\w 只认 [A-Za-z0-9_]', () => {
+    expect(buildKuaishouRichText('@甲(用户)').nodes).toEqual([createTextNode('@甲(用户)')])
+  })
+
+  it('昵称不能跨 \\n，跨了就不成 @', () => {
+    expect(buildKuaishouRichText('@甲\n乙(1)').nodes).toEqual([
+      createTextNode('@甲'),
+      createLineBreakNode(),
+      createTextNode('乙(1)')
+    ])
+  })
+
+  it('昵称里的 \\r 不被排除，整段吞进 @ 文本而不切换行', () => {
+    expect(buildKuaishouRichText('@甲\r乙(1)').nodes).toEqual([createMentionNode('@甲\r乙', '1')])
+  })
+
+  it('同一个 @ 出现两次只有带括号的那次成 @', () => {
+    expect(buildKuaishouRichText('@甲(1)和@甲').nodes).toEqual([
+      createMentionNode('@甲', '1'),
+      createTextNode('和@甲')
+    ])
+  })
+
+  it('两个紧挨的 @ 各自成节点', () => {
+    expect(buildKuaishouRichText('@甲(1)@乙(2)').nodes).toEqual([
+      createMentionNode('@甲', '1'),
+      createMentionNode('@乙', '2')
+    ])
+  })
+
+  it('前一个 @ 没括号时被后一个吞成同一段昵称', () => {
+    expect(buildKuaishouRichText('@甲@乙(2)').nodes).toEqual([createMentionNode('@甲@乙', '2')])
+  })
+})
+
+describe('快手评论富文本 - 表情匹配', () => {
+  /**
+   * 真前缀对必须是无括号的：`[大]` 与 `[大笑]` 第二个字就分叉，谁在前结论都一样，
+   * 证不出降序排序。正反两种表格顺序都要长的胜出，才说明靠的是排序而不是输入顺序。
+   */
+  it('无括号表情名存在真前缀时长的先匹配，与表格顺序无关', () => {
+    const nested = [
+      { name: '奥特', url: 'https://example.com/short.png' },
+      { name: '奥特曼', url: 'https://example.com/long.png' }
+    ]
+    const expected = [createEmojiNode('奥特曼', 'https://example.com/long.png'), createTextNode('来了')]
+
+    expect(buildKuaishouRichText('奥特曼来了', nested).nodes).toEqual(expected)
+    expect(buildKuaishouRichText('奥特曼来了', [...nested].reverse()).nodes).toEqual(expected)
+  })
+
+  it('[大] 与 [大笑] 不构成前缀，表格里有 [大] 也不影响 [大笑]', () => {
+    const table = [{ name: '[大]', url: 'https://example.com/big.png' }, ...emojiData]
+
+    expect(buildKuaishouRichText('[大笑][大]', table).nodes).toEqual([
+      createEmojiNode('[大笑]', 'https://example.com/laugh.png'),
+      createEmojiNode('[大]', 'https://example.com/big.png')
+    ])
+  })
+
+  it('表情表里没有的名字按纯文本渲染', () => {
+    expect(buildKuaishouRichText('前[不存在]后', emojiData).nodes).toEqual([createTextNode('前[不存在]后')])
+  })
+
+  it('两个紧挨的表情各自成节点', () => {
+    expect(buildKuaishouRichText('[大笑][哭]', emojiData).nodes).toEqual([
+      createEmojiNode('[大笑]', 'https://example.com/laugh.png'),
+      createEmojiNode('[哭]', 'https://example.com/cry.png')
+    ])
+  })
+
+  it('@ 紧跟表情、表情紧跟 @ 都不互相吞', () => {
+    expect(buildKuaishouRichText('@甲(1)[大笑]', emojiData).nodes.map(node => node.type)).toEqual(['mention', 'emoji'])
+    expect(buildKuaishouRichText('[大笑]@甲(1)', emojiData).nodes.map(node => node.type)).toEqual(['emoji', 'mention'])
+  })
+
+  it('表情紧跟换行、换行紧跟表情都不互相吞', () => {
+    expect(buildKuaishouRichText('[大笑]\n[哭]', emojiData).nodes.map(node => node.type))
+      .toEqual(['emoji', 'lineBreak', 'emoji'])
+  })
+
+  /**
+   * 构造型输入：表情名只写一个孤立高位代理，命中后 `index += 1` 正好停在代理对中间。
+   * 钉的是坏行为 —— 代理对被劈成两半，后半个孤立低位代理留在文本节点里。
+   * 真实表情表不会有这种名字，但重构后若改成按码位推进，这条会变色。
+   */
+  it('表情名只有半个代理对时，代理对被劈开', () => {
+    const doc = buildKuaishouRichText('a\u{1F600}b', [{ name: '\uD83D', url: 'https://example.com/half.png' }])
+
+    expect(doc.nodes).toEqual([
+      createTextNode('a'),
+      createEmojiNode('\uD83D', 'https://example.com/half.png'),
+      createTextNode('\uDE00b')
+    ])
+  })
+
+  /** 两者同位置相撞只能靠「表情名正好以 @昵称 开头」来构造，这是唯一能观测到 @ > 表情的输入 */
+  it('表情名与 @昵称 相撞时带括号的 @ 胜出，不带括号才轮到表情', () => {
+    const table = [{ name: '@甲', url: 'https://example.com/at.png' }]
+
+    expect(buildKuaishouRichText('@甲(1)', table).nodes).toEqual([createMentionNode('@甲', '1')])
+    expect(buildKuaishouRichText('@甲', table).nodes).toEqual([createEmojiNode('@甲', 'https://example.com/at.png')])
+  })
+})
+
+describe('快手评论富文本 - 四字节 emoji', () => {
+  it('没注册图源解析器时，4 字节 emoji 原样留在文本节点里', () => {
+    expect(buildKuaishouRichText('a\u{1F600}b').nodes).toEqual([createTextNode('a\u{1F600}b')])
+  })
+
+  it('逐码元累积不会切坏代理对 —— 注册解析器后仍能整段命中 emoji', () => {
+    setUnicodeEmojiSrcResolver(filename => `https://cdn.example.com/${filename}.png`)
+    try {
+      expect(buildKuaishouRichText('a\u{1F600}b').nodes).toEqual([
+        createTextNode('a'),
+        createEmojiNode('\u{1F600}', 'https://cdn.example.com/1f600.png', { scale: 0.8 }),
+        createTextNode('b')
+      ])
+    } finally {
+      setUnicodeEmojiSrcResolver(null)
+    }
+  })
+
+  it('昵称里的 4 字节 emoji 留在 @ 节点里，解析器只切文本节点', () => {
+    setUnicodeEmojiSrcResolver(filename => `https://cdn.example.com/${filename}.png`)
+    try {
+      expect(buildKuaishouRichText('@甲\u{1F600}(1)').nodes).toEqual([createMentionNode('@甲\u{1F600}', '1')])
+    } finally {
+      setUnicodeEmojiSrcResolver(null)
+    }
+  })
+})
+
+describe('快手评论富文本 - 空与全空白', () => {
+  it('空字符串给出零节点文档，platform 仍是 kuaishou', () => {
+    expect(buildKuaishouRichText('')).toEqual({ version: 1, platform: 'kuaishou', nodes: [] })
+  })
+
+  it('全空白正文原样保留成一个文本节点，不被 trim', () => {
+    expect(buildKuaishouRichText('   ').nodes).toEqual([createTextNode('   ')])
+  })
+
+  it('只有一个换行时只出换行节点，不补空文本节点', () => {
+    expect(buildKuaishouRichText('\n').nodes).toEqual([createLineBreakNode()])
+  })
+})
+
+// 内核直测：下面这些行为没有任何真实平台 matcher 能触发（consumed <= 0、空 matcher 数组），只能在这一层钉
+const { matchRichTextLineBreak, scanRichText } = await import('../../src/richtext/parse/index')
+
+type Matcher = Parameters<typeof scanRichText>[1][number]
+
+describe('scanRichText 内核', () => {
+  it('consumed <= 0 的命中不被采用，让位给后面的 matcher', () => {
+    let calls = 0
+    // 预算耗尽后改返回 null：防线一旦去掉，这条以节点和调用次数双双不符报红，而不是把 vitest worker 挂死
+    const zeroWidth: Matcher = () => {
+      calls += 1
+      if (calls > 50) return null
+      return { consumed: 0, node: createMentionNode('@零宽', 'x') }
+    }
+    const upper: Matcher = (text, index) => {
+      if (text[index] !== 'B') return null
+      return { consumed: 1, node: createEmojiNode('B', 'https://example.com/b.png') }
+    }
+
+    expect(scanRichText('aBc', [zeroWidth, upper])).toEqual([
+      createTextNode('a'),
+      createEmojiNode('B', 'https://example.com/b.png'),
+      createTextNode('c')
+    ])
+    expect(calls).toBe(3)
+  })
+
+  it('matchRichTextLineBreak 合并 \\r\\n，\\n\\r 仍是两个换行节点', () => {
+    expect(scanRichText('a\r\nb', [matchRichTextLineBreak])).toEqual([
+      createTextNode('a'),
+      createLineBreakNode(),
+      createTextNode('b')
+    ])
+    expect(scanRichText('a\n\rb', [matchRichTextLineBreak]).map(node => node.type))
+      .toEqual(['text', 'lineBreak', 'lineBreak', 'text'])
+  })
+
+  it('同一下标上数组靠前的 matcher 胜出，与命中长度无关', () => {
+    const shortMention: Matcher = (text, index) => {
+      if (!text.startsWith('@甲', index)) return null
+      return { consumed: 2, node: createMentionNode('@甲', '1') }
+    }
+    const longMention: Matcher = (text, index) => {
+      if (!text.startsWith('@甲乙', index)) return null
+      return { consumed: 3, node: createMentionNode('@甲乙', '2') }
+    }
+
+    expect(scanRichText('@甲乙', [shortMention, longMention]))
+      .toEqual([createMentionNode('@甲', '1'), createTextNode('乙')])
+    expect(scanRichText('@甲乙', [longMention, shortMention]))
+      .toEqual([createMentionNode('@甲乙', '2')])
+  })
+
+  it('consumed 大于节点文本长度时，被跳过的原文不进输出', () => {
+    const mention: Matcher = (text, index) => {
+      if (!text.startsWith('@甲(9)', index)) return null
+      return { consumed: 5, node: createMentionNode('@甲', '9') }
+    }
+
+    expect(scanRichText('前@甲(9)后', [mention]))
+      .toEqual([createTextNode('前'), createMentionNode('@甲', '9'), createTextNode('后')])
+  })
+
+  it('空 matcher 数组退化成一个文本节点，空正文给出零节点', () => {
+    expect(scanRichText('纯文本', [])).toEqual([createTextNode('纯文本')])
+    expect(scanRichText('', [matchRichTextLineBreak])).toEqual([])
+  })
+
+  it('内核不合并相邻文本节点，归一化留给 createRichTextDocument', () => {
+    const bang: Matcher = (text, index) => {
+      if (text[index] !== '!') return null
+      return { consumed: 1, node: createTextNode('!') }
+    }
+
+    expect(scanRichText('a!b', [bang]))
+      .toEqual([createTextNode('a'), createTextNode('!'), createTextNode('b')])
+  })
+})

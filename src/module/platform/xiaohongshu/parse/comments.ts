@@ -1,4 +1,3 @@
-import Config from '@/module/utils/config/Config'
 import {
   createEmojiNode,
   createLineBreakNode,
@@ -24,9 +23,6 @@ interface EmojiPayload {
 export interface BuildTextOptions {
   stripTopicMarker?: boolean
 }
-
-export const getCommentLimit = (): number =>
-  Math.max(1, Number(Config.xiaohongshu.numcomment || 5))
 
 /**
  * 时间戳 → `YYYY-MM-DD HH:mm` 文本，只给笔记头部用。
@@ -251,17 +247,18 @@ export const buildNoteStatistics = (interactInfo: Record<string, unknown> | unde
 }
 
 /**
- * 置顶优先 + 按配置截断，给渲染 payload 定评论顺序。
+ * 置顶优先 + 截到调用点给的条数，给渲染 payload 定评论顺序。
  *
  * 顺手把 `show_tags` 归一成 `string[]`，排序里的 `includes` 和模板契约的 `string[]` 才有意义。
  */
 const sortAndLimitComments = (
-  comments: XiaohongshuComment[] | undefined
+  comments: XiaohongshuComment[] | undefined,
+  limit: number
 ): Array<XiaohongshuComment & { show_tags: string[] }> =>
   (Array.isArray(comments) ? comments : [])
     .map(comment => ({ ...comment, show_tags: normalizeTagNames(comment.show_tags) }))
     .sort((a, b) => Number(b.show_tags.includes('user_top')) - Number(a.show_tags.includes('user_top')))
-    .slice(0, getCommentLimit())
+    .slice(0, limit)
 
 /**
  * 评论列表 → `xiaohongshu/comment` 契约的 `CommentsData`。
@@ -274,15 +271,17 @@ const sortAndLimitComments = (
  * @param comments 接口原始评论
  * @param emojiData 表情表，来自 {@link buildXiaohongshuEmojiList}
  * @param noteId 笔记 ID，用于补齐评论上缺失的 `note_id`
+ * @param limit 保留几条，由调用点用 `xiaohongshuCommentLimit()` 算好传进来 —— 取数条数和「要不要建评论支线」的判断必须是同一个值，这里再读一次配置就可能和那边对不上
  */
 export const buildRenderComments = (
   comments: XiaohongshuComment[] | undefined,
   emojiData: XiaohongshuEmoji[],
-  noteId: string
+  noteId: string,
+  limit: number
 ) => {
   const pickId = (item: XiaohongshuComment): string =>
     item.id || item.comment_id || `${item.user_info?.user_id || 'user'}-${item.create_time || Date.now()}`
-  return sortAndLimitComments(comments)
+  return sortAndLimitComments(comments, limit)
     .map(comment => ({
       id: pickId(comment),
       note_id: comment.note_id || noteId,

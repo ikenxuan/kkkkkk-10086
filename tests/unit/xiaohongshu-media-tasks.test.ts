@@ -40,6 +40,8 @@ const buildLivePhotoTipMessageMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+// common/comment-limit 经 utils barrel 取 Config，不桩会连带加载宿主配置；必须共用上面那份 configMock，否则两条路读到不同配置
+vi.mock('../../src/module/utils/index', () => ({ Config: configMock }))
 vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
 vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
 vi.mock('../../src/module/utils/host/Common', () => ({ default: { removeFile: removeFileMock } }))
@@ -451,6 +453,21 @@ describe('Xiaohongshu media tasks', () => {
     const [tasks] = runMediaTasksSpy.mock.calls[0] as [Record<string, unknown>]
     expect(tasks.video).toBeTypeOf('function')
     expect(tasks.image).toBeUndefined()
+  })
+
+  // 条数 0 是面板选得出来的「不发评论图」：支线整条不进 fan-out，而不是挂上去再在里面空转。
+  it('never builds the comment branch when the comment count is zero', async () => {
+    configMock.xiaohongshu.sendContent = ['info', 'comment']
+    configMock.xiaohongshu.numcomment = 0
+    respond()
+    const reply = vi.fn(async () => sentOk())
+
+    await new Xiaohongshu({ reply } as never).parse(NOTE_ID)
+
+    const [tasks] = runMediaTasksSpy.mock.calls[0] as [Record<string, unknown>]
+    expect(tasks.comment).toBeUndefined()
+    expect(tasks.poster).toBeTypeOf('function')
+    expect(api.fetcher.fetchNoteComments).not.toHaveBeenCalled()
   })
 
   /**

@@ -1,14 +1,14 @@
 import convert from 'heic-convert'
 import {
   createEmojiNode,
-  createLineBreakNode,
   createMentionNode,
   createRichTextDocument,
   createSearchKeywordNode,
-  createTextNode,
+  matchRichTextLineBreak,
+  scanRichText,
   type RichTextDocument,
   type RichTextEmojiDefinition,
-  type RichTextNode
+  type RichTextMatcher
 } from '@kkk/richtext'
 import { Config, Networks, baseHeaders } from '@/module/utils/index'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
@@ -167,68 +167,36 @@ const buildDouyinRichText = async (
     .filter(item => Boolean(item?.name) && Boolean(item?.url))
     .sort((a, b) => b.name.length - a.name.length)
 
-  const nodes: RichTextNode[] = []
-  let buffer = ''
-  let index = 0
-
-  const pushBuffer = (): void => {
-    if (buffer.length > 0) {
-      nodes.push(createTextNode(buffer))
-      buffer = ''
-    }
-  }
-
+  // 游标单调：越过某个 token 的 start 之后它就再也命中不了，起点落在前一个 token 内部的搜索词因此被静默丢掉
   let searchTokenIndex = 0
-
-  while (index < text.length) {
+  const matchSearchToken: RichTextMatcher = (source, index) => {
     while (searchTokens[searchTokenIndex] && searchTokens[searchTokenIndex]!.start < index) {
       searchTokenIndex += 1
     }
 
-    const currentSearchToken = searchTokens[searchTokenIndex]
-    if (currentSearchToken && currentSearchToken.start === index) {
-      pushBuffer()
-      nodes.push(createSearchKeywordNode(currentSearchToken.text, currentSearchToken.queryId))
-      index = currentSearchToken.end
-      searchTokenIndex += 1
-      continue
-    }
+    const token = searchTokens[searchTokenIndex]
+    if (!token || token.start !== index) return null
+    searchTokenIndex += 1
 
-    if (text[index] === '\r') {
-      pushBuffer()
-      index += text[index + 1] === '\n' ? 2 : 1
-      nodes.push(createLineBreakNode())
-      continue
-    }
-
-    if (text[index] === '\n') {
-      pushBuffer()
-      nodes.push(createLineBreakNode())
-      index += 1
-      continue
-    }
-
-    const matchedMention = mentionTokens.find(item => text.startsWith(item.text, index))
-    if (matchedMention) {
-      pushBuffer()
-      nodes.push(createMentionNode(matchedMention.text, matchedMention.userId))
-      index += matchedMention.text.length
-      continue
-    }
-
-    const matchedEmoji = emojiTokens.find(item => text.startsWith(item.name, index))
-    if (matchedEmoji) {
-      pushBuffer()
-      nodes.push(createEmojiNode(matchedEmoji.name, matchedEmoji.url))
-      index += matchedEmoji.name.length
-      continue
-    }
-
-    buffer += text[index]
-    index += 1
+    return { consumed: token.end - index, node: createSearchKeywordNode(token.text, token.queryId) }
   }
 
-  pushBuffer()
+  const matchMention: RichTextMatcher = (source, index) => {
+    const matched = mentionTokens.find(item => source.startsWith(item.text, index))
+    if (!matched) return null
+
+    return { consumed: matched.text.length, node: createMentionNode(matched.text, matched.userId) }
+  }
+
+  const matchEmoji: RichTextMatcher = (source, index) => {
+    const matched = emojiTokens.find(item => source.startsWith(item.name, index))
+    if (!matched) return null
+
+    return { consumed: matched.name.length, node: createEmojiNode(matched.name, matched.url) }
+  }
+
+  // 数组顺序就是同一下标上的优先级：搜索词 > 换行 > @ > 表情
+  const nodes = scanRichText(text, [matchSearchToken, matchRichTextLineBreak, matchMention, matchEmoji])
 
   return createRichTextDocument(nodes, { platform: 'douyin' })
 }

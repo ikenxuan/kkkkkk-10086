@@ -104,6 +104,87 @@ export const createHashtagNode = (text: string): RichTextHashtagNode => ({
   text
 })
 
+/** 扫描器在某个下标上的命中结果 */
+export interface RichTextMatch {
+  /** 游标前进的码元数，必须大于 0 */
+  consumed: number
+  /** 这次命中产出的节点 */
+  node: RichTextNode
+}
+
+/**
+ * 单个 token 匹配器：认领 `index` 处的一段正文，不认就返回 `null`。
+ *
+ * `consumed` 不必等于 `node` 的文本长度 —— 快手的 `@昵称(用户ID)` 整段跳过、
+ * 节点里只留 `@昵称`，括号那段原文不进输出。
+ */
+export type RichTextMatcher = (text: string, index: number) => RichTextMatch | null
+
+/**
+ * 换行 matcher。平台把它插进自己的 matcher 顺序里，CRLF 合并就只有这一处实现。
+ *
+ * 只有 `\r\n` 这一种顺序被合并，`\n\r` 仍是两个换行节点。
+ */
+export const matchRichTextLineBreak: RichTextMatcher = (text, index) => {
+  const char = text[index]
+  if (char !== '\r' && char !== '\n') return null
+
+  return {
+    consumed: char === '\r' && text[index + 1] === '\n' ? 2 : 1,
+    node: createLineBreakNode()
+  }
+}
+
+/**
+ * 按 matcher 顺序逐码元扫描正文，切成富文本节点。
+ *
+ * `matchers` 是有序的：同一下标上多个 matcher 都能命中时，数组里靠前的胜出 ——
+ * 各平台的 token 优先级就落在这个顺序上，内核不替它们排。
+ * 游标只按 `consumed` 推进，不去数节点文本，于是「前进长度 ≠ 节点文本长度」的平台也能用同一套循环。
+ * @param text 正文；内核不做空值兜底，要不要早退由平台侧决定
+ * @param matchers 按优先级从高到低排列的 matcher
+ * @returns 扫描出的节点，未被任何 matcher 认领的码元累积成文本节点
+ */
+export const scanRichText = (text: string, matchers: RichTextMatcher[]): RichTextNode[] => {
+  const nodes: RichTextNode[] = []
+  let buffer = ''
+  let index = 0
+
+  const pushBuffer = (): void => {
+    if (buffer.length > 0) {
+      nodes.push(createTextNode(buffer))
+      buffer = ''
+    }
+  }
+
+  while (index < text.length) {
+    let matched: RichTextMatch | null = null
+
+    for (const matcher of matchers) {
+      const candidate = matcher(text, index)
+      // consumed <= 0 一律不采用：采了游标不动，下一轮同一个 matcher 还会命中，当场死循环
+      if (candidate && candidate.consumed > 0) {
+        matched = candidate
+        break
+      }
+    }
+
+    if (matched) {
+      pushBuffer()
+      nodes.push(matched.node)
+      index += matched.consumed
+      continue
+    }
+
+    buffer += text[index]
+    index += 1
+  }
+
+  pushBuffer()
+
+  return nodes
+}
+
 /**
  * 合并相邻文本节点并丢弃空文本节点。
  *

@@ -354,13 +354,16 @@ describe('guoba config schemas', () => {
     }
   })
 
-  // 填 0 不是关闭：comments.ts 的 `numcomment || 5` 会把它静默换成 5
-  it('rejects a zero xiaohongshu comment count', () => {
-    expect(schemaByField('xiaohongshu.numcomment')).toMatchObject({
+  // 填 0 就是「不发评论图」：支线入口按 `commentLimit > 0` 整条跳过，面板不该把它当非法输入拦掉
+  it('lets a zero xiaohongshu comment count through', () => {
+    const schema = schemaByField('xiaohongshu.numcomment')
+
+    expect(schema).toMatchObject({
       component: 'InputNumber',
-      componentProps: { min: 1 },
-      rules: [{ type: 'number', min: 1 }]
+      componentProps: { min: 0 }
     })
+    // 拒 0 的 validator 只能来自 rules，另外三个平台的评论数量也都没有这一项
+    expect(schema?.rules).toBeUndefined()
   })
 })
 

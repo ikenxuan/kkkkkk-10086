@@ -430,4 +430,39 @@ describe('Bilibili one_video media tasks', () => {
       expect(texts).not.toContain('UP主已关闭评论区，无法获取评论')
     })
   })
+
+  // 端点只接受正整数，0.5 应在建评论支线前挡掉，避免仅勾评论图时因 PARAM_INVALID 出错误卡
+  describe('评论条数取整', () => {
+    const parseCommentOnly = async (numcomment: number): Promise<ReturnType<typeof createSubject>> => {
+      mocks.config.bilibili.sendContent = ['comment']
+      mocks.config.getConfig.mockReturnValue({ sendContent: mocks.config.bilibili.sendContent })
+      Object.assign(mocks.config.bilibili, { numcomment })
+      const created = createSubject()
+      try {
+        await created.subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })
+        return created
+      } finally {
+        // 外层 beforeEach 只重置旧键 bilibilinumcomments，新键不删会漏进别的用例
+        Reflect.deleteProperty(mocks.config.bilibili, 'numcomment')
+      }
+    }
+
+    it('0.5 → 不调评论接口，也不渲染评论图', async () => {
+      const { fetchComments } = await parseCommentOnly(0.5)
+
+      expect(fetchComments).not.toHaveBeenCalled()
+      expect(mocks.events).not.toContain('comment:fetch')
+      expect(mocks.render).not.toHaveBeenCalled()
+    })
+
+    it('2.7 → 接口收到 2', async () => {
+      const { fetchComments } = await parseCommentOnly(2.7)
+
+      expect(fetchComments).toHaveBeenCalledWith({
+        oid: '123',
+        type: 1,
+        number: 2
+      }, expect.anything())
+    })
+  })
 })
