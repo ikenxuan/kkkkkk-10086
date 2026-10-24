@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { getBilibiliID } from '../../src/module/platform/bilibili/getid'
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
 import type { DouyinLiveApiFetcher } from '../../src/module/platform/douyin/parse/live-room'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 import type { CommandEvent } from '../../src/types/message'
 
 /**
@@ -26,8 +29,8 @@ import type { CommandEvent } from '../../src/types/message'
 const requestConfig = vi.hoisted(() => ({ timeout: 15_000 }))
 
 const doubles = vi.hoisted(() => ({
-  getDouyinID: vi.fn(),
-  getBilibiliID: vi.fn(),
+  getDouyinID: vi.fn<typeof getDouyinID>(),
+  getBilibiliID: vi.fn<typeof getBilibiliID>(),
   fetchLiveRoomInfo: vi.fn(),
   fetchUserProfile: vi.fn(),
   buildAmagiRequestConfig: vi.fn(() => requestConfig),
@@ -142,8 +145,8 @@ beforeEach(() => {
   config.bilibili = {}
   config.upload = {}
 
-  doubles.getDouyinID.mockResolvedValue({ type: 'live_room_detail', room_id: '26139686' })
-  doubles.getBilibiliID.mockResolvedValue({ type: 'live_room_detail', room_id: '1017' })
+  doubles.getDouyinID.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', room_id: '26139686' }))
+  doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', room_id: '1017' }))
   doubles.resolveDouyinLiveRoom.mockResolvedValue(livingRoom())
   doubles.fetchBilibiliLiveStream.mockResolvedValue({
     url: 'https://cn-live.bilivideo.com/live.flv',
@@ -164,12 +167,74 @@ beforeEach(() => {
   doubles.removeFile.mockResolvedValue(true)
 })
 
+describe('recordLiveRoom getid 边界', () => {
+  const cases = [
+    {
+      platform: 'douyin',
+      url: DOUYIN_URL,
+      getid: doubles.getDouyinID,
+      otherGetid: doubles.getBilibiliID,
+      message: '这条抖音链接不是直播间，录直播只认直播间链接'
+    },
+    {
+      platform: 'bilibili',
+      url: BILIBILI_URL,
+      getid: doubles.getBilibiliID,
+      otherGetid: doubles.getDouyinID,
+      message: '这条B站链接不是直播间，录直播只认直播间链接'
+    }
+  ] as const
+
+  it.each(cases)('$platform 未解析时沿用原回复，不取流、录制或上传', async ({ platform, url, getid, otherGetid, message }) => {
+    getid.mockResolvedValueOnce(parseUnresolved('无法识别直播间链接'))
+    const event = createEvent()
+
+    await expect(recordLiveRoom(event, platform, url)).resolves.toBe(false)
+
+    expect(getid).toHaveBeenCalledExactlyOnceWith(url)
+    expect(otherGetid).not.toHaveBeenCalled()
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith(message)
+    expect(doubles.resolveDouyinLiveRoom).not.toHaveBeenCalled()
+    expect(doubles.fetchLiveRoomInfo).not.toHaveBeenCalled()
+    expect(doubles.fetchUserProfile).not.toHaveBeenCalled()
+    expect(doubles.fetchBilibiliLiveStream).not.toHaveBeenCalled()
+    expect(doubles.buildAmagiRequestConfig).not.toHaveBeenCalled()
+    expect(doubles.recordLiveStream).not.toHaveBeenCalled()
+    expect(doubles.uploadFile).not.toHaveBeenCalled()
+    expect(doubles.mkdir).not.toHaveBeenCalled()
+  })
+
+  it.each(cases)('$platform getid 抛错仍向上传递，不当作未解析吞掉', async ({ platform, url, getid, otherGetid }) => {
+    const failure = new Error('getid 网络失败')
+    getid.mockRejectedValueOnce(failure)
+    const event = createEvent()
+
+    await expect(recordLiveRoom(event, platform, url)).rejects.toBe(failure)
+
+    expect(getid).toHaveBeenCalledExactlyOnceWith(url)
+    expect(otherGetid).not.toHaveBeenCalled()
+    expect(event.reply).not.toHaveBeenCalled()
+    expect(doubles.resolveDouyinLiveRoom).not.toHaveBeenCalled()
+    expect(doubles.fetchLiveRoomInfo).not.toHaveBeenCalled()
+    expect(doubles.fetchUserProfile).not.toHaveBeenCalled()
+    expect(doubles.fetchBilibiliLiveStream).not.toHaveBeenCalled()
+    expect(doubles.recordLiveStream).not.toHaveBeenCalled()
+    expect(doubles.uploadFile).not.toHaveBeenCalled()
+  })
+})
+
 describe('recordLiveRoom 抖音取流', () => {
   it('把挑中的 flv 地址、时长与请求头交给 recordLiveStream', async () => {
     const event = createEvent()
 
     await expect(recordLiveRoom(event, 'douyin', DOUYIN_URL)).resolves.toBe(true)
 
+    expect(doubles.getDouyinID).toHaveBeenCalledExactlyOnceWith(DOUYIN_URL)
+    expect(doubles.getBilibiliID).not.toHaveBeenCalled()
+    expect(doubles.resolveDouyinLiveRoom).toHaveBeenCalledExactlyOnceWith(
+      { sec_uid: undefined, room_id: '26139686' },
+      expect.any(Function)
+    )
     expect(lastRecordOptions()).toMatchObject({
       url: 'https://pull.douyin.com/full.flv',
       maxDurationMs: 300_000,
@@ -222,10 +287,16 @@ describe('recordLiveRoom 抖音取流', () => {
     await recordLiveRoom(createEvent(), 'douyin', DOUYIN_URL)
 
     // 实例方法只收 (options, requestConfig)，两位换了不崩，只会带着空 options 发出去拿回空数据
-    expect(doubles.fetchLiveRoomInfo).toHaveBeenCalledWith(
+    expect(doubles.fetchLiveRoomInfo).toHaveBeenCalledExactlyOnceWith(
       { room_id: '7300', web_rid: '26139686' },
       requestConfig
     )
+    expect(doubles.getDouyinID).toHaveBeenCalledExactlyOnceWith(DOUYIN_URL)
+    expect(doubles.resolveDouyinLiveRoom).toHaveBeenCalledExactlyOnceWith(
+      { sec_uid: undefined, room_id: '26139686' },
+      expect.any(Function)
+    )
+    expect(doubles.buildAmagiRequestConfig).toHaveBeenCalledTimes(1)
     // 分支写死方法名，串台了就是拿房间参数去打主页接口
     expect(doubles.fetchUserProfile).not.toHaveBeenCalled()
   })
@@ -241,34 +312,45 @@ describe('recordLiveRoom 抖音取流', () => {
 
     await recordLiveRoom(createEvent(), 'douyin', DOUYIN_URL)
 
-    expect(doubles.fetchUserProfile).toHaveBeenCalledWith(
+    expect(doubles.fetchUserProfile).toHaveBeenCalledExactlyOnceWith(
       { sec_uid: 'MS4wLjABAAAA' },
       requestConfig
     )
+    expect(doubles.getDouyinID).toHaveBeenCalledExactlyOnceWith(DOUYIN_URL)
+    expect(doubles.resolveDouyinLiveRoom).toHaveBeenCalledExactlyOnceWith(
+      { sec_uid: undefined, room_id: '26139686' },
+      expect.any(Function)
+    )
+    expect(doubles.buildAmagiRequestConfig).toHaveBeenCalledTimes(1)
     expect(doubles.fetchLiveRoomInfo).not.toHaveBeenCalled()
   })
 
   it('把链接里的两个号一起交给房间解析，缺哪个由那边补', async () => {
-    doubles.getDouyinID.mockResolvedValue({
+    doubles.getDouyinID.mockResolvedValue(parseSucceeded({
       type: 'live_room_detail', sec_uid: 'MS4wLjABAAAA', room_id: '26139686'
-    })
+    }))
 
     await recordLiveRoom(createEvent(), 'douyin', DOUYIN_URL)
 
-    expect(doubles.resolveDouyinLiveRoom).toHaveBeenCalledWith(
+    expect(doubles.getDouyinID).toHaveBeenCalledExactlyOnceWith(DOUYIN_URL)
+    expect(doubles.resolveDouyinLiveRoom).toHaveBeenCalledExactlyOnceWith(
       { sec_uid: 'MS4wLjABAAAA', room_id: '26139686' },
       expect.any(Function)
     )
   })
 
   it('不是直播间链接时说清楚，且不去打房间接口', async () => {
-    doubles.getDouyinID.mockResolvedValue({ type: 'one_work', aweme_id: '123' })
+    doubles.getDouyinID.mockResolvedValue(parseSucceeded({ type: 'one_work', aweme_id: '123' }))
     const event = createEvent()
 
     await expect(recordLiveRoom(event, 'douyin', DOUYIN_URL)).resolves.toBe(false)
     expect(lastReply(event)).toBe('这条抖音链接不是直播间，录直播只认直播间链接')
+    expect(doubles.getDouyinID).toHaveBeenCalledExactlyOnceWith(DOUYIN_URL)
     expect(doubles.resolveDouyinLiveRoom).not.toHaveBeenCalled()
+    expect(doubles.fetchLiveRoomInfo).not.toHaveBeenCalled()
+    expect(doubles.fetchUserProfile).not.toHaveBeenCalled()
     expect(doubles.recordLiveStream).not.toHaveBeenCalled()
+    expect(doubles.uploadFile).not.toHaveBeenCalled()
   })
 
   it('未开播时带上昵称告知，不开录', async () => {
@@ -296,7 +378,9 @@ describe('recordLiveRoom B站取流', () => {
   it('默认按原画 10000 请求，并把那份 headers 原样带进录制', async () => {
     await expect(recordLiveRoom(createEvent(), 'bilibili', BILIBILI_URL)).resolves.toBe(true)
 
-    expect(doubles.fetchBilibiliLiveStream).toHaveBeenCalledWith('1017', 10000)
+    expect(doubles.getBilibiliID).toHaveBeenCalledExactlyOnceWith(BILIBILI_URL)
+    expect(doubles.getDouyinID).not.toHaveBeenCalled()
+    expect(doubles.fetchBilibiliLiveStream).toHaveBeenCalledExactlyOnceWith('1017', 10000)
     // 这份 headers 是取流时实际用的那一份；少了 Referer 就是 403
     expect(lastRecordOptions().headers).toEqual({ Referer: 'https://live.bilibili.com/1017' })
   })
@@ -326,12 +410,31 @@ describe('recordLiveRoom B站取流', () => {
   })
 
   it('不是直播间链接、或房间号没提取到，都算不认', async () => {
-    doubles.getBilibiliID.mockResolvedValue({ type: 'live_room_detail', room_id: undefined })
+    doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', room_id: undefined }))
     const event = createEvent()
 
     await expect(recordLiveRoom(event, 'bilibili', BILIBILI_URL)).resolves.toBe(false)
     expect(lastReply(event)).toBe('这条B站链接不是直播间，录直播只认直播间链接')
+    expect(doubles.getBilibiliID).toHaveBeenCalledExactlyOnceWith(BILIBILI_URL)
     expect(doubles.fetchBilibiliLiveStream).not.toHaveBeenCalled()
+    expect(doubles.recordLiveStream).not.toHaveBeenCalled()
+    expect(doubles.uploadFile).not.toHaveBeenCalled()
+  })
+
+  it('成功识别为非直播动作时，即便带房间号也不去取流', async () => {
+    doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD', room_id: '1017' }))
+    const event = createEvent()
+
+    await expect(recordLiveRoom(event, 'bilibili', BILIBILI_URL)).resolves.toBe(false)
+
+    expect(doubles.getBilibiliID).toHaveBeenCalledExactlyOnceWith(BILIBILI_URL)
+    expect(doubles.getDouyinID).not.toHaveBeenCalled()
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('这条B站链接不是直播间，录直播只认直播间链接')
+    expect(doubles.fetchBilibiliLiveStream).not.toHaveBeenCalled()
+    expect(doubles.resolveDouyinLiveRoom).not.toHaveBeenCalled()
+    expect(doubles.recordLiveStream).not.toHaveBeenCalled()
+    expect(doubles.uploadFile).not.toHaveBeenCalled()
+    expect(doubles.mkdir).not.toHaveBeenCalled()
   })
 
   it('拿不到拉流地址时说清楚可能的原因', async () => {

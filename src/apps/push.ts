@@ -10,6 +10,7 @@ import type { CommandEvent } from '@/types/message'
 import type { Platform } from '@/types/platform'
 import { isRecord, readPath, readString } from '@/module/utils/primitives/record'
 import { isDefaultTool } from '@/module/utils/config/app-config'
+import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
 
 // 沿用「取不到就抛」，不静默把 undefined 传给下游
 const requireData = (response: unknown, label: string): unknown => {
@@ -222,7 +223,8 @@ export class kkkPush extends plugin<'message'> {
   }
 
   async ignoreDouyinWork (e: CommandEvent, url: string): Promise<boolean> {
-    const idData = await getDouyinID(url, false)
+    const idAttempt = await getDouyinID(url, false)
+    const idData = isParseUnresolved(idAttempt) ? undefined : idAttempt.value
     if (!idData?.aweme_id) {
       await e.reply!('无法解析该抖音作品链接')
       return true
@@ -253,7 +255,8 @@ export class kkkPush extends plugin<'message'> {
   }
 
   async ignoreBilibiliDynamic (e: CommandEvent, url: string): Promise<boolean> {
-    const idData = await getBilibiliID(url, false)
+    const idAttempt = await getBilibiliID(url, false)
+    const idData = isParseUnresolved(idAttempt) ? undefined : idAttempt.value
     if (!idData?.dynamic_id) {
       await e.reply!('无法解析该B站动态链接')
       return true

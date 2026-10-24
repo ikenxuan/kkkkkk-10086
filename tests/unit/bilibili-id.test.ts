@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
+import type { BilibiliDataType, BilibiliIdData } from '@/module/platform/bilibili/getid'
+import type { ParseAttempt } from '@/module/utils/parse/parse-outcome'
 
 const getLongLink = vi.hoisted(() => vi.fn())
 const convertAvToBvFetcher = vi.hoisted(() => vi.fn())
@@ -44,6 +46,10 @@ const convertAvToBv = vi.fn()
 const dependencies = { convertAvToBv }
 
 const fetchSpy = vi.spyOn(globalThis, 'fetch')
+const unresolvedResult = {
+  outcome: 'unresolved',
+  reason: '无法识别的B站链接，getid 判为 type: undefined（原始链接见 [B站链接] 那条 warn）'
+}
 
 beforeEach(() => {
   getLongLink.mockReset()
@@ -60,7 +66,34 @@ beforeEach(() => {
   convertAvToBvFetcher.mockReset()
 })
 
+describe('getBilibiliID result contract', () => {
+  it('约束成功动作与入口的状态信封类型', () => {
+    expectTypeOf<ReturnType<typeof getBilibiliID>>().toEqualTypeOf<Promise<ParseAttempt<BilibiliIdData>>>()
+    expectTypeOf<BilibiliIdData['type']>().toEqualTypeOf<Exclude<BilibiliDataType, 'undefined'>>()
+    expectTypeOf<'undefined'>().toMatchTypeOf<BilibiliDataType>()
+    // @ts-expect-error 未解析动作不能混进成功载荷
+    expectTypeOf<{ type: 'undefined' }>().toMatchTypeOf<BilibiliIdData>()
+    // @ts-expect-error 入口结果不能当作裸 ID 对象
+    expectTypeOf<Awaited<ReturnType<typeof getBilibiliID>>>().toMatchTypeOf<BilibiliIdData>()
+    // @ts-expect-error 成功信封必须携带有效载荷
+    expectTypeOf<{ outcome: 'succeeded', value: undefined }>().toMatchTypeOf<ParseAttempt<BilibiliIdData>>()
+  })
+})
+
 describe('getBilibiliID link patterns', () => {
+  it('保留无首次 hostname 守卫的展开边界', async () => {
+    const input = 'https://share.example.invalid/redirect'
+    const value = { type: 'one_video', bvid: 'BV1redirect' }
+    getLongLink.mockResolvedValue('https://www.bilibili.com/video/BV1redirect')
+
+    expect(await getBilibiliID(input, true, dependencies)).toStrictEqual({ outcome: 'succeeded', value })
+    expect(networksUrls).toStrictEqual([input])
+    expect(getLongLink).toHaveBeenCalledTimes(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(convertAvToBv).not.toHaveBeenCalled()
+    expect(loggerInfo).toHaveBeenCalledWith('[B站链接] 类型: video', value)
+  })
+
   const cases = [
     {
       name: 'a BV video link',
@@ -138,15 +171,75 @@ describe('getBilibiliID link patterns', () => {
     it(`recognises ${name}`, async () => {
       getLongLink.mockResolvedValue(longLink)
 
-      expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual(expected)
+      expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({ outcome: 'succeeded', value: expected })
+      expect(getLongLink).toHaveBeenCalledTimes(1)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(convertAvToBv).not.toHaveBeenCalled()
+      expect(loggerInfo).toHaveBeenCalledTimes(1)
+      expect(loggerInfo.mock.calls[0]?.[1]).toStrictEqual(expected)
       expect(loggerWarn).not.toHaveBeenCalled()
     })
   }
 
+  it.each([
+    {
+      link: 'https://www.bilibili.com/video/BV1page?p=',
+      value: { type: 'one_video', bvid: 'BV1page' }
+    },
+    {
+      link: 'https://www.bilibili.com/video/BV1page?p=0',
+      value: { type: 'one_video', bvid: 'BV1page', p: 0 }
+    },
+    {
+      link: 'https://www.bilibili.com/video/BV1page?p=3tail',
+      value: { type: 'one_video', bvid: 'BV1page', p: 3 }
+    },
+    {
+      link: 'https://www.bilibili.com/video/BV1page?p=invalid',
+      value: { type: 'one_video', bvid: 'BV1page', p: NaN }
+    }
+  ])('保留分P真值与 parseInt 规则 $link', async ({ link, value }) => {
+    getLongLink.mockResolvedValue(link)
+
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({ outcome: 'succeeded', value })
+  })
+
+  it.each([
+    {
+      link: 'https://live.bilibili.com/festival/event/video/BVpriority?go=/bangumi/play/ep2',
+      value: { type: 'one_video', bvid: 'BVpriority' }
+    },
+    {
+      link: 'https://live.bilibili.com/festival/event?bvid=BVfestival&go=/bangumi/play/ep2',
+      value: { type: 'one_video', id: 'BVfestival' }
+    },
+    {
+      link: 'https://t.bilibili.com/123?go=/bangumi/play/ep2',
+      value: { type: 'bangumi_video_info', isEpid: true, realid: 'ep2' }
+    },
+    {
+      link: 'https://t.bilibili.com/123?go=https://live.bilibili.com/456',
+      value: { type: 'dynamic_info', dynamic_id: '123' }
+    }
+  ])('保留 video→festival→bangumi→dynamic→live 顺序 $link', async ({ link, value }) => {
+    getLongLink.mockResolvedValue(link)
+
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({ outcome: 'succeeded', value })
+  })
+
+  it('活动页已匹配但缺少 bvid 时仍成功', async () => {
+    getLongLink.mockResolvedValue('https://www.bilibili.com/festival/event')
+
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', id: undefined }
+    })
+  })
+
   it('never treats a video-quick link as a video', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video-quick/abcdef')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({ type: 'undefined' })
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
   })
 
   // 分区页、活动页也在 live.bilibili.com 下。这里不能猜出一个房间号交给取数层，
@@ -161,9 +254,9 @@ describe('getBilibiliID link patterns', () => {
     it(`leaves the room number empty for ${longLink}`, async () => {
       getLongLink.mockResolvedValue(longLink)
 
-      expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({
-        type: 'live_room_detail',
-        room_id: undefined
+      expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({
+        outcome: 'succeeded',
+        value: { type: 'live_room_detail', room_id: undefined }
       })
     })
   }
@@ -179,7 +272,8 @@ describe('getBilibiliID av conversion', () => {
 
     // 只钉 options：cookie 与 requestConfig 由 getDefaultDependencies 现算，不是本用例的被测面
     expect(convertAvToBvFetcher.mock.calls[0]?.[0]).toEqual({ avid: 170001 })
-    expect(result).toEqual({ type: 'one_video', bvid: 'BV17x411w7KC' })
+    expect(result).toStrictEqual({ outcome: 'succeeded', value: { type: 'one_video', bvid: 'BV17x411w7KC' } })
+    expect(convertAvToBvFetcher).toHaveBeenCalledTimes(1)
     expect(loggerError).not.toHaveBeenCalled()
   })
 
@@ -187,31 +281,49 @@ describe('getBilibiliID av conversion', () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/av170001')
     convertAvToBv.mockResolvedValue('BV17x411w7KC')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({
-      type: 'one_video',
-      bvid: 'BV17x411w7KC'
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV17x411w7KC' }
     })
     expect(convertAvToBv).toHaveBeenCalledWith({ avid: 170001 })
+    expect(convertAvToBv).toHaveBeenCalledTimes(1)
   })
 
   it('converts an uppercase AV number as well', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/AV170001?p=2')
     convertAvToBv.mockResolvedValue('BV17x411w7KC')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({
-      type: 'one_video',
-      bvid: 'BV17x411w7KC',
-      p: 2
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV17x411w7KC', p: 2 }
     })
     expect(convertAvToBv).toHaveBeenCalledWith({ avid: 170001 })
+    expect(convertAvToBv).toHaveBeenCalledTimes(1)
   })
 
-  it('reports the undefined type when the conversion fails', async () => {
+  it('AV 转换返回空 bvid 时保留已匹配成功', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/av170001')
-    convertAvToBv.mockRejectedValue(new Error('amagi down'))
+    convertAvToBv.mockResolvedValue(undefined)
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({ type: 'undefined' })
-    expect(loggerError).toHaveBeenCalled()
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: undefined }
+    })
+    expect(convertAvToBv).toHaveBeenCalledTimes(1)
+    expect(loggerInfo).toHaveBeenCalledWith('[B站链接] 类型: video', { type: 'one_video', bvid: undefined })
+    expect(loggerWarn).not.toHaveBeenCalled()
+    expect(loggerError).not.toHaveBeenCalled()
+  })
+
+  it('reports unresolved when the conversion fails', async () => {
+    getLongLink.mockResolvedValue('https://www.bilibili.com/video/av170001')
+    const error = new Error('amagi down')
+    convertAvToBv.mockRejectedValue(error)
+
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
+    expect(loggerError).toHaveBeenCalledWith('[B站链接] 解析失败:', error)
+    expect(loggerWarn).toHaveBeenCalledWith('[B站链接] 无法识别的链接:', 'https://www.bilibili.com/video/av170001')
+    expect(loggerInfo).not.toHaveBeenCalled()
   })
 })
 
@@ -219,7 +331,7 @@ describe('getBilibiliID failure handling', () => {
   it('reports an empty long link without warning about the pattern', async () => {
     getLongLink.mockResolvedValue('')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({ type: 'undefined' })
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
     expect(loggerError).toHaveBeenCalledWith('获取B站长链接失败，请稍后再试')
     expect(loggerWarn).not.toHaveBeenCalled()
   })
@@ -227,7 +339,7 @@ describe('getBilibiliID failure handling', () => {
   it('warns when the resolved link matches no known pattern', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/unknown/path')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({ type: 'undefined' })
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
     expect(loggerWarn).toHaveBeenCalledWith('[B站链接] 无法识别的链接:', 'https://www.bilibili.com/unknown/path')
   })
 
@@ -236,24 +348,41 @@ describe('getBilibiliID failure handling', () => {
     getLongLink.mockResolvedValue(url)
     fetchSpy.mockResolvedValue({ url: 'https://www.bilibili.com/video/BV1redirect' } as Response)
 
-    expect(await getBilibiliID(url, true, dependencies)).toEqual({
-      type: 'one_video',
-      bvid: 'BV1redirect'
+    expect(await getBilibiliID(url, true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1redirect' }
     })
     expect(fetchSpy).toHaveBeenCalledWith(url, { redirect: 'follow' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('returns the undefined type when resolving throws', async () => {
-    getLongLink.mockRejectedValue(new Error('network down'))
+  it('returns unresolved when resolving throws', async () => {
+    const error = new Error('network down')
+    getLongLink.mockRejectedValue(error)
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({ type: 'undefined' })
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
     expect(loggerError).toHaveBeenCalledTimes(1)
+    expect(loggerError).toHaveBeenCalledWith('[B站链接] 解析失败:', error)
+    expect(loggerWarn).toHaveBeenCalledWith('[B站链接] 无法识别的链接:', '')
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('returns the undefined type for a value that is not a url', async () => {
+  it('fetch 兜底失败仍吞异常并返回 unresolved', async () => {
+    const url = 'https://b23.tv/redirect-me'
+    const error = new Error('fetch down')
+    getLongLink.mockResolvedValue(url)
+    fetchSpy.mockRejectedValue(error)
+
+    expect(await getBilibiliID(url, true, dependencies)).toStrictEqual(unresolvedResult)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(loggerError).toHaveBeenCalledWith('[B站链接] 解析失败:', error)
+    expect(loggerWarn).toHaveBeenCalledWith('[B站链接] 无法识别的链接:', url)
+  })
+
+  it('returns unresolved for a value that is not a url', async () => {
     getLongLink.mockResolvedValue('definitely not a url')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({ type: 'undefined' })
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
   })
 
   it('stays silent when logging is disabled', async () => {
@@ -261,6 +390,24 @@ describe('getBilibiliID failure handling', () => {
 
     await getBilibiliID('https://b23.tv/share', false, dependencies)
 
+    expect(loggerInfo).not.toHaveBeenCalled()
+    expect(loggerWarn).not.toHaveBeenCalled()
+  })
+
+  it('log=false 时未识别不追加 warn', async () => {
+    getLongLink.mockResolvedValue('https://www.bilibili.com/unknown/path')
+
+    expect(await getBilibiliID('https://b23.tv/share', false, dependencies)).toStrictEqual(unresolvedResult)
+    expect(loggerInfo).not.toHaveBeenCalled()
+    expect(loggerWarn).not.toHaveBeenCalled()
+  })
+
+  it('log=false 时网络异常仍保留 error', async () => {
+    const error = new Error('network down')
+    getLongLink.mockRejectedValue(error)
+
+    expect(await getBilibiliID('https://b23.tv/share', false, dependencies)).toStrictEqual(unresolvedResult)
+    expect(loggerError).toHaveBeenCalledWith('[B站链接] 解析失败:', error)
     expect(loggerInfo).not.toHaveBeenCalled()
     expect(loggerWarn).not.toHaveBeenCalled()
   })
@@ -297,9 +444,9 @@ describe('getBilibiliID scheme-less links', () => {
   it('resolves a scheme-less video link to its bvid', async () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/BV1xx411c7mD')
 
-    expect(await getBilibiliID('www.bilibili.com/video/BV1xx411c7mD', true, dependencies)).toEqual({
-      type: 'one_video',
-      bvid: 'BV1xx411c7mD'
+    expect(await getBilibiliID('www.bilibili.com/video/BV1xx411c7mD', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1xx411c7mD' }
     })
     expect(loggerWarn).not.toHaveBeenCalled()
   })
@@ -307,9 +454,9 @@ describe('getBilibiliID scheme-less links', () => {
   it('resolves a scheme-less dynamic link, which needs hostname parsing', async () => {
     getLongLink.mockResolvedValue('https://t.bilibili.com/857012345678901234')
 
-    expect(await getBilibiliID('t.bilibili.com/857012345678901234', true, dependencies)).toEqual({
-      type: 'dynamic_info',
-      dynamic_id: '857012345678901234'
+    expect(await getBilibiliID('t.bilibili.com/857012345678901234', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'dynamic_info', dynamic_id: '857012345678901234' }
     })
   })
 
@@ -319,9 +466,9 @@ describe('getBilibiliID scheme-less links', () => {
     getLongLink.mockResolvedValue('https://www.bilibili.com/video/BV1xx411c7mD')
     fetchSpy.mockResolvedValue({ url: 'https://www.bilibili.com/video/BV1redirected' } as Response)
 
-    expect(await getBilibiliID('www.bilibili.com/video/BV1xx411c7mD', true, dependencies)).toEqual({
-      type: 'one_video',
-      bvid: 'BV1redirected'
+    expect(await getBilibiliID('www.bilibili.com/video/BV1xx411c7mD', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1redirected' }
     })
     expect(fetchSpy).toHaveBeenCalledWith('https://www.bilibili.com/video/BV1xx411c7mD', { redirect: 'follow' })
   })
@@ -337,7 +484,7 @@ describe('getBilibiliID scheme-less links', () => {
   it('passes an empty input through without inventing a host', async () => {
     getLongLink.mockResolvedValue('')
 
-    expect(await getBilibiliID('', true, dependencies)).toEqual({ type: 'undefined' })
+    expect(await getBilibiliID('', true, dependencies)).toStrictEqual(unresolvedResult)
     expect(networksUrls).toEqual([''])
   })
 })
@@ -348,18 +495,18 @@ describe('getBilibiliID malformed long links', () => {
   it('still recognises a live room after a malformed link would have thrown', async () => {
     getLongLink.mockResolvedValue('live.bilibili.com/22625027')
 
-    expect(await getBilibiliID('live.bilibili.com/22625027', true, dependencies)).toEqual({
-      type: 'live_room_detail',
-      room_id: '22625027'
+    expect(await getBilibiliID('live.bilibili.com/22625027', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'live_room_detail', room_id: '22625027' }
     })
   })
 
   it('takes the room number out of a scheme-less h5 link too', async () => {
     getLongLink.mockResolvedValue('live.bilibili.com/h5/1933932414')
 
-    expect(await getBilibiliID('live.bilibili.com/h5/1933932414', true, dependencies)).toEqual({
-      type: 'live_room_detail',
-      room_id: '1933932414'
+    expect(await getBilibiliID('live.bilibili.com/h5/1933932414', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'live_room_detail', room_id: '1933932414' }
     })
   })
 
@@ -367,17 +514,16 @@ describe('getBilibiliID malformed long links', () => {
     // getLongLink 直接回一条解析不了的地址：仍然要拿到 bvid 和分P，不能整条丢掉
     getLongLink.mockResolvedValue('https://bilibili.com:port/video/BV1xx411c7mD?p=4')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({
-      type: 'one_video',
-      bvid: 'BV1xx411c7mD',
-      p: 4
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1xx411c7mD', p: 4 }
     })
   })
 
-  it('reports the undefined type instead of throwing on a malformed dynamic link', async () => {
+  it('reports unresolved instead of throwing on a malformed dynamic link', async () => {
     getLongLink.mockResolvedValue('https://bilibili.com:port/opus/912345678901234567')
 
-    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toEqual({ type: 'undefined' })
+    expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
     expect(loggerError).not.toHaveBeenCalled()
   })
 })

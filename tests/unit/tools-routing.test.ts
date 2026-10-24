@@ -1,12 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bilibili/getid'
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
+import type GetKuaishouID from '../../src/module/platform/kuaishou/getid'
+import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 import { SUPPORTED_PLATFORM_REGISTRY } from '../../src/module/platform/supported-links'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
-import { PluginContextDouble, dispatchWithContext } from '../helpers/plugin-context'
+import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 
 const doubles = vi.hoisted(() => ({
-  getKuaishouID: vi.fn(),
-  getBilibiliID: vi.fn(),
+  getKuaishouID: vi.fn<typeof GetKuaishouID>(),
+  getBilibiliID: vi.fn<typeof getBilibiliID>(),
+  getDouyinID: vi.fn<typeof getDouyinID>(),
+  getXiaohongshuID: vi.fn<typeof getXiaohongshuID>(),
+  recordParse: vi.fn(),
   bilibiliResources: vi.fn(),
   kuaishouEvents: vi.fn(),
   kuaishouGetData: vi.fn(),
@@ -34,7 +41,7 @@ vi.mock('../../src/module/utils/index', () => ({
 }))
 
 vi.mock('../../src/module/db/index', () => ({
-  getStatisticsDB: vi.fn().mockResolvedValue({ recordParse: vi.fn(), recordMediaMetrics: vi.fn() })
+  getStatisticsDB: vi.fn().mockResolvedValue({ recordParse: doubles.recordParse, recordMediaMetrics: vi.fn() })
 }))
 // 录制流水线整个挡掉：它的真实依赖链里有 FFmpeg / Base / bilibili 取流，
 // 而那几个又要真的 Config（读宿主 lib/config），本文件只关心路由，不需要它们。
@@ -45,11 +52,11 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
 }))
 vi.mock('../../src/module/platform/douyin/index', () => ({
   DouYin: class {},
-  getDouyinID: vi.fn()
+  getDouyinID: doubles.getDouyinID.mockResolvedValue(parseUnresolved('路由替身未提供抖音解析结果'))
 }))
 vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   Xiaohongshu: class {},
-  getXiaohongshuID: vi.fn()
+  getXiaohongshuID: doubles.getXiaohongshuID.mockResolvedValue(parseUnresolved('路由替身未提供小红书解析结果'))
 }))
 vi.mock('../../src/module/platform/kuaishou/index', () => ({
   GetKuaishouID: doubles.getKuaishouID,
@@ -102,14 +109,18 @@ const createDeferred = <T>(): { promise: Promise<T>, resolve: (value: T) => void
   return { promise, resolve: resolveDeferred }
 }
 
+afterEach(() => {
+  resetPluginContexts()
+})
+
 describe('tools 平台路由回归', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     doubles.kuaishouAction.mockReset()
     doubles.getReplyMessage.mockReset()
     doubles.kuaishouGetData.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
-    doubles.getKuaishouID.mockResolvedValue({ type: 'one_work', photoId: 'photo-1', P: '快手' })
-    doubles.getBilibiliID.mockResolvedValue({ type: 'video', bvid: 'BV1xx411c7mD' })
+    doubles.getKuaishouID.mockResolvedValue(parseSucceeded({ type: 'one_work', photoId: 'photo-1', P: '快手' }))
+    doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
   })
 
   it('引用里没有可解析链接时给一句提示，而不是静默认为处理成功', async () => {
@@ -150,8 +161,8 @@ describe('tools 平台路由回归', () => {
   })
 
   it('番剧解析后按用户留下宿主上下文，下一条「第N集」用它选择剧集', async () => {
-    const bangumi = { type: 'bangumi_video_info', isEpid: true, realid: 'ep1001' }
-    doubles.getBilibiliID.mockResolvedValue(bangumi)
+    const bangumi: BilibiliIdData = { type: 'bangumi_video_info', isEpid: true, realid: 'ep1001' }
+    doubles.getBilibiliID.mockResolvedValue(parseSucceeded(bangumi))
     const parseEvent = {
       msg: 'https://www.bilibili.com/bangumi/play/ep1001',
       group_id: 100,
@@ -204,8 +215,8 @@ describe('tools 链接派发', () => {
     doubles.kuaishouAction.mockReset()
     doubles.getReplyMessage.mockReset()
     doubles.kuaishouGetData.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
-    doubles.getKuaishouID.mockResolvedValue({ type: 'one_work', photoId: 'photo-1', P: '快手' })
-    doubles.getBilibiliID.mockResolvedValue({ type: 'video', bvid: 'BV1xx411c7mD' })
+    doubles.getKuaishouID.mockResolvedValue(parseSucceeded({ type: 'one_work', photoId: 'photo-1', P: '快手' }))
+    doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
   })
 
   it('一条消息里的多平台链接各自提交，前一个卡住也不挡后一个', async () => {
@@ -224,7 +235,7 @@ describe('tools 链接派发', () => {
     }
 
     await expect(dispatched).resolves.toBe(true)
-    expect(doubles.bilibiliResources).toHaveBeenCalledWith('resources', { type: 'video', bvid: 'BV1xx411c7mD' })
+    expect(doubles.bilibiliResources).toHaveBeenCalledWith('resources', { type: 'one_video', bvid: 'BV1xx411c7mD' })
     expect(event.reply).not.toHaveBeenCalled()
   })
 
@@ -236,7 +247,7 @@ describe('tools 链接派发', () => {
     await expect(app.kuaishou(event)).resolves.toBe(true)
 
     expect(doubles.getBilibiliID).toHaveBeenCalledWith(BILIBILI_LINK)
-    expect(doubles.bilibiliResources).toHaveBeenCalledWith('resources', { type: 'video', bvid: 'BV1xx411c7mD' })
+    expect(doubles.bilibiliResources).toHaveBeenCalledWith('resources', { type: 'one_video', bvid: 'BV1xx411c7mD' })
   })
 
   it('平台处理器拿到的是只改了 msg 的事件视图，原事件的 msg / 原型 / reply 一律不动', async () => {
@@ -281,7 +292,7 @@ describe('tools 链接派发', () => {
   })
 
   it('快手链接取不到作品 ID 时同样只有一条 warn', async () => {
-    doubles.getKuaishouID.mockResolvedValue(undefined)
+    doubles.getKuaishouID.mockResolvedValue(parseUnresolved(`快手链接里取不到作品ID: ${KUAISHOU_LINK}`))
     const app = new KkkTools()
     const event = { msg: KUAISHOU_LINK, group_id: 100, user_id: 200, reply: vi.fn() }
 
@@ -292,7 +303,52 @@ describe('tools 链接派发', () => {
     const message = String(warn.mock.calls[0]?.[0])
     expect(message).toContain('kuaishou')
     expect(message).toContain(KUAISHOU_LINK)
+    expect(message).toContain(`快手链接里取不到作品ID: ${KUAISHOU_LINK}`)
+    expect(doubles.getKuaishouID).toHaveBeenCalledExactlyOnceWith(KUAISHOU_LINK)
+    expect(doubles.kuaishouEvents).not.toHaveBeenCalled()
+    expect(doubles.kuaishouGetData).not.toHaveBeenCalled()
     expect(doubles.kuaishouAction).not.toHaveBeenCalled()
+    expect(doubles.recordParse).not.toHaveBeenCalled()
+    expect(event.reply).not.toHaveBeenCalled()
+  })
+
+  it('快手 getid 未解析不会阻止后续B站链接，成功统计只记后者', async () => {
+    doubles.getKuaishouID.mockResolvedValueOnce(parseUnresolved(`快手链接里取不到作品ID: ${KUAISHOU_LINK}`))
+    const event = { msg: `${KUAISHOU_LINK} ${BILIBILI_LINK}`, group_id: 100, user_id: 201, self_id: 'bot', reply: vi.fn() }
+    const app = Object.assign(new KkkTools(), { e: event })
+
+    await expect(app.kuaishou(event)).resolves.toBe(true)
+
+    expect(doubles.getKuaishouID).toHaveBeenCalledExactlyOnceWith(KUAISHOU_LINK)
+    expect(doubles.kuaishouEvents).not.toHaveBeenCalled()
+    expect(doubles.kuaishouGetData).not.toHaveBeenCalled()
+    expect(doubles.kuaishouAction).not.toHaveBeenCalled()
+    expect(doubles.getBilibiliID).toHaveBeenCalledExactlyOnceWith(BILIBILI_LINK)
+    expect(doubles.bilibiliResources).toHaveBeenCalledTimes(2)
+    expect(doubles.bilibiliResources).toHaveBeenCalledWith('resources', { type: 'one_video', bvid: 'BV1xx411c7mD' })
+    expect(doubles.recordParse).toHaveBeenCalledExactlyOnceWith('100', '201', 'bilibili', expect.any(Object))
+    expect(warnMock()).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`快手链接里取不到作品ID: ${KUAISHOU_LINK}`))
+    expect(app.getContext('kkkSelection')).toBeUndefined()
+    expect(event.reply).not.toHaveBeenCalled()
+  })
+
+  it('B站 getid 未解析不创建番剧选集，后续快手链接仍取作品并解析', async () => {
+    const url = 'https://www.bilibili.com/bangumi/play/ep1001'
+    const reason = '无法识别的B站链接，getid 判为 type: undefined（原始链接见 [B站链接] 那条 warn）'
+    doubles.getBilibiliID.mockResolvedValueOnce(parseUnresolved(reason))
+    const event = { msg: `${url} ${KUAISHOU_LINK}`, group_id: 100, user_id: 202, self_id: 'bot', reply: vi.fn() }
+    const app = Object.assign(new KkkTools(), { e: event })
+
+    await expect(app.bilibili(event)).resolves.toBe(true)
+
+    expect(doubles.getBilibiliID).toHaveBeenCalledExactlyOnceWith(url)
+    expect(doubles.bilibiliResources).not.toHaveBeenCalled()
+    expect(doubles.getKuaishouID).toHaveBeenCalledExactlyOnceWith(KUAISHOU_LINK)
+    expect(doubles.kuaishouGetData).toHaveBeenCalledExactlyOnceWith({ photoId: 'photo-1' })
+    expect(doubles.kuaishouAction).toHaveBeenCalledTimes(1)
+    expect(doubles.recordParse).toHaveBeenCalledExactlyOnceWith('100', '202', 'kuaishou', expect.any(Object))
+    expect(warnMock()).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason))
+    expect(app.getContext('kkkSelection')).toBeUndefined()
     expect(event.reply).not.toHaveBeenCalled()
   })
 
@@ -341,7 +397,7 @@ describe('tools 链接派发', () => {
     expect(doubles.bilibiliResources).toHaveBeenCalledWith(
       'constructor',
       expect.objectContaining({ msg: BILIBILI_LINK }),
-      { type: 'video', bvid: 'BV1xx411c7mD' },
+      { type: 'one_video', bvid: 'BV1xx411c7mD' },
       { forceBurnDanmaku: true }
     )
   })

@@ -7,6 +7,9 @@
  */
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
+
 const commonMock = vi.hoisted(() => ({
   tempDri: { images: '', video: '' },
   count: (value: unknown) => String(value ?? 0),
@@ -44,7 +47,7 @@ const baseHeadersMock = vi.hoisted(() => ({ 'User-Agent': 'test-ua' }))
 const mocks = vi.hoisted(() => ({
   render: vi.fn(),
   downloadVideo: vi.fn(),
-  getDouyinId: vi.fn(),
+  getDouyinId: vi.fn<typeof getDouyinID>(),
   buildImages: vi.fn(),
   buildLivePayload: vi.fn(() => ({ live: 'payload' })),
   /** 非 Miao 分支的合并转发入口 */
@@ -265,7 +268,7 @@ beforeEach(() => {
 
   mocks.render.mockResolvedValue({ type: 'poster' })
   // 每次给新对象：renderPushCard 会就地改写返回值的 is_mp4
-  mocks.getDouyinId.mockImplementation(async () => ({ type: 'one_work', is_mp4: true }))
+  mocks.getDouyinId.mockImplementation(async () => parseSucceeded({ type: 'one_work', is_mp4: true }))
   mocks.shouldFilter.mockResolvedValue(false)
   mocks.downloadVideo.mockResolvedValue(true)
   mocks.buildImages.mockResolvedValue({ messages: imageMessages, tempFiles: [], generatedLivePhoto: false })
@@ -291,6 +294,20 @@ const runWork = async (detail: Record<string, unknown>, targets = defaultTargets
   await run({ 'post_work-1': workItem(detail, targets) })
 
 describe('视频作品的二次解析', () => {
+  it('getid 未解析仍基于已有视频数据下载，发卡成功后照写标记', async () => {
+    mocks.getDouyinId.mockResolvedValueOnce(parseUnresolved('无法识别推送分享链接'))
+
+    expect(await runWork(workDetail())).toBe(true)
+
+    expect(mocks.getDouyinId).toHaveBeenCalledExactlyOnceWith('https://www.douyin.com/video/work-1', false)
+    expect(mocks.render).toHaveBeenCalledOnce()
+    expect(sendMsg).toHaveBeenCalledExactlyOnceWith({ type: 'poster' })
+    expectDownloadedFrom(URL_720)
+    expect(mocks.buildImages).not.toHaveBeenCalled()
+    expect(mocks.addAwemeCache).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', 'group-1', 'post')
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+
   it('autoResolution 关闭时下载 bit_rate[0] 的 url_list[0]', async () => {
     await runWork(workDetail())
 
@@ -537,6 +554,27 @@ describe('发卡门禁与已推标记', () => {
     expect(mocks.addAwemeCache).toHaveBeenCalledExactlyOnceWith('work-2', 'sec-1', 'group-1', 'post')
   })
 
+  it('同批第一条 getid 未解析不截断后续条目，两张卡都发出并写标记', async () => {
+    mocks.getDouyinId.mockResolvedValueOnce(parseUnresolved('无法识别第一条推送链接'))
+
+    expect(await run({
+      'post_work-1': workItem(imageWork()),
+      'post_work-2': workItem(imageWork({ aweme_id: 'work-2', share_url: 'https://www.douyin.com/note/work-2' }))
+    })).toBe(true)
+
+    expect(mocks.getDouyinId).toHaveBeenCalledTimes(2)
+    expect(mocks.getDouyinId).toHaveBeenNthCalledWith(1, 'https://www.douyin.com/note/work-1', false)
+    expect(mocks.getDouyinId).toHaveBeenNthCalledWith(2, 'https://www.douyin.com/note/work-2', false)
+    expect(mocks.render).toHaveBeenCalledTimes(2)
+    expect(sendMsg).toHaveBeenCalledTimes(3)
+    expect(mocks.buildImages).toHaveBeenCalledTimes(1)
+    expect(mocks.addAwemeCache.mock.calls).toEqual([
+      ['work-1', 'sec-1', 'group-1', 'post'],
+      ['work-2', 'sec-1', 'group-1', 'post']
+    ])
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+
   // 与 B站逐条跳过不同：renderPushCard 里没有 try，一条识别失败会中止整批
   it('同批第一条 getDouyinID reject：整批中止并返回 false，第二条不发卡', async () => {
     const failure = new Error('识别失败')
@@ -548,6 +586,10 @@ describe('发卡门禁与已推标记', () => {
     })).toBe(false)
 
     expect(hostLogger.error).toHaveBeenCalledExactlyOnceWith('获取抖音动态列表失败', failure)
+    expect(mocks.getDouyinId).toHaveBeenCalledExactlyOnceWith('https://www.douyin.com/video/work-1', false)
+    expect(mocks.render).not.toHaveBeenCalled()
+    expect(mocks.downloadVideo).not.toHaveBeenCalled()
+    expect(mocks.buildImages).not.toHaveBeenCalled()
     expect(sendMsg).not.toHaveBeenCalled()
     expect(mocks.addAwemeCache).not.toHaveBeenCalled()
   })
@@ -555,6 +597,21 @@ describe('发卡门禁与已推标记', () => {
 
 describe('图集作品的二次解析', () => {
   const imageHeaders = () => ({ ...baseHeadersMock, Referer: 'https://www.douyin.com', Cookie: configMock.cookies.douyin })
+
+  it('getid 未解析仍发卡写标记，但不伪造 one_work 去构建图集', async () => {
+    mocks.getDouyinId.mockResolvedValueOnce(parseUnresolved('无法识别推送图集链接'))
+
+    expect(await runWork(imageWork())).toBe(true)
+
+    expect(mocks.getDouyinId).toHaveBeenCalledExactlyOnceWith('https://www.douyin.com/note/work-1', false)
+    expect(mocks.render).toHaveBeenCalledOnce()
+    expect(sendMsg).toHaveBeenCalledExactlyOnceWith({ type: 'poster' })
+    expect(mocks.addAwemeCache).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', 'group-1', 'post')
+    expect(mocks.buildImages).not.toHaveBeenCalled()
+    expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
+    expect(mocks.downloadVideo).not.toHaveBeenCalled()
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
 
   it('buildDouyinWorkImageMessages 的实参整体', async () => {
     await runWork(imageWork())
@@ -607,13 +664,14 @@ describe('图集作品的二次解析', () => {
   })
 
   it('getDouyinID 识别出的不是 one_work：不构建图集，只发卡', async () => {
-    mocks.getDouyinId.mockImplementationOnce(async () => ({ type: 'user_dynamic', is_mp4: true }))
+    mocks.getDouyinId.mockImplementationOnce(async () => parseSucceeded({ type: 'user_dynamic', is_mp4: true }))
 
     await runWork(imageWork())
 
     expect(mocks.buildImages).not.toHaveBeenCalled()
     expect(sendMsg).toHaveBeenCalledOnce()
     expect(mocks.addAwemeCache).toHaveBeenCalledOnce()
+    expect(mocks.getDouyinId).toHaveBeenCalledExactlyOnceWith('https://www.douyin.com/note/work-1', false)
   })
 
   it('一张图都没解析出来：warn 一条，只发卡', async () => {

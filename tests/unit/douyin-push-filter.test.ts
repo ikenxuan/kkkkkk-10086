@@ -1,6 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
+import { parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 
 const shouldFilterMock = vi.hoisted(() => vi.fn())
+const getDouyinIdMock = vi.hoisted(() => vi.fn<typeof getDouyinID>())
 
 vi.mock('../../src/module/utils/index', () => ({
   Base: class {
@@ -24,7 +28,7 @@ vi.mock('../../src/module/db/index', () => ({
 }))
 
 vi.mock('../../src/module/platform/douyin/getid', () => ({
-  getDouyinID: vi.fn()
+  getDouyinID: getDouyinIdMock.mockResolvedValue(parseUnresolved('过滤辅助方法不执行链接识别'))
 }))
 
 vi.mock('../../src/module/platform/common/live-photo', () => ({
@@ -54,8 +58,13 @@ const {
 const { getDouyinMusicUrl } = await import('../../src/module/platform/douyin/shared/music-url')
 
 beforeEach(() => {
+  getDouyinIdMock.mockClear()
   shouldFilterMock.mockReset()
   shouldFilterMock.mockResolvedValue(false)
+})
+
+afterEach(() => {
+  expect(getDouyinIdMock).not.toHaveBeenCalled()
 })
 
 describe('normalizePushTypes', () => {

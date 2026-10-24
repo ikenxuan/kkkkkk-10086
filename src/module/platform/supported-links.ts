@@ -1,3 +1,4 @@
+import { BILIBILI_HOST_SUFFIXES, DOUYIN_HOST_SUFFIXES, KUAISHOU_HOST_SUFFIXES, XIAOHONGSHU_HOST_SUFFIXES } from './link-hosts'
 import Config from '@/module/utils/config/Config'
 import { getConfigValue, isVideoToolEnabled } from '@/module/utils/config/app-config'
 import type { MessageContent, MessageElement } from '@/types/message'
@@ -32,26 +33,26 @@ const isEnabled = (value: boolean | undefined, fallback?: boolean): boolean =>
 export const SUPPORTED_PLATFORM_REGISTRY: readonly SupportedPlatformRegistration[] = [
   {
     platform: 'douyin',
-    hosts: ['douyin.com', 'iesdouyin.com', 'webcast.amemv.com', 'aweme.snssdk.com'],
+    hosts: DOUYIN_HOST_SUFFIXES,
     isEnabled: () => isEnabled(Config.douyin?.switch, Config.douyin?.douyintool)
   },
   {
     platform: 'bilibili',
-    hosts: ['bilibili.com', 'b23.tv', 'bili2233.cn'],
+    hosts: BILIBILI_HOST_SUFFIXES,
     // 用户直接发裸工作号，正文里一个域名都没有。
     routeHints: [/^BV[1-9a-zA-Z]{10}$/, /^av\d+$/],
     isEnabled: () => isEnabled(Config.bilibili?.switch, Config.bilibili?.bilibilitool)
   },
   {
     platform: 'kuaishou',
-    hosts: ['kuaishou.com'],
+    hosts: KUAISHOU_HOST_SUFFIXES,
     // 快手 App 的分享文案把内容夹在两个「快手」之间、整条消息不带 URL；用 `[\s\S]` 不用 `.` 是因为文案多行而 `.` 不跨行
     routeHints: [/快手[\s\S]*快手/],
     isEnabled: () => isEnabled(Config.kuaishou?.switch, Config.kuaishou?.kuaishoutool)
   },
   {
     platform: 'xiaohongshu',
-    hosts: ['xiaohongshu.com', 'xhslink.com', 'xhslink.cn'],
+    hosts: XIAOHONGSHU_HOST_SUFFIXES,
     isEnabled: () => isEnabled(Config.xiaohongshu?.switch)
   }
 ]

@@ -12,6 +12,7 @@ import { fetchBilibiliLiveStream } from '@/module/platform/bilibili/parse/live-s
 import type { CommandEvent } from '@/types/message'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
 
 /** 配置缺项时的录制时长，秒。与 `config/default_config/*.yaml` 里的 `live.maxDuration` 同值 */
 const DEFAULT_RECORD_SECONDS = 300
@@ -70,8 +71,9 @@ const resolveMaxDuration = (configuredSeconds: number | undefined): { ms: number
 
 /** 抖音：链接 -> 直播间 -> flv 档位 */
 const resolveDouyinSource = async (url: string, quality?: string): Promise<LiveSourceResult> => {
-  const idData = await getDouyinID(url)
-  if (idData.type !== 'live_room_detail') {
+  const idAttempt = await getDouyinID(url)
+  const idData = isParseUnresolved(idAttempt) ? undefined : idAttempt.value
+  if (idData?.type !== 'live_room_detail') {
     return { ok: false, message: '这条抖音链接不是直播间，录直播只认直播间链接' }
   }
 
@@ -116,8 +118,9 @@ const resolveDouyinSource = async (url: string, quality?: string): Promise<LiveS
 
 /** B站：链接 -> 房间号 -> playurl */
 const resolveBilibiliSource = async (url: string, qn?: number): Promise<LiveSourceResult> => {
-  const idData = await getBilibiliID(url)
-  if (idData.type !== 'live_room_detail' || !idData.room_id) {
+  const idAttempt = await getBilibiliID(url)
+  const idData = isParseUnresolved(idAttempt) ? undefined : idAttempt.value
+  if (idData?.type !== 'live_room_detail' || !idData.room_id) {
     return { ok: false, message: '这条B站链接不是直播间，录直播只认直播间链接' }
   }
 

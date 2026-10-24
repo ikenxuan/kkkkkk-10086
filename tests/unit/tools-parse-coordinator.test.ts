@@ -7,15 +7,20 @@ import {
   type ParseJobIdentity,
   type ParseReactionPort
 } from '../../src/module/utils/parse/ParseCoordinator'
-import { parseSucceeded, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
 import type { ParseTask } from '../../src/module/utils/parse/ParseScheduler'
+import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bilibili/getid'
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
+import type GetKuaishouID from '../../src/module/platform/kuaishou/getid'
+import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 
-const getDouyinIdMock = vi.hoisted(() => vi.fn())
+const getDouyinIdMock = vi.hoisted(() => vi.fn<typeof getDouyinID>())
 const douyinResourcesMock = vi.hoisted(() => vi.fn())
-const getBilibiliIdMock = vi.hoisted(() => vi.fn())
+const getBilibiliIdMock = vi.hoisted(() => vi.fn<typeof getBilibiliID>())
 const bilibiliResourcesMock = vi.hoisted(() => vi.fn())
-const getKuaishouIdMock = vi.hoisted(() => vi.fn())
+const getKuaishouIdMock = vi.hoisted(() => vi.fn<typeof GetKuaishouID>())
+const getXiaohongshuIdMock = vi.hoisted(() => vi.fn<typeof getXiaohongshuID>())
 const getReplyMessageMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 const wrapWithErrorHandlerMock = vi.hoisted(() => vi.fn())
@@ -58,7 +63,7 @@ vi.mock('../../src/module/platform/kuaishou/index', () => ({
 }))
 
 vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
-  getXiaohongshuID: vi.fn(),
+  getXiaohongshuID: getXiaohongshuIdMock,
   Xiaohongshu: class {}
 }))
 
@@ -163,11 +168,16 @@ beforeEach(() => {
   submittedIdentities.length = 0
   wrapWithErrorHandlerMock.mockImplementation((fn: (...args: unknown[]) => unknown) => async (...args: unknown[]) => await fn(...args))
   getReplyMessageMock.mockImplementation(async (event: { msg?: string }) => event.msg || '')
-  getDouyinIdMock.mockResolvedValue({ type: 'one_work', aweme_id: '7345' })
+  getDouyinIdMock.mockReset()
+  getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'one_work', aweme_id: '7345' }))
   douyinResourcesMock.mockReset()
   bilibiliResourcesMock.mockReset()
   getBilibiliIdMock.mockReset()
+  getBilibiliIdMock.mockResolvedValue(parseUnresolved('协调器替身未提供B站解析结果'))
   getKuaishouIdMock.mockReset()
+  getKuaishouIdMock.mockResolvedValue(parseUnresolved('协调器替身未提供快手解析结果'))
+  getXiaohongshuIdMock.mockReset()
+  getXiaohongshuIdMock.mockResolvedValue(parseUnresolved('协调器替身未提供小红书解析结果'))
 })
 
 afterEach(() => {
@@ -175,6 +185,39 @@ afterEach(() => {
 })
 
 describe('kkkTools parse coordination', () => {
+  it('抖音 getid 未解析由协调器标记失败且只 warn 一次，后续B站仍成功', async () => {
+    const douyinUrl = 'https://www.douyin.com/user/aaa'
+    const bilibiliUrl = 'https://www.bilibili.com/video/BV1xx411c7mD'
+    const reason = '无法识别的抖音链接，getid 判为 type: undefined（原始链接见 [抖音链接] 那条 warn）'
+    getDouyinIdMock.mockResolvedValueOnce(parseUnresolved(reason))
+    getBilibiliIdMock.mockResolvedValueOnce(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
+    bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded())
+    const event = {
+      msg: `${douyinUrl} ${bilibiliUrl}`,
+      group_id: 10009,
+      user_id: 19,
+      self_id: 'bot',
+      message_id: 'getid-unresolved',
+      reply: vi.fn()
+    }
+    const KkkTools = kkkTools
+    const tools = Object.assign(new KkkTools(), { e: event })
+
+    await expect(tools.douyin(event)).resolves.toBe(true)
+
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(douyinUrl)
+    expect(douyinResourcesMock).not.toHaveBeenCalled()
+    expect(getBilibiliIdMock).toHaveBeenCalledExactlyOnceWith(bilibiliUrl)
+    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith({ type: 'one_video', bvid: 'BV1xx411c7mD' })
+    expect(recordParseMock).toHaveBeenCalledExactlyOnceWith('10009', '19', 'bilibili', expect.any(Object))
+    const states = reactionStates.get('getid-unresolved') ?? []
+    expect(states.filter(state => state === 'failed')).toHaveLength(1)
+    expect(states.filter(state => state === 'succeeded')).toHaveLength(1)
+    expect(warnMock()).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason))
+    expect(tools.getContext('kkkSelection')).toBeUndefined()
+    expect(event.reply).not.toHaveBeenCalled()
+  })
+
   it('runs one winner for duplicate URLs in the same group and reacts only on that event', async () => {
     const gate = createDeferred<ParseAttempt<unknown>>()
     douyinResourcesMock.mockImplementation(async () => await gate.promise)
@@ -282,9 +325,9 @@ describe('kkkTools bilibili episode selection coordination', () => {
   const primeBilibiliSelection = async (
     tools: InstanceType<typeof kkkTools>,
     event: never,
-    idData: Record<string, unknown>
+    idData: BilibiliIdData
   ): Promise<void> => {
-    getBilibiliIdMock.mockResolvedValueOnce(idData)
+    getBilibiliIdMock.mockResolvedValueOnce(parseSucceeded(idData))
     bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded())
     tools.e = event
     await tools.bilibili(event)
@@ -384,7 +427,7 @@ describe('kkkTools bilibili episode selection coordination', () => {
     const first = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const second = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const link = 'https://www.bilibili.com/bangumi/play/ep6006'
-    getBilibiliIdMock.mockResolvedValue({ type: 'bangumi_video_info', isEpid: true, realid: 'ep6006' })
+    getBilibiliIdMock.mockResolvedValue(parseSucceeded({ type: 'bangumi_video_info', isEpid: true, realid: 'ep6006' }))
 
     const gate = createDeferred<ParseAttempt<unknown>>()
     bilibiliResourcesMock.mockImplementation(async () => await gate.promise)
@@ -653,7 +696,7 @@ describe('kkkTools 指纹构造失败不再静默', () => {
 
   it('目标正常时不会误报，照旧进队列并跑 handler', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
-    getBilibiliIdMock.mockResolvedValue({ type: 'one_video', bvid: 'BV1xx411c7mD' })
+    getBilibiliIdMock.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
     bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
 
     await expect(
@@ -732,7 +775,7 @@ describe('kkkTools 链接派发的去重与配额', () => {
   it('每条链接都带上发消息的人做 owner，提交顺序等于链接在正文里的顺序', async () => {
     douyinResourcesMock.mockResolvedValue(parseSucceeded())
     bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
-    getBilibiliIdMock.mockResolvedValue({ type: 'one_video', bvid: 'BV1xx411c7mD' })
+    getBilibiliIdMock.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const { event } = createQuotaEvent(
       '先 https://www.bilibili.com/video/BV1xx411c7mD 再 https://www.douyin.com/video/7345',
@@ -840,7 +883,7 @@ describe('kkkTools 录直播的指纹隔离', () => {
 
   it('录制和普通解析同一个直播间算出不同指纹，两件事各跑一次', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
-    getDouyinIdMock.mockResolvedValue({ type: 'live_room_detail', room_id: '26139686' })
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', room_id: '26139686' }))
     recordLiveRoomMock.mockImplementation(async () => true)
 
     // 先把普通解析卡在 handler 里、让它的指纹留在 pending 表上，

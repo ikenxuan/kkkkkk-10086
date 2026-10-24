@@ -1,4 +1,6 @@
+import { DOUYIN_HOST_SUFFIXES } from '@/module/platform/link-hosts'
 import { baseHeaders, Networks } from '@/module/utils/index'
+import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 抖音数据类型 */
@@ -18,7 +20,7 @@ export type DouyinDataType =
 
 /** 抖音链接解析结果 */
 export interface DouyinIdData {
-  type: DouyinDataType
+  type: Exclude<DouyinDataType, 'undefined'>
   /** 该作品是否为视频 */
   is_mp4?: boolean
   aweme_id?: string
@@ -29,9 +31,6 @@ export interface DouyinIdData {
 
 /** 链接模式匹配表项：[类型名称, 匹配函数, 提取函数] */
 type UrlPattern = [string, (url: string) => boolean, (url: string) => DouyinIdData]
-
-/** 与 supported-links 注册表的抖音 hosts 一致；不直接引注册表是因为它静态带着 Config */
-const DOUYIN_HOST_SUFFIXES = ['douyin.com', 'iesdouyin.com', 'webcast.amemv.com', 'aweme.snssdk.com']
 
 /**
  * 短链展开前的主机校验：下面两跳请求都会跟随重定向，不拦的话消息里伪装成抖音链接的内网地址也会被请求（SSRF）。
@@ -48,17 +47,18 @@ const isDouyinHost = (url: string): boolean => {
 }
 
 /**
- * 解析抖音分享链接，返回作品ID对象
+ * 未解析状态与原始 ID 对象分开，避免失败哨兵进入下游
  * @param url 分享链接
  * @param log 是否记录日志
  */
-export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData> => {
+export const getDouyinID = async (url: string, log = true): Promise<ParseAttempt<DouyinIdData>> => {
+  const reason = '无法识别的抖音链接，getid 判为 type: undefined（原始链接见 [抖音链接] 那条 warn）'
   // 直接返回而不是拿原串去套下面的模式：`https://任意站/video/123` 也会被认成作品号
   if (!isDouyinHost(url)) {
     if (log) kkkLogger.warn(`[抖音链接] 不是抖音域名，不展开: ${url}`)
-    return { type: 'undefined' }
+    return parseUnresolved(reason)
   }
-  let result: DouyinIdData = { type: 'undefined' }
+  let result: DouyinIdData | undefined
   let longLink = ''
   try {
     longLink = await new Networks({
@@ -68,7 +68,7 @@ export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData
 
     if (!longLink || longLink === '') {
       kkkLogger.error('获取抖音长链接失败，请稍后再试')
-      return { type: 'undefined' }
+      return parseUnresolved(reason)
     }
 
     if (longLink === url) {
@@ -155,8 +155,8 @@ export const getDouyinID = async (url: string, log = true): Promise<DouyinIdData
   } catch (error) {
     kkkLogger.error('[抖音链接] 解析失败:', error)
   }
-  if (result.type === 'undefined' && log) {
+  if (!result && log) {
     kkkLogger.warn(`[抖音链接] 无法识别的链接: ${longLink}`)
   }
-  return result
+  return result ? parseSucceeded(result) : parseUnresolved(reason)
 }

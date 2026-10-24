@@ -19,6 +19,18 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 
 import { getPluginConstructor } from '../../src/module/loader/index'
+import { parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
+import type { getBilibiliID } from '../../src/module/platform/bilibili/getid'
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
+import type GetKuaishouID from '../../src/module/platform/kuaishou/getid'
+import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
+
+const getidMocks = vi.hoisted(() => ({
+  bilibili: vi.fn<typeof getBilibiliID>(),
+  douyin: vi.fn<typeof getDouyinID>(),
+  kuaishou: vi.fn<typeof GetKuaishouID>(),
+  xiaohongshu: vi.fn<typeof getXiaohongshuID>()
+}))
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/baseline/app-contract.json', import.meta.url))
 
@@ -85,7 +97,7 @@ vi.mock('../../src/module/db/index', () => ({
 vi.mock('../../src/module/platform/bilibili/index', () => ({
   Bilibili: class {},
   Bilibilipush: class {},
-  getBilibiliID: vi.fn()
+  getBilibiliID: getidMocks.bilibili.mockResolvedValue(parseUnresolved('加载契约不执行B站解析'))
 }))
 // 两个平台合到一份替身里：amagiClient 是同一个模块，分两次 vi.mock 同一路径
 // 后一次会静默盖掉前一次。任何方法都返回 undefined，同旧的 `getXData: vi.fn()`。
@@ -99,7 +111,7 @@ vi.mock('../../src/module/platform/bilibili/login', () => ({ bilibiliLogin: vi.f
 vi.mock('../../src/module/platform/douyin/index', () => ({
   DouYin: class {},
   DouYinpush: class {},
-  getDouyinID: vi.fn()
+  getDouyinID: getidMocks.douyin.mockResolvedValue(parseUnresolved('加载契约不执行抖音解析'))
 }))
 // 直播录制流水线只在 rule 命中时才跑，契约测试只实例化 app。挡掉它是因为它的真实
 // 依赖链（FFmpeg / Base / bilibili 取流）会绕过上面那个 utils barrel 替身去要真的
@@ -111,12 +123,12 @@ vi.mock('../../src/module/platform/douyin/push/push-preview', () => ({ DouyinPus
 vi.mock('../../src/module/platform/kuaishou/index', () => ({
   KuaiShou: class {},
   KuaishouData: vi.fn(),
-  GetKuaishouID: vi.fn()
+  GetKuaishouID: getidMocks.kuaishou.mockResolvedValue(parseUnresolved('加载契约不执行快手解析'))
 }))
 
 vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   Xiaohongshu: class {},
-  getXiaohongshuID: vi.fn()
+  getXiaohongshuID: getidMocks.xiaohongshu.mockResolvedValue(parseUnresolved('加载契约不执行小红书解析'))
 }))
 
 vi.mock('../../src/runtime/update', () => ({ update: class {} }))
@@ -253,6 +265,10 @@ describe('app 契约', () => {
 })
 
 describe('app 契约的结构约束', () => {
+  it('仅加载与实例化 app 不执行任何平台 getid', () => {
+    for (const getid of Object.values(getidMocks)) expect(getid).not.toHaveBeenCalled()
+  })
+
   // 多一个导出就整文件拒载，用户看到的是命令凭空消失：`buildHelpGroups` 为了让测试
   // 读到菜单数据挂在 help.ts 上，`#kkk帮助` 和 `#kkk版本` 就这么一起没了一整个版本。
   it('每个 app 文件只有一个具名导出，且 loader 认它是插件构造函数', () => {

@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { DouyinIdData, getDouyinID } from '../../src/module/platform/douyin/getid'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
+
 const configMock = vi.hoisted(() => {
   const douyin = {
     douyinTip: [] as string[],
@@ -26,7 +29,7 @@ const downloadVideoMock = vi.hoisted(() => vi.fn())
 const isDouyinVideoMock = vi.hoisted(() => vi.fn())
 const addAwemeCacheMock = vi.hoisted(() => vi.fn())
 const shouldFilterMock = vi.hoisted(() => vi.fn())
-const getDouyinIdMock = vi.hoisted(() => vi.fn())
+const getDouyinIdMock = vi.hoisted(() => vi.fn<typeof getDouyinID>())
 const guardedDouyinDataMock = vi.hoisted(() => vi.fn())
 
 // 方法名汇进同一个 spy：guard 表里的方法走 guardedDouyinDataMock，其余走 douyinDataMock；
@@ -189,7 +192,7 @@ beforeEach(() => {
   shouldFilterMock.mockReset()
   shouldFilterMock.mockResolvedValue(false)
   getDouyinIdMock.mockReset()
-  getDouyinIdMock.mockResolvedValue({ type: 'one_work', is_mp4: true })
+  getDouyinIdMock.mockImplementation(async () => parseSucceeded({ type: 'one_work', is_mp4: true }))
   guardedDouyinDataMock.mockReset()
   guardedDouyinDataMock.mockResolvedValue({})
 })
@@ -828,23 +831,136 @@ describe('Douyin migration regressions', () => {
     })
   })
 
+  const previewCases = [
+    { entry: 'renderWork', message: '该链接不是作品链接，请提供视频/图集/文章链接' },
+    { entry: 'favorite', message: '需要用户主页链接以测试喜欢列表推送' },
+    { entry: 'recommend', message: '需要用户主页链接以测试推荐列表推送' },
+    { entry: 'renderLive', message: '需要用户主页链接以检查直播状态' }
+  ] as const
+
+  it.each(previewCases)('$entry 未解析时不查询接口或渲染', async ({ entry, message }) => {
+    const url = 'https://douyin.test/unresolved'
+    getDouyinIdMock.mockResolvedValue(parseUnresolved('链接无法识别'))
+    const preview = new DouyinPushPreview({} as never)
+
+    const result = entry === 'favorite' || entry === 'recommend'
+      ? await preview.renderList(entry, url)
+      : await preview[entry](url)
+
+    expect(result).toEqual({ ok: false, message })
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).not.toHaveBeenCalled()
+    expect(guardedDouyinDataMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: '作品缺 aweme_id', entry: 'renderWork', iddata: { type: 'one_work' }, message: '该链接不是作品链接，请提供视频/图集/文章链接' },
+    { name: '作品类型不符', entry: 'renderWork', iddata: { type: 'user_dynamic', aweme_id: 'work-1' }, message: '该链接不是作品链接，请提供视频/图集/文章链接' },
+    { name: '喜欢列表缺 sec_uid', entry: 'favorite', iddata: { type: 'user_dynamic' }, message: '需要用户主页链接以测试喜欢列表推送' },
+    { name: '推荐列表缺 sec_uid', entry: 'recommend', iddata: { type: 'user_dynamic' }, message: '需要用户主页链接以测试推荐列表推送' },
+    { name: '喜欢列表类型不符', entry: 'favorite', iddata: { type: 'one_work', sec_uid: 'sec-1' }, message: '需要用户主页链接以测试喜欢列表推送' },
+    { name: '推荐列表类型不符', entry: 'recommend', iddata: { type: 'one_work', sec_uid: 'sec-1' }, message: '需要用户主页链接以测试推荐列表推送' },
+    { name: '主页直播缺 sec_uid', entry: 'renderLive', iddata: { type: 'user_dynamic' }, message: '旧版链接解析器无法从直播间直链反查 sec_uid，请提供用户主页分享链接' },
+    { name: '直播直链缺 sec_uid', entry: 'renderLive', iddata: { type: 'live_room_detail', room_id: 'room-1' }, message: '旧版链接解析器无法从直播间直链反查 sec_uid，请提供用户主页分享链接' },
+    { name: '直播类型不符', entry: 'renderLive', iddata: { type: 'one_work', sec_uid: 'sec-1' }, message: '需要用户主页链接以检查直播状态' }
+  ] satisfies Array<{
+    name: string
+    entry: typeof previewCases[number]['entry']
+    iddata: DouyinIdData
+    message: string
+  }>)('成功识别但$name 时不查询接口或渲染', async ({ entry, iddata, message }) => {
+    const url = 'https://douyin.test/missing-field'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded(iddata))
+    const preview = new DouyinPushPreview({} as never)
+
+    const result = entry === 'favorite' || entry === 'recommend'
+      ? await preview.renderList(entry, url)
+      : await preview[entry](url)
+
+    expect(result).toEqual({ ok: false, message })
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).not.toHaveBeenCalled()
+    expect(guardedDouyinDataMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
+  })
+
+  it.each(previewCases)('$entry 的 getid 异常原样向上传递', async ({ entry }) => {
+    const url = 'https://douyin.test/rejected'
+    const error = new Error('getid rejected')
+    getDouyinIdMock.mockRejectedValue(error)
+    const preview = new DouyinPushPreview({} as never)
+
+    const result = entry === 'favorite' || entry === 'recommend'
+      ? preview.renderList(entry, url)
+      : preview[entry](url)
+
+    await expect(result).rejects.toBe(error)
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).not.toHaveBeenCalled()
+    expect(guardedDouyinDataMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
+  })
+
+  it('作品预览解包成功ID后才查询作品和作者', async () => {
+    const url = 'https://douyin.test/work-1'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'one_work', aweme_id: 'work-1' }))
+    douyinDataMock.mockResolvedValueOnce(workDetail)
+      .mockResolvedValueOnce({ data: { user: { nickname: 'author' } } })
+    renderMock.mockResolvedValue('image')
+
+    const result = await new DouyinPushPreview({} as never).renderWork(url)
+
+    expect(result).toEqual({ ok: true, image: 'image' })
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).toHaveBeenCalledTimes(2)
+    expect(douyinDataMock).toHaveBeenNthCalledWith(1, 'parseWork', { aweme_id: 'work-1' })
+    expect(douyinDataMock).toHaveBeenNthCalledWith(2, 'fetchUserProfile', { sec_uid: 'sec-1' })
+    expect(guardedDouyinDataMock).not.toHaveBeenCalled()
+    expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/dynamic', expect.objectContaining({ desc: 'work' }))
+  })
+
   it('previews favorite and recommend lists through the guarded API wrapper', async () => {
-    getDouyinIdMock.mockResolvedValue({ type: 'user_dynamic', sec_uid: 'sec-1' })
+    const url = 'https://douyin.test/user'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'sec-1' }))
     douyinDataMock.mockResolvedValue({ data: { user: { nickname: 'author' } } })
     guardedDouyinDataMock.mockResolvedValue({ data: { aweme_list: [{ desc: 'work' }] } })
     renderMock.mockResolvedValue('image')
 
-    const result = await new DouyinPushPreview({} as never).renderList('favorite', 'https://douyin.test/user')
+    const result = await new DouyinPushPreview({} as never).renderList('favorite', url)
 
     expect(result).toEqual({ ok: true, image: 'image' })
-    expect(guardedDouyinDataMock).toHaveBeenCalledWith('fetchUserFavoriteList', {
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchUserProfile', { sec_uid: 'sec-1' })
+    expect(guardedDouyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchUserFavoriteList', {
       sec_uid: 'sec-1',
       number: 1
     })
+    expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/dynamic', expect.objectContaining({ desc: 'work' }))
+  })
+
+  it('推荐列表预览解包成功ID，查询参数与喜欢列表分开', async () => {
+    const url = 'https://douyin.test/user'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'sec-1' }))
+    douyinDataMock.mockResolvedValue({ data: { user: { nickname: 'author' } } })
+    guardedDouyinDataMock.mockResolvedValue({ data: { aweme_list: [{ desc: 'work' }] } })
+    renderMock.mockResolvedValue('image')
+
+    const result = await new DouyinPushPreview({} as never).renderList('recommend', url)
+
+    expect(result).toEqual({ ok: true, image: 'image' })
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchUserProfile', { sec_uid: 'sec-1' })
+    expect(guardedDouyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchUserRecommendList', {
+      sec_uid: 'sec-1',
+      number: 1
+    })
+    expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/dynamic', expect.objectContaining({ desc: 'work' }))
   })
 
   it('previews live details through the guarded API wrapper', async () => {
-    getDouyinIdMock.mockResolvedValue({ type: 'user_dynamic', sec_uid: 'sec-1' })
+    const url = 'https://douyin.test/user'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'sec-1' }))
     douyinDataMock.mockResolvedValue({
       data: {
         user: {
@@ -859,18 +975,68 @@ describe('Douyin migration regressions', () => {
     guardedDouyinDataMock.mockResolvedValue(liveData)
     renderMock.mockResolvedValue('image')
 
-    const result = await new DouyinPushPreview({} as never).renderLive('https://douyin.test/user')
+    const result = await new DouyinPushPreview({} as never).renderLive(url)
 
     expect(result).toEqual({ ok: true, image: 'image' })
-    expect(guardedDouyinDataMock).toHaveBeenCalledWith('fetchLiveRoomInfo', {
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchUserProfile', { sec_uid: 'sec-1' })
+    expect(guardedDouyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchLiveRoomInfo', {
       room_id: 'room-1',
       web_rid: 'web-1'
     })
+    expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/live', expect.objectContaining({ room_id: 'web-1' }))
+  })
+
+  it.each([
+    { webRid: 'web-1', idRoom: 'id-room', expectedRoom: 'web-1' },
+    { webRid: '', idRoom: 'id-room', expectedRoom: 'id-room' },
+    { webRid: undefined, idRoom: undefined, expectedRoom: '' }
+  ])('直播预览分享房间号按 web_rid → ID → 空串回退：$expectedRoom', async ({ webRid, idRoom, expectedRoom }) => {
+    const url = 'https://douyin.test/live'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', sec_uid: 'sec-1', room_id: idRoom }))
+    douyinDataMock.mockResolvedValue({
+      data: {
+        user: {
+          nickname: 'author',
+          live_status: 1,
+          room_id_str: 'room-1',
+          room_data: JSON.stringify({ owner: { web_rid: webRid } })
+        }
+      }
+    })
+    guardedDouyinDataMock.mockResolvedValue({ data: { data: [{ title: 'Live' }] } })
+    renderMock.mockResolvedValue('image')
+
+    expect(await new DouyinPushPreview({} as never).renderLive(url)).toEqual({ ok: true, image: 'image' })
+
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchUserProfile', { sec_uid: 'sec-1' })
+    expect(guardedDouyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchLiveRoomInfo', {
+      room_id: 'room-1',
+      web_rid: webRid ?? ''
+    })
+    expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/live', expect.objectContaining({ room_id: expectedRoom }))
+  })
+
+  it.each([
+    { user: { nickname: 'author', live_status: 0, room_data: '{}' }, message: 'author 当前未在直播' },
+    { user: { nickname: 'author', live_status: 1 }, message: '未获取到直播间信息' }
+  ])('直播预览保留取用户后的失败分支：$message', async ({ user, message }) => {
+    const url = 'https://douyin.test/user'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'sec-1' }))
+    douyinDataMock.mockResolvedValue({ data: { user } })
+
+    expect(await new DouyinPushPreview({} as never).renderLive(url)).toEqual({ ok: false, message })
+
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(url, false)
+    expect(douyinDataMock).toHaveBeenCalledExactlyOnceWith('fetchUserProfile', { sec_uid: 'sec-1' })
+    expect(guardedDouyinDataMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
   })
 
   it('does not cache a work when rendering returns false', async () => {
     renderMock.mockResolvedValue(false)
-    getDouyinIdMock.mockResolvedValue({ type: 'one_work', is_mp4: true })
+    getDouyinIdMock.mockImplementation(async () => parseSucceeded({ type: 'one_work', is_mp4: true }))
 
     const pushItem = {
       create_time: 0,

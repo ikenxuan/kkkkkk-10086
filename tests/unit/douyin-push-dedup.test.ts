@@ -9,6 +9,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
+import { parseSucceeded } from '../../src/module/utils/parse/parse-outcome'
+
 const douyinDataMock = vi.hoisted(() => vi.fn())
 const guardedDouyinDataMock = vi.hoisted(() => vi.fn())
 /**
@@ -28,7 +31,7 @@ const douyinFetcherStub = vi.hoisted(() => new Proxy({}, {
       : await douyinDataMock(method, options)
 }))
 const renderMock = vi.hoisted(() => vi.fn())
-const getDouyinIdMock = vi.hoisted(() => vi.fn())
+const getDouyinIdMock = vi.hoisted(() => vi.fn<typeof getDouyinID>())
 const shouldFilterMock = vi.hoisted(() => vi.fn())
 /** 二维码分享链接不该再打网络请求，这个替身只用来证明那次 302 跟随已经没了 */
 const getLocationMock = vi.hoisted(() => vi.fn())
@@ -205,7 +208,7 @@ beforeEach(() => {
 
   shouldFilterMock.mockResolvedValue(false)
   renderMock.mockResolvedValue([{ type: 'image' }])
-  getDouyinIdMock.mockResolvedValue({ type: 'one_work', is_mp4: true })
+  getDouyinIdMock.mockImplementation(async () => parseSucceeded({ type: 'one_work', is_mp4: true }))
   douyinDataMock.mockResolvedValue(userProfile)
   guardedDouyinDataMock.mockResolvedValue({ data: { aweme_list: [] } })
 })
@@ -300,6 +303,7 @@ describe('抖音推送的已推标记时机', () => {
     expect(await new DouYinpush().getdata({ 'post_work-1': workPushItem() } as never)).toBe(true)
 
     expect(sendMsgMock).toHaveBeenCalledTimes(1)
+    expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith('https://www.douyin.com/video/work-1', false)
     expect(addAwemeCacheMock).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', '999', 'post')
   })
 
@@ -328,6 +332,8 @@ describe('抖音推送的已推标记时机', () => {
     expect(await new DouYinpush().getdata({ 'post_work-1': workPushItem() } as never)).toBe(true)
 
     expect(sendMsgMock).not.toHaveBeenCalled()
+    expect(getDouyinIdMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
     expect(addAwemeCacheMock).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', '999', 'post')
   })
 })

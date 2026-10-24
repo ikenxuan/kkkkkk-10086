@@ -1,5 +1,6 @@
 import { baseHeaders, Networks } from '@/module/utils/index'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
+import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** B站数据类型 */
@@ -24,7 +25,7 @@ export type BilibiliDataType =
 
 /** B站链接解析结果 */
 export interface BilibiliIdData {
-  type: BilibiliDataType
+  type: Exclude<BilibiliDataType, 'undefined'>
   /** 集数（可选） */
   Episode?: string
   bvid?: string
@@ -84,7 +85,7 @@ const extractLiveRoomId = (link: string): string | undefined =>
   /live\.bilibili\.com(?:\/[^/?#]*)*?\/(\d+)(?:[/?#]|$)/.exec(link)?.[1]
 
 /**
- * 解析 B站 分享链接，返回作品 ID 对象；`dependencies` 缺省用统一 B站 API wrapper
+ * 未解析状态与原始 ID 对象分开，避免失败哨兵进入下游；`dependencies` 缺省用统一 B站 API wrapper
  * @param url 分享链接
  * @param log 是否记录日志
  * @param dependencies 可注入的 av 号转换实现，缺省使用统一 B站 API wrapper
@@ -93,8 +94,9 @@ export const getBilibiliID = async (
   url: string,
   log = true,
   dependencies: BilibiliIdDependencies = getDefaultDependencies()
-): Promise<BilibiliIdData> => {
-  let result: BilibiliIdData = { type: 'undefined' }
+): Promise<ParseAttempt<BilibiliIdData>> => {
+  const reason = '无法识别的B站链接，getid 判为 type: undefined（原始链接见 [B站链接] 那条 warn）'
+  let result: BilibiliIdData | undefined
   let longLink = ''
   const absoluteUrl = ensureAbsoluteUrl(url)
   try {
@@ -105,7 +107,7 @@ export const getBilibiliID = async (
 
     if (!longLink || longLink === '') {
       kkkLogger.error('获取B站长链接失败，请稍后再试')
-      return { type: 'undefined' }
+      return parseUnresolved(reason)
     }
 
     // 长链接和入参一样说明 getLongLink() 没跟出重定向，用 fetch 再试一次；比较对象必须是补过协议的 absoluteUrl，拿原始 url 比时裸域名输入永远不相等，这条兜底会被无声跳过
@@ -226,8 +228,8 @@ export const getBilibiliID = async (
   } catch (error) {
     kkkLogger.error('[B站链接] 解析失败:', error)
   }
-  if (result.type === 'undefined' && log) {
+  if (!result && log) {
     kkkLogger.warn('[B站链接] 无法识别的链接:', longLink)
   }
-  return result
+  return result ? parseSucceeded(result) : parseUnresolved(reason)
 }

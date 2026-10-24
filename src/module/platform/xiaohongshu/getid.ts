@@ -1,5 +1,6 @@
 import axios from 'axios'
 import type { XiaohongshuNoteId } from './types'
+import { XIAOHONGSHU_HOST_SUFFIXES } from '@/module/platform/link-hosts'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -58,9 +59,6 @@ const pickToken = (link: string): string | undefined => {
     return token ? safeDecode(token) : undefined
   }
 }
-
-/** 与 supported-links 注册表的小红书 hosts 一致；不直接引注册表是因为它静态带着 Config */
-const XIAOHONGSHU_HOST_SUFFIXES = ['xiaohongshu.com', 'xhslink.com', 'xhslink.cn']
 
 /**
  * 短链展开前的主机校验：axios 会跟随重定向，不拦的话消息里伪装成小红书链接的内网地址也会被请求（SSRF）。

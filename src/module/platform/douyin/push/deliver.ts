@@ -15,6 +15,7 @@ import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platfor
 import { isRecord } from '@/module/utils/primitives/record'
 import type { DouyinPushEvent, DouyinPushItem, DouyinSkipCheckItem, DouyinWorkDetailData, PushTarget, WillBePushList } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { DOUYIN_PUSH_TYPE_LABELS } from './subscription'
 
 /**
@@ -37,7 +38,7 @@ const douyinBaseHeaders = () => ({
  */
 interface DouyinPushCard {
   actualAwemeId: string
-  iddata: DouyinIdData
+  iddata: DouyinIdData | undefined
   img: Awaited<ReturnType<typeof Render>>
   isArticle: boolean
   isImage: boolean
@@ -108,17 +109,18 @@ const renderPushCard = async (awemeId: string, pushItem: DouyinPushItem): Promis
   const Detail_Data = pushItem.Detail_Data
   const skip = await skipDynamic(pushItem)
   let img: Awaited<ReturnType<typeof Render>> = false
-  let iddata: DouyinIdData = { is_mp4: true, type: 'one_work' }
+  let iddata: DouyinIdData | undefined
 
   if (!skip) {
-    iddata = await getDouyinID(Detail_Data?.share_url || 'https://live.douyin.com/' + Detail_Data?.room_data?.owner?.web_rid, false)
+    const idAttempt = await getDouyinID(Detail_Data?.share_url || 'https://live.douyin.com/' + Detail_Data?.room_data?.owner?.web_rid, false)
+    if (!isParseUnresolved(idAttempt)) iddata = idAttempt.value
   }
   const workData = Detail_Data as DouyinWorkDetailData
   const workDetail = workData as Parameters<typeof isDouyinArticle>[0]
   const isArticle = isDouyinArticle(workDetail)
   const isVideo = isDouyinVideo(workDetail)
   const isImage = isDouyinImage(workDetail)
-  if (!pushItem.living && iddata.type === 'one_work') iddata.is_mp4 = isVideo
+  if (!pushItem.living && iddata?.type === 'one_work') iddata.is_mp4 = isVideo
 
   if (!skip) {
     if (pushItem.living && 'room_data' in pushItem.Detail_Data && Detail_Data.live_data) {
@@ -280,7 +282,7 @@ const parsePushMedia = async (target: PushTarget, card: DouyinPushCard, e: Douyi
       } catch (error) {
         kkkLogger.error(error)
       }
-    } else if (isImage && iddata.type === 'one_work') {
+    } else if (isImage && iddata?.type === 'one_work') {
       const temp: FileInfo[] = []
 
       try {

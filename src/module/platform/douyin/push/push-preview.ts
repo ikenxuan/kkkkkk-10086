@@ -3,6 +3,7 @@ import { getDouyinID } from '@/module/platform/douyin/getid'
 import { buildDouyinLivePayload, type DouyinLiveItem, type DouyinRoomData } from '@/module/platform/douyin/shared/live'
 import { getDouyinWorkCoverUrl, type DouyinAweme } from '@/module/platform/douyin/work-type'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
 
 /** 预览渲染结果 */
 export type PushPreviewResult =
@@ -107,8 +108,9 @@ const getPartitionTitle = (liveData: LiveDataResponse | undefined): string =>
 
 export class DouyinPushPreview extends Base {
   async renderWork (url: string): Promise<PushPreviewResult> {
-    const iddata = await getDouyinID(url, false)
-    if (iddata.type !== 'one_work' || !iddata.aweme_id) {
+    const idAttempt = await getDouyinID(url, false)
+    const iddata = isParseUnresolved(idAttempt) ? undefined : idAttempt.value
+    if (iddata?.type !== 'one_work' || !iddata.aweme_id) {
       return { ok: false, message: '该链接不是作品链接，请提供视频/图集/文章链接' }
     }
 
@@ -145,8 +147,9 @@ export class DouyinPushPreview extends Base {
   }
 
   async renderList (pushType: PreviewListPushType, url: string): Promise<PushPreviewResult> {
-    const iddata = await getDouyinID(url, false)
-    if (iddata.type !== 'user_dynamic' || !iddata.sec_uid) {
+    const idAttempt = await getDouyinID(url, false)
+    const iddata = isParseUnresolved(idAttempt) ? undefined : idAttempt.value
+    if (iddata?.type !== 'user_dynamic' || !iddata.sec_uid) {
       return { ok: false, message: `需要用户主页链接以测试${pushTypeLabels[pushType]}推送` }
     }
 
@@ -193,8 +196,9 @@ export class DouyinPushPreview extends Base {
   }
 
   async renderLive (url: string): Promise<PushPreviewResult> {
-    const iddata = await getDouyinID(url, false)
-    if (iddata.type !== 'user_dynamic' && iddata.type !== 'live_room_detail') {
+    const idAttempt = await getDouyinID(url, false)
+    const iddata = isParseUnresolved(idAttempt) ? undefined : idAttempt.value
+    if (iddata?.type !== 'user_dynamic' && iddata?.type !== 'live_room_detail') {
       return { ok: false, message: '需要用户主页链接以检查直播状态' }
     }
 

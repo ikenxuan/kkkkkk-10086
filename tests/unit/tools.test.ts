@@ -1,18 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { parseSucceeded } from '../../src/module/utils/parse/parse-outcome'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 import type { ParseWorkType } from '../../src/types/database'
+import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bilibili/getid'
+import type { getDouyinID } from '../../src/module/platform/douyin/getid'
+import type GetKuaishouID from '../../src/module/platform/kuaishou/getid'
+import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 
-const getKuaishouIDMock = vi.hoisted(() => vi.fn())
+const getKuaishouIDMock = vi.hoisted(() => vi.fn<typeof GetKuaishouID>())
 const getKuaishouDataMock = vi.hoisted(() => vi.fn())
 const kuaishouActionMock = vi.hoisted(() => vi.fn())
-const getBilibiliIDMock = vi.hoisted(() => vi.fn())
+const getBilibiliIDMock = vi.hoisted(() => vi.fn<typeof getBilibiliID>())
 const bilibiliResourcesMock = vi.hoisted(() => vi.fn())
 const getStatisticsDBMock = vi.hoisted(() => vi.fn())
-const getDouyinIDMock = vi.hoisted(() => vi.fn())
+const getDouyinIDMock = vi.hoisted(() => vi.fn<typeof getDouyinID>())
 const douyinResourcesMock = vi.hoisted(() => vi.fn())
-const getXiaohongshuIDMock = vi.hoisted(() => vi.fn())
+const getXiaohongshuIDMock = vi.hoisted(() => vi.fn<typeof getXiaohongshuID>())
 const xiaohongshuResourcesMock = vi.hoisted(() => vi.fn())
 const recordParseMock = vi.hoisted(() => vi.fn())
 const recordMediaMetricsMock = vi.hoisted(() => vi.fn())
@@ -115,6 +119,12 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { kkkTools: ToolsApp } = await import('../../src/apps/tools')
+const parserConstructors = {
+  douyin: (await import('../../src/module/platform/douyin/index')).DouYin,
+  bilibili: (await import('../../src/module/platform/bilibili/index')).Bilibili,
+  kuaishou: (await import('../../src/module/platform/kuaishou/index')).KuaiShou,
+  xiaohongshu: (await import('../../src/module/platform/xiaohongshu/index')).Xiaohongshu
+}
 
 const createEvent = (userId: string, groupId = 'group-1') => ({
   msg: 'https://v.kuaishou.com/abc',
@@ -138,6 +148,7 @@ const findRule = (fnc: string): { reg: RegExp, fnc: string, index: number } => {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  for (const constructor of Object.values(parserConstructors)) vi.mocked(constructor).mockClear()
   getKuaishouIDMock.mockReset()
   getKuaishouDataMock.mockReset()
   kuaishouActionMock.mockReset()
@@ -148,18 +159,18 @@ beforeEach(() => {
     recordParse: recordParseMock,
     recordMediaMetrics: recordMediaMetricsMock
   })
-  getKuaishouIDMock.mockResolvedValue({ type: 'one_work', photoId: 'photo-1', P: '快手' })
+  getKuaishouIDMock.mockResolvedValue(parseSucceeded({ type: 'one_work', photoId: 'photo-1', P: '快手' }))
   getKuaishouDataMock.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
   kuaishouActionMock.mockResolvedValue(parseSucceeded())
-  getBilibiliIDMock.mockResolvedValue({ type: 'one_work', bvid: 'BV1234567890' })
+  getBilibiliIDMock.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1234567890' }))
   bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
   getDouyinIDMock.mockReset()
   douyinResourcesMock.mockReset()
-  getDouyinIDMock.mockResolvedValue({ type: 'live_room_detail', room_id: '26139686' })
+  getDouyinIDMock.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', room_id: '26139686' }))
   douyinResourcesMock.mockResolvedValue(parseSucceeded())
   getXiaohongshuIDMock.mockReset()
   xiaohongshuResourcesMock.mockReset()
-  getXiaohongshuIDMock.mockResolvedValue(parseSucceeded({ type: 'one_work', note_id: 'note-1' }))
+  getXiaohongshuIDMock.mockResolvedValue(parseSucceeded({ type: 'note', note_id: 'note-1' }))
   xiaohongshuResourcesMock.mockResolvedValue(parseSucceeded())
   recordParseMock.mockReset()
   recordMediaMetricsMock.mockReset()
@@ -186,6 +197,37 @@ describe('kkkTools kuaishou dispatch', () => {
     expect(getKuaishouIDMock).toHaveBeenCalledWith('https://v.kuaishou.com/abc')
     expect(getKuaishouIDMock.mock.calls[0]?.[0]).not.toEqual(expect.any(Array))
     expect(kuaishouActionMock).toHaveBeenCalledTimes(1)
+    expect(parserConstructors.kuaishou).toHaveBeenCalledExactlyOnceWith(event, { type: 'one_work', photoId: 'photo-1', P: '快手' })
+    expect(getKuaishouDataMock).toHaveBeenCalledExactlyOnceWith({ photoId: 'photo-1' })
+  })
+})
+
+describe('kkkTools getid 未解析边界', () => {
+  const cases = [
+    { platform: 'douyin', url: 'https://www.douyin.com/user/aaa', getid: getDouyinIDMock, handler: '_douyin' },
+    { platform: 'bilibili', url: 'https://www.bilibili.com/bangumi/play/ep1001', getid: getBilibiliIDMock, handler: '_bilibili' },
+    { platform: 'kuaishou', url: 'https://v.kuaishou.com/abc', getid: getKuaishouIDMock, handler: '_kuaishou' },
+    { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/abc123', getid: getXiaohongshuIDMock, handler: '_xiaohongshu' }
+  ] as const
+
+  it.each(cases)('$platform 未解析时原样交还结果，不构造解析器、不记成功或创建选集', async ({ platform, url, getid, handler }) => {
+    const unresolved = parseUnresolved('getid 无法识别链接')
+    getid.mockResolvedValueOnce(unresolved)
+    const event = { ...createEvent(`unresolved-${platform}`), msg: url }
+    const app = createApp(event)
+
+    await expect(app[handler](event)).resolves.toBe(unresolved)
+
+    expect(getid).toHaveBeenCalledExactlyOnceWith(url)
+    for (const constructor of Object.values(parserConstructors)) expect(constructor).not.toHaveBeenCalled()
+    expect(getKuaishouDataMock).not.toHaveBeenCalled()
+    expect(kuaishouActionMock).not.toHaveBeenCalled()
+    expect(bilibiliResourcesMock).not.toHaveBeenCalled()
+    expect(douyinResourcesMock).not.toHaveBeenCalled()
+    expect(xiaohongshuResourcesMock).not.toHaveBeenCalled()
+    expect(recordParseMock).not.toHaveBeenCalled()
+    expect(app.getContext('kkkSelection')).toBeUndefined()
+    expect(event.reply).not.toHaveBeenCalled()
   })
 })
 
@@ -198,10 +240,10 @@ describe('kkkTools episode selection state', () => {
   // createEvent 的默认正文是快手链接，而 `_bilibili` 现在按平台严格抽链接：
   // 抽不出B站链接就直接判 unresolved，上下文根本不会设。
   const BILIBILI_LINK = 'https://www.bilibili.com/video/BV1234567890'
-  const BANGUMI = { type: 'bangumi_video_info', isEpid: true, realid: 'ep1001' }
+  const BANGUMI: BilibiliIdData = { type: 'bangumi_video_info', isEpid: true, realid: 'ep1001' }
 
   it('番剧解析后回「第N集」走到 parse，上下文留着供继续选集', async () => {
-    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
     const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
     await createApp(owner)._bilibili(owner)
     expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
@@ -211,11 +253,14 @@ describe('kkkTools episode selection state', () => {
 
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
     expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(expect.objectContaining({ ...BANGUMI, Episode: '3' }))
+    expect(bilibiliResourcesMock.mock.calls[0]?.[0]).toEqual(BANGUMI)
+    expect(bilibiliResourcesMock.mock.calls[1]?.[0]).not.toHaveProperty('outcome')
+    expect(getBilibiliIDMock).toHaveBeenCalledTimes(1)
     expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
   })
 
   it('60 秒内连续选第2集再选第3集都走到 parse，finish 只在超时时发生', async () => {
-    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
     const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
     await createApp(owner)._bilibili(owner)
     bilibiliResourcesMock.mockClear()
@@ -234,7 +279,7 @@ describe('kkkTools episode selection state', () => {
   })
 
   it('上下文按 user 分键：同群别人发「第N集」没有上下文，不会拿到别人的番剧', async () => {
-    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
     const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
     await createApp(owner)._bilibili(owner)
 
@@ -244,7 +289,7 @@ describe('kkkTools episode selection state', () => {
   })
 
   it('同一个人在别的群说话：返回 continue 且不 finish，待选集留着', async () => {
-    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
     const owner = { ...createEvent('owner', 'group-1'), msg: BILIBILI_LINK }
     await createApp(owner)._bilibili(owner)
 
@@ -255,7 +300,7 @@ describe('kkkTools episode selection state', () => {
   })
 
   it('不是选集格式的消息放行给后面的插件，待选集不取消', async () => {
-    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
     const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
     await createApp(owner)._bilibili(owner)
 
@@ -277,7 +322,7 @@ describe('kkkTools episode selection state', () => {
   })
 
   it('超时静默：60 秒后上下文自动清掉且不回「操作超时」', async () => {
-    getBilibiliIDMock.mockResolvedValue(BANGUMI)
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
     const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
     await createApp(owner)._bilibili(owner)
 
@@ -302,7 +347,7 @@ describe('kkkTools episode selection state', () => {
 describe('kkkTools douyin work selection', () => {
   const HOME_LINK = 'https://www.douyin.com/user/aaa'
   const primeSelection = async (owner: ReturnType<typeof createEvent>, awemeIds: string[]): Promise<void> => {
-    getDouyinIDMock.mockResolvedValue({ type: 'user_home', sec_uid: 'aaa' })
+    getDouyinIDMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'aaa' }))
     douyinResourcesMock.mockResolvedValueOnce(parseSucceeded({
       type: 'douyin_user_selection',
       timeoutSeconds: 30,
@@ -516,7 +561,7 @@ describe('kkkTools 解析统计埋点', () => {
 
   it('抖音正常分支记一次，workType 取自解析器实例', async () => {
     workTypeRefs.douyin = 'video'
-    getDouyinIDMock.mockResolvedValue({ type: 'one_work', aweme_id: '7112233445566778899' })
+    getDouyinIDMock.mockResolvedValue(parseSucceeded({ type: 'one_work', aweme_id: '7112233445566778899' }))
     douyinResourcesMock.mockImplementation(parseAfter(1234))
     const event = { ...createEvent('user-dy'), msg: DOUYIN_WORK_LINK }
 
@@ -525,6 +570,23 @@ describe('kkkTools 解析统计埋点', () => {
     expect(recordParseMock).toHaveBeenCalledTimes(1)
     expect(recordParseMock).toHaveBeenCalledWith(
       'group-1', 'user-dy', 'douyin', { workType: 'video', durationMs: 1234 }
+    )
+  })
+
+  it('成功计时包含 getid 的短链还原耗时，解析器只收到原始作品值', async () => {
+    getDouyinIDMock.mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(800)
+      return parseSucceeded({ type: 'one_work', aweme_id: '7112233445566778899' })
+    })
+    douyinResourcesMock.mockImplementation(parseAfter(200))
+    const event = { ...createEvent('user-getid-time'), msg: DOUYIN_WORK_LINK }
+
+    await new ToolsApp()._douyin(event)
+
+    expect(getDouyinIDMock).toHaveBeenCalledExactlyOnceWith(DOUYIN_WORK_LINK)
+    expect(douyinResourcesMock).toHaveBeenCalledExactlyOnceWith({ type: 'one_work', aweme_id: '7112233445566778899' })
+    expect(recordParseMock).toHaveBeenCalledExactlyOnceWith(
+      'group-1', 'user-getid-time', 'douyin', { workType: undefined, durationMs: 1000 }
     )
   })
 
@@ -569,7 +631,7 @@ describe('kkkTools 解析统计埋点', () => {
 
   it('主页待选集分支也记一次：卡片已经发出去了，不能等用户选完才算解析', async () => {
     workTypeRefs.douyin = 'dynamic'
-    getDouyinIDMock.mockResolvedValue({ type: 'user_home', sec_uid: 'aaa' })
+    getDouyinIDMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'aaa' }))
     douyinResourcesMock.mockImplementation(parseAfter(555, {
       type: 'douyin_user_selection',
       timeoutSeconds: 30,

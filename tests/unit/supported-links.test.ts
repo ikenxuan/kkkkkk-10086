@@ -19,6 +19,13 @@ import {
   type SupportedPlatform
 } from '../../src/module/platform/supported-links'
 
+import {
+  BILIBILI_HOST_SUFFIXES,
+  DOUYIN_HOST_SUFFIXES,
+  KUAISHOU_HOST_SUFFIXES,
+  XIAOHONGSHU_HOST_SUFFIXES
+} from '@/module/platform/link-hosts'
+
 const allPlatforms = new Set<SupportedPlatform>([
   'bilibili',
   'douyin',
@@ -59,6 +66,30 @@ describe('supported links', () => {
     ['xiaohongshu', 'xhslink.com/AbC123']
   ] as const)('classifies scheme-less %s target %s', (platform, link) => {
     expect(classifySupportedLink(link, allPlatforms)).toBe(platform)
+  })
+
+  it.each([
+    ['bilibili', 'https://BILIBILI.COM/a'],
+    ['bilibili', 'https://sub.bili2233.cn/a'],
+    ['douyin', 'https://Sub.DOUYIN.COM/video/123'],
+    ['douyin', 'https://user:{{PASSWORD_0gg6jkfp}}@v.douyin.com/share'],
+    ['xiaohongshu', 'https://Sub.XIAOHONGSHU.COM/explore/abc123'],
+    ['xiaohongshu', 'https://user:{{PASSWORD_0gg6jkfp}}@xhslink.cn/share']
+  ] as const)('按真实 hostname 分类合法大小写、子域与 userinfo %s %s', (platform, link) => {
+    expect(classifySupportedLink(link, allPlatforms)).toBe(platform)
+  })
+
+  it.each([
+    'https://bilibili.com@127.0.0.1/video/BV1xx411c7mD',
+    'https://douyin.com@evil.invalid/video/123',
+    'https://xiaohongshu.com@127.0.0.1/explore/abc123',
+    'https://evildouyin.com/video/123',
+    'https://douyin.com.evil.invalid/video/123',
+    'https://xhslink.cn.evil.invalid/share'
+  ])('粗筛可见平台提示但精确分类拒绝伪装 hostname %s', link => {
+    expect(SUPPORTED_PLATFORM_REGISTRY.some(item => buildPlatformRoutePattern(item).test(link))).toBe(true)
+    expect(classifySupportedLink(link, allPlatforms)).toBeUndefined()
+    expect(extractSupportedLinks(link, allPlatforms)).toStrictEqual([])
   })
 
   it('prefixes extracted scheme-less links with https so downstream reads them as URLs', () => {
@@ -146,7 +177,16 @@ describe('supported links', () => {
       'kuaishou',
       'xiaohongshu'
     ])
-    expect(SUPPORTED_PLATFORM_REGISTRY.every(item => item.hosts.length > 0)).toBe(true)
+    const hostSources = [DOUYIN_HOST_SUFFIXES, BILIBILI_HOST_SUFFIXES, KUAISHOU_HOST_SUFFIXES, XIAOHONGSHU_HOST_SUFFIXES]
+    expect(hostSources).toStrictEqual([
+      ['douyin.com', 'iesdouyin.com', 'webcast.amemv.com', 'aweme.snssdk.com'],
+      ['bilibili.com', 'b23.tv', 'bili2233.cn'],
+      ['kuaishou.com'],
+      ['xiaohongshu.com', 'xhslink.com', 'xhslink.cn']
+    ])
+    SUPPORTED_PLATFORM_REGISTRY.forEach((item, index) => {
+      expect(item.hosts, item.platform).toBe(hostSources[index])
+    })
     expect(SUPPORTED_PLATFORM_REGISTRY.every(item => typeof item.isEnabled === 'function')).toBe(true)
   })
 

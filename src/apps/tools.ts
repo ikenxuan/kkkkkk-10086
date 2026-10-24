@@ -557,7 +557,9 @@ export class kkkTools extends plugin<'message'> {
 
     // 计时从短链还原之前开始：getDouyinID 自己要走一趟网络，放它后面会把这段漏掉。
     const startedAt = Date.now()
-    const iddata = await getDouyinID(link)
+    const idAttempt = await getDouyinID(link)
+    if (isParseUnresolved(idAttempt)) return idAttempt
+    const iddata = idAttempt.value
     const douyin = new DouYin(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false })
     const result = await douyin.parse(iddata)
     if (isParseUnresolved(result)) return result
@@ -659,7 +661,9 @@ export class kkkTools extends plugin<'message'> {
 
     // 计时从 getBilibiliID 之前开始：短链还原的网络往返也是用户等的那段时间。
     const startedAt = Date.now()
-    const iddata = await getBilibiliID(url)
+    const idAttempt = await getBilibiliID(url)
+    if (isParseUnresolved(idAttempt)) return idAttempt
+    const iddata = idAttempt.value
     const bilibili = new Bilibili(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false })
     const result = await bilibili.parse(iddata)
     // 没解析出内容就不记统计、也不留选集：那两件事都是「这次真解析出了一个作品」的后果
@@ -688,8 +692,9 @@ export class kkkTools extends plugin<'message'> {
     if (!url) return parseUnresolved(`消息里抽不出快手链接: ${e.msg}`)
     // 计时从 GetKuaishouID 之前开始：短链还原的网络往返也是用户等的那段时间。
     const startedAt = Date.now()
-    const Iddata = await GetKuaishouID(url)
-    if (!Iddata) return parseUnresolved(`快手链接里取不到作品ID: ${url}`)
+    const idAttempt = await GetKuaishouID(url)
+    if (isParseUnresolved(idAttempt)) return idAttempt
+    const Iddata = idAttempt.value
     const WorkData = await new KuaishouData(Iddata.type).GetData({ photoId: Iddata.photoId || Iddata.id })
     const kuaishou = new KuaiShou(e, Iddata)
     // GetData 的公共签名保守返回 unknown，parse 内部本就按可选字段读取该响应。
