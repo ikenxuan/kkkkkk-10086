@@ -1,5 +1,6 @@
 import type { AxiosRequestConfig } from 'axios'
-import { Base, downloadVideo, wasMessageSent } from '@/module/utils/host/Base'
+import { Base } from '@/module/utils/host/Base'
+import { downloadVideo, wasMessageSent } from '@/module/utils/host/upload'
 import { baseHeaders } from '@/module/utils/Network/index'
 import { Render } from '@/module/utils/render/Render'
 import Config from '@/module/utils/config/Config'

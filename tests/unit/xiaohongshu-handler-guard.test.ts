@@ -81,8 +81,7 @@ vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
 // 都在里面，桩掉「置顶排在前面」这条就没在验真东西了。Config / ImageHelper 已经打过桩，
 // 真模块跑起来没有外部依赖（表情列表拿 { success: true } 时 buildXiaohongshuEmojiList 自然返回 []）。
 
-// 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
-// message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+// 镜像 host/upload.ts 的 wasMessageSent：非对象不算发出，标量 message_id 看真假，数组非空算发出，带 error 且无发出记录算失败
 const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
   if (typeof status !== 'object' || status === null) return false
   const { message_id, data, error } = status as Record<string, unknown>
@@ -100,7 +99,10 @@ vi.mock('../../src/module/utils/host/Base', () => ({
     constructor (e: unknown) {
       this.e = e
     }
-  },
+  }
+}))
+
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadVideo: downloadVideoMock,
   wasMessageSent: wasMessageSentStub
 }))
@@ -284,6 +286,30 @@ describe('Xiaohongshu 只把真发出去的 reply 算作产出', () => {
     configMock.xiaohongshu.sendContent = ['info']
     renderMock.mockResolvedValue('rendered-note-card')
     const reply = vi.fn().mockResolvedValue(failedSend())
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-send；sendContent=["info"]'))
+
+    expect(reply).toHaveBeenCalledWith('rendered-note-card')
+  })
+
+  it('reply 仅返回 error 时仍判 unresolved', async () => {
+    configMock.xiaohongshu.sendContent = ['info']
+    renderMock.mockResolvedValue('rendered-note-card')
+    const reply = vi.fn().mockResolvedValue({ error: [new Error('发送消息错误')] })
+    const handler = new Xiaohongshu({ reply } as never)
+
+    await expect(handler.parse(NOTE))
+      .resolves.toEqual(parseUnresolved('小红书未产生可发送内容；note_id=note-send；sendContent=["info"]'))
+
+    expect(reply).toHaveBeenCalledWith('rendered-note-card')
+  })
+
+  it('reply 返回 false 时仍判 unresolved', async () => {
+    configMock.xiaohongshu.sendContent = ['info']
+    renderMock.mockResolvedValue('rendered-note-card')
+    const reply = vi.fn().mockResolvedValue(false)
     const handler = new Xiaohongshu({ reply } as never)
 
     await expect(handler.parse(NOTE))

@@ -20,8 +20,11 @@ vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   pickXiaohongshuImageUrl: vi.fn()
 }))
 vi.mock('../../src/module/utils/host/Base', () => ({
-  Base: class {},
-  downloadVideo: vi.fn()
+  Base: class {}
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadVideo: vi.fn(),
+  wasMessageSent: vi.fn()
 }))
 // 任何方法都返回 undefined，与旧的 `getXiaohongshuData: vi.fn()` 同义：这些用例不该走到取数
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({

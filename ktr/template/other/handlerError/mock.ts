@@ -93,7 +93,7 @@ export const errorBusinessWithDump: ApiErrorData = {
       '    at RedirectableRequest.handleRequestError (/root/Yunzai/plugins/kkkkkk-10086/node_modules/axios/lib/adapters/http.js:620:25)',
       '    at RedirectableRequest.emit (node:events:518:28)',
       '    at async Networks.downloadStream (/root/Yunzai/plugins/kkkkkk-10086/lib/module/utils/Network/client.js:231:24)',
-      '    at async downloadFile (/root/Yunzai/plugins/kkkkkk-10086/lib/module/utils/host/Base.js:812:38)',
+      '    at async downloadFile (/root/Yunzai/plugins/kkkkkk-10086/lib/module/utils/host/upload.js:812:38)',
       '    at async kkkTools._douyin (/root/Yunzai/plugins/kkkkkk-10086/lib/apps/tools.js:440:109)'
     ].join('\n'),
     businessName: '抖音解析',

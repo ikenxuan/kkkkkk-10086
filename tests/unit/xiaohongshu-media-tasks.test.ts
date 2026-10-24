@@ -55,8 +55,7 @@ vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   pickXiaohongshuImageUrl: vi.fn((item: unknown) => (item as { url?: string })?.url)
 }))
 
-// 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
-// message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
+// 镜像 host/upload.ts 的 wasMessageSent：非对象不算发出，标量 message_id 看真假，数组非空算发出，带 error 且无发出记录算失败
 const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
   if (typeof status !== 'object' || status === null) return false
   const { message_id, data, error } = status as Record<string, unknown>
@@ -74,7 +73,10 @@ vi.mock('../../src/module/utils/host/Base', () => ({
     constructor (e: unknown) {
       this.e = e
     }
-  },
+  }
+}))
+
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadVideo: downloadVideoMock,
   wasMessageSent: wasMessageSentStub
 }))

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import type { RichTextDocument } from '@kkk/richtext'
-import * as dynamicTextModule from '../../src/module/platform/bilibili/shared/dynamic-text'
+import { parseHtmlContentToRichText } from '@/module/platform/bilibili/shared/article-html'
+import * as dynamicTextModule from '@/module/platform/bilibili/shared/dynamic-text'
 
 type ArticleOpus = Parameters<ArticleDynamicTextApi['buildBilibiliArticleRichText']>[0]
 
@@ -10,7 +11,6 @@ type ForwardNode =
   | { type: 'image', src: string, alt?: string, caption?: string }
 
 interface ArticleDynamicTextApi {
-  parseHtmlContentToRichText: (content: string) => RichTextDocument
   buildBilibiliArticleRichText: (
     opus: {
       content?: {
@@ -42,9 +42,9 @@ const textParts = (nodes: ForwardNode[]): string[] =>
 
 describe('parseHtmlContentToRichText', () => {
   it('parses headings, paragraphs, quotes, lists, code, links, rules and images into host-neutral nodes', () => {
-    expect(typeof articleApi.parseHtmlContentToRichText).toBe('function')
+    expect(typeof parseHtmlContentToRichText).toBe('function')
 
-    const document = articleApi.parseHtmlContentToRichText(`
+    const document = parseHtmlContentToRichText(`
       <h2>章节标题</h2>
       <p>普通段落 <strong>加粗</strong> <a href="https://example.com/read">链接</a></p>
       <blockquote>引用内容</blockquote>
@@ -98,8 +98,8 @@ describe('parseHtmlContentToRichText', () => {
   })
 
   it('returns an empty bilibili document for empty markup', () => {
-    expect(typeof articleApi.parseHtmlContentToRichText).toBe('function')
-    expect(articleApi.parseHtmlContentToRichText('  \n\t ')).toEqual({
+    expect(typeof parseHtmlContentToRichText).toBe('function')
+    expect(parseHtmlContentToRichText('  \n\t ')).toEqual({
       version: 1,
       platform: 'bilibili',
       nodes: []
@@ -107,8 +107,8 @@ describe('parseHtmlContentToRichText', () => {
   })
 
   it('keeps surrounding text and image fallback text when an image has no usable source', () => {
-    expect(typeof articleApi.parseHtmlContentToRichText).toBe('function')
-    const document = articleApi.parseHtmlContentToRichText(
+    expect(typeof parseHtmlContentToRichText).toBe('function')
+    const document = parseHtmlContentToRichText(
       '<p>图片之前</p><img alt="加载失败的插图"><p>图片之后</p>'
     )
 
@@ -237,7 +237,7 @@ describe('buildBilibiliRichTextForwardNodes', () => {
   it('emits title, summary and share URL as text plus images in original order without host segments', async () => {
     expect(typeof articleApi.buildBilibiliRichTextForwardNodes).toBe('function')
 
-    const document = articleApi.parseHtmlContentToRichText(
+    const document = parseHtmlContentToRichText(
       '<p>第一段</p><img src="https://i.example.com/a.jpg" alt="插图"><p>第二段</p>'
     )
     const nodes = await articleApi.buildBilibiliRichTextForwardNodes(document, {
@@ -266,7 +266,7 @@ describe('buildBilibiliRichTextForwardNodes', () => {
     expect(typeof articleApi.buildBilibiliRichTextForwardNodes).toBe('function')
 
     const source = '甲'.repeat(45)
-    const document = articleApi.parseHtmlContentToRichText(`<p>${source}</p>`)
+    const document = parseHtmlContentToRichText(`<p>${source}</p>`)
     const nodes = await articleApi.buildBilibiliRichTextForwardNodes(document, { maxTextLength: 16 })
     const chunks = textParts(nodes)
 
@@ -278,7 +278,7 @@ describe('buildBilibiliRichTextForwardNodes', () => {
   it('keeps text before and after an image when image resolution fails', async () => {
     expect(typeof articleApi.buildBilibiliRichTextForwardNodes).toBe('function')
 
-    const document = articleApi.parseHtmlContentToRichText(
+    const document = parseHtmlContentToRichText(
       '<p>图片前正文</p><img src="https://i.example.com/fail.jpg" alt="失败插图"><p>图片后正文</p>'
     )
     const nodes = await articleApi.buildBilibiliRichTextForwardNodes(document, {
@@ -299,7 +299,7 @@ describe('buildBilibiliRichTextForwardNodes', () => {
     const empty = articleApi.buildBilibiliArticleRichText(undefined, undefined)
     expect(await articleApi.buildBilibiliRichTextForwardNodes(empty)).toEqual([])
 
-    const pureImage = articleApi.parseHtmlContentToRichText('<img src="https://i.example.com/only.jpg">')
+    const pureImage = parseHtmlContentToRichText('<img src="https://i.example.com/only.jpg">')
     expect(await articleApi.buildBilibiliRichTextForwardNodes(pureImage)).toEqual([
       { type: 'image', src: 'https://i.example.com/only.jpg', alt: '专栏图片' }
     ])

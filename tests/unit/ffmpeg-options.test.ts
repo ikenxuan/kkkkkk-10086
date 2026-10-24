@@ -87,11 +87,11 @@ import {
 } from '../../src/module/utils/media/ffmpeg'
 import { wrapAmagiClient } from '../../src/module/utils/amagi/amagi-client'
 import { Render } from '../../src/module/utils/render/Render'
+import { Base } from '../../src/module/utils/host/Base'
 import {
-  Base,
   isRemoteVideoTooLargeForUrlSend,
   uploadFile
-} from '../../src/module/utils/host/Base'
+} from '../../src/module/utils/host/upload'
 import type { AmagiFetchers, BaseEvent, MessageTarget } from '../../src/module/utils/primitives/types'
 
 // 给了 bilibiliErrorCodeMap，getAmagiDependencies 才走短路分支、
@@ -104,7 +104,7 @@ const amagiDependencies = {
  * 私聊联系人替身。
  *
  * 包把 `friend` 声明成 icqq 的 `Friend` —— 带 `private _info` 的 class，测试里造不出结构
- * 等价物。入参按 `MessageTarget` 收（`Base.ts` 的 `toMessageTarget` 真正读的就是这一层），
+ * 等价物。入参按 `MessageTarget` 收（`host/upload.ts` 的 `toMessageTarget` 真正读的就是这一层），
  * `fs.upload` 改名时这里照样红。
  * @param target 上传路径会从联系人上读到的那几个方法
  * @returns 事件上的 `friend`

@@ -33,19 +33,21 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 import {
-  buildDouyinFfmpegPlan,
   burnDouyinDanmaku,
-  fetchDouyinEmojiList,
-  formatLikeCount,
-  generateDouyinASS,
-  selectLikedDanmaku,
-  splitDanmakuSegments,
   type DanmakuOverlay,
   type DouyinCommandOptions,
   type DouyinDanmakuElem,
   type DouyinEmojiInfo,
   type DouyinStripRenderRequest
-} from '../../src/module/platform/douyin/parse/danmaku'
+} from '@/module/platform/douyin/parse/danmaku'
+import {
+  fetchDouyinEmojiList,
+  formatLikeCount,
+  generateDouyinASS,
+  selectLikedDanmaku,
+  splitDanmakuSegments
+} from '@/module/platform/douyin/parse/danmaku-ass'
+import { buildDouyinFfmpegPlan } from '@/module/platform/douyin/parse/danmaku-ffmpeg'
 
 const temporaryDirectories: string[] = []
 

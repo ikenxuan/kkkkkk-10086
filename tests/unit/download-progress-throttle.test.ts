@@ -64,7 +64,7 @@ vi.mock('../../src/module/utils/host/Common', () => ({
   }
 }))
 
-import { downloadFile } from '../../src/module/utils/host/Base'
+import { downloadFile } from '../../src/module/utils/host/upload'
 import {
   acquireDownloadSlot,
   resetDownloadBudget,

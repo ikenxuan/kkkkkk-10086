@@ -1,23 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   decideCoverTheme,
   resolveUseDarkTheme,
   type CoverThemePixel,
   type CoverThemeStats
-} from '../../src/module/utils/host/Common'
+} from '../../src/module/utils/render/theme-decision'
 
-vi.mock('../../src/module/utils/host/Base', () => ({
-  Base: { getBotAdapterName: () => '' }
-}))
-vi.mock('../../src/module/utils/config/Config', () => ({
-  default: { app: { Theme: 0 } }
-}))
-vi.mock('../../src/module/utils/Network/index', () => ({
-  Networks: class NetworksMock {}
-}))
-vi.mock('../../src/module/utils/diagnostics/Version', () => ({
-  default: { clientPath: process.cwd(), pluginName: 'theme-test' }
-}))
 const pixels = (...colors: Array<[number, number, number, number?]>): Uint8Array =>
   new Uint8Array(colors.flatMap(([r, g, b, alpha = 255]) => [r, g, b, alpha]))
 

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-// Base.ts 顶层 import 了 @/runtime/config，那个模块又在顶层 await 宿主的
-// lib/config/config.js，未构建的检出里根本没有这个文件。跟 ffmpeg-options.test.ts 一样把它挡掉。
+// host/upload.ts 依赖 Base，渲染链会加载宿主配置；测试用替身隔离这条宿主边。
 vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [] }
 }))
@@ -10,7 +9,7 @@ vi.mock('../../src/module/utils/render/Render', () => ({
   Render: vi.fn()
 }))
 
-import { wasMessageSent } from '../../src/module/utils/host/Base'
+import { wasMessageSent } from '../../src/module/utils/host/upload'
 
 /**
  * 回归：视频被发了两遍。
@@ -33,6 +32,10 @@ describe('wasMessageSent', () => {
 
   it('QQBot 四次重试全失败时判成没发出去，保留回退下载上传', () => {
     expect(wasMessageSent({ message_id: [], data: [], error: [new Error('发送消息错误')] })).toBe(false)
+  })
+
+  it('宿主只返回 error 时判成没发出去', () => {
+    expect(wasMessageSent({ error: [new Error('发送消息错误')] })).toBe(false)
   })
 
   it('QQBot 一条都没发时判成没发出去', () => {
