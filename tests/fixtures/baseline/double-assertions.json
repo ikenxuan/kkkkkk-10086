@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "captured": "2026-10-24",
+  "policy": "按 src 文件逐项完全相等；增加、减少或迁移都要显式更新。只记录数量，不检测同文件内等量替换表达式。",
+  "entries": [
+    { "file": "src/apps/tools.ts", "count": 2, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/hot-reload/host-reload.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/loader/host-loader-patch.ts", "count": 2, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/platform/bilibili/push/fetch.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/platform/douyin/parse/content-guard.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/platform/douyin/parse/music-info.ts", "count": 2, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/utils/config/Config.ts", "count": 2, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/utils/host/upload.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/utils/media/UploadRecord.ts", "count": 3, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/module/utils/render/dither-avatar.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" },
+    { "file": "src/runtime/screenshot-options.ts", "count": 6, "reason": "历史存量；G3a 不改已有双断言" }
+  ]
+}

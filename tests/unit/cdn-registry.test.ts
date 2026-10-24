@@ -324,8 +324,7 @@ describe('rememberCdnCandidates', () => {
 
 describe('候选清单不续期', () => {
   it('每 TTL-1 毫秒碰一次也会老化 —— 第 3 轮之后第 1 轮的签名已经不在清单里', () => {
-    // 续期版的实现在这里会让清单单调增长：被持续解析的资源永不老化，
-    // 25 分钟前的签名照旧端出去，而上游每 5 分钟就重签一份
+    // 续期会让持续解析的资源清单单调增长、旧签名照旧端出，而上游每 5 分钟就重签一份
     const first = douyinvod('v1-web')
     const second = douyinvod('v2-web')
     const third = douyinvod('v3-web')
