@@ -7,7 +7,7 @@ import {
   reportMedia,
   runWithMediaMetrics,
   type MediaRecord
-} from '../../src/module/utils/media-metrics'
+} from '../../src/module/utils/statistics/media-metrics'
 
 // globalThis.logger 在全局声明里是必填的 Logger，所以只能先转成 unknown 再转成
 // 带可选 logger 的形状，否则塞部分实现的 mock 会报 TS2740。

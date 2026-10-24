@@ -4,7 +4,7 @@ const configMock = vi.hoisted(() => ({
   xiaohongshu: {} as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 
 const { buildRenderComments } = await import('../../src/module/platform/xiaohongshu/parse/comments')
 

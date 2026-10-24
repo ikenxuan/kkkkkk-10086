@@ -2,7 +2,7 @@ import type { ExecFileException } from 'node:child_process'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * `utils/FFmpeg.ts` 里 `loopVideoWithTransition` 的超时护栏。
+ * `utils/media/ffmpeg.ts` 里 `loopVideoWithTransition` 的超时护栏。
  *
  * 用户那条「超时后子进程还跑了 70 分钟」的合辑日志是这里漏掉两样东西造成的：
  *
@@ -24,7 +24,7 @@ vi.mock('node:child_process', () => ({
   execFile: childProcessMock.execFile
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: { removeFile: vi.fn() }
 }))
 
@@ -36,7 +36,7 @@ globalThis.logger = {
   warn: vi.fn()
 } as unknown as typeof logger
 
-const { loopVideoWithTransition, LOOP_VIDEO_MAX_BUFFER } = await import('../../src/module/utils/FFmpeg')
+const { loopVideoWithTransition, LOOP_VIDEO_MAX_BUFFER } = await import('../../src/module/utils/media/ffmpeg')
 
 type ExecFileCallback = (
   error: ExecFileException | null,

@@ -13,7 +13,7 @@ const configMock = vi.hoisted(() => ({
   request: {} as Record<string, unknown> | undefined
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock,
   resolveProxy: (proxy: ProxyConfig | undefined): ResolvedProxy =>
     proxy?.switch
@@ -28,9 +28,9 @@ const {
   ensureAmagiEventBridge,
   softFetch,
   wrapAmagiClient
-} = await import('../../src/module/utils/amagiClient')
+} = await import('../../src/module/utils/amagi/amagi-client')
 
-const softErrorModule = await import('../../src/module/utils/softError')
+const softErrorModule = await import('../../src/module/utils/amagi/soft-error')
 const { listDisposers, runDisposers } = await import('../../src/module/hot-reload/index')
 
 /** amagi 6.5.0 四平台内置 UA 的最高 Chrome 主版本号（bilibili 的 142） */

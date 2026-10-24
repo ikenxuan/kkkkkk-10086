@@ -322,15 +322,16 @@ test('路径门禁自测：外部包按首段（scoped 取两段）逐级查 nod
 })
 
 test('路径门禁自测：真实 fs 适配器能区分存在与不存在', () => {
+  // 存在侧锚在插件入口：模块重构搬得动 utils/ 里任何文件，搬动入口就是改插件形态了。
   const result = auditMockPaths(new Map([[join(repositoryRoot, 'tests', '__sentinel__.test.ts'), [
     "import { vi } from 'vitest'",
-    "vi.mock('@/module/utils/Base')",
+    "vi.mock('@/index')",
     "vi.mock('@/__definitely_missing__')",
     "vi.mock('typescript')",
     "vi.mock('__definitely_missing_package__')"
   ].join('\n')]]), repositoryRoot, realFileSystem)
   assert.equal(result.calls.length, 4)
-  assert.match(normalizePath(result.checked[0].target), /src\/module\/utils\/Base\.ts$/)
+  assert.match(normalizePath(result.checked[0].target), /src\/index\.ts$/)
   assert.match(normalizePath(result.skipped[0].target), /node_modules\/typescript\/package\.json$/)
   assert.deepEqual(result.missing.map(call => call.specifier), ['@/__definitely_missing__', '__definitely_missing_package__'])
 })

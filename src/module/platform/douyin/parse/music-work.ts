@@ -1,11 +1,11 @@
 import { Common, Config, Render, UploadRecord } from '@/module/utils/index'
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { getDouyinMusicId, getDouyinMusicUrl, getDouyinMusicUrlCandidates, pickReachableMusicUrl } from '@/module/platform/douyin/shared/music-url'
 import { fetchDouyinMusicDetail, fetchDouyinMusicPlayUrl, getDouyinMusicianName, resolveDouyinMusicInfo } from './music-info'
 import { getUploadRecordEvent, narrowApiResponse } from './content-guard'
-import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
-import { firstUrl } from '@/module/utils/record'
-import type { AmagiFetchers } from '@/module/utils/types'
+import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse/parse-outcome'
+import { firstUrl } from '@/module/utils/primitives/record'
+import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import type { DouyinConstructorData, DouyinRuntimeEvent, MusicResponse, UserInfoResponse } from '@/module/platform/douyin/types'
 
 /** 原声支线从 DouYin 实例借走的能力，只传这几样，免得 douyin.ts 与本模块互相 import */

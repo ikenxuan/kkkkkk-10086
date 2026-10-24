@@ -65,7 +65,7 @@ vi.mock('../../src/module/platform/live/preview', () => ({
   })
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     tempDri: { images: '/tmp/kkk-images/', video: '/tmp/kkk-video/' },
     mkdir: spies.mkdir.mockImplementation(async () => {
@@ -93,7 +93,7 @@ vi.mock('../../src/module/server/index', () => {
   }
 })
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: {
     get app () {
       return { APIServer: state.apiServer }

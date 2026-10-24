@@ -1,5 +1,5 @@
-import Version from '@/module/utils/Version'
-import { isRecord } from '@/module/utils/record'
+import Version from '@/module/utils/diagnostics/Version'
+import { isRecord } from '@/module/utils/primitives/record'
 import { readRiskVoucher } from '@/module/platform/bilibili/risk-voucher'
 
 /**

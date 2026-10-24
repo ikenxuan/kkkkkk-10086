@@ -8,7 +8,7 @@ import type { MessageEvent } from '../../src/types/message'
 // 场景收敛的断言全靠「Render() 到手的 logs 数组」，所以这个 mock 要留得住调用参数
 const renderMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Render', () => ({
+vi.mock('../../src/module/utils/render/Render', () => ({
   Render: renderMock
 }))
 
@@ -16,7 +16,7 @@ vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [], master: [] }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { errorLogSendTo: [] } }
 }))
 
@@ -344,7 +344,7 @@ describe('业务错误卡片带上接口诊断', () => {
     })
 
     it('AmagiError 不转储，它的字段由诊断区块呈现', async () => {
-      const { AmagiError } = await import('../../src/module/utils/softError')
+      const { AmagiError } = await import('../../src/module/utils/amagi/soft-error')
       const error = new AmagiError({
         success: false,
         error: { kind: 'unavailable', code: 'PLATFORM_ERROR', message: '风控', retryable: false, platform: { code: -352 } },

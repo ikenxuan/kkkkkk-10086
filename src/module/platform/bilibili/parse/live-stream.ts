@@ -1,7 +1,7 @@
-import Config from '@/module/utils/Config'
-import { at, isRecord } from '@/module/utils/record'
+import Config from '@/module/utils/config/Config'
+import { at, isRecord } from '@/module/utils/primitives/record'
 import { baseHeaders, Networks } from '@/module/utils/Network/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * B站直播拉流地址。自己打官方接口：amagi 6.x 没有直播 playurl 能力（`BilibiliMethodRoutes` 只有稿件/番剧的 stream，d.ts 里搜不到 `getRoomPlayInfo`）。
@@ -275,6 +275,6 @@ export const listBilibiliLiveStreams = async (
     }
   }
 
-  // 画质降序、同画质内 flv 在前。协议分组由排版层（`common/liveStreamForward.ts`）再做一次
+  // 画质降序、同画质内 flv 在前。协议分组由排版层（`common/live-stream-forward.ts`）再做一次
   return entries.sort((a, b) => b.qn - a.qn || Number(a.protocol === 'hls') - Number(b.protocol === 'hls'))
 }

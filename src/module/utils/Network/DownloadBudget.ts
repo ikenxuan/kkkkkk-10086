@@ -19,8 +19,8 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import Config from '@/module/utils/Config'
-import { kkkLogger } from '@/module/utils/logger'
+import Config from '@/module/utils/config/Config'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * 额度下限。低于 2 时一个图集会退化成纯串行下载，多线程分片也失去意义。

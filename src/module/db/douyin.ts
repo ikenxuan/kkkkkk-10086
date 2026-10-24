@@ -2,8 +2,8 @@ import type { Database, RunResult as Sqlite3RunResult } from 'sqlite3'
 import sqlite3 from 'sqlite3'
 import path from 'node:path'
 import fs from 'node:fs'
-import Version from '@/module/utils/Version'
-import Config from '@/module/utils/Config'
+import Version from '@/module/utils/diagnostics/Version'
+import Config from '@/module/utils/config/Config'
 import type { DouyinPushItem } from '@/types/config'
 import type {
   AwemeCacheRow,
@@ -22,7 +22,7 @@ import type {
   TableColumnInfo
 } from '@/types/database'
 import { KEEP_PER_TARGET } from './retention'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** shouldFilter 读取的推送项字段 */
 export interface DouyinFilterPushItem {

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SUPPORTED_PLATFORM_REGISTRY } from '../../src/module/platform/supported-links'
-import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/module/utils/parse-outcome'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
 import { PluginContextDouble, dispatchWithContext } from '../helpers/plugin-context'
 
 const doubles = vi.hoisted(() => ({
@@ -23,7 +23,7 @@ const configMock = vi.hoisted(() => ({
   cookies: { douyin: '' }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 vi.mock('../../src/module/utils/index', () => ({
   Config: configMock,
   Common: { getReplyMessage: doubles.getReplyMessage },
@@ -39,7 +39,7 @@ vi.mock('../../src/module/db/index', () => ({
 // 录制流水线整个挡掉：它的真实依赖链里有 FFmpeg / Base / bilibili 取流，
 // 而那几个又要真的 Config（读宿主 lib/config），本文件只关心路由，不需要它们。
 vi.mock('../../src/module/platform/live/record', () => ({ recordLiveRoom: vi.fn() }))
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))

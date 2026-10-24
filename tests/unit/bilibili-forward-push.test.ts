@@ -74,7 +74,7 @@ vi.mock('../../src/module/platform/bilibili/parse/article', () => ({
 }))
 
 // 转发动态一个模块级 fetcher 都不该碰，取数只走 this.amagi.bilibili；碰了就是接线错了
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, {
     get: (_target, prop) => {
@@ -84,7 +84,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),

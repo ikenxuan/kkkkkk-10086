@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildMediaMetricsView } from '../../src/module/platform/common/mediaMetricsView'
+import { buildMediaMetricsView } from '../../src/module/utils/statistics/media-metrics-view'
 import type { MediaMetricsPlatformSummary, MediaMetricsSummary } from '../../src/types/database'
 
 const platform = (

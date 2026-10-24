@@ -72,7 +72,7 @@ vi.mock('../../src/module/utils/index', () => ({
   baseHeaders: {}
 }))
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
@@ -89,7 +89,7 @@ vi.mock('../../src/module/platform/bilibili/index', () => ({
 }))
 // 两个平台合到一份替身里：amagiClient 是同一个模块，分两次 vi.mock 同一路径
 // 后一次会静默盖掉前一次。任何方法都返回 undefined，同旧的 `getXData: vi.fn()`。
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))

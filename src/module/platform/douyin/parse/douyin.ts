@@ -1,17 +1,17 @@
 import { Base, Config, Render, wasMessageSent } from '@/module/utils/index'
-import { buildAmagiRequestConfig } from '@/module/utils/amagiClient'
-import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
+import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import { hasDouyinContent, narrowApiResponse } from './content-guard'
 import { runDouyinMusicWork } from './music-work'
 import { runDouyinOneWork } from './one-work'
 import { buildDouyinLiveHeadline, buildDouyinLivePayload, listDouyinLiveStreams } from '@/module/platform/douyin/shared/live'
 import { resolveDouyinLiveRoom } from './live-room'
 import { getDouyinWorkCoverUrl, isDouyinVideo } from '@/module/platform/douyin/work-type'
-import { buildLiveStreamForward } from '@/module/platform/common/liveStreamForward'
+import { buildLiveStreamForward } from '@/module/platform/common/live-stream-forward'
 import type { DouyinDataType } from '@/module/platform/douyin/getid'
 import type { ParseWorkType } from '@/types/database'
 import type { DouyinConstructorData, DouyinEvent, DouyinResourceType, DouyinRuntimeEvent, UserInfoResponse, UserVideoListResponse } from '@/module/platform/douyin/types'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const isDouyinDataType = (value: string): value is DouyinDataType => [
   'one_work',

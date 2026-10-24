@@ -27,7 +27,7 @@ vi.mock('../../src/module/db/index', () => ({
   getBilibiliDB: async () => ({ syncConfigSubscriptions: vi.fn() })
 }))
 
-const { Cfg } = await import('../../src/module/utils/Config')
+const { Cfg } = await import('../../src/module/utils/config/Config')
 
 const temporaryDirectories: string[] = []
 

@@ -1,14 +1,14 @@
 import { Common, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
-import { recordLiveStream } from '@/module/utils/FFmpeg'
-import { fromMilliseconds, reportMedia } from '@/module/utils/media-metrics'
+import { recordLiveStream } from '@/module/utils/media/ffmpeg'
+import { fromMilliseconds, reportMedia } from '@/module/utils/statistics/media-metrics'
 import { getLivePreviewDB } from '@/module/db/index'
 import { resolveLiveSource } from './record'
-import type { BaseEvent } from '@/module/utils/types'
+import type { BaseEvent } from '@/module/utils/primitives/types'
 import type { LivePreviewRow } from '@/types/database'
 import type { MessageEvent } from '@/types/message'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
 import { registerDisposer } from '@/module/hot-reload/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * 预览时长，秒。

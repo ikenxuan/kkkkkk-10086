@@ -309,7 +309,7 @@ export const buildDouyinReflowUrl = (roomId: string, secUid: string): string => 
 /**
  * 组装转发第一条节点要的房间信息。
  *
- * 刻意不标注返回类型，也刻意不 import `common/liveStreamForward` 的 `LiveRoomHeadline`：
+ * 刻意不标注返回类型，也刻意不 import `common/live-stream-forward` 的 `LiveRoomHeadline`：
  * 那个模块静态依赖 `runtime/common`（import 期就 `importHost`），引进来会把宿主依赖
  * 拉进每一个 import 本文件的地方 —— `liveRecord.ts` 和几个只 mock 了 `utils/index`
  * 的测试都在那条链上。结构兼容就够，类型对齐由调用点的赋值检查兜。

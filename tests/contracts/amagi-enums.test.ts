@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
  * amagi 枚举的契约基线。
  *
  * 本仓库按名字读 amagi 的枚举常量（`DynamicType` / `MajorType` / `AdditionalType`），
- * 走的是 `require(...) as AmagiEnumRuntime`（见 `utils/amagiClient.ts` 的
+ * 走的是 `require(...) as AmagiEnumRuntime`（见 `utils/amagi/amagi-client.ts` 的
  * `loadAmagiEnums`）。那个 `as` 是断言、不是校验：上游把 `LIVE_RCMD` 改个名，
  * `require` 照样成功、类型检查照样全绿，运行时拿到的是 `undefined`，
  * 而 `undefined === item.type` 永远为假 —— 于是对应的那类动态从推送里静默消失，

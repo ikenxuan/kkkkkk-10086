@@ -1,5 +1,5 @@
 import sharp from 'sharp'
-import { isRecord } from '@/module/utils/record'
+import { isRecord } from '@/module/utils/primitives/record'
 
 type ScreenshotRecord = Record<string, unknown>
 type ScreenshotValue = ScreenshotRecord | Uint8Array | string

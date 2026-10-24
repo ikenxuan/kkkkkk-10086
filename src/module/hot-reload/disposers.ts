@@ -1,4 +1,4 @@
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { getRuntime, type DisposerEntry } from './runtime'
 
 /**

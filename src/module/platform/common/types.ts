@@ -1,4 +1,4 @@
-import type { LoopVideoContext } from '@/module/utils/FFmpeg'
+import type { LoopVideoContext } from '@/module/utils/media/ffmpeg'
 import type { FileInfo } from '@/types/platform'
 
 export interface BuildLivePhotoResult {

@@ -16,20 +16,20 @@ const state = await vi.hoisted(async () => {
   return { clientPath: nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'kkk-preview-')) }
 })
 
-vi.mock('../../src/module/utils/Base', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: { getBotAdapterName: () => '' }
 }))
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { Theme: 0, removeCache: false } }
 }))
 vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class NetworksMock {}
 }))
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { clientPath: state.clientPath, pluginName: 'preview-test' }
 }))
 
-const { default: Common } = await import('../../src/module/utils/Common')
+const { default: Common } = await import('../../src/module/utils/host/Common')
 
 const writeVideo = (name: string): string => {
   fs.mkdirSync(Common.tempDri.video, { recursive: true })

@@ -5,11 +5,11 @@ import { join } from 'node:path'
 import sqlite3 from 'sqlite3'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: join(tmpdir(), 'kkkkkk-pushdb-unused') }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { pushlist: { douyin: [], bilibili: [] } }
 }))
 

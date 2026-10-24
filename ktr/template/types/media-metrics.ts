@@ -7,7 +7,7 @@
  *
  * 所有时长都是**毫秒**，格式化留给模板：`1h23m` / `45s` 这类排版属于展示层，
  * 共用一套实现比两个模板各写一遍更不容易漂移。单位在数据源侧就已归一
- * （见 src/module/utils/media-metrics.ts 的 fromSeconds / fromMilliseconds）。
+ * （见 src/module/utils/statistics/media-metrics.ts 的 fromSeconds / fromMilliseconds）。
  *
  * 平均值一律「可缺」：分母为 0 时是 undefined 而不是 0 ——
  * 「没有采到数据」和「平均 0 秒」在卡片上必须能区分，后者会让人以为解析出了空视频。

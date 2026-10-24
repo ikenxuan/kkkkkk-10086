@@ -1,4 +1,4 @@
-import { isRecord } from '@/module/utils/record'
+import { isRecord } from '@/module/utils/primitives/record'
 /** 抖音作品中被类型判定读取的字段 */
 export interface DouyinAweme {
   aweme_type?: number

@@ -12,9 +12,9 @@ import {
   createSlowSpeedGuard,
   SAMPLE_INTERVAL_MS
 } from './DownloadWatchdog'
-import { isRecord } from '@/module/utils/record'
-import { readErrorStatus } from '@/module/utils/RequestGuard'
-import { kkkLogger } from '@/module/utils/logger'
+import { isRecord } from '@/module/utils/primitives/record'
+import { readErrorStatus } from './request-guard'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const MB = 1024 * 1024
 export const MULTIPART_MIN_SIZE = 8 * MB

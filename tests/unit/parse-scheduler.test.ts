@@ -4,7 +4,7 @@ import {
   ParseQueueCapacityError,
   ParseScheduler,
   type ParseSchedulerStateEvent
-} from '../../src/module/utils/ParseScheduler'
+} from '../../src/module/utils/parse/ParseScheduler'
 
 interface Deferred<T> {
   promise: Promise<T>

@@ -1,5 +1,5 @@
 import { baseHeaders, Networks } from '@/module/utils/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 抖音数据类型 */
 export type DouyinDataType =

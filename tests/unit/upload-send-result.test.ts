@@ -6,11 +6,11 @@ vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [] }
 }))
 
-vi.mock('../../src/module/utils/Render', () => ({
+vi.mock('../../src/module/utils/render/Render', () => ({
   Render: vi.fn()
 }))
 
-import { wasMessageSent } from '../../src/module/utils/Base'
+import { wasMessageSent } from '../../src/module/utils/host/Base'
 
 /**
  * 回归：视频被发了两遍。

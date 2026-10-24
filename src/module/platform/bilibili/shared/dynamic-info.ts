@@ -1,8 +1,8 @@
 import { Common } from '@/module/utils/index'
-import { loadAmagiEnums } from '@/module/utils/amagiClient'
+import { loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { cover, generateDecorationCard, replacetext } from './dynamic-card'
 import { getUsernameMetadata } from './dynamic-text'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { DynamicDecoration, DynamicPicture, LiveCardData, UserCard } from '@/module/platform/bilibili/types'
 
 const { DynamicType } = loadAmagiEnums()

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createMessageEventView } from '../../src/module/utils/MessageEventView'
+import { createMessageEventView } from '../../src/module/utils/host/message-event-view'
 import type { MessageEvent } from '../../src/types/message'
 
 const asMessageEvent = <T extends object> (event: T): T & MessageEvent =>

@@ -10,7 +10,7 @@ import axios, {
   type ResponseType
 } from 'axios'
 import type { DownloadOptions, FileInfo } from '@/types/platform'
-import Config, { resolveProxy } from '@/module/utils/Config'
+import Config, { resolveProxy } from '@/module/utils/config/Config'
 import { runWithDownloadSlot } from './DownloadBudget'
 import {
   attemptDownloadStream,
@@ -18,7 +18,7 @@ import {
 } from './download-pipeline'
 import { delay, isSslError, toAxiosError } from './errors'
 import { getRandomUserAgent } from './user-agent'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 不进 `index.ts` 的公开面：没有调用点显式标注它，都是把对象字面量交给 `new Networks({...})` 由构造函数形参约束 */
 export interface NetworkRequestOptions {

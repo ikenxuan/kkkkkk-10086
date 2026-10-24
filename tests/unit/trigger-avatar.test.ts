@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { MessageEvent } from '../../src/types/message'
-import { hostGroupAvatarUrl, hostMemberAvatarUrl, qqUserAvatarUrl, resolveTriggerAvatarUrl } from '../../src/module/utils/avatar'
+import { hostGroupAvatarUrl, hostMemberAvatarUrl, qqUserAvatarUrl, resolveTriggerAvatarUrl } from '../../src/module/utils/primitives/avatar'
 
 /**
  * 登录二维码中心那张头像（上游 e498c5f）。

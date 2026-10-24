@@ -8,7 +8,7 @@ import {
   getAdapterInfo,
   getAdapterLogoPath
 } from '../../src/module/utils/ErrorHandler/adapter'
-import { kkkLogger } from '../../src/module/utils/logger'
+import { kkkLogger } from '../../src/module/utils/primitives/logger'
 import { formatBuildTime } from '../../src/module/tooling/build-metadata'
 
 // globalThis.logger 在全局声明里是必填的 Logger，所以只能先转成 unknown 再转成

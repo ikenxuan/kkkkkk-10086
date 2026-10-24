@@ -32,7 +32,7 @@ const appConfigMock = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/runtime/config', () => ({ default: cfgMock }))
-vi.mock('../../src/module/utils/Config', () => ({ default: appConfigMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: appConfigMock }))
 
 const { hasErrorReportTarget, sendErrorToAllMasters, sendErrorToMaster } = await import('../../src/module/utils/ErrorHandler/sender')
 

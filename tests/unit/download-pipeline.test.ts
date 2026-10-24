@@ -18,7 +18,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 /** 由各用例摆好。被测代码只读 `Config.upload` 这一处，真 Config 会去碰用户的配置文件 */
 const config = vi.hoisted(() => ({ upload: {} as Record<string, unknown> }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: {
     get upload () { return config.upload }
   }

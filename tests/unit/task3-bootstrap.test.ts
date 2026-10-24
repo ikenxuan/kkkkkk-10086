@@ -28,7 +28,7 @@ vi.mock('../../src/module/loader/index', () => ({
   loadApps: bootstrapMocks.loadApps
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     tempDri: {
       images: '/tmp/kkkkkk-images/',
@@ -38,7 +38,7 @@ vi.mock('../../src/module/utils/Common', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { APIServer: false } }
 }))
 

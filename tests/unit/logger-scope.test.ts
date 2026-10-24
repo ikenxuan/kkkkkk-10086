@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { kkkLogger } from '../../src/module/utils/logger'
+import { kkkLogger } from '../../src/module/utils/primitives/logger'
 import { createLogContext } from '../../src/module/utils/ErrorHandler/log-context'
 
 const globalWithHost = globalThis as unknown as { Bot?: unknown; logger?: unknown }

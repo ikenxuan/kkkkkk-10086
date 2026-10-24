@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { xiaohongshuFetcher } from '../../src/module/utils/amagiClient'
+import type { xiaohongshuFetcher } from '../../src/module/utils/amagi/amagi-client'
 
 /**
  * 取数方法名的全集。下面的期望数组用 `satisfies` 钉在它上面：`toEqual` 的形参是
@@ -39,11 +39,11 @@ const buildLivePhotoMessagesBatchMock = vi.hoisted(() => vi.fn())
 const buildLivePhotoTipMessageMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
-vi.mock('../../src/module/utils/Render', () => ({ Render: renderMock }))
-vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: removeFileMock } }))
-vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: processImageUrlMock }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { removeFile: removeFileMock } }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: processImageUrlMock }))
 vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: makeForwardMsgMock } }))
 
 vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
@@ -67,7 +67,7 @@ const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
   return true
 })
 
-vi.mock('../../src/module/utils/Base', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
 
@@ -79,7 +79,7 @@ vi.mock('../../src/module/utils/Base', () => ({
   wasMessageSent: wasMessageSentStub
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   xiaohongshuFetcher: api.fetcher,
   buildAmagiRequestConfig: api.buildAmagiRequestConfig
 }))
@@ -90,8 +90,8 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
 */
 const runMediaTasksSpy = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/MediaTasks', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/MediaTasks')>()
+vi.mock('../../src/module/utils/parse/media-tasks', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/parse/media-tasks')>()
   return {
     ...actual,
     runMediaTasks: (tasks: Parameters<typeof actual.runMediaTasks>[0], options?: Parameters<typeof actual.runMediaTasks>[1]) => {
@@ -106,7 +106,7 @@ const {
   MAX_MEDIA_TASK_TIMEOUT_MS,
   MIN_MEDIA_TASK_TIMEOUT_MS,
   VIDEO_DOWNLOAD_TIMEOUT_MS
-} = await import('../../src/module/utils/MediaTasks')
+} = await import('../../src/module/utils/parse/media-tasks')
 const { Xiaohongshu } = await import('../../src/module/platform/xiaohongshu/parse/xiaohongshu')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */

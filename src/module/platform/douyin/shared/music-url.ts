@@ -1,7 +1,7 @@
 /** 原声 music 对象的读取：真实 id、mp3 候选、候选判活。 */
 
-import { kkkLogger } from '@/module/utils/logger'
-import { isRecord } from '@/module/utils/record'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+import { isRecord } from '@/module/utils/primitives/record'
 
 interface DouyinMusicLike {
   play_url?: { uri?: string, url_list?: string[] }

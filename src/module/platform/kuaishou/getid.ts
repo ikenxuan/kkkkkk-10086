@@ -1,5 +1,5 @@
 import { Networks } from '@/module/utils/Network/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 快手作品 ID 解析结果 */
 export interface KuaishouWorkId {

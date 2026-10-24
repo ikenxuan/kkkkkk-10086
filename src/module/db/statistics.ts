@@ -2,7 +2,7 @@ import type { Database, RunResult as Sqlite3RunResult } from 'sqlite3'
 import sqlite3 from 'sqlite3'
 import path from 'node:path'
 import fs from 'node:fs'
-import Version from '@/module/utils/Version'
+import Version from '@/module/utils/diagnostics/Version'
 import type {
   CountResult,
   GlobalStatisticsRow,
@@ -22,8 +22,8 @@ import type {
   StatisticsPlatform,
   SumResult
 } from '@/types/database'
-import type { MediaRecord } from '@/module/utils/media-metrics'
-import { kkkLogger } from '@/module/utils/logger'
+import type { MediaRecord } from '@/module/utils/statistics/media-metrics'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { resolveMetricBucket } from './metric-buckets'
 import type { ParseMetric, ParseMetricBucketRow } from './metric-buckets'
 
@@ -110,7 +110,7 @@ export class StatisticsDBBase {
         全局卡片按群求和 / 取最大值就能得到全局值，反过来则做不到。
 
         三组 *Samples 列是分母，必须和被累加的量分开记：快手、小红书当前的解析路径
-        上拿不到时长（见 utils/media-metrics.ts），这些条目只增 mediaCount 不增
+        上拿不到时长（见 utils/statistics/media-metrics.ts），这些条目只增 mediaCount 不增
         durationSamples。少了这组列就只能用 mediaCount 当分母，
         平均时长会被这些「没有时长的条目」按 0 拉低。
       */

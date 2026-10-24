@@ -1,7 +1,7 @@
 import axios from 'axios'
 import type { XiaohongshuNoteId } from './types'
-import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
-import { kkkLogger } from '@/module/utils/logger'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const safeDecode = (value: string): string => {
   try {

@@ -8,7 +8,7 @@ const config = vi.hoisted(() => ({
   xiaohongshu: { switch: true as boolean | undefined }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 
 import {
   SUPPORTED_PLATFORM_REGISTRY,

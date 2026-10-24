@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: join(tmpdir(), 'kkkkkk-livepreviewdb-unused') }
 }))
 

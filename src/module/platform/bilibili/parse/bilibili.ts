@@ -1,6 +1,6 @@
 /* eslint-disable indent */
 import { Base, Render, Config, Networks, mergeFile, Common, baseHeaders, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent } from '@/module/utils/index'
-import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { burnDanmaku } from '@/module/platform/common/danmaku'
 import { checkCk, genParams } from '@/module/platform/bilibili/gen-params'
 import { bilibiliComments } from './comments'
@@ -11,14 +11,14 @@ import {
 import { parseDynamicInfo } from './dynamic-parse'
 import { parseLiveRoomDetail } from './live-parse'
 import { hasBilibiliContent } from './content-guard'
-import { bilibiliCommentLimit } from '@/module/platform/common/commentLimit'
-import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/MediaTasks'
-import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
-import { isSoftFailure, softFetch, SOFT_ERROR_CODES } from '@/module/utils/softError'
-import { fromSeconds, reportMedia } from '@/module/utils/media-metrics'
+import { bilibiliCommentLimit } from '@/module/platform/common/comment-limit'
+import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/parse/media-tasks'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
+import { isSoftFailure, softFetch, SOFT_ERROR_CODES } from '@/module/utils/amagi/soft-error'
+import { fromSeconds, reportMedia } from '@/module/utils/statistics/media-metrics'
 import fs from 'fs'
-import type { BaseEvent } from '@/module/utils/types'
-import { at } from '@/module/utils/record'
+import type { BaseEvent } from '@/module/utils/primitives/types'
+import { at } from '@/module/utils/primitives/record'
 import { buildBangumiPayload } from './bangumi'
 import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliAcceptDescription, getBilibiliDash, getBilibiliDurl, getBilibiliPayload, getBilibiliStreamResolution, getBilibiliVideoStream, pickBilibiliStreamUrl, pickFirstBilibiliStreamUrl } from '@/module/platform/bilibili/shared/stream'
 import { formatVideoStats } from './text-stats'
@@ -26,7 +26,7 @@ import { bilibiliProcessVideos, getvideosize } from '@/module/platform/bilibili/
 import { resolveVideoPage } from './video-page'
 import type { BangumiInfoResponse, BangumiPlayResponse, BilibiliConstructorData, BilibiliDanmakuItem, BilibiliResourceDataType as BilibiliDataType, BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, BilibiliQualityResult, BilibiliVideoStream, CommentsResponse, GetVideoInput, UserProfileResponse, VideoInfoResponse } from '@/module/platform/bilibili/types'
 import type { ParseWorkType } from '@/types/database'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const { bilibiliApiUrls } = loadAmagiEnums()
 

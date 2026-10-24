@@ -12,15 +12,15 @@ import {
 } from '@/module/platform/bilibili/shared/dynamic-text'
 import { loadBilibiliArticle, buildArticleCardPayload } from '@/module/platform/bilibili/shared/article-loader'
 import { createBilibiliRichTextForwardMessage } from '@/module/platform/bilibili/shared/richtext-message'
-import { bilibiliFetcher, buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagiClient'
+import { bilibiliFetcher, buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { buildDynamicImageMessages } from '@/module/platform/bilibili/shared/dynamic-images'
 import { getBilibiliDB } from '@/module/db/index'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
-import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/pushSend'
+import { makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/push-send'
 import fs from 'node:fs'
-import type { AmagiFetchers } from '@/module/utils/types'
+import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import type { AmagiResponse, BiliUserProfile, BilibiliArticleContent, BilibiliArticleInfo, BilibiliLiveCard, BilibiliPushEntry, BilibiliPushEvent, BilibiliPushTarget, BilibiliVideoInfo, RenderResult, WillBePushList } from '@/module/platform/bilibili/types'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const { DynamicType, MajorType } = loadAmagiEnums()
 
@@ -606,7 +606,7 @@ const parseDynamicMedia = async (
             tempFiles
           })
 
-          // 发送必须留在 try 内、清理之前：非 base64 模式的实况图消息段只带 `file://` 路径（见 common/livePhoto.ts）；一张都没解析出来也只放弃本次二次解析，return false 会丢掉同轮后面所有 UP 的动态
+          // 发送必须留在 try 内、清理之前：非 base64 模式的实况图消息段只带 `file://` 路径（见 common/live-photo.ts）；一张都没解析出来也只放弃本次二次解析，return false 会丢掉同轮后面所有 UP 的动态
           if (imgArray.length) {
             const forwardMsg = makeGroupForwardMsg(botId, imgArray, '动态图片')
             if (forwardMsg) {

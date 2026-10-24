@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandEvent } from '../../src/types/message'
 
 /**
- * `apps/update.ts` 的调用方护栏 —— `utils/update-check.ts` 自己的语义在
+ * `apps/update.ts` 的调用方护栏 —— `utils/diagnostics/update-check.ts` 自己的语义在
  * `tests/unit/update-check.test.ts` 里，这里只钉「拿到结论之后做了什么」。
  *
  * 三件容易静默坏掉的事：
@@ -12,7 +12,7 @@ import type { CommandEvent } from '../../src/types/message'
  *   网络不通时天天都会撞上；这两个在定时任务路径上多发一条就是给主人刷屏。
  * - **图片段必须摊平**。`Render()` 返回 `ImageMessage[]`，套一层数组序列化出来的段
  *   没有 `type`、`data` 里还多一层数字键，适配器认不出、图被静默吞掉
- *   （实测现场记在 `utils/masterMessage.ts:88-102`）。断言里因此逐段检查没有嵌套数组。
+ *   （实测现场记在 `utils/host/master-message.ts:88-102`）。断言里因此逐段检查没有嵌套数组。
  * - **`rule[]` 是加载期快照**。`Config.app.updateCheck` 只在构造函数里读一次，
  *   关掉配置必须真的让 `this.task` 里没有那条 cron。
  *
@@ -38,7 +38,7 @@ vi.mock('../../src/module/utils/index', () => ({
   Render: doubles.render
 }))
 
-vi.mock('../../src/module/utils/update-check', () => ({
+vi.mock('../../src/module/utils/diagnostics/update-check', () => ({
   checkRemoteVersion: doubles.checkRemoteVersion,
   getUpdateState: doubles.getUpdateState
 }))
@@ -51,7 +51,7 @@ vi.mock('../../src/module/tooling/release-channel', async importOriginal => ({
 }))
 
 // 走 kkkLogger 而不是全局 logger：断言 warn 的那几条要能收到
-vi.mock('../../src/module/utils/logger', () => ({
+vi.mock('../../src/module/utils/primitives/logger', () => ({
   kkkLogger: {
     trace: vi.fn(),
     mark: vi.fn(),
@@ -66,7 +66,7 @@ vi.mock('../../src/module/utils/logger', () => ({
 // git log 不能真跑：结论会取决于跑测机器的克隆状态（浅克隆、没配 upstream 都会变）
 vi.mock('node:child_process', () => ({ execFileSync: doubles.execFileSync }))
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { version: '2.41.0', pluginName: 'kkkkkk-10086', BotName: 'TRSS-Yunzai' }
 }))
 

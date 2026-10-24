@@ -20,7 +20,7 @@ const configMock = vi.hoisted(() => ({
 
 const mergeFileMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: commonMock
 }))
 
@@ -28,8 +28,8 @@ vi.mock('../../src/module/utils/Common', () => ({
 // 后一次会静默盖掉前一次。
 // importOriginal 只为拿到真的 wrapAmagiClient，不会拖上 amagi —— 那四个 fetcher 是
 // lazyFetcher，只在属性访问时才 require，而这里两个都被替身盖掉了。
-vi.mock('../../src/module/utils/amagiClient', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/amagiClient')>()
+vi.mock('../../src/module/utils/amagi/amagi-client', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/amagi/amagi-client')>()
   return {
     ...actual,
     bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
@@ -38,8 +38,8 @@ vi.mock('../../src/module/utils/amagiClient', async importOriginal => {
   }
 })
 
-vi.mock('../../src/module/utils/FFmpeg', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/FFmpeg')>()
+vi.mock('../../src/module/utils/media/ffmpeg', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/media/ffmpeg')>()
   return {
     ...actual,
     mergeFile: mergeFileMock
@@ -55,17 +55,17 @@ vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [] }
 }))
 
-vi.mock('../../src/module/utils/Render', () => ({
+vi.mock('../../src/module/utils/render/Render', () => ({
   Render: vi.fn()
 }))
 
 // 推送路径的投递出口。这份用例只关心「卡片有没有被渲出来」，不关心发给了谁；
 // 不挡掉它就会去碰宿主的 globalThis.Bot，在这里是 undefined。
-vi.mock('../../src/module/utils/masterMessage', () => ({
+vi.mock('../../src/module/utils/host/master-message', () => ({
   sendMasterMessage: vi.fn(async () => undefined)
 }))
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
     BotName: 'TRSS-Yunzai',
     BotVersion: 'test',
@@ -73,7 +73,7 @@ vi.mock('../../src/module/utils/Version', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock,
   resolveProxy: (proxy: ProxyConfig | undefined): ResolvedProxy =>
     proxy?.switch
@@ -84,15 +84,15 @@ vi.mock('../../src/module/utils/Config', () => ({
 import {
   normalizeCompressionOptions,
   normalizeLoopVideoOptions
-} from '../../src/module/utils/FFmpeg'
-import { wrapAmagiClient } from '../../src/module/utils/amagiClient'
-import { Render } from '../../src/module/utils/Render'
+} from '../../src/module/utils/media/ffmpeg'
+import { wrapAmagiClient } from '../../src/module/utils/amagi/amagi-client'
+import { Render } from '../../src/module/utils/render/Render'
 import {
   Base,
   isRemoteVideoTooLargeForUrlSend,
   uploadFile
-} from '../../src/module/utils/Base'
-import type { AmagiFetchers, BaseEvent, MessageTarget } from '../../src/module/utils/types'
+} from '../../src/module/utils/host/Base'
+import type { AmagiFetchers, BaseEvent, MessageTarget } from '../../src/module/utils/primitives/types'
 
 // 给了 bilibiliErrorCodeMap，getAmagiDependencies 才走短路分支、
 // 不去 require('@ikenxuan/amagi')；两个 fetcher 由上面的模块替身兜底。

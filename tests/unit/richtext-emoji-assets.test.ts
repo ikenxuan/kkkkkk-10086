@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 // 注册解析器的同时会登记热重载 disposer，单测里不需要那套运行时
 vi.mock('../../src/module/hot-reload/index', () => ({ registerDisposer: vi.fn() }))
 
-await import('../../src/module/utils/emojiAssets')
+await import('../../src/module/utils/render/emoji-assets')
 const {
   APPLE_EMOJI_64_FILES,
   createEmojiNode,

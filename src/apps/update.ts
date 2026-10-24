@@ -3,9 +3,9 @@ import { execFileSync } from 'node:child_process'
 import { PluginPath } from '@/dir'
 import { getInstallState, getReleaseChannel, resolveChannel } from '@/module/tooling/release-channel'
 import { Config, Render } from '@/module/utils/index'
-import { kkkLogger } from '@/module/utils/logger'
-import { checkRemoteVersion, getUpdateState, type UpdateCheckResult } from '@/module/utils/update-check'
-import Version from '@/module/utils/Version'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+import { checkRemoteVersion, getUpdateState, type UpdateCheckResult } from '@/module/utils/diagnostics/update-check'
+import Version from '@/module/utils/diagnostics/Version'
 // 宿主导出的类名是小写的 update，这里改名以便与本文件的 update 方法区分
 import { update as HostUpdate } from '@/runtime/update'
 import type { CommandEvent } from '@/types/message'
@@ -137,7 +137,7 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
     return [text]
   }
 
-  // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉（实测现场记在 `utils/masterMessage.ts:88-102`）
+  // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉（实测现场记在 `utils/host/master-message.ts:88-102`）
   return [text, ...img]
 }
 
@@ -185,7 +185,7 @@ const buildUpdateHelpData = () => {
 /**
  * 私聊主人。
  *
- * 没复用 `utils/masterMessage.ts` 的 `sendMasterMessage`：它的文案是硬编码的
+ * 没复用 `utils/host/master-message.ts` 的 `sendMasterMessage`：它的文案是硬编码的
  * 「推送任务出错」，那是推送错误路径在用的，跟更新提醒不是一回事。
  *
  * 判方法在不在而不是判 `Version.BotName`：要的就是 `sendMasterMsg` 本身，

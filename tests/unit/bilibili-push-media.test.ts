@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { afterAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
-import type { AmagiFetchers } from '../../src/module/utils/types'
+import type { AmagiFetchers } from '../../src/module/utils/primitives/types'
 
 /** 方法名取自生产代码用的同一份 fetcher 声明，上游改名会在 typecheck 报错而不是留个假绿替身 */
 type BilibiliApiMethod = keyof AmagiFetchers['bilibili']
@@ -128,7 +128,7 @@ vi.mock('../../src/module/platform/bilibili/shared/dynamic-images', () => ({
 }))
 
 // 上面的 dynamic-images 替身若因模块搬家脱靶，真实现会经这里去下实况图；挡住免得打真网络
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
@@ -144,7 +144,7 @@ vi.mock('../../src/module/platform/bilibili/shared/richtext-message', () => ({
 }))
 
 // 阶段一 AV 的 fetchVideoInfo 是唯一走模块级 fetcher 的取数，其余一律 this.amagi.bilibili
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: { fetchVideoInfo: mocks.moduleFetchVideoInfo },
   // 显式传 cookie 与缺省要分得出来：阶段一那一跳故意匿名取

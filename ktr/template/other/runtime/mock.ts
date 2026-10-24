@@ -1,7 +1,7 @@
 /**
  * 「运行环境诊断」(`#kkk版本`) 的开发面板 mock。
  *
- * 值的格式刻意照抄 src/module/utils/runtime-report.ts 的 collectRuntimeReport 输出，
+ * 值的格式刻意照抄 src/module/utils/diagnostics/runtime-report.ts 的 collectRuntimeReport 输出，
  * 而不是随手编一批好看的字符串：这里每个字段都是**已经格式化好的展示文本**
  * （`1.00x` / `31.93 GB` / `2026年08月25日 21:40` / `3天 7小时 12分钟`），模板拿到就直接排版、
  * 不做二次解析。塞 ISO 时间或裸数字面板上照样能出图，但和线上排版不是一回事，

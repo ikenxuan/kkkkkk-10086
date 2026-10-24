@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const loggerMock = vi.hoisted(() => ({
   trace: vi.fn(), debug: vi.fn(), mark: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn()
 }))
-vi.mock('../../src/module/utils/logger', () => ({ kkkLogger: loggerMock }))
+vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: loggerMock }))
 
 /** 本插件在宿主 `priority[]` 里的注册 key，等于插件目录名 */
 const KEY = 'kkkkkk-10086'

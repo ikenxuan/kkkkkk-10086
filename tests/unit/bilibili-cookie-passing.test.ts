@@ -69,7 +69,7 @@ const anonymousRequestConfig = { ...requestConfig, headers: { Cookie: '' } }
 
 vi.mock('../../src/module/utils/index', async () => {
   const { sanitizeFilename, sanitizeFilenameSegment } =
-    await import('../../src/module/utils/filename')
+    await import('../../src/module/utils/media/filename')
 
   return {
     Base: class {
@@ -112,7 +112,7 @@ vi.mock('../../src/module/utils/index', async () => {
 
 // 真 amagi 绝不能被加载：vitest 下 `require('@ikenxuan/amagi')` 会走 exports map 的
 // development 条件，解析到未发布的 src/index.ts，一加载就是 MODULE_NOT_FOUND。
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: { fetchVideoInfo: handles.moduleFetchVideoInfo },
   buildAmagiRequestConfig: vi.fn((cookie?: string) =>
@@ -138,7 +138,7 @@ vi.mock('../../src/module/platform/bilibili/parse/comments', async (importOrigin
   bilibiliComments: handles.bilibiliComments
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()

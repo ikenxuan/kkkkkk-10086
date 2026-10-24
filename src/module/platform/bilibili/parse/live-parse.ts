@@ -1,12 +1,12 @@
 import { Common, Config, Render } from '@/module/utils/index'
-import { buildAmagiRequestConfig } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { getUsernameMetadata } from '@/module/platform/bilibili/shared/dynamic-text'
 import { replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
 import { listBilibiliLiveStreams } from './live-stream'
 import { hasBilibiliContent } from './content-guard'
-import { buildLiveStreamForward } from '@/module/platform/common/liveStreamForward'
-import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse-outcome'
-import type { AmagiFetchers } from '@/module/utils/types'
+import { buildLiveStreamForward } from '@/module/platform/common/live-stream-forward'
+import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse/parse-outcome'
+import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import type { BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, LiveInfoResponse, RoomInitResponse, UserProfileResponse } from '@/module/platform/bilibili/types'
 
 /** `parse()` 搬出来的直播间分支要用到的那两个实例成员，`Bilibili` 靠结构兼容直接当参数传 */

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * `utils/ApiCache.ts` 的行为护栏。
+ * `utils/Network/api-cache.ts` 的行为护栏。
  *
  * 这套缓存有两类特别容易悄悄坏掉、并且坏了以后**表现成别的问题**的地方，
  * 用例的重点全在这两类上：
@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  */
 
 // ApiCache 不再读 Config；替身留着，避免将来重新引入时测试碰真实配置目录。
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: {} as Record<string, unknown> }
 }))
 
@@ -30,7 +30,7 @@ const {
   resetApiCache,
   resolveApiCacheTier,
   withApiCache
-} = await import('../../src/module/utils/ApiCache')
+} = await import('../../src/module/utils/Network/api-cache')
 
 type Platform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 

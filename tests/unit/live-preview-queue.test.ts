@@ -35,7 +35,7 @@ const resolveLiveSource = vi.hoisted(() => vi.fn())
 vi.mock('../../src/module/platform/live/record', () => ({ resolveLiveSource }))
 
 const recordLiveStream = vi.hoisted(() => vi.fn())
-vi.mock('../../src/module/utils/FFmpeg', () => ({ recordLiveStream }))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ recordLiveStream }))
 
 const uploadFile = vi.hoisted(() => vi.fn(async () => true))
 vi.mock('../../src/module/utils/index', () => ({
@@ -49,7 +49,7 @@ vi.mock('../../src/module/utils/index', () => ({
   uploadFile
 }))
 
-vi.mock('../../src/module/utils/media-metrics', () => ({
+vi.mock('../../src/module/utils/statistics/media-metrics', () => ({
   fromMilliseconds: (value: number) => value,
   reportMedia: vi.fn()
 }))

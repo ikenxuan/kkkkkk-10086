@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * 这个模块修的 bug（5408cd8）性质是**静默失效**：写错了不报错、不抛异常、测试不红，
  * 只会让线上偶发 B站 gaia 风控（-352）。所以行为必须被断言锁住，而不是靠读代码复核。
  *
- * 机理（详见 src/module/utils/amagiUserAgent.ts 的 JSDoc）：
+ * 机理（详见 src/module/utils/amagi/amagi-user-agent.ts 的 JSDoc）：
  * amagi 组装请求头的最后一步是 `headers: { ...defHeaders, ...requestConfig?.headers ?? {} }`，
  * 我们传的 `User-Agent` key 一旦存在就会覆盖 amagi 随版本更新的内置 UA；
  * 而 amagi 的 `Sec-Ch-Ua` 是**从 UA 派生**的，UA 落后会让整组客户端提示自相矛盾。
@@ -22,12 +22,12 @@ const configMock = vi.hoisted(() => ({
   request: {} as Record<string, unknown> | undefined
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock
 }))
 
 const { buildSharedUserAgentHeader, buildUserAgentHeader } = await import(
-  '../../src/module/utils/amagiUserAgent'
+  '../../src/module/utils/amagi/amagi-user-agent'
 )
 
 /**

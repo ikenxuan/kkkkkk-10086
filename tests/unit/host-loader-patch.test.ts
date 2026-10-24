@@ -93,10 +93,10 @@ describe('host loader patch', () => {
       mark: vi.fn()
     } as unknown as typeof logger
     vi.doMock('../../src/module/db/index', () => ({ initAllDatabases: vi.fn() }))
-    vi.doMock('../../src/module/utils/Common', () => ({
+    vi.doMock('../../src/module/utils/host/Common', () => ({
       default: { tempDri: { images: 'images', video: 'video' }, mkdir: vi.fn() }
     }))
-    vi.doMock('../../src/module/utils/Config', () => ({ default: { app: { APIServer: false } } }))
+    vi.doMock('../../src/module/utils/config/Config', () => ({ default: { app: { APIServer: false } } }))
     vi.doMock('../../src/module/platform/live/preview', () => ({
       restoreLivePreviewQueue: vi.fn(async () => 0)
     }))

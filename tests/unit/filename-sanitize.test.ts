@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { sanitizeFilename, sanitizeFilenameSegment } from '../../src/module/utils/filename'
+import { sanitizeFilename, sanitizeFilenameSegment } from '../../src/module/utils/media/filename'
 
 /**
  * 这些名字来自远端作品标题（抖音 preview_title、B站 share_copy / desc、快手 caption、
- * 小红书 title），落盘后会被拼进 ffmpeg 的命令串，而 FFmpeg.ts 的 exec 走 shell。
+ * 小红书 title），落盘后会被拼进 ffmpeg 的命令串，而 ffmpeg.ts 的 exec 走 shell。
  *
  * 实测确认过可达性：标题里一对反引号，在 POSIX sh 下双引号内仍做命令替换，payload
  * 会真的执行（Windows 的 cmd.exe 不认反引号，所以只打 Linux / macOS 用户）。

@@ -33,7 +33,7 @@ vi.mock('../../src/module/utils/index', () => ({
   Common: { useDarkTheme: () => true }
 }))
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
     pluginPath: 'C:/yunzai/plugins/kkkkkk-10086',
     pluginName: 'kkkkkk-10086',
@@ -43,13 +43,13 @@ vi.mock('../../src/module/utils/Version', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/imagePayload', () => ({
+vi.mock('../../src/module/utils/render/image-payload', () => ({
   // imageSlicer 从这里取读写图片字节的 helper；不 mock 会 No "readImageBytes" export
   readImageBytes: () => null,
   replaceImageBytes: (image: unknown) => image
 }))
 
-vi.mock('../../src/module/utils/imageSlicer', () => ({
+vi.mock('../../src/module/utils/render/image-slicer', () => ({
   sliceTallImage: sliceTallImageMock
 }))
 
@@ -62,7 +62,7 @@ globalThis.logger = {
   error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), mark: vi.fn()
 } as unknown as typeof logger
 
-const { Render } = await import('../../src/module/utils/Render')
+const { Render } = await import('../../src/module/utils/render/Render')
 type ReactTemplateRoute = import('../../src/module/utils/react-template/types').ReactTemplateRoute
 
 /**

@@ -2,9 +2,9 @@ import type { Database, RunResult as Sqlite3RunResult } from 'sqlite3'
 import sqlite3 from 'sqlite3'
 import path from 'node:path'
 import fs from 'node:fs'
-import Version from '@/module/utils/Version'
+import Version from '@/module/utils/diagnostics/Version'
 import type { LivePreviewRow, RunResult } from '@/types/database'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 一条待录制的直播预览，`enqueue` 的入参 */
 export interface LivePreviewTicket {

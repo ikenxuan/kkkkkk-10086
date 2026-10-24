@@ -14,12 +14,12 @@
  * 下面的 barrel 转发受同一条约束——只能挂纯声明式的表单模块。
  */
 import * as sections from './schemas/index'
-import Config from '@/module/utils/Config'
-import { isRecord as isPlainRecord } from '@/module/utils/record'
+import Config from '@/module/utils/config/Config'
+import { isRecord as isPlainRecord } from '@/module/utils/primitives/record'
 
 import type { ConfigName } from '@/types/config'
 import type { GuobaSchema, GuobaSupport } from '@/types/guoba'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export * from './helpers'
 export * from './shared'

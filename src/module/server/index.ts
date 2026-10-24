@@ -8,16 +8,16 @@ import express, {
   type RequestHandler,
   type Response
 } from 'express'
-import Config from '@/module/utils/Config'
-import Common from '@/module/utils/Common'
-import Version from '@/module/utils/Version'
-import { KKK_PREFIX, templateFonts } from '@/module/utils/templateFonts'
+import Config from '@/module/utils/config/Config'
+import Common from '@/module/utils/host/Common'
+import Version from '@/module/utils/diagnostics/Version'
+import { KKK_PREFIX, templateFonts } from '@/module/utils/render/template-fonts'
 import type { CookiesConfig } from '@/types/config'
 import { createApiAuthGuard } from './auth'
 import { getLocalIP } from './address'
 import { sendNotFound } from './response'
 import { renderVideoPreviewPage } from './video-preview'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 interface VideoPreview {
   token: string

@@ -13,9 +13,9 @@
  * 两条腿都可能交出没有 `play_url` 的本体，那时调用方再走 {@link fetchDouyinMusicPlayUrl} 单独补 mp3。
  */
 
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
-import { kkkLogger } from '@/module/utils/logger'
-import { isRecord } from '@/module/utils/record'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+import { isRecord } from '@/module/utils/primitives/record'
 
 import type { DouyinMusicInfo, UrlResource } from '@/module/platform/douyin/types'
 

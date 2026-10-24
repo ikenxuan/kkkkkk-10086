@@ -1,8 +1,8 @@
 import type { VideoQuality } from '@/types/config'
 
-import { at } from '@/module/utils/record'
+import { at } from '@/module/utils/primitives/record'
 import { parseJsonSafely } from '@/module/platform/douyin/work-type'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * 抖音清晰度档位，从高到低。

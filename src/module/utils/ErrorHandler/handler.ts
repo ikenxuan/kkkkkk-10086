@@ -1,6 +1,6 @@
 import type { MessageEvent } from '@/types/message'
-import { EmojiReactionManager } from '@/module/utils/EmojiReaction'
-import { getErrorMessage } from '@/module/utils/error-message'
+import { EmojiReactionManager } from '@/module/utils/host/emoji-reaction'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { getAdapterInfo } from './adapter'
 import { createLogContext, parseLogsToStructured } from './log-context'
 import { renderErrorReport } from './render'
@@ -9,7 +9,7 @@ import { getStrategies } from './strategy'
 import type { ErrorHandlerContext } from './types'
 import type { CapturedLogEntry, ErrorHandlerOptions } from './types'
 import { getBuildMetadata } from '@/module/tooling/build-metadata'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 type NextFunction = () => unknown
 type BusinessHandler<TResult> = (event: MessageEvent | undefined, next: NextFunction) => TResult | PromiseLike<TResult>

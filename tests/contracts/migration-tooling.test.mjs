@@ -260,12 +260,13 @@ test('eslint 与 oxlint 各持一份的 PLATFORMS_WITH_BARREL 必须逐条一致
  * 长期少这两个文件。路径一旦改名或搬走，下面的断言会直接红，不会退化成静默少扫两个文件。
  */
 const NUL_BEARING_TEXT_FILES = [
-  'src/module/utils/ApiCache.ts',
+  'src/module/utils/Network/api-cache.ts',
   'tests/unit/douyin-danmaku.test.ts'
 ]
 
 test('全仓没有写坏的中文（U+FFFD 替换符）', () => {
-  const records = execFileSync('git', ['ls-files', '--eol', '-z'], { cwd: repositoryRoot })
+  // 只列索引会漏掉未暂存的新路径、又会读到已从工作树删除的旧路径；--others 补进未跟踪文件（它单独出现会顶掉默认的 --cached，两个都要写）
+  const records = execFileSync('git', ['ls-files', '--eol', '-z', '--cached', '--others', '--exclude-standard'], { cwd: repositoryRoot })
     .toString('utf8')
     .split('\0')
     .filter(Boolean)
@@ -285,6 +286,8 @@ test('全仓没有写坏的中文（U+FFFD 替换符）', () => {
   const replacementCharacter = Buffer.from([0xEF, 0xBF, 0xBD])
   const broken = tracked
     .filter(path => !binary.has(path) || NUL_BEARING_TEXT_FILES.includes(path))
+    // 索引里的旧路径在工作树已不存在（未暂存的重命名），跳过；内容由新路径那份覆盖
+    .filter(path => existsSync(join(repositoryRoot, path)))
     .filter(path => readFileSync(join(repositoryRoot, path)).includes(replacementCharacter))
 
   assert.deepStrictEqual(

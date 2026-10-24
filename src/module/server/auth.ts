@@ -10,8 +10,8 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { RequestHandler } from 'express'
-import Config from '@/module/utils/Config'
-import { kkkLogger } from '@/module/utils/logger'
+import Config from '@/module/utils/config/Config'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { sendUnauthorized } from './response'
 
 /**

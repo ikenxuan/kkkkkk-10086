@@ -12,7 +12,7 @@ import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/sh
 import type { DouyinAweme as WorkTypeDouyinAweme, DouyinLiveImageVideo } from './work-type'
 import type { DouyinFilterPushItem } from '@/module/db/douyin'
 import type { Base, UploadRecord } from '@/module/utils/index'
-import type { BaseEvent } from '@/module/utils/types'
+import type { BaseEvent } from '@/module/utils/primitives/types'
 import type { DouyinPushType } from '@/types/database'
 import type { MessageEvent } from '@/types/message'
 import type { DyEmojiList } from '@ikenxuan/amagi'

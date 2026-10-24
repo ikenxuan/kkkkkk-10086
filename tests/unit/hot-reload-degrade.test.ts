@@ -7,7 +7,7 @@ vi.mock('node:module', () => ({ registerHooks }))
 const loggerMock = vi.hoisted(() => ({
   trace: vi.fn(), debug: vi.fn(), mark: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn()
 }))
-vi.mock('../../src/module/utils/logger', () => ({ kkkLogger: loggerMock }))
+vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: loggerMock }))
 
 const runtimeKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
 
@@ -100,7 +100,7 @@ describe('resolve 钩子的行为', () => {
       const resolve = await captureResolveHook()
       const { CodePath } = await import('../../src/dir')
       const { pathToFileURL } = await import('node:url')
-      const target = pathToFileURL(`${CodePath}/module/utils/Config.js`).href
+      const target = pathToFileURL(`${CodePath}/module/utils/config/Config.js`).href
 
       const result = resolve('./Config.js', {}, () => ({ url: target }))
       expect(result.url).toBe(target)
@@ -115,7 +115,7 @@ describe('resolve 钩子的行为', () => {
       const runtime = (globalThis as unknown as Record<PropertyKey, { generation: number }>)[runtimeKey]!
       runtime.generation = 4
 
-      const own = pathToFileURL(`${CodePath}/module/utils/Config.js`).href
+      const own = pathToFileURL(`${CodePath}/module/utils/config/Config.js`).href
       expect(resolve('./Config.js', {}, () => ({ url: own })).url).toContain('kkk=4')
 
       const dep = pathToFileURL(`${CodePath}/../node_modules/@ikenxuan/amagi/index.js`).href
@@ -132,7 +132,7 @@ describe('resolve 钩子的行为', () => {
       runtime.generation = 9
 
       const parent = `${pathToFileURL(`${CodePath}/apps/tools.js`).href}?kkk=2`
-      const child = pathToFileURL(`${CodePath}/module/utils/Config.js`).href
+      const child = pathToFileURL(`${CodePath}/module/utils/config/Config.js`).href
       // 同一张模块图里混代会让同一个单例存两份
       expect(resolve('./Config.js', { parentURL: parent }, () => ({ url: child })).url).toContain('kkk=2')
     })

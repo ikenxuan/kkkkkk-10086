@@ -5,10 +5,10 @@ import { Xiaohongshu, getXiaohongshuID } from '@/module/platform/xiaohongshu/ind
 import { Config, Common, UploadRecord, wrapWithErrorHandler, downloadVideo, baseHeaders } from '@/module/utils/index'
 import { getStatisticsDB, PRIVATE_GROUP_ID } from '@/module/db/index'
 import type { ParseWorkType } from '@/types/database'
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import type { BilibiliIdData } from '@/module/platform/bilibili/getid'
 import type { ErrorHandlerPlugin } from '@/module/utils/ErrorHandler/types'
-import { EmojiReactionManager } from '@/module/utils/EmojiReaction'
+import { EmojiReactionManager } from '@/module/utils/host/emoji-reaction'
 import {
   createParseFingerprint,
   ParseCoordinator,
@@ -16,18 +16,18 @@ import {
   type ParseJobIdentity,
   type ParseScope,
   type ParseTarget
-} from '@/module/utils/ParseCoordinator'
-import { ParseQueueCapacityError } from '@/module/utils/ParseScheduler'
-import { createEmojiParseReactionPort } from '@/module/utils/ParseReactionAdapter'
-import { createMessageEventView } from '@/module/utils/MessageEventView'
+} from '@/module/utils/parse/ParseCoordinator'
+import { ParseQueueCapacityError } from '@/module/utils/parse/ParseScheduler'
+import { createEmojiParseReactionPort } from '@/module/utils/parse/parse-reaction-adapter'
+import { createMessageEventView } from '@/module/utils/host/message-event-view'
 import {
   isParseUnresolved,
   parseSucceeded,
   parseUnresolved,
   ParseUnresolvedSignal,
   type ParseAttempt
-} from '@/module/utils/parse-outcome'
-import { runWithMediaMetrics, type MediaRecord } from '@/module/utils/media-metrics'
+} from '@/module/utils/parse/parse-outcome'
+import { runWithMediaMetrics, type MediaRecord } from '@/module/utils/statistics/media-metrics'
 import {
   buildPlatformRoutePattern,
   extractSupportedLinks,
@@ -38,10 +38,10 @@ import { recordLiveRoom } from '@/module/platform/live/record'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
 import type { CommandEvent, MessageEvent } from '@/types/message'
 import type { Platform } from '@/types/platform'
-import { isRecord } from '@/module/utils/record'
-import { getConfigValue, isDefaultTool, isVideoToolEnabled } from '@/module/utils/app-config'
+import { isRecord } from '@/module/utils/primitives/record'
+import { getConfigValue, isDefaultTool, isVideoToolEnabled } from '@/module/utils/config/app-config'
 import { registerDisposer } from '@/module/hot-reload/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 interface PlatformConfig {
   reg: RegExp

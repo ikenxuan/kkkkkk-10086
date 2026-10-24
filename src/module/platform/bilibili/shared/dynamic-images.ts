@@ -1,5 +1,5 @@
 import { processImageUrl } from '@/module/utils/index'
-import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage } from '@/module/platform/common/livePhoto'
+import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage } from '@/module/platform/common/live-photo'
 import type { LivePhotoBatchItem } from '@/module/platform/common/types'
 import type { AxiosRequestConfig } from 'axios'
 
@@ -15,7 +15,7 @@ interface DynamicImageItem {
  *
  * **只负责造消息，不负责发送与清理。** 发送方式两边本来就不同（解析走 `this.e.reply` 且
  * QQBot/KOOK 不打包，推送走群发），而 `tempFiles` 必须等发完再删 —— 非 base64 模式的实况图
- * 消息段只带 `file://` 路径（见 `common/livePhoto.ts`），文件删了路径就失效。
+ * 消息段只带 `file://` 路径（见 `common/live-photo.ts`），文件删了路径就失效。
  *
  * `tempFiles` 用传入的数组累加而不是靠返回值带出：推送侧把整段逻辑包在 `try/finally` 里，
  * 中途抛错也要删掉已落盘的临时文件，返回值在那条路径上根本拿不到。

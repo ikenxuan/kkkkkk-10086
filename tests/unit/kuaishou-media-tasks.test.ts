@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 
 const renderMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
@@ -58,8 +58,8 @@ vi.mock('../../src/module/platform/kuaishou/parse/getdata', () => ({
 */
 const runMediaTasksSpy = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/MediaTasks', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../src/module/utils/MediaTasks')>()
+vi.mock('../../src/module/utils/parse/media-tasks', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/parse/media-tasks')>()
   return {
     ...actual,
     runMediaTasks: (tasks: Parameters<typeof actual.runMediaTasks>[0], options?: Parameters<typeof actual.runMediaTasks>[1]) => {
@@ -69,7 +69,7 @@ vi.mock('../../src/module/utils/MediaTasks', async importOriginal => {
   }
 })
 
-const { VIDEO_DOWNLOAD_TIMEOUT_MS } = await import('../../src/module/utils/MediaTasks')
+const { VIDEO_DOWNLOAD_TIMEOUT_MS } = await import('../../src/module/utils/parse/media-tasks')
 const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/parse/kuaishou')
 
 interface Deferred<T> {

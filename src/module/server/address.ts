@@ -6,8 +6,8 @@
  */
 import { isIPv4 } from 'node:net'
 import os from 'node:os'
-import Config from '@/module/utils/Config'
-import { kkkLogger } from '@/module/utils/logger'
+import Config from '@/module/utils/config/Config'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 公网 IP 回显服务，按顺序试；返回的不是 IPv4 就换下一个 */
 const PUBLIC_IP_ENDPOINTS = [

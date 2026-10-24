@@ -14,11 +14,11 @@ const configMock = vi.hoisted(() => ({
   modify: vi.fn(() => true)
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     validateVideoRequest: () => null,
     getVideoPreview: () => undefined,

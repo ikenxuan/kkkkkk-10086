@@ -1,11 +1,11 @@
 import { Common, Config, Render } from '@/module/utils/index'
-import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagi/amagi-client'
 import * as QRCode from 'qrcode'
 import fs from 'node:fs'
-import { isRecord } from '@/module/utils/record'
-import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/avatar'
+import { isRecord } from '@/module/utils/primitives/record'
+import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/primitives/avatar'
 import type { MessageEvent } from '@/types/message'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * 登录流程用的事件对象，与 douyin/login.ts 的 `DouyinLoginEvent` 一致。
@@ -15,7 +15,7 @@ import { kkkLogger } from '@/module/utils/logger'
  */
 export type BilibiliLoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> & Required<Pick<MessageEvent, 'reply'>>
 
-/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/softError.ts 那个 AmagiError 无关 */
+/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/amagi/soft-error.ts 那个 AmagiError 无关 */
 class LoginWatchStopped extends Error {}
 
 /** 取回复消息的 id。只读 `message_id`，不像 douyin/login.ts 那样回退到 `messageId`，不扩大可撤回消息的范围 */

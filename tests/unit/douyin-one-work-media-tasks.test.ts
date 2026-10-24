@@ -46,9 +46,9 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // 工厂是 async 的、并且引真实的 filename.js：它零依赖纯函数，塞个假的反而会和
-// 真实清洗行为漂移（那套清洗是安全边界，见 utils/filename.ts 的说明）。
+// 真实清洗行为漂移（那套清洗是安全边界，见 utils/media/filename.ts 的说明）。
 vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
+  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
 
   class Base {
     e: Record<string, unknown>
@@ -108,7 +108,7 @@ vi.mock('../../src/module/utils/index', async () => {
 })
 
 // douyin.ts 只从这里取 buildAmagiRequestConfig，fetcher 走的是 Base 上的 amagi
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
@@ -121,7 +121,7 @@ vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: mocks.legacyBurnDanmaku
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),

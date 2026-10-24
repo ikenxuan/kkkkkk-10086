@@ -22,7 +22,7 @@ test('the plugin does not install art-template as a rendering dependency', () =>
 })
 
 test('image rendering has no legacy HTML fallback or bridge template', () => {
-  const renderSource = read('src/module/utils/Render.ts')
+  const renderSource = read('src/module/utils/render/Render.ts')
   assert.doesNotMatch(renderSource, /回退旧模板|defaultLayout|_layout_path|ssrHtml/)
   assert.doesNotMatch(renderSource, /resources[\\/]template/)
   assert.doesNotMatch(read('src/module/server/index.ts'), /resources[\\/]template[\\/]videoView/)
@@ -33,7 +33,7 @@ test('image rendering has no legacy HTML fallback or bridge template', () => {
 })
 
 test('the React renderer owns the static HTML handoff to Yunzai Puppeteer', () => {
-  const renderSource = read('src/module/utils/Render.ts')
+  const renderSource = read('src/module/utils/render/Render.ts')
   const registrySource = read('src/module/utils/react-template/registry.ts')
   const hostSource = read('src/runtime/puppeteer.ts')
 

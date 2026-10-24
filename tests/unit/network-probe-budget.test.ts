@@ -9,7 +9,7 @@ import type { ProxyConfig, ResolvedProxy } from '../../src/types/config'
  * `timeout: 3000`，而且它排在 `...config` 之后，把 `getConfig()` 已经设好的
  * `this.timeout` 盖掉 —— 调用方传什么都无效。
  */
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { request: {} },
   resolveProxy: (proxy: ProxyConfig | undefined): ResolvedProxy =>
     proxy?.switch

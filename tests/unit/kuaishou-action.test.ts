@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 
 import type { KuaishouActionPayload } from '../../src/module/platform/kuaishou/parse/kuaishou'
 

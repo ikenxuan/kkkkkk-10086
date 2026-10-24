@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 
 import type { KuaishouFetcher } from '@ikenxuan/amagi'
 
@@ -65,7 +65,7 @@ const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
 
 // 裸 fetcher 上只列被测那条路用到的三个方法：写成 Proxy 的话每次属性访问都是一个新
 // `vi.fn()`，断言永远拿不到收到调用的那一份。
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   kuaishouFetcher: {
     fetchVideoWork: doubles.fetchVideoWork,
     fetchWorkComments: doubles.fetchWorkComments,
@@ -94,7 +94,7 @@ vi.mock('../../src/module/utils/index', () => ({
 }))
 
 // getdata.ts 与 comments.ts 引的是这个模块本身，不是上面那个 barrel
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: config
 }))
 

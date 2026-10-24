@@ -16,13 +16,13 @@ vi.mock('../../src/module/utils/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   bilibiliFetcher: { convertAvToBv: convertAvToBvFetcher },
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
 // getid.ts 自己 import Config 取 cookie，真实 Config 构造时读写宿主 yaml
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { cookies: { bilibili: '' } }
 }))
 

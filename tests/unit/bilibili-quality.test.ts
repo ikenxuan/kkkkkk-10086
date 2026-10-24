@@ -27,7 +27,7 @@ const networksData = vi.hoisted(() => ({ value: {} as unknown }))
 
 // 文件名清洗透传真实实现：零依赖纯函数，塞假的只会和真实清洗行为漂移
 vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
+  const { sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
   return {
     sanitizeFilenameSegment,
     Base: class {
@@ -93,7 +93,7 @@ vi.mock('../../src/module/platform/bilibili/parse/comments', async (importOrigin
 }))
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
@@ -103,7 +103,7 @@ vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),

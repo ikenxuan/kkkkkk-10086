@@ -18,16 +18,16 @@ vi.mock('../../src/module/utils/index', () => ({
     getData () { return networksMock.getData() }
   }
 }))
-vi.mock('../../src/module/utils/logger', () => ({ kkkLogger: loggerMock }))
+vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: loggerMock }))
 // 下面四个是 Common.js 真身在 vitest 里站起来所需的替身（同 theme.test.ts）
-vi.mock('../../src/module/utils/Base', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: { getBotAdapterName: () => '' }
 }))
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class NetworksMock {}
 }))
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { clientPath: process.cwd(), pluginName: 'cover-theme-test' }
 }))
 
@@ -36,7 +36,7 @@ const {
   getCoverUrl,
   buildProxyImageUrl,
   resolveRenderTheme
-} = await import('../../src/module/utils/coverTheme')
+} = await import('../../src/module/utils/render/cover-theme')
 
 const crc32 = (buf: Buffer): number => {
   let crc = -1

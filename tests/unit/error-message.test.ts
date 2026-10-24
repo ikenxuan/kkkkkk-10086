@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getErrorMessage } from '../../src/module/utils/error-message'
+import { getErrorMessage } from '../../src/module/utils/primitives/error-message'
 
 /**
  * 合并前仓库里有 6 份同名 `getErrorMessage`，两族语义：

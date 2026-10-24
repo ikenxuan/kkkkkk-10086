@@ -138,7 +138,7 @@ export interface GlobalStatisticsSummary {
  *
  * 三组 `*Samples` 是各自的分母，不能用 `mediaCount` 代替：快手、小红书当前的
  * 解析路径上拿不到时长，那些条目只增 `mediaCount` 不增 `durationSamples`
- * （见 utils/media-metrics.ts）。拿 mediaCount 当分母会把这些「没有时长的条目」
+ * （见 utils/statistics/media-metrics.ts）。拿 mediaCount 当分母会把这些「没有时长的条目」
  * 按 0 算进平均值。
  */
 export interface MediaMetricsRow {

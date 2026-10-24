@@ -1,7 +1,7 @@
 /**
  * 「请升级你的 Yunzai」告警卡（`#kkk版本` 宿主版本偏低时追加）的开发面板 mock。
  *
- * 值照抄 src/module/utils/yunzaiVersion.ts 的 checkYunzaiVersion 返回的原始串：
+ * 值照抄 src/module/utils/diagnostics/yunzai-version.ts 的 checkYunzaiVersion 返回的原始串：
  * requireVersion 是 package.json `engines.yunzai` 的原文（带 `>=`），currentVersion 是宿主根
  * package.json 的 version。模板会在前面再拼一个 `v`，所以线上实际显示 `v>=3.1.3`，
  * mock 刻意不替它把 `>=` 剥掉，免得面板上看不到这个排版。

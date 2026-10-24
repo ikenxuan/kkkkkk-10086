@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { escapeHtml } from '../../src/module/utils/html'
+import { escapeHtml } from '../../src/module/utils/primitives/html'
 
 /**
  * 合并前有三份：bilibili/article.ts 与 bilibili/dynamicText.ts 逐字节相同，

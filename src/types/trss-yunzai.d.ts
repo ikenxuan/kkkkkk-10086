@@ -49,7 +49,7 @@ declare module 'trss-yunzai' {
      * 设置表情回应。
      *
      * 出处未定位：本机宿主树（lib/ 与 plugins/adapter/）里一处都没有，是协议端插件
-     * （ICQQ / Lagrange 那侧）加的。`EmojiReaction.ts` 因此只做 `typeof === 'function'`
+     * （ICQQ / Lagrange 那侧）加的。`emoji-reaction.ts` 因此只做 `typeof === 'function'`
      * 的鸭子类型判定，判不到就退回 `sendApi`。
      */
     setMsgReaction?: (
@@ -76,7 +76,7 @@ declare module 'trss-yunzai' {
     message_seq?: string | number
     /**
      * 会话对象。Karin 的概念，宿主 plugins/adapter/ 里一处都没有；
-     * `EmojiReaction.ts` 把它排在 `group` / `friend` 之前只是为了在 Karin 形状上也取得到，
+     * `emoji-reaction.ts` 把它排在 `group` / `friend` 之前只是为了在 Karin 形状上也取得到，
      * 取到什么原样传给 `setMsgReaction`，本仓不碰它的成员。
      */
     contact?: unknown

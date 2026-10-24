@@ -23,11 +23,11 @@ const configMock = vi.hoisted(() => ({
   app: {} as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/Render', () => ({
+vi.mock('../../src/module/utils/render/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock,
   resolveProxy: (proxy: ProxyConfig | undefined): ResolvedProxy =>
     proxy?.switch
@@ -40,7 +40,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {}
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
@@ -52,7 +52,7 @@ vi.mock('../../src/runtime/config', () => ({
 
 // BotName 必须是 TRSS-Yunzai：定时推送分支走 sendMasterMessage，
 // 另一条分支会去 statBotId(Config.pushlist) 里翻推送统计，那跟本文件要验的事无关。
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
     BotName: 'TRSS-Yunzai',
     BotVersion: 'test-bot',
@@ -62,7 +62,7 @@ vi.mock('../../src/module/utils/Version', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     tempDri: { video: '' },
     removeFile: vi.fn(),
@@ -73,9 +73,9 @@ vi.mock('../../src/module/utils/Common', () => ({
 }))
 
 import type { AmagiError as AmagiErrorContract, Platform } from '@ikenxuan/amagi'
-import { Base } from '../../src/module/utils/Base'
-import type { AmagiFetchers } from '../../src/module/utils/types'
-import { AmagiError } from '../../src/module/utils/softError'
+import { Base } from '../../src/module/utils/host/Base'
+import type { AmagiFetchers } from '../../src/module/utils/primitives/types'
+import { AmagiError } from '../../src/module/utils/amagi/soft-error'
 
 /** `Bot` / `logger` / `segment` 在全局声明里都是必填，塞部分实现得先过一层 unknown */
 const globalWithHost = globalThis as unknown as {

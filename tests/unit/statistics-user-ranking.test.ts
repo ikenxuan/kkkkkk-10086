@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { buildGroupUserRanking } from '../../src/module/platform/common/userRanking'
+import { buildGroupUserRanking } from '../../src/module/utils/statistics/user-ranking'
 import type { MessageEvent } from '../../src/types/message'
 
 /** 造一行 aggregateGroup() 的 topUserRows 形状 */

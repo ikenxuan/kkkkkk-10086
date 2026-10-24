@@ -17,7 +17,7 @@ globalThis.logger = {
   warn: vi.fn()
 } as unknown as typeof logger
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: {
     amagi: { cookies: {} },
     cookies: {},
@@ -25,7 +25,7 @@ vi.mock('../../src/module/utils/Config', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     validateVideoRequest: () => null,
     getVideoPreview: () => undefined,

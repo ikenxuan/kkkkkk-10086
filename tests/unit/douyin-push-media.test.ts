@@ -100,13 +100,13 @@ vi.mock('../../src/module/platform/douyin/shared/live', async (importOriginal) =
 }))
 
 // 上面的 work-images 替身若因模块搬家脱靶，真实现会经这里去下实况图；挡住免得打真网络
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
   buildLivePhotoTipMessage: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: {},
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))

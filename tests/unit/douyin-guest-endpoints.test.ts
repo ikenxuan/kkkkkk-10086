@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // 写成具名替身而不是 Proxy：Proxy 每次属性访问都是一个新 `vi.fn()`，断言永远拿不到收到调用的那一份
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: {
     fetchGuestUserInfo: mocks.fetchGuestUserInfo,
     fetchGuestMusicInfo: mocks.fetchGuestMusicInfo,

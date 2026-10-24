@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { isParseUnresolved, parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
+import { isParseUnresolved, parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 
 const axiosGet = vi.hoisted(() => vi.fn())
 

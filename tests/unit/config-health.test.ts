@@ -5,7 +5,7 @@ import {
   recordConfigParseFailure,
   recordConfigParseSuccess,
   resetConfigHealth
-} from '../../src/module/utils/configHealth'
+} from '../../src/module/utils/config/config-health'
 
 /**
  * 配置解析登记处的护栏。

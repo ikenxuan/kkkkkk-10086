@@ -1,4 +1,4 @@
-import { escapeHtml } from '@/module/utils/html'
+import { escapeHtml } from '@/module/utils/primitives/html'
 
 /** 专栏正文的文字样式，仅声明本文件读取的字段 */
 interface BilibiliOpusWordStyle {

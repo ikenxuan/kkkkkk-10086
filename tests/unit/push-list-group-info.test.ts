@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildPushListGroupInfo, matchesGroup } from '../../src/module/platform/common/pushList'
+import { buildPushListGroupInfo, matchesGroup } from '../../src/module/platform/common/push-list'
 
 /**
  * 推送列表卡片的群信息块。

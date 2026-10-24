@@ -36,7 +36,7 @@
 import axios from 'axios'
 import type { AxiosProxyConfig, AxiosRequestConfig } from 'axios'
 import type { Readable } from 'node:stream'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 探测样本大小：64KB。够算出有意义的吞吐，又不至于让测速本身变成一笔流量开销。 */
 export const DEFAULT_SAMPLE_BYTES = 64 * 1024

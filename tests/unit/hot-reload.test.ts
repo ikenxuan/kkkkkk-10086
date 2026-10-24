@@ -52,7 +52,7 @@ describe('satisfiesVersion', () => {
 
 describe('代次标记', () => {
   it('只给插件自己的模块打标，放过 node_modules 与宿主', () => {
-    expect(shouldTagUrl(srcUrl('module/utils/Config.js'))).toBe(true)
+    expect(shouldTagUrl(srcUrl('module/utils/config/Config.js'))).toBe(true)
     // 第三方包必须保持单例：跟着换代会让 amagi、sqlite3 各存一份
     expect(shouldTagUrl(pathToFileURL(`${CodePath}/../node_modules/foo/index.js`).href)).toBe(false)
     expect(shouldTagUrl('file:///e/Yunzai/lib/plugins/loader.js')).toBe(false)

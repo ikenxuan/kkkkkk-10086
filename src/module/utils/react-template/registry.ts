@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url'
 
 import type { RenderContext } from '@/template-sdk/index'
 import { PluginPath } from '@/dir'
-import { kkkLogger } from '@/module/utils/logger'
-import { templateFonts } from '@/module/utils/templateFonts'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+import { templateFonts } from '@/module/utils/render/template-fonts'
 import { resolveReactTemplateRoute } from './routes'
 import type { ReactTemplateRoute } from './types'
 

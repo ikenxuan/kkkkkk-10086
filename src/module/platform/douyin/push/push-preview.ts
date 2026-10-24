@@ -2,7 +2,7 @@ import { Base, Common, Render } from '@/module/utils/index'
 import { getDouyinID } from '@/module/platform/douyin/getid'
 import { buildDouyinLivePayload, type DouyinLiveItem, type DouyinRoomData } from '@/module/platform/douyin/shared/live'
 import { getDouyinWorkCoverUrl, type DouyinAweme } from '@/module/platform/douyin/work-type'
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 
 /** 预览渲染结果 */
 export type PushPreviewResult =

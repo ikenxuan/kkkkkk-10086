@@ -1,6 +1,6 @@
 import { Config } from '@/module/utils/index'
-import { isRecord } from '@/module/utils/record'
-import { kkkLogger } from '@/module/utils/logger'
+import { isRecord } from '@/module/utils/primitives/record'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { expandBilibiliCdnCandidates, isBilibiliPcdnUrl, isUposMirrorUrl } from './cdn'
 import type { BilibiliDash, BilibiliPayload, BilibiliStreamUrls, BilibiliVideoStream } from '@/module/platform/bilibili/types'
 

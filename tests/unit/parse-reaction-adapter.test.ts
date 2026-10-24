@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createEmojiParseReactionPort } from '../../src/module/utils/ParseReactionAdapter'
+import { createEmojiParseReactionPort } from '../../src/module/utils/parse/parse-reaction-adapter'
 
 interface Deferred<T> {
   promise: Promise<T>

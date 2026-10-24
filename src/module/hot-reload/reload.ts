@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CodePath } from '@/dir'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { runDisposers } from './disposers'
 import { installGenerationHooks, isHotReloadSupported } from './hooks'
 import { reloadHostPlugin, type HostReloadResult } from './host-reload'

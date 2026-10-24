@@ -30,13 +30,13 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { cookies: {}, request: {}, pushlist: {}, upload: {}, app: {} }
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
@@ -44,7 +44,7 @@ vi.mock('../../src/module/utils/amagiClient', () => ({
 
 vi.mock('../../src/runtime/config', () => ({ default: { masterQQ: [], master: [] } }))
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
     BotName: 'TRSS-Yunzai',
     BotVersion: 'test-bot',
@@ -54,7 +54,7 @@ vi.mock('../../src/module/utils/Version', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     tempDri: { video: '' },
     removeFile: vi.fn(),
@@ -64,14 +64,14 @@ vi.mock('../../src/module/utils/Common', () => ({
   }
 }))
 
-import { downloadFile } from '../../src/module/utils/Base'
+import { downloadFile } from '../../src/module/utils/host/Base'
 import {
   acquireDownloadSlot,
   resetDownloadBudget,
   setDownloadBudgetLimitResolver
 } from '../../src/module/utils/Network/DownloadBudget'
 import { downloadMultipart } from '../../src/module/utils/Network/MultipartDownloader'
-import UploadRecord from '../../src/module/utils/UploadRecord'
+import UploadRecord from '../../src/module/utils/media/UploadRecord'
 
 const infoLines: string[] = []
 

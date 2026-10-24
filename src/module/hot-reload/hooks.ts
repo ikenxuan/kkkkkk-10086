@@ -1,5 +1,5 @@
 import { registerHooks } from 'node:module'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import {
   currentGeneration,
   generationFor,

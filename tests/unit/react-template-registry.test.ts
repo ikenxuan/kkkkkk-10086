@@ -72,7 +72,7 @@ const runtimeData: RuntimeReportData = {
     processRss: '100 MB',
     heapUsed: '50 MB'
   },
-  // 形状照抄 collectRuntimeReport() 的输出（src/module/utils/runtime-report.ts）。
+  // 形状照抄 collectRuntimeReport() 的输出（src/module/utils/diagnostics/runtime-report.ts）。
   // 这个用例只验「构建产物缺失后能重试加载」，但模板会真的读这些字段，
   // 少一层就是渲染期 TypeError，而不是断言失败——所以这里必须给全。
   concurrency: {

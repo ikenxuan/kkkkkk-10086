@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Cfg } from '../../src/module/utils/Config'
+import { Cfg } from '../../src/module/utils/config/Config'
 import type { DouyinPushItem } from '../../src/types/config'
 
 const fixtureRoot = join(process.cwd(), 'tests', 'fixtures', 'config')

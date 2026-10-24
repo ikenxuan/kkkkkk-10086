@@ -4,7 +4,7 @@ import {
   RequestTimeoutError,
   readErrorStatus,
   runWithRequestGuard
-} from '../../src/module/utils/RequestGuard'
+} from '../../src/module/utils/Network/request-guard'
 
 const neverSettles = async (): Promise<never> => await new Promise<never>(() => {})
 

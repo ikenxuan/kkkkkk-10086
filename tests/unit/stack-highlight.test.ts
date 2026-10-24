@@ -22,17 +22,17 @@ describe('highlightStack', () => {
   })
 
   it('项目帧：目录压暗、文件名一色、行列号另一色', () => {
-    const html = highlightStack('    at Render (E:\\Yunzai\\plugins\\kkkkkk-10086\\lib\\module\\utils\\Render.js:120:9)', true)
+    const html = highlightStack('    at Render (E:\\Yunzai\\plugins\\kkkkkk-10086\\lib\\module\\utils\\render\\Render.js:120:9)', true)
 
     expect(html).toContain(span(dark.dim, '    at '))
     expect(html).toContain(span(dark.fn, 'Render'))
-    expect(html).toContain(span(dark.dim, 'E:\\Yunzai\\plugins\\kkkkkk-10086\\lib\\module\\utils\\'))
+    expect(html).toContain(span(dark.dim, 'E:\\Yunzai\\plugins\\kkkkkk-10086\\lib\\module\\utils\\render\\'))
     expect(html).toContain(span(dark.file, 'Render.js'))
     expect(html).toContain(span(dark.num, ':120:9'))
   })
 
   it('async 修饰符压暗，不吃掉函数名', () => {
-    const html = highlightStack('    at async Render (file:///E:/Yunzai/plugins/kkkkkk-10086/lib/module/utils/Render.js:120:9)', true)
+    const html = highlightStack('    at async Render (file:///E:/Yunzai/plugins/kkkkkk-10086/lib/module/utils/render/Render.js:120:9)', true)
 
     expect(html).toContain(span(dark.dim, 'async '))
     expect(html).toContain(span(dark.fn, 'Render'))
@@ -41,7 +41,7 @@ describe('highlightStack', () => {
 
   it('node_modules 与 node 内部帧整行只用压暗色', () => {
     const stack = [
-      '    at Render (E:\\Yunzai\\plugins\\kkkkkk-10086\\lib\\module\\utils\\Render.js:120:9)',
+      '    at Render (E:\\Yunzai\\plugins\\kkkkkk-10086\\lib\\module\\utils\\render\\Render.js:120:9)',
       '    at Client.request (E:\\Yunzai\\node_modules\\.pnpm\\axios\\lib\\core\\Axios.js:45:12)',
       '    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)'
     ].join('\n')

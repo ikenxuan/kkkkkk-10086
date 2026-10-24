@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { METRIC_BUCKETS } from '../../src/module/db/metric-buckets'
-import type { GlobalAggregateInput, GroupAggregateInput } from '../../src/module/utils/statisticsAggregate'
+import type { GlobalAggregateInput, GroupAggregateInput } from '../../src/module/utils/statistics/statistics-aggregate'
 import {
   aggregateGlobal,
   aggregateGroup,
@@ -27,7 +27,7 @@ import {
   trimEmptyBuckets,
   USER_GROUP_BUCKETS,
   weekdayIndexOf
-} from '../../src/module/utils/statisticsAggregate'
+} from '../../src/module/utils/statistics/statistics-aggregate'
 
 /**
  * 2026-03-15 是周日，往前数 30 天的窗口从 2026-02-14（周六）起：周六、周日各出现 5 次、其余各 4 次，

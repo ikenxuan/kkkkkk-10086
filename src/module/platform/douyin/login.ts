@@ -1,14 +1,14 @@
 import fs from 'node:fs'
 import { join } from 'node:path'
 import type { ChallengeAnswer, LoginChallenge } from '@ikenxuan/amagi'
-import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagiClient'
-import { getErrorMessage } from '@/module/utils/error-message'
-import { isRecord } from '@/module/utils/record'
-import { readImageBytes } from '@/module/utils/imagePayload'
-import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/avatar'
+import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagi/amagi-client'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { isRecord } from '@/module/utils/primitives/record'
+import { readImageBytes } from '@/module/utils/render/image-payload'
+import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/primitives/avatar'
 import type { MessageEvent } from '@/types/message'
 import { Common, Config, Render } from '@/module/utils/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * 下面这几个常量原样取自上游 3cf285ae（`platform/douyin/login.ts`），逐条的来历：
@@ -57,7 +57,7 @@ export interface DouyinLoginOptions {
   waitForCode?: (prompt: string, timeoutSeconds: number) => Promise<string>
 }
 
-/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/softError.ts 那个 AmagiError 无关 */
+/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/amagi/soft-error.ts 那个 AmagiError 无关 */
 class LoginWatchStopped extends Error {}
 
 const getMessageId = (msg: unknown): unknown => {

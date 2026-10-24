@@ -18,9 +18,9 @@ import type {
 } from 'axios'
 import type { Readable } from 'node:stream'
 import type { DownloadOptions, FileInfo } from '@/types/platform'
-import Config from '@/module/utils/Config'
-import { getErrorMessage } from '@/module/utils/error-message'
-import { isRecord } from '@/module/utils/record'
+import Config from '@/module/utils/config/Config'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { isRecord } from '@/module/utils/primitives/record'
 import { probeAndOrderCdnUrls } from './CdnProbe'
 import {
   classifyCdnFailure,
@@ -51,7 +51,7 @@ import { delay, toAxiosError } from './errors'
 import { computeRetryPlan } from './retry-plan'
 import { ThrottleStream } from './ThrottleStream'
 import { formatBytes, MB } from './units'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 下载进度回调。`totalBytes` 为 -1 表示总长未知（对端没给 content-length）。 */
 export type DownloadProgressCallback = (

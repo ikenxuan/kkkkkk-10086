@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { isRecord } from '../../src/module/utils/record'
+import { isRecord } from '../../src/module/utils/primitives/record'
 
 /**
  * 合并前有 23 份同名实现，11 份排除数组、12 份不排除。两族都能通过类型检查，
  * 只在运行时对数组给出相反答案 —— 所以这组用例的重点就是「数组必须被拒」。
  *
  * 统一取严格版不是少数服从多数，而是有调用点把它当前提：
- * utils/YamlReader.ts 和 utils/Config.ts 的错误文案字面写着
+ * utils/config/YamlReader.ts 和 utils/config/Config.ts 的错误文案字面写着
  * 'YAML root must be a non-array record'，module/guoba/index.ts 的注释写着
  * 「数组要走点分路径分支，所以排除数组」。
  */

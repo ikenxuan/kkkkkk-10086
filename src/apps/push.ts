@@ -1,6 +1,6 @@
 import { getBilibiliDB, getDouyinDB } from '@/module/db/index'
 import { Bilibilipush, getBilibiliID } from '@/module/platform/bilibili/index'
-import { bilibiliFetcher, buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { bilibiliFetcher, buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { DouYinpush, getDouyinID } from '@/module/platform/douyin/index'
 import { resolveDouyinUserByShortId } from '@/module/platform/douyin/push/resolve-user'
 import { Config, wrapWithErrorHandler } from '@/module/utils/index'
@@ -8,8 +8,8 @@ import type { PluginRule, PluginTask } from 'trss-yunzai'
 import type { BilibiliPushItem, DouyinPushItem } from '@/types/config'
 import type { CommandEvent } from '@/types/message'
 import type { Platform } from '@/types/platform'
-import { isRecord, readPath, readString } from '@/module/utils/record'
-import { isDefaultTool } from '@/module/utils/app-config'
+import { isRecord, readPath, readString } from '@/module/utils/primitives/record'
+import { isDefaultTool } from '@/module/utils/config/app-config'
 
 // 沿用「取不到就抛」，不静默把 undefined 传给下游
 const requireData = (response: unknown, label: string): unknown => {

@@ -1,14 +1,14 @@
 import { format } from 'date-fns'
 
 import { getStatisticsDB, PRIVATE_GROUP_ID } from '@/module/db/index'
-import { buildMediaMetricsView } from '@/module/platform/common/mediaMetricsView'
-import { buildPushListGroupInfo } from '@/module/platform/common/pushList'
-import { buildGroupUserRanking } from '@/module/platform/common/userRanking'
-import { buildDitherAvatar } from '@/module/utils/ditherAvatar'
+import { buildMediaMetricsView } from '@/module/utils/statistics/media-metrics-view'
+import { buildPushListGroupInfo } from '@/module/platform/common/push-list'
+import { buildGroupUserRanking } from '@/module/utils/statistics/user-ranking'
+import { buildDitherAvatar } from '@/module/utils/render/dither-avatar'
 import { Render } from '@/module/utils/index'
-import { aggregateGlobal, aggregateGroup, TREND_DAYS } from '@/module/utils/statisticsAggregate'
+import { aggregateGlobal, aggregateGroup, TREND_DAYS } from '@/module/utils/statistics/statistics-aggregate'
 import type { CommandEvent, MessageEvent } from '@/types/message'
-import { isRecord } from '@/module/utils/record'
+import { isRecord } from '@/module/utils/primitives/record'
 import type { Client } from 'trss-yunzai'
 
 /** 宿主的群列表 Map。值的形状各适配器不一，读的时候再收窄 */

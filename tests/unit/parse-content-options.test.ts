@@ -29,7 +29,7 @@ vi.mock('../../src/module/utils/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: () => ({})
 }))
 
@@ -45,7 +45,7 @@ vi.mock('../../src/module/platform/bilibili/parse/live-stream', () => ({
   listBilibiliLiveStreams: listBilibiliLiveStreamsMock
 }))
 
-vi.mock('../../src/module/platform/common/liveStreamForward', () => ({
+vi.mock('../../src/module/platform/common/live-stream-forward', () => ({
   buildLiveStreamForward: buildLiveStreamForwardMock
 }))
 

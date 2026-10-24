@@ -23,7 +23,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { cookies: { bilibili: 'SESSDATA=test' } }
 }))
 

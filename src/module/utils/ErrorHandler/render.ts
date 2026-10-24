@@ -1,13 +1,13 @@
 import { inspect } from 'node:util'
 
-import { Render } from '@/module/utils/Render'
-import Version from '@/module/utils/Version'
+import { Render } from '@/module/utils/render/Render'
+import Version from '@/module/utils/diagnostics/Version'
 import { formatBuildTime } from '@/module/tooling/build-metadata'
-import { AmagiError } from '@/module/utils/softError'
+import { AmagiError } from '@/module/utils/amagi/soft-error'
 import type { Platform } from '@/types/platform'
 import { collectApiDiagnostics, collectRawBody, scrubDumpString, scrubStackPaths } from './diagnostics'
 import type { ErrorHandlerContext } from './types'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export interface NormalizedError {
   name: string

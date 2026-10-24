@@ -45,14 +45,14 @@ vi.mock('chokidar', () => ({
  */
 const versionMock = vi.hoisted(() => ({ pluginPath: '', pluginName: 'kkkkkk-10086' }))
 
-vi.mock('../../src/module/utils/Version', () => ({ default: versionMock }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: versionMock }))
 
 vi.mock('../../src/module/db/index', () => ({
   getDouyinDB: async () => ({ syncConfigSubscriptions: vi.fn() }),
   getBilibiliDB: async () => ({ syncConfigSubscriptions: vi.fn() })
 }))
 
-const { Cfg } = await import('../../src/module/utils/Config')
+const { Cfg } = await import('../../src/module/utils/config/Config')
 const { listDisposers, runDisposers } = await import('../../src/module/hot-reload/index')
 
 const fixtureRoot = join(process.cwd(), 'tests', 'fixtures', 'config')
@@ -74,9 +74,9 @@ const createConfigRoot = async (): Promise<string> => {
  * 直接抛 `Unknown variable dynamic import`。
  * @returns 重新求值后的 Config 模块导出
  */
-const reloadConfigModule = async (): Promise<typeof import('../../src/module/utils/Config')> => {
+const reloadConfigModule = async (): Promise<typeof import('../../src/module/utils/config/Config')> => {
   vi.resetModules()
-  return await import('../../src/module/utils/Config')
+  return await import('../../src/module/utils/config/Config')
 }
 
 beforeEach(async () => {

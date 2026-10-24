@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type PushBatchHooks, type PushBatchTarget, runPushBatch } from '../../src/module/platform/common/pushSend'
+import { type PushBatchHooks, type PushBatchTarget, runPushBatch } from '../../src/module/platform/common/push-send'
 
 // pushSend 顶层引的这两个模块会连到宿主 lib/，批处理骨架本身用不到它们
 vi.mock('../../src/module/utils/index', () => ({ Version: { BotName: 'TRSS-Yunzai' } }))

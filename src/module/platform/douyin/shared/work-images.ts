@@ -1,9 +1,9 @@
 import { downloadFile, processImageUrl } from '@/module/utils/index'
-import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage, type LivePhotoMergeMode } from '@/module/platform/common/livePhoto'
+import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage, type LivePhotoMergeMode } from '@/module/platform/common/live-photo'
 import type { LivePhotoBatchItem } from '@/module/platform/common/types'
 import { getDouyinMusicUrl } from './music-url'
 import { getDouyinLiveVideoUrl, type DouyinLiveImageVideo } from '@/module/platform/douyin/work-type'
-import { at } from '@/module/utils/record'
+import { at } from '@/module/utils/primitives/record'
 import type { FileInfo } from '@/types/platform'
 import type { AxiosRequestConfig } from 'axios'
 

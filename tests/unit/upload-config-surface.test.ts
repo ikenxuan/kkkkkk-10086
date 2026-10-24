@@ -5,7 +5,7 @@
  *
  * 1. `config/default_config/upload.yaml` —— 用户拿到的默认值；
  * 2. `UploadConfig`（`src/types/config.ts`）—— 读取侧的类型；
- * 3. `APP_UPLOAD_KEYS`（`src/module/utils/Config.ts`）—— 老版本把这些键写在 `app`
+ * 3. `APP_UPLOAD_KEYS`（`src/module/utils/config/Config.ts`）—— 老版本把这些键写在 `app`
  *    段里，写入时要被分流回 upload.yaml；
  * 4. 锅巴面板的 `upload.*` 表单项 —— 没有这一条，用户只能手改 yaml。
  *
@@ -32,7 +32,7 @@ import {
 } from '../../src/module/utils/Network/DownloadWatchdog'
 import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDownloader'
 import { parseBytesPerSecond } from '../../src/module/utils/Network/units'
-import { Cfg } from '../../src/module/utils/Config'
+import { Cfg } from '../../src/module/utils/config/Config'
 import type { UploadConfig } from '../../src/types/config'
 
 /**

@@ -1,11 +1,11 @@
 import type { MessageEvent, MessageId } from '@/types/message'
 import type { Platform } from '@/types/platform'
 import cfg from '@/runtime/config'
-import Config from '@/module/utils/Config'
-import { getErrorMessage } from '@/module/utils/error-message'
-import { statBotId } from '@/module/utils/masterMessage'
+import Config from '@/module/utils/config/Config'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { statBotId } from '@/module/utils/host/master-message'
 import type { ErrorHandlerContext } from './types'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * 找这次报错该挂在哪个 Bot 上。

@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * `utils/update-check.ts` 的行为护栏。
+ * `utils/diagnostics/update-check.ts` 的行为护栏。
  *
  * 三块重点：
  *
@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
  *    状态文件缺失、半截 JSON、类型不对都只能降级成「不亮提示」——一次抛错等于所有出图全挂。
  * 2. **提醒锁语义照上游**：同一个远端版本只提醒一次，更新的远端版本重新提醒，
  *    本地追上锁定版本就解锁。锁坏了的表现是「每 3 分钟私聊主人一次」。
- * 3. **预发布号必须参与排序**。这正是不复用 `yunzaiVersion.ts` 的原因：那边只取三段数字，
+ * 3. **预发布号必须参与排序**。这正是不复用 `yunzai-version.ts` 的原因：那边只取三段数字，
  *    会把 `2.43.0-beta.1` 和 `2.43.0` 判成相等，预览通道用户于是永远收不到正式版提醒。
  *
  * git 全程 mock —— 真跑 `git fetch` 会发网络请求，且结论取决于跑测机器的克隆状态。
@@ -41,7 +41,7 @@ vi.mock('../../src/module/tooling/release-channel', () => releaseChannelMock)
 // Version.version 真去读 package.json（还有宿主根那份），这里按用例需要摆本地版本号
 const versionMock = vi.hoisted(() => ({ value: '2.41.0' }))
 
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
     get version () { return versionMock.value },
     pluginName: 'kkkkkk-10086',
@@ -66,7 +66,7 @@ const {
   getUpdateState,
   isSemverGreater,
   resetUpdateStateCache
-} = await import('../../src/module/utils/update-check')
+} = await import('../../src/module/utils/diagnostics/update-check')
 
 let tempRoot = ''
 

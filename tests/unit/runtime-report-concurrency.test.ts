@@ -12,10 +12,10 @@ import type { MessageEvent } from '../../src/types/message'
  * 这一格出错的典型形态是字段名对不上（`queued` 写成 `queue`），
  * 而那种错在 TS 里是编译期可见的、在运行时却会安静地变成 undefined。
  */
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: {}, cookies: {}, bilibili: {} }
 }))
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: '.', pluginName: 'test', version: '0.0.0', BotName: 'Yunzai', BotVersion: '3.1.3' }
 }))
 vi.mock('../../src/module/tooling/build-metadata', () => ({
@@ -64,13 +64,13 @@ const cdnProbeSnapshot = vi.hoisted(() => ({
   value: { hosts: 0, entries: [] as Array<Record<string, unknown>> } as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/ApiCache', () => ({
+vi.mock('../../src/module/utils/Network/api-cache', () => ({
   getApiCacheSnapshot: () => cacheSnapshot.value
 }))
 vi.mock('../../src/module/utils/Network/DownloadBudget', () => ({
   getDownloadBudgetSnapshot: () => budgetSnapshot.value
 }))
-vi.mock('../../src/module/utils/ParseCoordinator', () => ({
+vi.mock('../../src/module/utils/parse/ParseCoordinator', () => ({
   getParseCoordinatorSnapshot: () => parseSnapshot.value
 }))
 vi.mock('../../src/module/utils/Network/CdnRegistry', () => ({
@@ -80,7 +80,7 @@ vi.mock('../../src/module/utils/Network/CdnProbe', () => ({
   getCdnProbeSnapshot: () => cdnProbeSnapshot.value
 }))
 
-const { collectRuntimeReport } = await import('../../src/module/utils/runtime-report')
+const { collectRuntimeReport } = await import('../../src/module/utils/diagnostics/runtime-report')
 
 const event = { bot: { stat: {} } } as unknown as MessageEvent
 

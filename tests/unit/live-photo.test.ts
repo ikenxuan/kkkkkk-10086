@@ -46,7 +46,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     mkdir: async (directory: string) => {
       mkdirSync(directory, { recursive: true })
@@ -59,15 +59,15 @@ vi.mock('../../src/module/utils/Common', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock
 }))
 
-vi.mock('../../src/module/utils/Render', () => ({
+vi.mock('../../src/module/utils/render/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/module/utils/FFmpeg', () => ({
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({
   ffmpeg: ffmpegMock,
   loopVideoWithTransition: loopVideoWithTransitionMock
 }))
@@ -84,7 +84,7 @@ globalThis.segment = {
   video: (file: string) => ({ type: 'video', file })
 } as unknown as typeof segment
 
-const { buildLivePhotoMessages, buildLivePhotoTipMessage } = await import('../../src/module/platform/common/livePhoto')
+const { buildLivePhotoMessages, buildLivePhotoTipMessage } = await import('../../src/module/platform/common/live-photo')
 
 const staticUrl = 'https://example.com/static.jpg'
 const liveVideoUrl = 'https://example.com/live-video.mp4'

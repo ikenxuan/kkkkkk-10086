@@ -10,7 +10,7 @@ import type { bilibiliComments } from '@/module/platform/bilibili/parse/comments
 import type { BilibiliArticleCategoryInput, BilibiliDescV2Item, buildBilibiliArticleRichText, formatBilibiliVideoDescRichText } from '@/module/platform/bilibili/shared/dynamic-text'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
 import type { Render } from '@/module/utils/index'
-import type { BaseEvent } from '@/module/utils/types'
+import type { BaseEvent } from '@/module/utils/primitives/types'
 import type { MessageEvent } from '@/types/message'
 import type { Client } from 'trss-yunzai'
 

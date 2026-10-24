@@ -18,8 +18,8 @@ import type { CommandEvent } from '../../src/types/message'
  *   `downloadVideo` 函数体内，这条路不经过它），漏了就是白录一场加一次静默失败。
  *
  * 保留真实实现的三个模块是有意的：`douyin/live.ts`（档位挑选是本文件要验的逻辑之一）、
- * `utils/media-metrics.ts`（用真的作用域收记录，比断言一次 mock 调用更接近线上）、
- * `utils/ParseCoordinator.ts`（截断上限从它的预算推导，用替身就等于自己跟自己对答案）。
+ * `utils/statistics/media-metrics.ts`（用真的作用域收记录，比断言一次 mock 调用更接近线上）、
+ * `utils/parse/ParseCoordinator.ts`（截断上限从它的预算推导，用替身就等于自己跟自己对答案）。
  */
 
 /** `buildAmagiRequestConfig()` 的替身返回值，只用来认请求配置真的到位 */
@@ -60,11 +60,11 @@ vi.mock('../../src/module/utils/index', async () => ({
   baseHeaders: { 'User-Agent': 'test-ua' },
   // 文件名清洗用真的：这一步会真的改文件名（`「」` 之外还有一堆元字符），
   // 自己手写一个 identity 替身等于把「名字到底长什么样」这件事从断言里抹掉。
-  sanitizeFilenameSegment: (await import('../../src/module/utils/filename')).sanitizeFilenameSegment,
+  sanitizeFilenameSegment: (await import('../../src/module/utils/media/filename')).sanitizeFilenameSegment,
   uploadFile: doubles.uploadFile
 }))
 
-vi.mock('../../src/module/utils/FFmpeg', () => ({
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({
   recordLiveStream: doubles.recordLiveStream
 }))
 
@@ -74,7 +74,7 @@ vi.mock('../../src/module/platform/douyin/getid', () => ({
 
 // 裸 fetcher 上只列被测那条路用到的两个方法：写成 Proxy 的话每次属性访问都是一个新
 // `vi.fn()`，断言永远拿不到收到调用的那一份。
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: {
     fetchLiveRoomInfo: doubles.fetchLiveRoomInfo,
     fetchUserProfile: doubles.fetchUserProfile
@@ -100,8 +100,8 @@ globalThis.logger = {
 
 const { LIVE_RECORD_MAX_DURATION_MS, recordLiveRoom } =
   await import('../../src/module/platform/live/record')
-const { DEFAULT_PARSE_TIMEOUT_MS } = await import('../../src/module/utils/ParseCoordinator')
-const { runWithMediaMetrics } = await import('../../src/module/utils/media-metrics')
+const { DEFAULT_PARSE_TIMEOUT_MS } = await import('../../src/module/utils/parse/ParseCoordinator')
+const { runWithMediaMetrics } = await import('../../src/module/utils/statistics/media-metrics')
 const DOUYIN_URL = 'https://live.douyin.com/26139686'
 const BILIBILI_URL = 'https://live.bilibili.com/1017'
 

@@ -5,7 +5,7 @@ import type { ExecFileException } from 'node:child_process'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * `utils/FFmpeg.ts` 里 `recordLiveStream` 的行为护栏。
+ * `utils/media/ffmpeg.ts` 里 `recordLiveStream` 的行为护栏。
  *
  * 这个函数的失败模式全是「录到一半才炸、日志里看不出原因」的那类，所以三块重点：
  *
@@ -31,7 +31,7 @@ vi.mock('node:child_process', () => ({
   execFile: childProcessMock.execFile
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: { removeFile: vi.fn() }
 }))
 
@@ -47,7 +47,7 @@ const {
   recordLiveStream,
   RECORD_LIVE_STREAM_MAX_BUFFER,
   RECORD_LIVE_STREAM_TIMEOUT_GRACE_MS
-} = await import('../../src/module/utils/FFmpeg')
+} = await import('../../src/module/utils/media/ffmpeg')
 
 type ExecFileCallback = (
   error: ExecFileException | null,

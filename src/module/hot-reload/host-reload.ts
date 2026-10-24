@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import _ from 'lodash'
 import { PluginPath } from '@/dir'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /**
  * 宿主 loader 单例的模块路径。

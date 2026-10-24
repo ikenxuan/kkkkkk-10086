@@ -1,12 +1,12 @@
 import { Config } from '@/module/utils/index'
-import type { AmagiFetchers } from '@/module/utils/types'
+import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
 import { resolveDouyinUserByShortId } from './resolve-user'
-import { buildAmagiRequestConfig } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import type { DouyinProfileResponse, DouyinSearchResponse, DouyinSearchUser } from '@/module/platform/douyin/types'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export const DEFAULT_DOUYIN_PUSH_TYPES: DouyinPushType[] = ['post', 'live']
 export const DOUYIN_PUSH_TYPE_LABELS: Record<DouyinPushType, string> = {

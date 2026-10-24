@@ -1,7 +1,7 @@
 import { Render } from '@/module/utils/index'
 import { buildHelpGroups, type HelpItem, type HelpRole } from '@/module/help/content'
-import { collectRuntimeReport } from '@/module/utils/runtime-report'
-import { checkYunzaiVersion } from '@/module/utils/yunzaiVersion'
+import { collectRuntimeReport } from '@/module/utils/diagnostics/runtime-report'
+import { checkYunzaiVersion } from '@/module/utils/diagnostics/yunzai-version'
 import type { CommandEvent } from '@/types/message'
 
 // 菜单结构照搬上游 karin-plugin-kkk 的 apps/help.ts；#kkk更新日志 在 apps/update.ts（和「更新」同一份 git 数据源）

@@ -11,10 +11,10 @@ import type { MessageEvent } from '../../src/types/message'
  * 不替 `configHealth` 模块，用真的 —— 它没有任何依赖，而这里要钉的正是
  * 「登记进去的东西能不能原样出现在卡上」这段接线。
  */
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: {}, cookies: {}, bilibili: {} }
 }))
-vi.mock('../../src/module/utils/Version', () => ({
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: '.', pluginName: 'test', version: '0.0.0', BotName: 'Yunzai', BotVersion: '3.1.3' }
 }))
 vi.mock('../../src/module/tooling/build-metadata', () => ({
@@ -27,7 +27,7 @@ vi.mock('../../src/module/tooling/release-channel', () => ({
 vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({
   getAdapterInfo: () => undefined
 }))
-vi.mock('../../src/module/utils/ApiCache', () => ({
+vi.mock('../../src/module/utils/Network/api-cache', () => ({
   getApiCacheSnapshot: () => ({
     enabled: true,
     capacity: 128,
@@ -44,7 +44,7 @@ vi.mock('../../src/module/utils/ApiCache', () => ({
 vi.mock('../../src/module/utils/Network/DownloadBudget', () => ({
   getDownloadBudgetSnapshot: () => ({ limit: 8, buckets: [] })
 }))
-vi.mock('../../src/module/utils/ParseCoordinator', () => ({
+vi.mock('../../src/module/utils/parse/ParseCoordinator', () => ({
   getParseCoordinatorSnapshot: () => undefined
 }))
 vi.mock('../../src/module/utils/Network/CdnRegistry', () => ({
@@ -54,8 +54,8 @@ vi.mock('../../src/module/utils/Network/CdnProbe', () => ({
   getCdnProbeSnapshot: () => ({ hosts: 0, entries: [] })
 }))
 
-const { collectRuntimeReport } = await import('../../src/module/utils/runtime-report')
-const { recordConfigParseFailure, resetConfigHealth } = await import('../../src/module/utils/configHealth')
+const { collectRuntimeReport } = await import('../../src/module/utils/diagnostics/runtime-report')
+const { recordConfigParseFailure, resetConfigHealth } = await import('../../src/module/utils/config/config-health')
 
 const event = { bot: { stat: {} } } as unknown as MessageEvent
 const collect = () => collectRuntimeReport(event).configHealth

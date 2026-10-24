@@ -1,0 +1,882 @@
+import { createRequire } from 'node:module'
+import type { AxiosRequestConfig, AxiosResponse } from 'axios'
+import type { FileInfo } from '@/types/platform'
+import { bilibiliFetcher, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { AmagiError, readAmagiFailureCode } from '@/module/utils/amagi/soft-error'
+import {
+  classifyCdnFailure,
+  reportCdnFailure,
+  resolveCdnCandidates
+} from '@/module/utils/Network/CdnRegistry'
+import { Networks, baseHeaders } from '@/module/utils/Network/index'
+import { mergeFile } from '@/module/utils/media/ffmpeg'
+import { sendMasterMessage } from './master-message'
+import { Render } from '@/module/utils/render/Render'
+import Version from '@/module/utils/diagnostics/Version'
+import Config from '@/module/utils/config/Config'
+import Common from './Common'
+import { sanitizeFilename } from '@/module/utils/media/filename'
+import { getAdapterInfo } from '@/module/utils/ErrorHandler/adapter'
+import { getActiveLogEntries } from '@/module/utils/ErrorHandler/log-context'
+import { collectApiDiagnostics, collectRawBody, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
+import { buildContextLogEntries, buildEventContextLogEntries } from '@/module/utils/ErrorHandler/render'
+import { getBuildMetadata, formatBuildTime } from '@/module/tooling/build-metadata'
+import type { MessageEvent } from '@/types/message'
+import fs from 'fs'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { isRecord } from '@/module/utils/primitives/record'
+import type { AmagiDependencies, AmagiFetchers, AmagiModule, ApiErrorRecord, BaseEvent, DownloadFileOptions, MessageTarget, UploadFileDependencies, UploadFileOptions, VideoDownloadOptions } from '@/module/utils/primitives/types'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+
+const require = createRequire(import.meta.url)
+let defaultAmagiModule: AmagiModule | undefined
+
+const getDefaultAmagiModule = (): AmagiModule => {
+  defaultAmagiModule ||= require('@ikenxuan/amagi') as AmagiModule
+  return defaultAmagiModule
+}
+
+const getAmagiDependencies = (
+  overrides: Partial<AmagiDependencies>
+): AmagiDependencies => {
+  if (overrides.bilibiliErrorCodeMap) {
+    return {
+      bilibiliErrorCodeMap: overrides.bilibiliErrorCodeMap,
+      bilibiliFetcher: overrides.bilibiliFetcher ?? bilibiliFetcher,
+      douyinFetcher: overrides.douyinFetcher ?? douyinFetcher
+    }
+  }
+  return {
+    ...getDefaultAmagiModule(),
+    bilibiliFetcher,
+    douyinFetcher,
+    ...overrides
+  }
+}
+
+/**
+ * amagi 的业务错误只带结构化字段，没有 JS 调用栈。
+ * 直接把 `stack` 留空会让错误卡片的堆栈区渲染成空盒子，
+ * 因此在代理里现场抓取真实调用栈作为兜底。
+ */
+const captureLiveStack = (name: string, message: string): string => {
+  const holder: { stack?: string } = {}
+  Error.captureStackTrace?.(holder, captureLiveStack)
+  const frames = (holder.stack ?? new Error(message).stack ?? '')
+    .split('\n')
+    .filter(line => /^\s+at\s/.test(line))
+  if (frames.length === 0) return ''
+  return scrubStackPaths([`${name}: ${message}`, ...frames].join('\n'))
+}
+
+/**
+ * 把推送配置里的 `群号:机器人账号` 拆成目标列表。
+ *
+ * 两个平台各自的解析在 push/fetch.ts 里（douyin 丢掉缺 botId 的项、bilibili 留成空串），
+ * 这里只为错误卡片服务，所以两者都保留、由调用方自己判空 —— 群号能显示就显示，
+ * 哪怕这条配置漏了机器人账号。
+ */
+const parsePushTargets = (groupWithBot: string[]): Array<{ groupId: string, botId: string }> =>
+  groupWithBot
+    .map(entry => {
+      const [groupId = '', botId = ''] = String(entry).split(':')
+      return { groupId: groupId.trim(), botId: botId.trim() }
+    })
+    .filter(target => target.groupId)
+
+/**
+ * 定时推送时的适配器信息。
+ *
+ * 没有事件对象，所以按推送配置里的机器人账号主动去 `Bot[botId]` 取 —— 这个 bot 对象
+ * 和事件里的 `event.bot` 是同一个（宿主 lib/bot.js 用 Proxy 暴露 `Bot`，事件上的 `bot`
+ * 就是 `this.bots[self_id]`），因此 `getAdapterInfo` 不用改就能吃。
+ *
+ * 取不到（bot 离线、或配置里写了个已经不存在的账号）时返回 undefined，让卡片照旧
+ * 不显示适配器区，而不是印一堆 unknown。
+ */
+const getPushAdapterInfo = (targets: Array<{ botId: string }>): ReturnType<typeof getAdapterInfo> => {
+  for (const { botId } of targets) {
+    if (!botId) continue
+    const bot = typeof Bot === 'undefined' ? undefined : Bot[botId]
+    if (!bot) continue
+    const info = getAdapterInfo({ bot } as MessageEvent)
+    if (info) return info
+  }
+  return undefined
+}
+
+const buildApiErrorImage = async (
+  platform: 'bilibili' | 'douyin',
+  method: string,
+  err: ApiErrorRecord,
+  event?: BaseEvent,
+  pushContext?: { groupWithBot: string[] }
+): Promise<unknown> => {
+  const error = isRecord(err.error) ? err.error : isRecord(err.data) ? err.data : {}
+  // 事件形状比 BaseEvent 宽；适配器与群/用户信息只做只读取值。
+  const messageEvent = event as MessageEvent | undefined
+  // 群/用户两行的场景判定与业务错误卡片共用 render.ts 那一套，两处口径必须一致：不能给它们补 `|| 'private'` / `|| 'unknown'` 占位，接口错误卡片走的正是定时推送、压根没有触发者，印出「群: private」「用户: unknown」看着像解析出错。定时推送事件为空但推送配置里有群号，走 `buildContextLogEntries(groupId, undefined)` 只补群号那行，用户那行必须继续缺（不变量由 tests/unit/error-handler.test.ts 钉着）
+  const pushTargets = pushContext ? parsePushTargets(pushContext.groupWithBot) : []
+  const contextEntries = messageEvent
+    ? buildEventContextLogEntries(messageEvent)
+    : pushTargets.flatMap(target => buildContextLogEntries(target.groupId, undefined))
+
+  // v7 的结构化错误没有 name / errorCode / errorDescription：`error.code` 是 amagi 自己的字符串码（`RISK_CONTROL` 这类），当标题比笼统的 'APIError' 具体
+  const name = String(error.name || error.code || 'APIError')
+  const message = String(error.message || err?.message || 'API 请求失败')
+  const buildMetadata = getBuildMetadata()
+
+  try {
+    return await Render('other/handlerError', {
+      type: 'business_error',
+      platform,
+      method,
+      timestamp: new Date().toISOString(),
+      frameworkVersion: Version.BotVersion,
+      pluginVersion: Version.version,
+      // 只认事件里的原文：v7 的结构化错误不带 requestUrl，唯一还有请求地址的 `meta.trace` 刻意不渲染（URL 带签名参数）
+      triggerCommand: messageEvent?.msg ?? '',
+      error: {
+        name,
+        message,
+        stack: String(error.stack || '') || captureLiveStack(name, message),
+        businessName: method,
+        diagnostics: collectApiDiagnostics(platform, method, err),
+        rawBody: collectRawBody(err)
+      },
+      logs: [
+        ...getActiveLogEntries().filter(entry => entry.level !== 'TRAC').reverse(),
+        ...contextEntries
+      ],
+      buildTime: buildMetadata?.buildTime ? formatBuildTime(buildMetadata.buildTime) : undefined,
+      commitHash: buildMetadata?.shortCommitHash || buildMetadata?.commitHash,
+      adapterInfo: messageEvent ? getAdapterInfo(messageEvent) : getPushAdapterInfo(pushTargets)
+    })
+  } catch (renderError: unknown) {
+    // 和 ErrorHandler/render.ts 的 renderErrorReport 对齐：渲染失败必须退化成文本。定时推送这条路径上 sendMasterMessage 是唯一的投递通道，让异常冒出去等于整个报错静默消失，只在宿主控制台留一行调度器日志
+    const reason = getErrorMessage(renderError)
+    kkkLogger.warn(`[Base] 接口错误图片渲染失败，使用文本回退: ${reason}`)
+    return [
+      `KKK接口调用出错: ${method}`,
+      `错误: ${name}: ${message}`,
+      `平台: ${platform}`,
+      // 文字回退跟卡片共用同一套场景判定：渲染挂了的时候这条是唯一的信息载体，不该比卡片多出「群: private」这种占位行，空串由 filter(Boolean) 丢掉
+      ...contextEntries.map(entry => entry.message),
+      `插件: ${Version.pluginName}@${Version.version}`
+    ].filter(Boolean).join('\n')
+  }
+}
+
+/** amagi 失败对象整理成 {@link buildApiErrorImage} 吃的形状 */
+const toApiErrorRecord = (error: AmagiError): ApiErrorRecord => ({
+  code: error.code,
+  message: error.message,
+  data: error.data,
+  // rawError 是 v7 的结构化错误契约（kind / code / platform.code / http.status / issues 都在里面），buildApiErrorImage 优先读 err.error，诊断区的字段全靠它
+  error: error.rawError,
+  // 整份信封也要带上：requestId / endpoint / attempts / 耗时只在 `envelope.meta` 上，不传这一条推送路径的诊断区就少五行
+  envelope: error.envelope
+})
+
+/**
+ * `amagiClient` 只负责把失败信封抛成 {@link AmagiError}，卡片留在这里 —— 因为渲染要用
+ * 每实例的 `self.e`（发给谁）和 `self.pushContext`（印不印群号），两者都进不了模块级单例。
+ *
+ * 事件为空时走 `sendMasterMessage`：它只吃一个平台名，渲染与投递都不需要事件对象。
+ * ErrorHandler 那条路在推送场景下虽然也能推出 botId（`getBotId` 会回落 pushlist），
+ * 但推送循环把 amagi 的失败都 catch 在单条订阅上，根本到不了 `wrapWithErrorHandler`。
+ */
+const wrapFetcherWithErrorCard = <T extends object> (
+  fetcher: T,
+  platform: 'bilibili' | 'douyin',
+  self: { e: BaseEvent | undefined, pushContext: { groupWithBot: string[] } | undefined },
+  fallbackEvent: BaseEvent | undefined,
+  bilibiliErrorCodeMap: Record<number, unknown>
+): T =>
+    new Proxy(fetcher, {
+      get: (target, prop) => {
+        const value: unknown = Reflect.get(target, prop)
+        if (typeof value !== 'function') return value
+
+        return async (...args: unknown[]): Promise<unknown> => {
+          try {
+            return await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)
+          } catch (error: unknown) {
+            if (!(error instanceof AmagiError)) throw error
+
+            // 渲染、路由判断、投递必须用同一个事件：子类会在构造后重新赋值 this.e，判空只读构造参数就会出现「按新事件渲染、却按旧事件投递」——卡片内容对，但发错了地方
+            const event = self.e ?? fallbackEvent
+
+            // 有事件时一律原样上抛，卡片交给 ErrorHandler 出：在这里自己渲一张再 `event.reply` 会让同一个失败被上报两次（这张只有接口信封、无采集日志，wrapWithErrorHandler 那张主动私聊给主人、带日志与真实堆栈，而私聊里主人就是触发者），诊断字段不会因此丢失——collectApiDiagnostics 在 ErrorHandler 里，renderErrorReport 自己从 AmagiError 上取
+            if (Object.keys(event ?? {}).length !== 0) throw error
+
+            // 只剩定时推送那条路：推送循环把单条订阅的失败都吞在自己那层，卡片只能在这里出，sendMasterMessage 是它唯一的投递口
+            if (platform === 'bilibili') {
+              const code = readAmagiFailureCode(error)
+              // 不在 amagi 登记表里的码不值得给主人推一张卡
+              if (code === undefined || !(code in bilibiliErrorCodeMap)) throw error
+            }
+
+            const img = await buildApiErrorImage(platform, String(prop), toApiErrorRecord(error), event, self.pushContext)
+            await sendMasterMessage(platform, img)
+            throw error
+          }
+        }
+      }
+    })
+
+/**
+ * 上传文件选项
+ * @typedef uploadFileOptions
+ * @property [useGroupFile] 是否使用群文件上传
+ * @property [message_id] 消息ID，如果有，则将使用该消息ID制作回复元素
+ * @property [active] 是否为主动消息
+ * @property [activeOption] 主动消息参数
+ * @property activeOption.uin 机器人账号
+ * @property activeOption.group_id 群号
+ * @property [forceLocal] 是否强制下载到本地后发送
+ */
+
+/**
+ * 文件名选项
+ * @typedef title
+ * @property [originTitle] 文件名：自定义
+ * @property [timestampTitle] 文件名：tmp + 时间戳
+ */
+
+/**
+ * 下载文件选项
+ * @typedef downloadFileOptions
+ * @property video_url 视频链接
+ * @property title 文件名
+ * @property [filetype] 下载文件类型，默认为'.mp4'
+ * @property [headers] 自定义请求头，将使用该请求头下载文件
+ * @property [isLiveStream] 是否为直播流
+ * @property [liveStreamMaxSize] 直播流最大下载大小(字节)
+ * @property [liveStreamMaxDurationMs] 直播流最长抓取时长(毫秒)
+ */
+
+/**
+ * 文件信息
+ * @typedef fileInfo
+ * @property filepath 视频文件的绝对路径
+ * @property totalBytes 视频文件大小
+ * @property [originTitle] 文件名：自定义
+ * @property [timestampTitle] 文件名：tmp + 时间戳
+ */
+
+/**
+ * 下载文件配置选项
+ * @typedef downLoadFileOptions
+ * @property title 文件名
+ * @property [headers] 用于下载文件的请求头
+ * @property [isLiveStream] 是否为直播流
+ * @property [liveStreamMaxSize] 直播流最大下载大小(字节)
+ * @property [liveStreamMaxDurationMs] 直播流最长抓取时长(毫秒)
+ * @default {}
+ */
+
+export class Base {
+  /** 子类会在构造后重新赋值，故不可设为 readonly */
+  e: BaseEvent | undefined
+  /**
+   * 当前正在处理的推送订阅。
+   *
+   * 定时推送没有事件对象，于是接口错误卡片既拿不到适配器信息、也拿不到目标群号
+   * —— 卡片上只剩「哪个接口挂了」，看不出是哪个 bot 往哪个群推的时候挂的。
+   * 这两样其实都在推送配置里（`group_id` 的元素形如 `群号:机器人账号`），
+   * 但 `buildApiErrorImage` 是从 amagi 的 Proxy 里调的，那里只有 `event`，
+   * 够不到订阅项。所以由 push 侧在进入每个订阅时写这里，Proxy 再读回去。
+   *
+   * 存原始的 `群号:机器人账号` 字符串数组而不是解析结果：两个平台的解析口径
+   * 不一致（douyin 会丢掉缺 botId 的项，bilibili 保留成空串），在这里统一解析
+   * 才不会把那点差异也一起带进错误卡片。
+   */
+  pushContext: { groupWithBot: string[] } | undefined
+  headers: AxiosRequestConfig['headers']
+  /**
+   * 只暴露 bilibili / douyin 两个包过错误卡片的 fetcher：只有这两个平台的失败要出卡片，
+   * 快手/小红书的调用点直接 import `utils/amagi/amagi-client` 的裸 fetcher，不经这里。
+   */
+  amagi: AmagiFetchers
+
+  constructor (e?: BaseEvent, overrides: Partial<AmagiDependencies> = {}) {
+    this.e = e
+    this.headers = baseHeaders
+    const {
+      bilibiliErrorCodeMap,
+      bilibiliFetcher: bilibili,
+      douyinFetcher: douyin
+    } = getAmagiDependencies(overrides)
+
+    // 捕获实例本身：错误卡包装的 Proxy handler 里 `this` 不是 Base 实例；只读构造参数 `e` 又会漏掉「子类构造后重新赋值 this.e」的情况（见 this.e 的注释），所以错误上报时以 self.e 为准、退回构造参数
+    const self = this
+
+    this.amagi = {
+      bilibili: wrapFetcherWithErrorCard(bilibili, 'bilibili', self, e, bilibiliErrorCodeMap),
+      douyin: wrapFetcherWithErrorCard(douyin, 'douyin', self, e, bilibiliErrorCodeMap)
+    }
+  }
+
+  /**
+   * @returns 返回适配器名称，如 'ICQQ', 'LagrangeCore', 'QQBot', 'OneBotv11' 等
+   */
+  get botadapter (): string {
+    const adapter = this.e?.bot?.adapter
+    const adapterName = typeof adapter === 'object' ? adapter.name : undefined
+    const adapters = {
+      'Miao-Yunzai': {
+        ICQQ: () => this.e?.bot?.online_status !== 0,
+        LagrangeCore: () => this.e?.bot?.adapter === 'LagrangeCore',
+        QQBot: () => this.e?.bot?.adapter === 'QQBot',
+        OneBotv11: () => this.e?.bot?.adapter === 'OneBotv11'
+      },
+      'TRSS-Yunzai': {
+        ICQQ: () => adapterName === 'ICQQ',
+        QQBot: () => adapterName === 'QQBot',
+        OneBotv11: () => adapterName === 'OneBotv11',
+        LagrangeCore: () => adapterName === 'Lagrange',
+        KOOKBot: () => adapterName === 'KOOKBot'
+      }
+    }
+
+    if (Version.BotName === 'TRSS-Yunzai' && adapterName === 'OneBotv11') {
+      return this.e?.bot?.version?.app_name === 'Lagrange.OneBot' ? 'Lagrange.OneBot' : 'OneBotv11'
+    }
+
+    const botAdapters = adapters[Version.BotName] || adapters['Miao-Yunzai']
+    for (const [adapterName, checkFn] of Object.entries(botAdapters)) {
+      if (checkFn()) {
+        return adapterName
+      }
+    }
+
+    return 'ICQQ'
+  }
+
+  /**
+   * @param forwardmsg - 转发消息内容
+   * @returns 处理后的消息或null
+   */
+  resultMsg (forwardmsg: unknown): unknown {
+    if (Version.BotName === 'Miao-Yunzai') {
+      return this.botadapter === 'OneBotv11' ? null : forwardmsg
+    }
+
+    if (Version.BotName === 'TRSS-Yunzai') {
+      const supportedAdapters = ['ICQQ', 'LagrangeCore', 'QQBot', 'OneBotv11']
+      return supportedAdapters.includes(this.botadapter) ? forwardmsg : null
+    }
+
+    return forwardmsg
+  }
+
+  /**
+   * @param msg 消息
+   * @param btns 按钮数组
+   * @returns
+   */
+  mkMsg (msg: unknown[] | unknown, btns: unknown[] = []): unknown[] {
+    const messages: unknown[] = Array.isArray(msg) ? msg : [msg]
+    if (btns.length > 0) {
+      const buttonResult = this.mkbutton(btns)
+      if (buttonResult) return [...messages, buttonResult]
+      return messages
+    }
+    return messages.flat(Infinity)
+  }
+
+  /**
+   * @param btn - 按钮数组
+   * @returns 返回按钮对象或null
+   */
+  // cSpell:ignore mkbutton
+  mkbutton (btn: unknown[]): unknown | null {
+    if (['Miao-Yunzai', 'yunzai'].includes(Version.BotName)) {
+      if (this.botadapter === 'QQBot' && this.e?.bot?.config?.markdown?.type !== 0) {
+        const createButton = Reflect.get(Bot ?? {}, 'Button') as unknown
+        return typeof createButton === 'function' ? Reflect.apply(createButton, Bot, [btn]) : null
+      }
+      return null
+    }
+
+    if (Version.BotName === 'TRSS-Yunzai') {
+      return segment.button(btn)
+    }
+
+    return null
+  }
+}
+
+const defaultUploadFileDependencies: UploadFileDependencies = {
+  resolveBotAdapter: event => new Base(event).botadapter
+}
+
+const toMessageTarget = (value: unknown): MessageTarget | undefined => isRecord(value) ? value as MessageTarget : undefined
+
+/**
+ * 判断宿主的发送返回是不是「确实发出去了」。
+ *
+ * 不能用 `Boolean(message_id)`：QQBot 适配器（wind-trace/Yunzai-QQBot-Plugin 的
+ * index.js:807 `async sendMsg`）返回的是 `{ message_id: [], data: [], error: [] }` ——
+ * message_id 是**数组**而不是标量，而且只在 `if (ret.id)` 成立时才 push，也就是说
+ * 发送成功了 message_id 仍可能是空数组；真正每次成功都会追加的是 data，失败则进 error。
+ *
+ * 只认 string | number 标量会让「视频已经通过直链发出去了」被判成失败，downloadVideo
+ * 接着又下载、又上传一遍，用户那边收到两条一样的视频。
+ *
+ * 判据：
+ * - 抛异常 -> 调用方 catch 里返回 false
+ * - 标量 message_id -> 按真假判断（0 / '' 这类占位值仍算没发出去）
+ * - message_id / data 数组非空 -> 已发送
+ * - 只有 error 而没有任何已发送记录 -> 适配器四次重试都失败了，真没发出去
+ * - 返回了对象但什么都不报告 -> 当作已发送（宁可少回退一次，也不能再发一遍）
+ * - 压根没有返回值（例如 e.reply 不存在，可选调用短路）-> 没发出去
+ */
+export const wasMessageSent = (status: unknown): boolean => {
+  if (!isRecord(status)) return false
+
+  // 标量 message_id 就是适配器给的权威答复：0 / '' 这类占位值仍然算没发出去，不能因为「有这个字段」就判成成功
+  const messageIds = status.message_id
+  if (typeof messageIds === 'string' || typeof messageIds === 'number') return Boolean(messageIds)
+  if (Array.isArray(messageIds) && messageIds.length > 0) return true
+
+  const sent = status.data
+  if (Array.isArray(sent) && sent.length > 0) return true
+
+  // error 存在说明这是会汇报失败的适配器（QQBot 就是），且 message_id 与 data 都空 -> 确实没发出去
+  const errors = status.error
+  if (Array.isArray(errors)) return false
+  if (errors !== undefined && errors !== null) return false
+
+  return true
+}
+
+/**
+ * 读取宿主返回的原始 message_id，缺少返回结果时抛出。
+ *
+ * 必须拆数组：QQBot（wind-trace/Yunzai-QQBot-Plugin index.js:807）的 message_id
+ * 是数组，当标量塞给 segment.reply 会拼出坏的引用。
+ * 取到的值原样返回、不做 String() 转换——宿主自己也是原样传的
+ * （lib/plugins/loader.js:465），OneBot 的 message_id 是数字。
+ */
+const readMessageId = (value: unknown): string => {
+  const messageId = (value as { message_id: string | string[] }).message_id
+  // 空数组取到的是 undefined，与 message_id 字段缺失时一样按原样交给 segment.reply —— 宿主对拿不到 id 的引用段本来就是这个行为，这里不额外改动
+  return (Array.isArray(messageId) ? messageId[0] : messageId) as string
+}
+
+/**
+ * @param e 消息事件
+ * @param videoUrl 视频直链
+ * @param [options] 上传参数
+ * @returns
+ */
+const sendVideoUrl = async (
+  e: BaseEvent,
+  videoUrl: string,
+  options?: UploadFileOptions
+): Promise<boolean> => {
+  if (!videoUrl) return false
+  const isActiveMessage = options?.active && options?.activeOption
+  const target = isActiveMessage && options?.activeOption?.uin
+    ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
+    : toMessageTarget(e.isGroup ? e.group : e.friend)
+
+  try {
+    const videoMessage = segment.video(videoUrl)
+    const status = isActiveMessage
+      ? await target?.sendMsg?.(videoMessage || videoUrl)
+      : await e.reply?.(videoMessage || videoUrl)
+    return wasMessageSent(status)
+  } catch (error) {
+    kkkLogger.warn(`视频URL发送失败，回退本地下载上传: ${getErrorMessage(error)}`)
+    return false
+  }
+}
+
+/**
+ * 消息内嵌视频段实测能扛住的体积上限，单位 MB。
+ *
+ * 实测上限而非协议规定值。不按适配器分档：多数适配器（QQBot 自己也上了分片上传）
+ * 都能发到这个量级，而「要不要走群文件」本就该由 `upload.usegroupfile` /
+ * `upload.groupfilevalue` 表达，不该由体积强制。
+ */
+const MESSAGE_SEGMENT_VIDEO_LIMIT_MB = 102
+
+/**
+ * 远程 URL 直发前的体积门：**已知**体积超过消息段上限时才拦。
+ *
+ * 为什么探不到体积也要放行：`downloadVideo` 开头那次 `getHeaders()` 只是尽力而为 ——
+ * 源站不返回 `content-range`（不支持 Range、CDN 抹掉响应头、鉴权失败只回 200 等）时
+ * 体积会算成 0。这在实际使用里是**常态而不是异常**，所以 0 只表示「不知道」，
+ * 绝不能当成「小」或「大」来用：一旦让未知体积去堵这条路，所有拿不到响应头的源站
+ * 都会永久失去远程直发能力，而它们本来是发得出去的。
+ *
+ * 因此这里的语义被刻意收窄成「我确定它太大」，不确定就一律放行，让 `sendVideoUrl`
+ * 照旧去试 —— 它失败会返回 false，调用点的 `&&` 短路自然回落到下载那条路，
+ * 兜底一直都在，多试一次的代价远小于误堵一条本来可用的通道。
+ *
+ * @param sizeInMB 探测到的体积，单位 MB；0 / NaN / 负数都表示「探不到」
+ * @returns true 表示「确定装不下」，此时不该再走远程直发
+ */
+export const isRemoteVideoTooLargeForUrlSend = (sizeInMB: number): boolean => {
+  if (!Number.isFinite(sizeInMB) || sizeInMB <= 0) return false
+  return sizeInMB > MESSAGE_SEGMENT_VIDEO_LIMIT_MB
+}
+
+/**
+ * 群文件通道用不了时的统一出口：如实报失败，而不是假装发送成功。
+ *
+ * @param botAdapter 适配器名称
+ * @param sizeInMB 没发出去的文件体积，单位 MB
+ * @returns 恒为 false，供调用处直接 return
+ */
+const failGroupFileChannel = (botAdapter: string, sizeInMB: number): false => {
+  kkkLogger.error(`群文件上传通道不可用：${botAdapter} 的当前会话没有对应的上传接口，${sizeInMB.toFixed(1)}MB 的文件未能发出`)
+  return false
+}
+
+/**
+ * @param e 消息事件
+ * @param file 包含本地视频文件信息的对象
+ * @param videoUrl 视频直链，无则传空字符串
+ * @param [options] 上传参数
+ * @returns
+ */
+export const uploadFile = async (
+  e: BaseEvent,
+  file: FileInfo,
+  videoUrl: string,
+  options?: UploadFileOptions,
+  dependencies: UploadFileDependencies = defaultUploadFileDependencies
+): Promise<boolean> => {
+  let newFileSize = file.totalBytes
+  const isActiveMessage = options?.active && options?.activeOption
+
+  if (Config.upload?.compress && file.totalBytes > (Config.upload.compresstrigger || 100)) {
+    const duration = await mergeFile('获取指定视频文件时长', { path: file.filepath, resultPath: '' })
+    kkkLogger.warn(logger.yellow(`视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩...`))
+
+    const compressMsg = `视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩至${Config.upload.compressvalue} MB...`
+    const msg1 = isActiveMessage && options?.activeOption
+      ? await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(compressMsg)
+      : await e.reply!(compressMsg)
+
+    const startTime = Date.now()
+    const targetBitrate = Common.calculateBitrate(Config.upload.compresstrigger || 80, Number(duration)) * 0.75
+    const compressedPath = await mergeFile('压缩视频', {
+      path: file.filepath,
+      targetBitrate,
+      resultPath: `${Common.tempDri.video}tmp_${Date.now()}.mp4`
+    })
+    file.filepath = String(compressedPath)
+
+    newFileSize = await Common.getVideoFileSize(file.filepath)
+    const compressTime = ((Date.now() - startTime) / 1000).toFixed(1)
+
+    kkkLogger.debug(`压缩完成: ${file.totalBytes.toFixed(1)}MB → ${newFileSize.toFixed(1)}MB`)
+
+    // 发送压缩结果消息，引用的是那条压缩提示。id 原样传给 segment.reply，不能 String() 包一层：宿主自己就是原样传的（lib/plugins/loader.js:465 `segment.reply(e.message_id)`），OneBot 的 message_id 是数字，包成字符串会拼出对不上的引用
+    const resultMsg = [`压缩完成: ${newFileSize.toFixed(1)}MB，耗时: ${compressTime}秒`, segment.reply(readMessageId(msg1))]
+    if (isActiveMessage && options?.activeOption) {
+      await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(resultMsg)
+    } else {
+      await e.reply!(resultMsg)
+    }
+  }
+
+  const botAdapter = dependencies.resolveBotAdapter(e)
+
+  if (Version.BotName === 'TRSS-Yunzai' && botAdapter === 'LagrangeCore') {
+    kkkLogger.warn('TRSS-Yunzai & Lagrange插件暂不支持上传视频，请使用ws链接Lagrange.Onebot')
+    return false
+  }
+
+  /**
+   * 确定上传方式：调用方的「必须走群文件」优先，其次才是用户配置的偏好。
+   *
+   * 为什么要尊重调用方传值：那个 true 表达的是**事实**而不是偏好 ——「这个体积塞不进消息段」。
+   * 目前只剩 bilibili/push/deliver.ts 一处在传，那是「体积已越过 groupfilevalue 分流线」的分支。
+   * 消息段发不出去时，另一个选择不是「发在聊天里」，而是「发不出去」，所以必须尊重。
+   * 「我压根不想收这么大的文件」有 `usefilelimit` / `filelimit` 专门表达，不该由这里代劳。
+   *
+   * 为什么是 `||` 而不是 `??`：
+   *   `??` 只在 null / undefined 时回落，可 downloadVideo **总是**传一个算好的布尔值，
+   *   小文件那次传的就是 false。用 `??` 会让这个 false 连用户配置一起吃掉：
+   *   usegroupfile=true、groupfilevalue=50 时，60MB 的视频（60 < 102，适配器说「不必须」）
+   *   会被判成 false 而走消息段，用户设的 50MB 分流线就此失效。
+   *   传入的 false 语义是「不强制」，不是「禁止」，所以两个判据取或：
+   *   必要性成立、或者用户偏好成立，就走群文件。
+   *   显式写 `=== true` 是为了让 undefined 和 false 走同一条路，不依赖真值转换。
+   *
+   * 结果不要写回 `options.useGroupFile`：仓库里没有任何地方在 uploadFile 返回后读这个字段
+   * （调用点传的都是临时字面量对象），写回只会悄悄改写调用方的入参。
+   */
+  const requiredByCaller = options?.useGroupFile === true
+  const preferredByConfig = Boolean(Config.upload?.usegroupfile) && newFileSize > (Config.upload?.groupfilevalue || 100)
+  const useGroupFile = requiredByCaller || preferredByConfig
+
+  let File
+  const useBase64Video = Config.upload.videoSendMode === 'base64' || Config.upload.sendbase64
+  if (useBase64Video && !useGroupFile) {
+    File = `base64://${fs.readFileSync(file.filepath).toString('base64')}`
+    kkkLogger.mark('已开启base64转换...')
+  } else {
+    File = useGroupFile ? file.filepath : `file://${file.filepath}`
+  }
+  const preview = Common.registerVideoPreview(file.filepath, Boolean(Config.app.removeCache))
+  // 预览按随机令牌寻址，不在这里印出来就没人拿得到入口
+  if (Config.app.APIServer) kkkLogger.mark(`临时预览地址：/kkk/ssr/video/${preview.token}`)
+
+  try {
+    const msgType = isActiveMessage ? '主动' : '被动'
+    const uploadType = useGroupFile ? '群文件' : '消息'
+    kkkLogger.mark(`${msgType}消息: ${newFileSize.toFixed(1)}MB 通过${uploadType}上传`)
+
+    const target = isActiveMessage && options?.activeOption?.uin
+      ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
+      : toMessageTarget(e.isGroup ? e.group : e.friend)
+
+    if (useGroupFile) {
+      /**
+       * 发之前先确认群文件接口真的存在。
+       *
+       * 三条分支都不能写成可选链（`await target!.fs?.upload?.(File)`）：接口缺失时整句被
+       * 静默吞掉，紧接着照样 `return true` —— 文件没发出去，却向上报成功。
+       * ICQQ 的私聊必然踩中：icqq 里只有 Group 挂着群文件系统（lib/group.d.ts 的
+       * `readonly fs: Gfs`），Friend 上压根没有 fs 这个属性。
+       *
+       * 「通道不可用」必须如实报出来，让日志和返回值都能看见。
+       */
+      if (botAdapter === 'ICQQ') {
+        if (!target?.fs?.upload) return failGroupFileChannel(botAdapter, newFileSize)
+        await target.fs.upload(File)
+      } else if (['LagrangeCore', 'OneBotv11', 'Lagrange.OneBot'].includes(botAdapter)) {
+        if (!target?.sendFile) return failGroupFileChannel(botAdapter, newFileSize)
+        await target.sendFile(File)
+      } else {
+        if (!target?.sendMsg) return failGroupFileChannel(botAdapter, newFileSize)
+        await target.sendMsg(segment.file(File))
+      }
+      return true
+    } else {
+      const status = isActiveMessage
+        ? await target?.sendMsg?.(segment.video(File) || videoUrl)
+        : await e.reply!(segment.video(File) || videoUrl)
+      return wasMessageSent(status)
+    }
+  } catch (error) {
+    if (options && options.active === false) {
+      await e.reply?.('视频文件上传失败' + JSON.stringify(error, null, 2))
+    }
+    kkkLogger.error('视频文件上传错误,' + String(error))
+    return false
+  } finally {
+    // 用 if 而不是 `a && b && c` 链：宿主的 logger.info 落到 log4js 的 `Logger.prototype[levelMethod]`，那个函数没有 return，&& 链会在第二项短路、后面的 setTimeout 从来没注册过 —— removeCache 默认是 true，而普通解析路径（downloadVideo -> uploadFile）的缓存视频就靠这一处删，于是只增不减
+    if (Config.app.removeCache) {
+      kkkLogger.info(`文件 ${file.filepath} 将在 10 分钟后删除`)
+      setTimeout(() => Common.removeFile(file.filepath), 10 * 60 * 1000)
+    }
+  }
+}
+
+/**
+ * 逐个候选地址探一次体积，返回第一个答上来的响应头。
+ *
+ * 全都答不上时返回 `undefined` 而不是抛：体积只用来做上传前的准入判断，
+ * 探不到就当未知继续走下载 —— 真正的下载还有一轮自己的换地址重试。
+ *
+ * 顺手把失败的节点报进地址簿：这一次探测的结论对紧接着的下载有用，
+ * 下载层排序时就会把这些主机挪到队尾，不用再撞一遍。
+ *
+ * @param downloadOpt 下载参数，用它的 `video_url` / `candidates` / `resource`
+ */
+const probeVideoSize = async (
+  downloadOpt: VideoDownloadOptions
+): Promise<AxiosResponse['headers'] | undefined> => {
+  const candidates = resolveCdnCandidates(
+    downloadOpt.resource ?? '',
+    [downloadOpt.video_url, ...(downloadOpt.candidates ?? [])]
+  )
+  const targets = candidates.length > 0 ? candidates : [downloadOpt.video_url]
+  for (const url of targets) {
+    try {
+      // `maxRetries: 0`：探测失败就换下一条候选，而 `getHeaders` 的重试不看状态码，留着默认 3 次会把一条 403 放大成 4 次请求 + 6 秒退避
+      const headers = await new Networks({ url, headers: downloadOpt.headers ?? baseHeaders, maxRetries: 0 }).getHeaders()
+      return headers
+    } catch (error: unknown) {
+      const kind = classifyCdnFailure(error)
+      if (kind !== null) reportCdnFailure(url, kind)
+      kkkLogger.debug(`[下载] 体积探测失败（${getErrorMessage(error)}），换下一个地址`)
+    }
+  }
+  kkkLogger.debug('[下载] 所有候选地址都没能探到体积，按未知体积继续')
+  return undefined
+}
+
+/**
+ * 下载后上传到群
+ * @param e 事件
+ * @param downloadOpt 下载参数
+ * @param [uploadOpt] 上传参数
+ * @returns
+ */
+export const downloadVideo = async (
+  e: BaseEvent,
+  downloadOpt: VideoDownloadOptions,
+  uploadOpt?: UploadFileOptions
+): Promise<boolean> => {
+  // 探体积**不能**决定整次解析的生死：它只为上传前的准入判断服务，拿不到时下游有「未知体积」这条分支（`fileSizeContent === 0` 的处理）。所以逐个候选地址探、全答不出就当未知继续走下载（下载层自己还有一轮换地址重试，见 `Networks.attemptDownloadStream`）—— 裸 `getHeaders()` 会在节点回 403 时重试三次然后抛，连下载都没开始整条就炸，表现成「同一个链接有时能解析有时不能」，实际是负载均衡把人随机分到了一个拒绝服务的节点
+  const fileHeaders = await probeVideoSize(downloadOpt)
+  const fileSizeContent = fileHeaders?.['content-range']?.match(/\/(\d+)/) ? parseInt(fileHeaders['content-range']?.match(/\/(\d+)/)![1], 10) : 0
+  const fileSizeInMB = (fileSizeContent / (1024 * 1024)).toFixed(2)
+  const fileSize = parseInt(parseFloat(fileSizeInMB).toFixed(2))
+
+  if (Config.upload.usefilelimit && Config.upload.filelimit && fileSize > Config.upload.filelimit) {
+    const message = `视频：「${downloadOpt.title.originTitle ?? 'Error: 文件名获取失败'}」大小 (${fileSizeInMB} MB) 超出最大限制（设定值：${Config.upload.filelimit} MB），已取消上传`
+    if (uploadOpt?.active && uploadOpt?.activeOption) {
+      await Bot?.[uploadOpt.activeOption.uin]?.pickGroup(uploadOpt.activeOption.group_id)?.sendMsg(message)
+    } else {
+      await e.reply?.(message)
+    }
+    return false
+  }
+
+  const botAdapter = new Base(e).botadapter
+
+  /**
+   * 远程 URL 直发的准入判断。体积由函数开头那次 `getHeaders()` 顺带探到，
+   * 这里只是把它拿来用，**不会为此再发一次 HTTP 请求**。
+   *
+   * 体积门只对 `botAdapter === 'QQBot'` 那条**自动**分流生效，对 videoSendMode === 'url' 不生效：
+   *   - QQBot 这条是插件替用户做的决定（没人要求过），给它加上体积感知本就是插件的份内事；
+   *   - `videoSendMode === 'url'` 是用户自己拨的开关。上限那个数字的实测背景是
+   *     「消息段装本地字节」，换成 Lagrange / NapCat 这类适配器发远程直链时是否同样受限，
+   *     仓库里没有任何测量支撑。拿一个外推来的上限去悄悄推翻用户的显式配置，
+   *     比多试一次失败的发送要糟得多 —— 何况试失败也只是回落到下载那条路，兜底一直都在。
+   *
+   * 顺带得到一个逃生口：QQBot 用户若觉得这道门判错了（自家源站的大视频其实发得出去），
+   * 把 videoSendMode 设成 url 就能显式绕开它，不必改代码。
+   */
+  const remoteUrlRequestedByUser = Config.upload.videoSendMode === 'url'
+  const blockedBySize = !remoteUrlRequestedByUser && isRemoteVideoTooLargeForUrlSend(parseFloat(fileSizeInMB))
+  const canSendRemoteVideo = downloadOpt.video_url && !uploadOpt?.forceLocal && !Config.upload.compress && !blockedBySize && (botAdapter === 'QQBot' || remoteUrlRequestedByUser)
+
+  if (blockedBySize) {
+    kkkLogger.mark(`视频大小 (${fileSizeInMB} MB) 超出 ${botAdapter} 消息段上限，跳过URL直发，改走下载上传`)
+  } else if (canSendRemoteVideo && fileSizeContent === 0) {
+    // 探不到体积是常态（源站不给 content-range）不是异常，所以用 debug 而不是 warn；留这条是为了日后排查「这么大的视频怎么还走了URL直发」时有迹可循
+    kkkLogger.debug('视频体积未知（未取到 content-range），仍尝试远程URL直发')
+  }
+  if (canSendRemoteVideo && await sendVideoUrl(e, downloadOpt.video_url, uploadOpt)) {
+    kkkLogger.mark(`视频大小 (${fileSizeInMB} MB) 已通过URL发送，跳过本地下载`)
+    return true
+  }
+
+  // 下载文件。备用地址要一路带下去 —— 这里是绝大多数视频下载的入口，漏了它就等于只有 downloadMergedStream 那一条路享受到换地址重试
+  let res = await downloadFile(downloadOpt.video_url, {
+    title: Config.app.removeCache ? (downloadOpt.title.timestampTitle || 'temp') : processFilename(downloadOpt.title.originTitle || 'video', 50),
+    headers: downloadOpt.headers || baseHeaders,
+    isLiveStream: downloadOpt.isLiveStream,
+    liveStreamMaxSize: downloadOpt.liveStreamMaxSize,
+    liveStreamMaxDurationMs: downloadOpt.liveStreamMaxDurationMs,
+    candidates: downloadOpt.candidates,
+    resource: downloadOpt.resource,
+    probeCdn: downloadOpt.probeCdn
+  })
+
+  res = { ...res, ...downloadOpt.title }
+  res.totalBytes = Number((res.totalBytes / (1024 * 1024)).toFixed(2))
+
+  // 体积不强制走群文件：多数适配器（QQBot 也上了分片上传）都能发到这个量级，走不走群文件交给 uploadFile 按 usegroupfile / groupfilevalue 决定，也就是只听用户偏好
+  return await uploadFile(e, res, downloadOpt.video_url, uploadOpt)
+}
+
+/**
+ * @param videoUrl 下载地址
+ * @param opt 配置选项，包括标题、请求头、直播流选项等
+ * @returns 返回一个包含文件路径和总字节数的对象
+ */
+export const downloadFile = async (
+  videoUrl: string,
+  opt: DownloadFileOptions
+): Promise<FileInfo> => {
+  const startTime = Date.now()
+  // 进度回调挂在 axios stream 的 data 事件上，一个 50MB 的视频能触发几百上千次；两个游标都是这次下载私有的，跨下载共享会让第二个文件的开头几十个百分点不打印
+  let lastPct = -1
+  let lastPulseAt = 0
+  const { filepath, totalBytes } = await new Networks({
+    url: videoUrl,
+    headers: opt.headers ?? baseHeaders,
+    filepath: Common.tempDri.video + opt.title,
+    timeout: 30000
+  }).downloadStream((downloadedBytes, totalBytes, isLiveStream) => {
+    const elapsed = Math.max(0.1, (Date.now() - startTime) / 1000)
+    const downloaded = Math.max(0, downloadedBytes || 0)
+    const speedNum = downloaded / elapsed / 1048576
+    const speed = speedNum >= 0.1 ? speedNum.toFixed(1) : speedNum.toFixed(2)
+    const dlMB = (downloaded / 1048576).toFixed(1)
+    const color = Version.BotName === 'TRSS-Yunzai'
+      ? (c: string): ((text: string) => string) => logger.hex(c)
+      : (c: string): ((text: string) => string) => (logger as unknown as { chalk?: { hex: (color: string) => (text: string) => string } }).chalk?.hex(c) ?? logger.hex(c)
+    const barLen = 45
+    const isValidTotal = typeof totalBytes === 'number' && !isNaN(totalBytes) && isFinite(totalBytes) && totalBytes > 1 && totalBytes !== -1
+
+    if (!isValidTotal) {
+      // 总大小未知就算不出百分点，而这条脉冲条本来也只表示「还活着」，所以按 1 秒心跳节流：按整 MB 节流的话，慢速直播流可能几分钟不动一次，看着像卡死
+      const now = Date.now()
+      if (now - lastPulseAt < 1000) return
+      lastPulseAt = now
+      const pulse = Math.sin(elapsed * 2) * 0.5 + 0.5
+      const fillCount = Math.floor(pulse * barLen * 0.6) + Math.floor(barLen * 0.2)
+      const anim = '█'.repeat(fillCount) + '░'.repeat(barLen - fillCount)
+      kkkLogger.info(`⬇️  ${opt.title} [${anim}] ${color('#00BFFF')(dlMB)} MB | ${speed} MB/s 下载中...\r`)
+    } else {
+      const pct = Math.min(100, Math.max(0, downloaded / totalBytes * 100))
+      const pctInt = Math.floor(pct)
+      if (pctInt === lastPct) return
+      lastPct = pctInt
+      const fill = Math.floor(pct / 100 * barLen)
+      const bar = `[${'█'.repeat(Math.max(0, fill))}${'░'.repeat(Math.max(0, barLen - fill))}]`
+      const totalMB = (totalBytes / 1048576).toFixed(1)
+      if (isLiveStream) {
+        // 直播流：橙色进度条
+        kkkLogger.info(`⬇️  ${opt.title} ${color('#FFA500')(bar)} ${color('#FFA500')(pct.toFixed(1) + '%')} ${dlMB}/${totalMB} MB | ${speed} MB/s 直播流\r`)
+      } else {
+        // 普通文件：红→绿渐变进度条
+        const hex = `#${Math.floor(255 - 255 * pct / 100).toString(16).padStart(2, '0')}${Math.floor(255 * pct / 100).toString(16).padStart(2, '0')}00`
+        // 防止速度过快/过慢导致异常
+        const remainingBytes = Math.max(0, totalBytes - downloaded)
+        const remain = speedNum > 0.01 && remainingBytes > 0 ? remainingBytes / (speedNum * 1048576) : 0
+        const time = remain > 3600 ? `${Math.floor(remain / 3600)}h ${Math.floor((remain % 3600) / 60)}min` : remain > 60 ? `${Math.floor(remain / 60)}min ${Math.floor(remain % 60)}s` : remain > 0 ? `${Math.floor(remain)}s` : '0s'
+        kkkLogger.info(`⬇️  ${opt.title} ${color(hex)(bar)} ${color(hex)(pct.toFixed(1) + '%')} ${dlMB}/${totalMB} MB | ${speed} MB/s 剩余: ${time}\r`)
+      }
+    }
+  }, 0, {
+    isLiveStream: opt.isLiveStream,
+    liveStreamMaxSize: opt.liveStreamMaxSize,
+    liveStreamMaxDurationMs: opt.liveStreamMaxDurationMs,
+    candidates: opt.candidates,
+    resource: opt.resource,
+    probeCdn: opt.probeCdn
+  })
+
+  return { filepath, totalBytes }
+}
+
+/**
+ * 保留文件扩展名
+ *
+ * 清洗规则统一在 utils/media/filename.ts：这个名字来自远端作品标题，除了文件系统非法
+ * 字符，shell 元字符（反引号、$、;、& 等）也一起剔掉。注入这条路已经由
+ * ffmpeg.ts 的 execFile + 参数数组封死，这里剔元字符是为了文件名本身好用
+ * （别的工具、别人的脚本、日志里都少一堆需要转义的东西）。
+ *
+ * @param filename 原始文件名
+ * @param [maxLength=50] 最大长度（不包括扩展名）
+ * @returns 处理后的文件名
+ */
+const processFilename = (filename: string, maxLength = 50): string => {
+  return sanitizeFilename(filename, maxLength, 'video')
+}

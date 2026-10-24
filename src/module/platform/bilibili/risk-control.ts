@@ -2,11 +2,11 @@ import util from 'node:util'
 import { generate } from '@ikenxuan/qrcode'
 import { registerErrorStrategy, renderErrorReport, sendErrorToAllMasters, sendErrorToMaster } from '@/module/utils/ErrorHandler/index'
 import type { ErrorHandlerContext, ErrorStrategy, ErrorStrategyResult } from '@/module/utils/ErrorHandler/types'
-import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
-import { getErrorMessage } from '@/module/utils/error-message'
-import { isRecord, readPath, readString } from '@/module/utils/record'
+import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { isRecord, readPath, readString } from '@/module/utils/primitives/record'
 import { readRiskVoucher } from './risk-voucher'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** amagi 返回结构不固定，逐层向下取 data 作为业务数据 */
 const pickPayload = (value: unknown): Record<string, unknown> | undefined => {

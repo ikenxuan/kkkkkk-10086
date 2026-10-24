@@ -1,6 +1,6 @@
 import { isAbsolute, relative, sep } from 'node:path'
 
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { importHost } from './import-host'
 import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from './screenshot-options'
 

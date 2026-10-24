@@ -1,4 +1,4 @@
-import Config from '@/module/utils/Config'
+import Config from '@/module/utils/config/Config'
 import {
   createEmojiNode,
   createLineBreakNode,

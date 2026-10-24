@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
-import { MAX_MEDIA_TASK_TIMEOUT_MS } from '../../src/module/utils/MediaTasks'
+import { MAX_MEDIA_TASK_TIMEOUT_MS } from '../../src/module/utils/parse/media-tasks'
 import {
   acquireDownloadSlot,
   getCurrentDownloadBucket,
@@ -14,7 +14,7 @@ import {
   type ParseJobIdentity,
   type ParseReactionPort,
   type ParseReactionState
-} from '../../src/module/utils/ParseCoordinator'
+} from '../../src/module/utils/parse/ParseCoordinator'
 import {
   isParseSucceeded,
   isParseUnresolved,
@@ -22,7 +22,7 @@ import {
   parseUnresolved,
   type ParseAttempt,
   type ParseSucceeded
-} from '../../src/module/utils/parse-outcome'
+} from '../../src/module/utils/parse/parse-outcome'
 
 interface Deferred<T> {
   promise: Promise<T>

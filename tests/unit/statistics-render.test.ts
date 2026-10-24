@@ -9,7 +9,7 @@ import type { GlobalStatisticsData } from '../../ktr/template/statistics/global/
 import { GlobalStatistics } from '../../ktr/template/statistics/global/components/GlobalStatistics'
 import { statisticsGlobalBasic, statisticsGlobalLongText } from '../../ktr/template/statistics/global/mock'
 import type { PosterContext } from '../../ktr/template/types/ctx'
-import { buildDitherAvatar } from '../../src/module/utils/ditherAvatar'
+import { buildDitherAvatar } from '../../src/module/utils/render/dither-avatar'
 
 /**
  * 统计海报的整树 SSR 冒烟护栏。

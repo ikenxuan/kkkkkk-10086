@@ -5,7 +5,7 @@
  * 某个 emoji 序列是否有图可查 —— 命不中就回退纯文本，宁可不上图也不出死图。
  *
  * 只记文件名、不拷文件：PNG 随 `node_modules` 装，渲染时由
- * `src/module/utils/emojiAssets.ts` 从包内直读。整套 103 MB，进插件产物不现实。
+ * `src/module/utils/render/emoji-assets.ts` 从包内直读。整套 103 MB，进插件产物不现实。
  *
  * 换数据集版本（`pnpm add --ignore-workspace emoji-datasource-apple@<版本>`）后重跑 `pnpm gen:emoji`。
  */

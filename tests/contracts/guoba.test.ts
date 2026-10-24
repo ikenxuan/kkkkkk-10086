@@ -40,7 +40,7 @@ vi.mock('../../src/module/db/index', () => ({
 vi.mock('../../src/module/loader/index', () => ({ loadApps }))
 vi.mock('../../src/module/server/index', () => ({ startPluginServer }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: {
     ...configDouble,
     modify: (name: string, key: string, value: unknown) => {

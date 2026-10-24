@@ -11,7 +11,7 @@ import { resolve } from 'node:path'
  * 这里返回**真包**而不是手写副本：手写副本没有任何编译期约束，上游改名后用例照样绿，
  * 而按名字读枚举正是 `tests/contracts/amagi-enums.test.ts` 在守的那件事。
  *
- * `require` 的两级与 `utils/amagiClient.ts` 的 `loadAmagiEnums` 一致：vitest 下裸
+ * `require` 的两级与 `utils/amagi/amagi-client.ts` 的 `loadAmagiEnums` 一致：vitest 下裸
  * require 会命中 amagi exports 的 `development` 条件、解析到未发布的 `src/index.ts`，
  * 所以从稳定导出的 `axios` 子路径反推 CJS 产物。
  */

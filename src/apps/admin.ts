@@ -5,7 +5,7 @@ import fs from 'fs'
 import type { PluginTask } from 'trss-yunzai'
 import type { ConfigName } from '@/types/config'
 import type { CommandEvent } from '@/types/message'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 「中文配置项名 → yaml 字段名」映射表 */
 type CfgKeyMap = Record<string, string>

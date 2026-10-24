@@ -1,7 +1,7 @@
 import { DouyinPushPreview } from '@/module/platform/douyin/push/push-preview'
 import { Config, wrapWithErrorHandler } from '@/module/utils/index'
 import type { CommandEvent } from '@/types/message'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const HELP = [
   '支持的命令：',

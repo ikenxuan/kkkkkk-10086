@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { xiaohongshuFetcher } from '../../src/module/utils/amagiClient'
-import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse-outcome'
+import type { xiaohongshuFetcher } from '../../src/module/utils/amagi/amagi-client'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 
 /**
  * 取数方法名的全集。下面的期望数组都用 `satisfies` 钉在它上面：`toEqual` 的形参是
@@ -45,7 +45,7 @@ globalThis.logger = {
   error: loggerError
 } as unknown as typeof logger
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock
 }))
 
@@ -53,15 +53,15 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {}
 }))
 
-vi.mock('../../src/module/utils/Render', () => ({
+vi.mock('../../src/module/utils/render/Render', () => ({
   Render: renderMock
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: { removeFile: vi.fn() }
 }))
 
-vi.mock('../../src/module/utils/ImageHelper', () => ({
+vi.mock('../../src/module/utils/media/image-helper', () => ({
   processImageUrl: vi.fn()
 }))
 
@@ -93,7 +93,7 @@ const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
   return true
 })
 
-vi.mock('../../src/module/utils/Base', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
 
@@ -105,7 +105,7 @@ vi.mock('../../src/module/utils/Base', () => ({
   wasMessageSent: wasMessageSentStub
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   xiaohongshuFetcher: api.fetcher,
   buildAmagiRequestConfig: api.buildAmagiRequestConfig
 }))

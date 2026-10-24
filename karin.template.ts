@@ -5,7 +5,7 @@ import { defineConfig } from '@karinjs/template-react'
 import type { UserConfig, ViteDevServer } from 'vite'
 
 import { AVATAR_PROXY_PATH, isProxyableAvatarUrl } from './ktr/utils/avatarProxy'
-import { templateFonts } from './src/module/utils/templateFonts'
+import { templateFonts } from './src/module/utils/render/template-fonts'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 

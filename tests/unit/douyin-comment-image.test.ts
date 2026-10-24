@@ -26,7 +26,7 @@ vi.mock('../../src/module/utils/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: () => ({}),
   douyinFetcher: { fetchCommentReplies: vi.fn(async () => ({ data: { comments: null } })) }
 }))

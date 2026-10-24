@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { parseSucceeded } from '../../src/module/utils/parse-outcome'
+import { parseSucceeded } from '../../src/module/utils/parse/parse-outcome'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 import type { ParseWorkType } from '../../src/types/database'
 
@@ -62,7 +62,7 @@ vi.mock('../../src/module/utils/index', () => ({
 
 // 链接识别（supported-links）直接引 Config 模块，不走上面那个 barrel 替身；
 // 不挡住它就会去读宿主的真实配置，平台开关一关本文件的用例全体失联。
-vi.mock('../../src/module/utils/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 
 vi.mock('../../src/module/db/index', () => ({
   getStatisticsDB: getStatisticsDBMock
@@ -93,7 +93,7 @@ vi.mock('../../src/module/platform/douyin/index', () => ({
 }))
 
 // 任何方法都返回 undefined，与旧的 `getDouyinData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))

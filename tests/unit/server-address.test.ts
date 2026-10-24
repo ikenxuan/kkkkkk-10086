@@ -18,8 +18,8 @@ const configMock = vi.hoisted(() => ({
   app: {} as { qrLoginAddrType?: string, qrLoginExternalAddr?: string }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/logger', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/primitives/logger', () => ({
   kkkLogger: { debug: vi.fn(), warn: vi.fn(), mark: vi.fn(), info: vi.fn(), error: vi.fn() }
 }))
 

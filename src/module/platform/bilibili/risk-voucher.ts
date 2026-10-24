@@ -1,4 +1,4 @@
-import { readString } from '@/module/utils/record'
+import { readString } from '@/module/utils/primitives/record'
 
 /**
  * B站风控（-352）voucher 的唯一提取口：`bilibili/riskControl.ts`（策略链）和 `utils/ErrorHandler/diagnostics.ts`（错误卡片建议）必须对同一个失败对象给出同一个答案。
@@ -6,7 +6,7 @@ import { readString } from '@/module/utils/record'
  */
 
 /**
- * 候选路径是刻意撒的网：-352 不能按需复现，实测信封只有 `{code, message, ttl}`（`utils/amagiClient.ts` 的 `logRiskControlShape` 就是为下次留下键名）。
+ * 候选路径是刻意撒的网：-352 不能按需复现，实测信封只有 `{code, message, ttl}`（`utils/amagi/amagi-client.ts` 的 `logRiskControlShape` 就是为下次留下键名）。
  *
  * 对 amagi v7 这张网只剩前两条还活着，且仅在客户端建成 `debug: true` 时：`AmagiError.data` 读的是
  * `error.raw`，v7 只在开了 debug 且这次确实收到了响应时才填它。后六条 `rawError.*` 已经结构性失效 ——

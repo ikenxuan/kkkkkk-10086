@@ -5,8 +5,8 @@
  * 精确匹配失败后会退回 `users[0]`，可能把订阅挂到同名的另一个人身上且不报错。
  */
 
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
-import { isRecord } from '@/module/utils/record'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { isRecord } from '@/module/utils/primitives/record'
 
 export interface ResolvedDouyinUser {
   sec_uid: string

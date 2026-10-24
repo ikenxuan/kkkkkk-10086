@@ -1,6 +1,6 @@
 import fs from 'fs'
-import { ffmpeg, ffprobe } from '@/module/utils/FFmpeg'
-import { kkkLogger } from '@/module/utils/logger'
+import { ffmpeg, ffprobe } from '@/module/utils/media/ffmpeg'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 弹幕来源平台 */
 export type DanmakuSource = 'bilibili' | 'douyin'

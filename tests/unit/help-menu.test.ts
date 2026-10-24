@@ -46,8 +46,8 @@ vi.mock('../../src/module/utils/index', () => ({
   Render: doubles.render
 }))
 // 这两个只被 `#kkk版本` 用到，但都在模块作用域被 import，且各自会真的摸文件系统。
-vi.mock('../../src/module/utils/runtime-report', () => ({ collectRuntimeReport: vi.fn() }))
-vi.mock('../../src/module/utils/yunzaiVersion', () => ({ checkYunzaiVersion: vi.fn(() => null) }))
+vi.mock('../../src/module/utils/diagnostics/runtime-report', () => ({ collectRuntimeReport: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/yunzai-version', () => ({ checkYunzaiVersion: vi.fn(() => null) }))
 
 /** Yunzai `plugin` 基类的最小替身：`kkkHelp` 在模块求值时就会继承它 */
 class PluginDouble {

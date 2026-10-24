@@ -6,11 +6,11 @@ const configMock = vi.hoisted(() => ({
   xiaohongshu: {} as Record<string, unknown>
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
-vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
-vi.mock('../../src/module/utils/Common', () => ({ default: { removeFile: vi.fn() } }))
-vi.mock('../../src/module/utils/ImageHelper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { removeFile: vi.fn() } }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
 vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: vi.fn() } }))
 vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
@@ -19,12 +19,12 @@ vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
   buildLivePhotoTipMessage: vi.fn(),
   pickXiaohongshuImageUrl: vi.fn()
 }))
-vi.mock('../../src/module/utils/Base', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {},
   downloadVideo: vi.fn()
 }))
 // 任何方法都返回 undefined，与旧的 `getXiaohongshuData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   xiaohongshuFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))

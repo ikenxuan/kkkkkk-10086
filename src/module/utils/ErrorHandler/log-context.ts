@@ -59,7 +59,7 @@ const truncateMessage = (text: string): string => {
 /**
  * 把一条日志记进当前 {@link createLogContext} 上下文；不在活动上下文里时直接返回。
  *
- * 只有插件自己的日志出口（`utils/logger.ts`）会调它。不包装宿主 logger：
+ * 只有插件自己的日志出口（`utils/primitives/logger.ts`）会调它。不包装宿主 logger：
  * `Bot.makeLog` 打的是内层 `logger.logger[level]`，包外层等于采不到。
  *
  * @param level 日志级别

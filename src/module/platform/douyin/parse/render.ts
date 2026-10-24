@@ -24,10 +24,10 @@ import {
 import { format, fromUnixTime } from 'date-fns'
 
 import { Common, Render } from '@/module/utils/index'
-import { at } from '@/module/utils/record'
-import type { ImageMessage } from '@/module/utils/imagePayload'
+import { at } from '@/module/utils/primitives/record'
+import type { ImageMessage } from '@/module/utils/render/image-payload'
 
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { buildDouyinResolutionInfo, type DouyinBitRateItem, isDouyinHdrStream } from '@/module/platform/douyin/shared/video-quality'
 import {
   getDouyinWorkCoverUrl,

@@ -47,9 +47,9 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // 工厂是 async 的、并且引真实的 filename.js：它零依赖纯函数，塞个假的反而会和
-// 真实清洗行为漂移（那套清洗是安全边界，见 utils/filename.ts 的说明）。
+// 真实清洗行为漂移（那套清洗是安全边界，见 utils/media/filename.ts 的说明）。
 vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
+  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
 
   class Base {}
 
@@ -87,7 +87,7 @@ vi.mock('../../src/module/utils/index', async () => {
 })
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   loadAmagiEnums: loadRealAmagiEnums,
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
@@ -114,7 +114,7 @@ vi.mock('../../src/module/platform/bilibili/parse/article', () => ({
   formatBilibiliArticleBody: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   // 批量入口的默认返回：results 为空 => 每张图都走普通图片回退分支。
   buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
@@ -185,7 +185,7 @@ interface SubjectOptions {
   videoError?: Error
   /**
    * 让「评论数据」返回一个软失败 Result（UP 主关了评论区）而不是正常数据。
-   * 形状照 amagi 的失败 Result：softError.ts 的 readAmagiFailureCode 读的就是这个 code。
+   * 形状照 amagi 的失败 Result：soft-error.ts 的 readAmagiFailureCode 读的就是这个 code。
    */
   commentsSoftFailureCode?: number
 }

@@ -1,5 +1,5 @@
-import Config from '@/module/utils/Config'
-import { getConfigValue, isVideoToolEnabled } from '@/module/utils/app-config'
+import Config from '@/module/utils/config/Config'
+import { getConfigValue, isVideoToolEnabled } from '@/module/utils/config/app-config'
 import type { MessageContent, MessageElement } from '@/types/message'
 
 export type SupportedPlatform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'

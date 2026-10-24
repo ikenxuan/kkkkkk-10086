@@ -1,10 +1,10 @@
 import type { AxiosRequestConfig } from 'axios'
-import { Base, downloadVideo, wasMessageSent } from '@/module/utils/Base'
+import { Base, downloadVideo, wasMessageSent } from '@/module/utils/host/Base'
 import { baseHeaders } from '@/module/utils/Network/index'
-import { Render } from '@/module/utils/Render'
-import Config from '@/module/utils/Config'
-import Common from '@/module/utils/Common'
-import { processImageUrl } from '@/module/utils/ImageHelper'
+import { Render } from '@/module/utils/render/Render'
+import Config from '@/module/utils/config/Config'
+import Common from '@/module/utils/host/Common'
+import { processImageUrl } from '@/module/utils/media/image-helper'
 import common from '@/runtime/common'
 import {
   buildLivePhotoMessagesBatch,
@@ -30,18 +30,18 @@ import type {
   XiaohongshuStreamData,
   XiaohongshuUserInfo
 } from '@/module/platform/xiaohongshu/types'
-import { buildAmagiRequestConfig, xiaohongshuFetcher } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, xiaohongshuFetcher } from '@/module/utils/amagi/amagi-client'
 import { buildXiaohongshuShareUrl } from './link'
-import { getErrorMessage } from '@/module/utils/error-message'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import {
   livePhotoBatchTimeoutMs,
   runMediaTasks,
   VIDEO_DOWNLOAD_TIMEOUT_MS,
   type MediaTaskName
-} from '@/module/utils/MediaTasks'
-import { reportMedia } from '@/module/utils/media-metrics'
-import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
-import { kkkLogger } from '@/module/utils/logger'
+} from '@/module/utils/parse/media-tasks'
+import { reportMedia } from '@/module/utils/statistics/media-metrics'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 笔记卡片中被解析逻辑读取的字段 */
 interface XiaohongshuNoteCard {

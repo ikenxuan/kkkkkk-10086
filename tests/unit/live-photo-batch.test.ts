@@ -67,7 +67,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Common', () => ({
+vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     mkdir: async (directory: string) => {
       mkdirSync(directory, { recursive: true })
@@ -80,10 +80,10 @@ vi.mock('../../src/module/utils/Common', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
 
-vi.mock('../../src/module/utils/FFmpeg', () => ({
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({
   ffmpeg: vi.fn(),
   loopVideoWithTransition: async (options: { inputPath: string, context?: unknown, signal?: unknown }) => {
     loop.inputs.push(options.inputPath)
@@ -118,7 +118,7 @@ globalThis.segment = {
   video: (file: string) => ({ type: 'video', file })
 } as unknown as typeof segment
 
-const { buildLivePhotoMessagesBatch } = await import('../../src/module/platform/common/livePhoto')
+const { buildLivePhotoMessagesBatch } = await import('../../src/module/platform/common/live-photo')
 
 interface StubMessage {
   type: string

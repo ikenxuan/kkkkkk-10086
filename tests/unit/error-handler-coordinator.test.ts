@@ -7,7 +7,7 @@ const sendErrorToMasterMock = vi.hoisted(() => vi.fn(async () => {}))
 const sendErrorToAllMastersMock = vi.hoisted(() => vi.fn(async () => {}))
 const sendErrorToTriggerAsFallbackMock = vi.hoisted(() => vi.fn(async () => {}))
 
-vi.mock('../../src/module/utils/EmojiReaction', () => ({
+vi.mock('../../src/module/utils/host/emoji-reaction', () => ({
   EmojiReactionManager: emojiManagerMock
 }))
 

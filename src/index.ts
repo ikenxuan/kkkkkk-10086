@@ -1,8 +1,8 @@
 import { loadApps } from './module/loader/index'
-import Common from './module/utils/Common'
-import Config from './module/utils/Config'
+import Common from './module/utils/host/Common'
+import Config from './module/utils/config/Config'
 import { currentGeneration, installGenerationHooks, registerDisposer } from '@/module/hot-reload/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 // 钩子只影响装上之后的 resolve，这里是插件模块图的根，必须抢在其余 import 之前，往下的动态 import 才带得上代次
 installGenerationHooks()

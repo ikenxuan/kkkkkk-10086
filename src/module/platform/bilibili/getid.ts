@@ -1,6 +1,6 @@
 import { baseHeaders, Networks } from '@/module/utils/index'
-import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
-import { kkkLogger } from '@/module/utils/logger'
+import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** B站数据类型 */
 export type BilibiliDataType =

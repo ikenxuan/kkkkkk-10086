@@ -6,9 +6,9 @@ import {
   getParseCoordinatorSnapshot,
   type ParseJobIdentity,
   type ParseReactionPort
-} from '../../src/module/utils/ParseCoordinator'
-import { parseSucceeded, type ParseAttempt } from '../../src/module/utils/parse-outcome'
-import type { ParseTask } from '../../src/module/utils/ParseScheduler'
+} from '../../src/module/utils/parse/ParseCoordinator'
+import { parseSucceeded, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
+import type { ParseTask } from '../../src/module/utils/parse/ParseScheduler'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 
 const getDouyinIdMock = vi.hoisted(() => vi.fn())
@@ -35,7 +35,7 @@ const configMock = vi.hoisted(() => ({
   xiaohongshu: { switch: true }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 
 vi.mock('../../src/module/platform/douyin/index', () => ({
   getDouyinID: getDouyinIdMock,
@@ -77,7 +77,7 @@ vi.mock('../../src/module/db/index', () => ({
 }))
 
 // 任何方法都返回 undefined，与旧的 `getDouyinData: vi.fn()` 同义：这些用例不该走到取数
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
@@ -92,7 +92,7 @@ vi.mock('../../src/module/platform/live/record', () => ({
   recordLiveRoom: recordLiveRoomMock
 }))
 
-vi.mock('../../src/module/utils/EmojiReaction', () => ({
+vi.mock('../../src/module/utils/host/emoji-reaction', () => ({
   EmojiReactionManager: class {
     event: { message_id?: string }
 
@@ -102,7 +102,7 @@ vi.mock('../../src/module/utils/EmojiReaction', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/ParseReactionAdapter', () => ({
+vi.mock('../../src/module/utils/parse/parse-reaction-adapter', () => ({
   createEmojiParseReactionPort: (manager: { event: { message_id?: string } }) => ({
     setState: (state: string) => {
       const key = manager.event.message_id || 'unknown'

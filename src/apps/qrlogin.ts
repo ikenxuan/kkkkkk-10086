@@ -6,8 +6,8 @@
 import { Config, Render, wasMessageSent } from '@/module/utils/index'
 import { resolveQrLoginHost } from '@/module/server/address'
 import { ensureAPIServerAuthKey } from '@/module/server/auth'
-import { resolveTriggerAvatarUrl } from '@/module/utils/avatar'
-import { kkkLogger } from '@/module/utils/logger'
+import { resolveTriggerAvatarUrl } from '@/module/utils/primitives/avatar'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { CommandEvent } from '@/types/message'
 
 /** 与 `server/index.ts` 的兜底端口一致，两边读的是同一份配置 */

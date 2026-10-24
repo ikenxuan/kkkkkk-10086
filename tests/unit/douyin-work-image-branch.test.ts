@@ -50,7 +50,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/filename')
+  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
 
   class Base {
     e: Record<string, unknown>
@@ -103,7 +103,7 @@ vi.mock('../../src/module/utils/index', async () => {
   }
 })
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
@@ -116,7 +116,7 @@ vi.mock('../../src/module/platform/common/danmaku', () => ({
   burnDanmaku: vi.fn()
 }))
 
-vi.mock('../../src/module/platform/common/livePhoto', () => ({
+vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
   buildLivePhotoMessagesBatch: mocks.buildLivePhotoMessagesBatch,
   buildLivePhotoTipMessage: vi.fn()

@@ -14,9 +14,9 @@ globalThis.segment = {
   image: (file: string) => ({ type: 'image', file })
 } as never
 
-const { buildLiveStreamForward } = await import('../../src/module/platform/common/liveStreamForward')
-type LiveStreamEntry = import('../../src/module/platform/common/liveStreamForward').LiveStreamEntry
-type LiveRoomHeadline = import('../../src/module/platform/common/liveStreamForward').LiveRoomHeadline
+const { buildLiveStreamForward } = await import('../../src/module/platform/common/live-stream-forward')
+type LiveStreamEntry = import('../../src/module/platform/common/live-stream-forward').LiveStreamEntry
+type LiveRoomHeadline = import('../../src/module/platform/common/live-stream-forward').LiveRoomHeadline
 
 const event = { group_id: 1 } as never
 

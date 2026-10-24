@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { Cfg } from '../../src/module/utils/Config'
+import { Cfg } from '../../src/module/utils/config/Config'
 import type {
   PushlistConfig,
   bilibiliPushItem,
   douyinPushItem
-} from '../../src/module/utils/Config'
-import YamlReader from '../../src/module/utils/YamlReader'
-import { getDegradedConfigSnapshot, resetConfigHealth } from '../../src/module/utils/configHealth'
+} from '../../src/module/utils/config/Config'
+import YamlReader from '../../src/module/utils/config/YamlReader'
+import { getDegradedConfigSnapshot, resetConfigHealth } from '../../src/module/utils/config/config-health'
 
 const fixtureRoot = join(process.cwd(), 'tests', 'fixtures', 'config')
 const temporaryDirectories: string[] = []

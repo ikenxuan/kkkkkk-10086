@@ -1,13 +1,13 @@
 import { Common } from '@/module/utils/index'
-import type { AmagiFetchers } from '@/module/utils/types'
+import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import type { DouyinRoomData } from '@/module/platform/douyin/shared/live'
-import { getErrorMessage } from '@/module/utils/error-message'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import type { PushDouyinAweme as DouyinAweme, DouyinListResponse, DouyinLiveInfo, DouyinProfileResponse, DouyinPushItem, PushTarget, WillBePushList } from '@/module/platform/douyin/types'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { DOUYIN_PUSH_TYPE_LABELS, normalizePushTypes } from './subscription'
 
 /** 推送拉取从 `DouYinpush` 实例借走的能力，只传这几样，免得 push.ts 与本模块互相 import */

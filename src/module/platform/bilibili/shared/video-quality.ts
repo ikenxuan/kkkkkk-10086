@@ -1,5 +1,5 @@
 import { baseHeaders, Config, Networks } from '@/module/utils/index'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import { pickBilibiliStreamUrl } from './stream'
 import type { BilibiliQualityOptions, BilibiliQualityResult, BilibiliVideoStream } from '@/module/platform/bilibili/types'
 

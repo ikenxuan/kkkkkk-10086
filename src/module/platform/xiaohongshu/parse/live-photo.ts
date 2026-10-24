@@ -1,11 +1,11 @@
 import type { AxiosRequestConfig } from 'axios'
 import { baseHeaders } from '@/module/utils/Network/index'
-import Config from '@/module/utils/Config'
+import Config from '@/module/utils/config/Config'
 import {
   buildLivePhotoMessages as buildCommonLivePhotoMessages,
   buildLivePhotoMessagesBatch as buildCommonLivePhotoMessagesBatch,
   buildLivePhotoTipMessage
-} from '@/module/platform/common/livePhoto'
+} from '@/module/platform/common/live-photo'
 import type { BuildLivePhotoBatchResult, BuildLivePhotoResult, LivePhotoBatchItem } from '@/module/platform/common/types'
 import type { XiaohongshuImageItem, XiaohongshuLiveVideo, XiaohongshuStreamData } from '@/module/platform/xiaohongshu/types'
 

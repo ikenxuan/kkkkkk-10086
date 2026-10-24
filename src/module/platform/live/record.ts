@@ -1,17 +1,17 @@
 import { Common, Config, baseHeaders, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
-import { recordLiveStream } from '@/module/utils/FFmpeg'
-import { fromMilliseconds, reportMedia } from '@/module/utils/media-metrics'
-import { DEFAULT_PARSE_TIMEOUT_MS } from '@/module/utils/ParseCoordinator'
+import { recordLiveStream } from '@/module/utils/media/ffmpeg'
+import { fromMilliseconds, reportMedia } from '@/module/utils/statistics/media-metrics'
+import { DEFAULT_PARSE_TIMEOUT_MS } from '@/module/utils/parse/ParseCoordinator'
 import { getDouyinID } from '@/module/platform/douyin/getid'
 import { getBilibiliID } from '@/module/platform/bilibili/getid'
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 // 下面这几个取流模块都不在各自平台的 barrel 里，只能深引用；别加进 barrel，那两个 barrel 被大量测试手写字面量 mock
 import { pickDouyinLiveStream } from '@/module/platform/douyin/shared/live'
 import { resolveDouyinLiveRoom } from '@/module/platform/douyin/parse/live-room'
 import { fetchBilibiliLiveStream } from '@/module/platform/bilibili/parse/live-stream'
 import type { CommandEvent } from '@/types/message'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 配置缺项时的录制时长，秒。与 `config/default_config/*.yaml` 里的 `live.maxDuration` 同值 */
 const DEFAULT_RECORD_SECONDS = 300

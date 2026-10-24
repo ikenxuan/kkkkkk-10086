@@ -20,9 +20,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { DataPath } from '@/dir'
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
-import { kkkLogger } from '@/module/utils/logger'
-import { at, isRecord } from '@/module/utils/record'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+import { at, isRecord } from '@/module/utils/primitives/record'
 import type { DyEmojiList } from '@ikenxuan/amagi'
 
 /**

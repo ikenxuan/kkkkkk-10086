@@ -1,4 +1,4 @@
-import { isRecord } from '@/module/utils/record'
+import { isRecord } from '@/module/utils/primitives/record'
 import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/shared/live'
 import type { DouyinUser, LivePartition, LiveResponse, UserInfoResponse } from '@/module/platform/douyin/types'
 

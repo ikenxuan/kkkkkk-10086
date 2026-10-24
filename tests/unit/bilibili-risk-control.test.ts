@@ -14,12 +14,12 @@ const sendErrorToAllMasters = vi.hoisted(() => vi.fn(async () => undefined))
  */
 const renderErrorReport = vi.hoisted(() => vi.fn(async () => ({ card: 'rendered-image' })))
 
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   bilibiliFetcher: { requestCaptchaFromVoucher, validateCaptchaResult },
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: {
     cookies: { bilibili: 'configured-cookie' },
     request: {}
@@ -257,7 +257,7 @@ describe('bilibiliRiskControlStrategy without an event', () => {
 /**
  * voucher 的候选路径现在只有一份，在 `platform/bilibili/risk-voucher.ts`。
  *
- * 合并前这里认 4 条、`utils/Base.ts` 的闸门只认 2 条，落在差集上的 voucher 会让用户
+ * 合并前这里认 4 条、`utils/host/Base.ts` 的闸门只认 2 条，落在差集上的 voucher 会让用户
  * 先收一张「接口失败」卡再被要求扫码。两侧同源之后，这张表和
  * tests/unit/base-push-error-card.test.ts 里那张必须一起过。
  */

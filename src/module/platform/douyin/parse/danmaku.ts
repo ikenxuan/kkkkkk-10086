@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import { isRecord } from '@/module/utils/record'
-import { escapeHtml } from '@/module/utils/html'
-import { kkkLogger } from '@/module/utils/logger'
+import { isRecord } from '@/module/utils/primitives/record'
+import { escapeHtml } from '@/module/utils/primitives/html'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 单条抖音弹幕 */
 export interface DouyinDanmakuElem {
@@ -71,7 +71,7 @@ export interface DouyinCommandOptions {
   timeout?: number
 }
 
-/** 执行一条 ffmpeg / ffprobe 命令。参数是 argv 数组而非命令串：底层走 `execFile` 不经过 shell（理由见 `utils/FFmpeg.ts` 的 `exec`），每个元素都是程序看到的字面值，路径不加引号、滤镜串整串一个元素 */
+/** 执行一条 ffmpeg / ffprobe 命令。参数是 argv 数组而非命令串：底层走 `execFile` 不经过 shell（理由见 `utils/media/ffmpeg.ts` 的 `exec`），每个元素都是程序看到的字面值，路径不加引号、滤镜串整串一个元素 */
 export type DouyinCommandRunner = (
   args: readonly string[],
   options?: DouyinCommandOptions
@@ -1013,12 +1013,12 @@ export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmp
 }
 
 const defaultFfprobeRunner: DouyinCommandRunner = async (args, options) => {
-  const { ffprobe } = await import('@/module/utils/FFmpeg')
+  const { ffprobe } = await import('@/module/utils/media/ffmpeg')
   return await ffprobe(args, options)
 }
 
 const defaultFfmpegRunner: DouyinCommandRunner = async (args, options) => {
-  const { ffmpeg } = await import('@/module/utils/FFmpeg')
+  const { ffmpeg } = await import('@/module/utils/media/ffmpeg')
   return await ffmpeg(args, options)
 }
 

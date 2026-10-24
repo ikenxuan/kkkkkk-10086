@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { readFileSync } from 'node:fs'
 
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../src/module/utils/RequestGuard'
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../src/module/utils/Network/request-guard'
 import {
   livePhotoBatchTimeoutMs,
   MAX_MEDIA_TASK_TIMEOUT_MS,
@@ -11,7 +11,7 @@ import {
   runMediaTasks,
   VIDEO_DOWNLOAD_TIMEOUT_MS,
   type MediaTaskFailure
-} from '../../src/module/utils/MediaTasks'
+} from '../../src/module/utils/parse/media-tasks'
 
 interface Deferred<T> {
   promise: Promise<T>

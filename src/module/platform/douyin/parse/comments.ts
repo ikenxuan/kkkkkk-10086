@@ -11,11 +11,11 @@ import {
   type RichTextNode
 } from '@kkk/richtext'
 import { Config, Networks, baseHeaders } from '@/module/utils/index'
-import { getErrorMessage } from '@/module/utils/error-message'
-import { firstUrl } from '@/module/utils/record'
-import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagiClient'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { firstUrl } from '@/module/utils/primitives/record'
+import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import type { DouyinComment, DouyinSubComment, ExtraSearchText, RawTextExtra } from '@/module/utils/template-contracts'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 表情项 */
 export interface DouyinEmoji {

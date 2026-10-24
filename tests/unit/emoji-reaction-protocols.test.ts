@@ -6,11 +6,11 @@ const configMock = vi.hoisted(() => ({
   app: { EmojiReply: true }
 }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock
 }))
 
-const { getEmojiId, setEmojiReaction } = await import('../../src/module/utils/EmojiReaction')
+const { getEmojiId, setEmojiReaction } = await import('../../src/module/utils/host/emoji-reaction')
 
 interface EventOptions {
   adapter: unknown

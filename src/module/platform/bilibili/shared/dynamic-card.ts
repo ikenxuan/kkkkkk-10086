@@ -1,4 +1,4 @@
-import { loadAmagiEnums } from '@/module/utils/amagiClient'
+import { loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import type { DecorationCardData } from '@/module/utils/template-contracts'
 import type { RichTextDocument } from '@kkk/richtext'
 import { formatBilibiliDynamicRichText } from './dynamic-text'

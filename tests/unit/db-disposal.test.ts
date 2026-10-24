@@ -15,9 +15,9 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 /** db/index.ts 的顶层 await 会真建三个库，绝不能落在真实插件根的 data/ 下 */
 const pluginRoot = join(tmpdir(), `kkkkkk-db-disposal-${process.pid}`)
 
-vi.mock('../../src/module/utils/Version', () => ({ default: { pluginPath: pluginRoot } }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { pluginPath: pluginRoot } }))
 
-vi.mock('../../src/module/utils/Config', () => ({
+vi.mock('../../src/module/utils/config/Config', () => ({
   default: { pushlist: { douyin: [], bilibili: [] } }
 }))
 

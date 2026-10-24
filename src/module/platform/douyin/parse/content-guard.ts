@@ -1,5 +1,5 @@
 import { Config } from '@/module/utils/index'
-import { isRecord } from '@/module/utils/record'
+import { isRecord } from '@/module/utils/primitives/record'
 import type { DouyinRuntimeEvent, LegacyContent, ModernContent, UploadRecordEvent } from '@/module/platform/douyin/types'
 
 export const narrowApiResponse = <T extends object>(value: unknown, label: string): T => {

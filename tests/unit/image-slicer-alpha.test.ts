@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 
-import { sliceTallImage } from '../../src/module/utils/imageSlicer'
+import { sliceTallImage } from '../../src/module/utils/render/image-slicer'
 
 /**
  * 分片必须留住 alpha。
@@ -9,7 +9,7 @@ import { sliceTallImage } from '../../src/module/utils/imageSlicer'
  * 卡片根元素带 `rounded-[5rem]` + `overflow-hidden`，圆角外那圈是**透明像素**；
  * 截图侧靠 `imgType: 'png'` + `omitBackground: true` 把它带出来。
  * 分片是这条链路的最后一环：重新编码时丢掉 alpha，四角就变成白三角
- * （宿主自带的分片正是这么坏的，理由见 `imageSlicer.ts` 开头）。
+ * （宿主自带的分片正是这么坏的，理由见 `image-slicer.ts` 开头）。
  *
  * 这一条没有别的测试覆盖 —— 把 `.png()` 改成 `.jpeg()`，全套用例在此之前都是绿的。
  */

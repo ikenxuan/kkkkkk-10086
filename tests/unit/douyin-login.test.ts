@@ -39,7 +39,7 @@ const doubles = vi.hoisted(() => ({
 }))
 
 // 只能从这里拦：getAmagiClient 走 loadAmagiModule 的 createRequire，mock '@ikenxuan/amagi' 拦不住它
-vi.mock('../../src/module/utils/amagiClient', () => ({
+vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   getAmagiClient: doubles.getAmagiClient,
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
@@ -53,7 +53,7 @@ vi.mock('../../src/module/utils/index', () => ({
   Render: doubles.Render
 }))
 
-vi.mock('../../src/module/utils/imagePayload', () => ({
+vi.mock('../../src/module/utils/render/image-payload', () => ({
   readImageBytes: doubles.readImageBytes
 }))
 

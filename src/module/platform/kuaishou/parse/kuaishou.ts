@@ -1,12 +1,12 @@
 import type { AxiosRequestConfig } from 'axios'
 import { Base, Config, Render, Networks, downloadVideo, wasMessageSent } from '@/module/utils/index'
-import { kuaishouCommentLimit } from '@/module/platform/common/commentLimit'
-import { runMediaTasks, VIDEO_DOWNLOAD_TIMEOUT_MS } from '@/module/utils/MediaTasks'
-import { reportMedia } from '@/module/utils/media-metrics'
-import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse-outcome'
+import { kuaishouCommentLimit } from '@/module/platform/common/comment-limit'
+import { runMediaTasks, VIDEO_DOWNLOAD_TIMEOUT_MS } from '@/module/utils/parse/media-tasks'
+import { reportMedia } from '@/module/utils/statistics/media-metrics'
+import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import comments, { type KuaishouEmoji } from './comments'
 import { fetchKuaishouEmojiList, fetchKuaishouWorkComments } from './getdata'
-import { kkkLogger } from '@/module/utils/logger'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { ParseWorkType } from '@/types/database'
 
 /** 一个清晰度档位 */

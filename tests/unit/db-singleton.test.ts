@@ -39,7 +39,7 @@ vi.mock('../../src/module/db/livePreview', () => ({ LivePreviewDBBase: databases
 
 // 只截掉热重载 barrel 的宿主依赖，登记与逆序调度仍走真实实现。
 vi.mock('../../src/module/hot-reload/index', async () => await import('@/module/hot-reload/disposers'))
-vi.mock('../../src/module/utils/logger', () => ({ kkkLogger: { error: vi.fn() } }))
+vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: { error: vi.fn() } }))
 
 const runtimeKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
 const getterCases = [

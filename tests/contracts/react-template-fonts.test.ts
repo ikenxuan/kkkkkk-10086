@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { templateFonts } from '@/module/utils/templateFonts'
+import { templateFonts } from '@/module/utils/render/template-fonts'
 
 const root = resolve(import.meta.dirname, '..', '..')
 const ktrDir = resolve(root, 'ktr')

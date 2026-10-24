@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
-import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagiClient'
-import Config from '@/module/utils/Config'
-import { isRecord } from '@/module/utils/record'
+import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
+import Config from '@/module/utils/config/Config'
+import { isRecord } from '@/module/utils/primitives/record'
 
 /** 「登录基本信息」响应，仅声明本文件读取的字段 */
 interface BilibiliLoginInfo {

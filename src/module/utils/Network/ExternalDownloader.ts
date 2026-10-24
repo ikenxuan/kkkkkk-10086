@@ -6,8 +6,8 @@ import { promisify } from 'node:util'
 import type { AxiosProxyConfig, AxiosRequestConfig } from 'axios'
 import type { FileInfo } from '@/types/platform'
 import { createSlowDownloadError, createSlowSpeedGuard } from './DownloadWatchdog'
-import { isRecord } from '@/module/utils/record'
-import { kkkLogger } from '@/module/utils/logger'
+import { isRecord } from '@/module/utils/primitives/record'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const execFileAsync = promisify(execFile)
 

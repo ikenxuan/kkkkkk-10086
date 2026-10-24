@@ -1,7 +1,7 @@
 import type { AmagiSuccess, SuccessKuaishouFetcher } from '@ikenxuan/amagi'
-import Config from '@/module/utils/Config'
-import { type AmagiRequestConfig, buildAmagiRequestConfig, kuaishouFetcher } from '@/module/utils/amagiClient'
-import { kkkLogger } from '@/module/utils/logger'
+import Config from '@/module/utils/config/Config'
+import { type AmagiRequestConfig, buildAmagiRequestConfig, kuaishouFetcher } from '@/module/utils/amagi/amagi-client'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export type KuaishouDataType = 'one_work' | '单个作品信息' | '作品评论信息'
 
