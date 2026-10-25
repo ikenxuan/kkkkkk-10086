@@ -135,7 +135,7 @@ export const BilibiliQrcodeImg: React.FC<PosterProps<BilibiliQrcodeImgData>> = R
               />
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center gap-8">
-                <div className="w-24 h-24 border-4 border-border rounded-full animate-spin" style={{ borderTopColor: theme.accent }} />
+                <div className="w-24 h-24 border-4 border-gray-200 rounded-full animate-spin" style={{ borderTopColor: theme.accent }} />
                 <span className="text-3xl text-muted">未提供二维码图片</span>
               </div>
             )}

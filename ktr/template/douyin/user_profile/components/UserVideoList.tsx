@@ -52,12 +52,12 @@ const VideoCard: React.FC<{ video: DouyinUserVideoListData['videos'][number] }> 
 
         {/* 视频/图集标签 */}
         <div className="absolute top-4 right-4 flex flex-col gap-2">
-          <div className="px-6 py-4 rounded-2xl text-4xl bg-surface/80 text-foreground backdrop-blur-xs shadow-lg flex items-center gap-2">
+          <div className="px-6 py-4 rounded-2xl text-4xl bg-white/50 text-black backdrop-blur-xs shadow-lg flex items-center gap-2">
             {video.is_video ? <AiOutlineVideoCamera size={34} /> : <BiImage size={34} />}
             <span>{video.is_video ? '视频' : '图集'}</span>
           </div>
           {video.is_top && (
-            <div className="px-6 py-4 rounded-2xl text-4xl bg-warning text-warning-foreground backdrop-blur-xs shadow-lg flex items-center gap-2">
+            <div className="px-6 py-4 rounded-2xl text-4xl bg-warning text-black backdrop-blur-xs shadow-lg flex items-center gap-2">
               <AiFillPushpin size={34} />
               <span>置顶</span>
             </div>
@@ -66,14 +66,14 @@ const VideoCard: React.FC<{ video: DouyinUserVideoListData['videos'][number] }> 
 
         {/* 时长标签（仅视频显示） */}
         {video.is_video && (
-          <div className="absolute bottom-4 right-4 px-8 py-3 rounded-2xl text-4xl bg-surface/80 text-foreground backdrop-blur-xs shadow-lg">
+          <div className="absolute bottom-4 right-4 px-8 py-3 rounded-2xl text-4xl bg-white/50 text-black backdrop-blur-xs shadow-lg">
             {formatDuration(video.duration)}
           </div>
         )}
 
         {/* 背景音乐图标 */}
         {video.music && (
-          <div className="absolute bottom-4 left-4 flex items-center gap-2 px-6 py-3 rounded-2xl text-xl bg-surface/80 text-foreground backdrop-blur-xs shadow-lg">
+          <div className="absolute bottom-4 left-4 flex items-center gap-2 px-6 py-3 rounded-2xl text-xl bg-white/50 text-black backdrop-blur-xs shadow-lg">
             <FaMusic size={34} />
             <span className="max-w-80 truncate">{video.music.title}</span>
           </div>

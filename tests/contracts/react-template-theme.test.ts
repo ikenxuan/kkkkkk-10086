@@ -74,24 +74,29 @@ describe('React template semantic color contract', () => {
     expect(style).not.toMatch(/@theme\s*\{[^}]*--color-/s)
   })
 
-  it('uses theme-aware surface and warning colors for Douyin video badges', () => {
+  it('matches upstream badge colors for Douyin video badges', () => {
     const source = readTemplate('douyin', 'user_profile', 'components', 'UserVideoList.tsx')
 
-    expect(source).toContain('bg-surface/80 text-foreground')
-    expect(source).toContain('bg-warning text-warning-foreground')
-    expect(source).not.toContain('bg-white/50 text-black')
-    expect(source).not.toContain('bg-warning text-black')
+    expect(source).toContain('bg-white/50 text-black')
+    expect(source).toContain('bg-warning text-black')
+    expect(source).not.toContain('bg-surface/80 text-foreground')
+    expect(source).not.toContain('text-warning-foreground')
   })
 
-  it.each([
-    ['douyin', 'qrcodeImg'],
-    ['bilibili', 'qrcodeImg']
-  ])('uses semantic loading-ring borders for %s/%s', (platform, template) => {
-    const source = readTemplate(platform, template, 'components', 'qrcodeImg.tsx')
+  it('matches upstream loading-ring borders for douyin/qrcodeImg', () => {
+    const source = readTemplate('douyin', 'qrcodeImg', 'components', 'qrcodeImg.tsx')
 
-    expect(source).toContain('border-border')
-    expect(source).not.toContain('border-gray-200')
-    expect(source).not.toContain('border-t-black')
+    expect(source).toContain('border-gray-200 border-t-black')
+    expect(source).not.toContain('border-border')
+    expect(source).not.toContain('borderTopColor')
+  })
+
+  it('matches upstream loading-ring borders for bilibili/qrcodeImg', () => {
+    const source = readTemplate('bilibili', 'qrcodeImg', 'components', 'qrcodeImg.tsx')
+
+    expect(source).toContain('border-gray-200')
+    expect(source).toContain('borderTopColor: theme.accent')
+    expect(source).not.toContain('border-border')
   })
 })
 

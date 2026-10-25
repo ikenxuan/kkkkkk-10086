@@ -144,7 +144,7 @@ const DouyinVideoCover: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, ct
       />
       {/* 顶部信息行：时长靠左、分辨率靠右，两侧同一水平线对齐 */}
       <div className="absolute inset-x-24 top-10 z-30 flex items-start justify-between text-foreground/85">
-        {durationText && <span className="text-[34px] font-semibold leading-none tabular-nums">时长: {durationText}</span>}
+        {durationText && <span className="text-4xl font-semibold leading-none tabular-nums">时长: {durationText}</span>}
 
         {resolution && (
           <div className="ml-auto flex flex-col items-end gap-1.5">
