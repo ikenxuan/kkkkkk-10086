@@ -68,11 +68,12 @@ const NoteDiffuseBackground: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({
   </div>
 )
 
+/** 顶部系统标签行：海报式技术标签 + 笔记 ID，替代平台 Logo 的顶部占位 */
 const NoteSystemLabel: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) => (
   <div className="flex items-center justify-between gap-8">
     <div className="flex items-center gap-4">
       <span className="h-8 w-2 rounded-full" style={{ backgroundColor: XHS_RED }} />
-      <span className="text-[26px] font-bold uppercase text-foreground/60">Xiaohongshu Note</span>
+      <span className="text-[26px] font-bold tracking-[0.3em] uppercase text-foreground/60">Xiaohongshu Note</span>
     </div>
     <span className="max-w-180 truncate font-mono text-[26px] text-foreground/40 select-text">ID: {data.note_id}</span>
   </div>
@@ -93,10 +94,10 @@ const NoteCover: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) => 
         crossOrigin="anonymous"
       />
       {data.is_video && (
-        <PlayIcon size={104} weight="fill" aria-label="视频笔记" className="absolute right-10 bottom-10 text-white/55 drop-shadow-2xl" />
+        <PlayIcon size={104} weight="fill" aria-label="视频笔记" className="absolute right-10 bottom-10 z-10 text-white/50" />
       )}
       {previewImages.length > 0 && (
-        <div className="absolute right-10 bottom-10 flex items-center -space-x-5 drop-shadow-2xl">
+        <div className="absolute right-10 bottom-10 z-10 flex items-center -space-x-5 drop-shadow-2xl">
           {previewImages.map((url, index) => (
             <img
               key={`${url}-${index}`}
@@ -119,6 +120,7 @@ const NoteCover: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) => 
   )
 }
 
+/** 作者行：官方长图位置（封面之后、标题之前），头像带品牌红描边 */
 const NoteAuthorRow: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) => (
   <section className="mt-14 flex items-center gap-6">
     <img
@@ -147,11 +149,12 @@ const NoteAuthorRow: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data })
   </section>
 )
 
+/** 标题与正文：标题是唯一大字层级，正文降为次级明度 */
 const NoteContent: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) => (
   <section className="mt-10">
     {data.title && (
       <h1
-        className="text-[68px] font-bold leading-[1.2] text-foreground select-text"
+        className="text-[68px] font-bold leading-[1.2] tracking-tight text-foreground select-text"
         style={{ wordBreak: 'break-word', overflowWrap: 'break-word' }}
       >
         {data.title}
@@ -166,6 +169,7 @@ const NoteContent: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) =
   </section>
 )
 
+/** 互动数据行：大数字做视觉锚点，只有点赞用心红，其余中性色 */
 const NoteStatsRow: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) => {
   const stats = [
     { icon: Heart, value: data.statistics.liked_count, label: '点赞', accent: true },
@@ -199,9 +203,10 @@ const NoteStatsRow: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data }) 
   )
 }
 
+/** 底部行动条：官方长图的小红书 Logo + 二维码收尾 */
 const NoteFooter: React.FC<PosterProps<XiaohongshuNoteInfoData>> = ({ data, ctx }) => (
   <footer className="mt-16">
-    <div className="flex items-center justify-between gap-16">
+    <div className="mt-12 flex items-center justify-between gap-16">
       <img src="/image/xiaohongshu/logo.png" alt="小红书" className="h-16 w-auto shrink-0 object-contain opacity-90" />
       {data.share_url && (
         <div className="flex items-center gap-8">
