@@ -3,6 +3,7 @@ import React from 'react'
 
 import { DefaultLayout } from '../../../components/DefaultLayout'
 import { GlowImage } from '../../../components/GlowImage'
+import { KkkLogo } from '../../../components/KkkLogo'
 import { QRCodeWithAvatar } from '../../../components/QRCodeWithAvatar'
 import type { PosterProps } from '../../../types/ctx'
 import { isDark as isDarkMode } from '../../../../utils/theme'
@@ -268,7 +269,7 @@ export const QrLogin: React.FC<PosterProps<QrLoginData>> = React.memo((props) =>
               </span>
             </div>
             <GlowImage glowStrength={1} blurRadius={25}>
-              <img src="/image/logo.png" alt="kkkkkk-10086" className="w-auto h-36" />
+              <KkkLogo className="w-auto h-36" color={accentColor} viewBox="0 0 230 221" />
             </GlowImage>
           </div>
         </div>

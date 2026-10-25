@@ -17,7 +17,7 @@ const KKK_LOGO = 'ktr/template/components/KkkLogo.tsx'
 const CHANGELOG = 'ktr/template/other/changelog/components/changelog.tsx'
 const RUNTIME = 'ktr/template/other/runtime/components/runtime.tsx'
 
-/** 插件品牌图（PNG）：页脚改用矢量图后，只剩 version_warning 和 qrlogin 两张自绘页脚的海报还在用 */
+/** 插件品牌图（PNG）：所有模板都画 KkkLogo 矢量图，模板里不应再引用它 */
 const PLUGIN_LOGO = '/image/logo.png'
 /** 云崽框架品牌图 */
 const FRAMEWORK_LOGO = '/image/frame-logo.png'
@@ -27,7 +27,7 @@ const RETIRED_LOGOS = ['kkkkkk-logo.svg', 'yunzai-logo.svg']
  * kkk 矢量品牌图的路径数据（照搬上游 DefaultLayout）。
  *
  * 整个 ktr/ 里只允许出现在 components/KkkLogo.tsx 这一个文件：需要它的模板一律 import
- * 那个共享组件（现在只有 DefaultLayout 的共享页脚一处）。
+ * 那个共享组件（DefaultLayout 的共享页脚、handlerError 的版本网格、version_warning 与 qrlogin 的自绘页脚）。
  * 路径数据一旦散落到多个文件，以后换 logo 就得改多处，必然漏一处、图上出现两个版本的品牌。
  */
 const INLINE_PLUGIN_LOGO_PATH_DATA = 'M132.75,87.37l-53.72-53.37'
@@ -95,9 +95,9 @@ const resolveExactly = (segments: string[]) => {
 
 describe('React template branding contract', () => {
   it('keeps the plugin and framework brand pair exclusive to the shared layout footer', () => {
-    // 页脚的插件品牌图已从 /image/logo.png 换成矢量图（页脚整段照搬上游 DefaultLayout，
-    // 同时满足「页脚换成 kkkk 的 svg」这条要求），PNG 只留给自绘品牌的那两张海报。
-    // 矢量图走共享组件，路径数据不再内联在这里。
+    // 页脚的插件品牌图是矢量图（页脚整段照搬上游 DefaultLayout，
+    // 同时满足「页脚换成 kkkk 的 svg」这条要求），不用 /image/logo.png。
+    // 矢量图走共享组件，路径数据不内联在这里。
     expect(defaultLayout).not.toContain(INLINE_PLUGIN_LOGO_PATH_DATA)
     expect(defaultLayout).toContain("from './KkkLogo'")
     expect(countOf(defaultLayout, KKK_LOGO_TAG)).toBe(1)
@@ -157,13 +157,11 @@ describe('React template branding contract', () => {
   })
 
   it('lets self-branded posters draw the plugin mark only while suppressing the footer', () => {
-    // PNG 品牌图只剩这两张自绘页脚的海报在用
-    expect(filesReferencing(PLUGIN_LOGO)).toEqual(
-      [VERSION_WARNING, QR_LOGIN].sort()
-    )
+    // 两张自绘页脚的海报照上游画矢量图，PNG 品牌图在模板里零引用（资源文件仍留在 resources/image）
+    expect(filesReferencing(PLUGIN_LOGO)).toEqual([])
 
     for (const source of [versionWarning, qrLogin]) {
-      expect(source).toContain(PLUGIN_LOGO)
+      expect(countOf(source, KKK_LOGO_TAG)).toBe(1)
     }
 
     // 自绘页脚的模板必须同时用 ctx 覆写关掉 DefaultLayout 的页脚，否则同一张图上出现两组品牌

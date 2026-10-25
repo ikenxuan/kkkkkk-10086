@@ -4,6 +4,7 @@ import React from 'react'
 
 import { DefaultLayout } from '../../../components/DefaultLayout'
 import { GlowImage } from '../../../components/GlowImage'
+import { KkkLogo } from '../../../components/KkkLogo'
 import type { PosterProps } from '../../../types/ctx'
 import { cn } from '../../../../utils/cn'
 import { isDark as isDarkMode } from '../../../../utils/theme'
@@ -374,13 +375,9 @@ export const VersionWarning: React.FC<PosterProps<VersionWarningData>> = (props)
                 kkkkkk-10086
               </span>
             </div>
-            <GlowImage
-              src="/image/logo.png"
-              alt="kkkkkk-10086"
-              imgClassName="h-22 w-auto"
-              glowStrength={1}
-              blurRadius={20}
-            />
+            <GlowImage glowStrength={1} blurRadius={20}>
+              <KkkLogo className="h-22 w-auto" color={accentColor} viewBox="0 0 230 221" />
+            </GlowImage>
           </div>
         </div>
       </div>
