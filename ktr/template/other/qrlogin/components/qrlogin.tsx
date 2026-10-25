@@ -261,7 +261,8 @@ export const QrLogin: React.FC<PosterProps<QrLoginData>> = React.memo((props) =>
           {/* 右下角 Logo */}
           <div className="flex items-end gap-6">
             <div className="flex flex-col items-end justify-end">
-              <span className="text-3xl font-bold tracking-widest uppercase leading-tight mb-1" style={{ color: mutedColor }}>
+              {/* 列宽按内容收缩，截图克隆舍入宽度后会在连字符处折行，所以禁止换行 */}
+              <span className="text-3xl font-bold tracking-widest uppercase leading-tight mb-1 whitespace-nowrap" style={{ color: mutedColor }}>
                 YUNZAI-PLUGIN
               </span>
               <span className="text-8xl font-bold leading-none" style={{ color: accentColor }}>

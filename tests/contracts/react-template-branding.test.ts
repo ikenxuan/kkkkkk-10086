@@ -169,6 +169,14 @@ describe('React template branding contract', () => {
       expect(source).toMatch(FOOTER_SUPPRESSION)
       expect(source).not.toContain(FRAMEWORK_LOGO)
     }
+
+    for (const source of [versionWarning, qrLogin]) {
+      // 右下角品牌名与共享页脚 Render.ts 的 pluginName 同为 kkk；顶部 tracking-[0.3em] 标签仍是全名
+      const footerName = source.match(/YUNZAI-PLUGIN\s*<\/span>\s*<span[^>]*>\s*([^<]*?)\s*<\/span>/)
+      expect(footerName?.[1]).toBe('kkk')
+      expect(source).toMatch(/tracking-\[0\.3em\][^>]*>\s*kkkkkk-10086\s*</)
+      expect(source).toMatch(/<span className="[^"]*\bwhitespace-nowrap\b[^"]*"[^>]*>\s*YUNZAI-PLUGIN\s*</)
+    }
   })
 
   it('keeps live-photo-tip on the shared footer instead of drawing its own plugin mark', () => {

@@ -368,11 +368,12 @@ export const VersionWarning: React.FC<PosterProps<VersionWarningData>> = (props)
           {/* 右下角 */}
           <div className="flex items-end space-x-7">
             <div className="flex flex-col items-end justify-end h-25">
-              <span className="text-[22px] font-bold tracking-widest uppercase" style={{ color: mutedColor }}>
+              {/* 列宽按内容收缩，截图克隆舍入宽度后会在连字符处折行，所以禁止换行 */}
+              <span className="text-[22px] font-bold tracking-widest uppercase whitespace-nowrap" style={{ color: mutedColor }}>
                 YUNZAI-PLUGIN
               </span>
               <span className="text-[54px] font-bold leading-none" style={{ color: accentColor }}>
-                kkkkkk-10086
+                kkk
               </span>
             </div>
             <GlowImage glowStrength={1} blurRadius={20}>
