@@ -223,8 +223,6 @@ export const Help: React.FC<PosterProps<HelpData>> = React.memo((props) => {
               再往右就过了：80px 时这一行会脱开下面的大标题，左边空出一条明显的白带。
               pl 加在整行 flex 容器上，所以圆点和后面的英文标签是一起右移的。
               只挪这一行，下面的 COMMANDS 仍然对齐内容区左边界（x=72），不受影响。
-              statistics/global、statistics/group 两张卡片是同样的问题、同样用 pl 修的，
-              三处的 pl 值要保持一致（都是 pl-16），改一处记得同步另两处。
               同步上游时请保留——上游这行没有 pl，抹掉会让点阵重新压住圆点。
             */}
             <div className="flex items-center gap-3 pl-16 opacity-60">
