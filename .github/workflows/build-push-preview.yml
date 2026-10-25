@@ -11,6 +11,7 @@ permissions:
 
 concurrency:
   group: preview-publish
+  # 被取消那次的提交不会丢：下一次从 preview 上的「源提交」行起算，会把它们一起列进去。
   cancel-in-progress: true
 
 jobs:
@@ -75,6 +76,50 @@ jobs:
         working-directory: temp_lib_content
         run: pnpm pkg delete devDependencies
 
+      # 一次推多个提交、或上一次运行被取消时，head_commit 只代表最后一个；起点取 preview 上次记下的源提交才不漏。
+      - name: 📝 生成预览提交信息
+        id: message
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          head=$(git rev-parse "${GITHUB_SHA}^{commit}")
+          base=''
+          if git fetch --quiet origin '+refs/heads/preview:refs/remotes/origin/preview'; then
+            base=$(git log -1 --format=%B refs/remotes/origin/preview | sed -nE 's/^源提交: ([0-9a-f]{40})$/\1/p' | tail -n 1)
+          fi
+          if [ -z "$base" ]; then
+            base=$BEFORE_SHA
+          fi
+          if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || [ "$base" = 0000000000000000000000000000000000000000 ] \
+            || ! git merge-base --is-ancestor "$base" "$head" 2>/dev/null; then
+            base=''
+          fi
+
+          if [ -n "$base" ]; then
+            total=$(git rev-list --count "$base..$head")
+            count=$(git rev-list --count --no-merges "$base..$head")
+          else
+            total=1
+            count=1
+          fi
+
+          if [ "$total" -le 1 ] || [ "$count" -eq 0 ]; then
+            message="$(git log -1 --format=%B "$head")"
+          else
+            limit=50
+            message="build(preview): 合入 dev 的 ${count} 个提交"$'\n\n'
+            message+="$(git log --no-merges --format='- %h %s' -n "$limit" "$base..$head")"
+            if [ "$count" -gt "$limit" ]; then
+              message+=$'\n'"- ……另有 $((count - limit)) 个较早的提交未列出"
+            fi
+          fi
+          message+=$'\n\n'"源提交: ${head}"
+
+          # 提交信息是自由文本，固定分隔符会被正文里同名的一行提前截断并越界写出别的输出。
+          delimiter="EOF_$(openssl rand -hex 16)"
+          printf 'message<<%s\n%s\n%s\n' "$delimiter" "$message" "$delimiter" >> "$GITHUB_OUTPUT"
+
       - name: 📤 推送到 preview 分支
         uses: peaceiris/actions-gh-pages@v4
         with:
@@ -82,6 +127,6 @@ jobs:
           publish_branch: preview
           publish_dir: temp_lib_content
           force_orphan: false
-          full_commit_message: ${{ github.event.head_commit.message || format('Preview build {0}', github.sha) }}
+          full_commit_message: ${{ steps.message.outputs.message }}
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com

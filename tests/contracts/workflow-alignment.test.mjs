@@ -115,15 +115,26 @@ test('master 的产物提交信息自带上下文，不是 dev 那条 squash 信
     '不要把 changelog 正文塞进提交信息'
   )
 
-  // preview 那条是每个 dev 提交推一次，head_commit.message 本身就是有意义的
-  // （`refactor(utils): ...`），所以它继续用那个值是对的 —— 两条线的取值不该被
-  // 顺手统一掉。
+  // 与 master 线不统一：preview 一次运行可能覆盖多个 dev 提交（一次推多个，或上一次被取消），要逐条列出。
   const preview = readWorkflow(previewPath)
+  const previewSteps = preview.jobs['build-and-push'].steps
   assert.match(
-    preview.jobs['build-and-push'].steps.at(-1).with.full_commit_message,
-    /github\.event\.head_commit\.message/,
-    'preview 是逐提交推送，应当保留源提交信息'
+    previewSteps.at(-1).with.full_commit_message,
+    /^\$\{\{ steps\.message\.outputs\.message \}\}$/,
+    'preview 的提交信息必须来自 message 步骤，head_commit 只代表这次推送的最后一个提交'
   )
+  const messageStep = previewSteps.find(step => step.id === 'message')
+  assert.ok(messageStep, 'preview 缺少 id 为 message 的步骤')
+  assert.ok(previewSteps.indexOf(messageStep) < previewSteps.length - 1, 'message 步骤必须排在推送之前')
+  // 起点认 preview 上次写下的源提交行；force push 后它不再是祖先，必须检测出来退回单提交。
+  assert.match(messageStep.run, /源提交:/)
+  assert.match(messageStep.run, /merge-base --is-ancestor/)
+  // 正文是自由文本，固定分隔符能被同名的一行越界写输出，所以必须随机。
+  assert.doesNotMatch(messageStep.run, /<<\s*['"]?EOF['"]?\s*$/m, '不许用固定的 EOF 分隔符写 $GITHUB_OUTPUT')
+  assert.match(messageStep.run, /openssl rand|\$RANDOM|\/dev\/urandom/, '分隔符必须随机生成')
+  // 上下文值经 env 传入，run 里直接内插会让值参与 shell 解析。
+  assert.doesNotMatch(messageStep.run, /\$\{\{/, 'message 步骤的 run 里不许直接内插表达式')
+  assert.match(messageStep.env?.BEFORE_SHA ?? '', /^\$\{\{ github\.event\.before \}\}$/)
 })
 
 test('published artifacts are stamped with the branch they ship to, not the branch they build from', () => {
