@@ -11,12 +11,14 @@ interface KkkLogoProps {
    * 缺省时继承父级的 `currentColor`（页脚里就是 `text-foreground`）。
    */
   color?: string
+  /** 覆写裁过墨迹的 viewBox；只给要与上游几何逐像素对齐的调用点用（错误卡片版本网格传上游的 `0 0 230 221`） */
+  viewBox?: string
 }
 
 /**
  * kkk 插件的矢量品牌图（三段 path 的 k 字形）。
  *
- * 全仓唯一的一份路径数据：DefaultLayout 的共享页脚和 live-photo-tip 的自绘页脚
+ * 全仓唯一的一份路径数据：DefaultLayout 的共享页脚和 handlerError 的版本网格
  * 都 import 这里，别再往模板里内联第二份（tests/contracts/react-template-branding.test.ts
  * 会拦住）。
  *
@@ -39,15 +41,15 @@ interface KkkLogoProps {
  * 裁掉留白之后 h-N 画出来就是 N px 实墨，尺寸完全由调用点说了算。
  *
  * 连带的后果是刻意留下的：同一个 h-* 值下，这份裁过留白的 viewBox 画出来的墨迹
- * 比上游那个 viewBox 大约 24%（1 / 0.806）。所以照搬上游写法的调用点
- * （live-photo-tip 页脚的 `h-20`）不要为了对齐上游观感去调小尺寸。
+ * 比上游那个 viewBox 大约 24%（1 / 0.806）。
  *
- * 两个调用点的 h-* 因此本就该不同，不是漏改：DefaultLayout 的页脚要跟 frame-logo
- * 并排，尺寸得对着那张图的主体定（现在 h-16，比主体略小一档，依据写在那边）；
- * live-photo-tip 的页脚里没有 frame-logo，没有对照物，保持上游的 h-20。
+ * 两个调用点因此用的 viewBox 不同，不是漏改：DefaultLayout 的页脚要跟 frame-logo
+ * 并排，尺寸得对着那张图的主体定（现在 h-16，比主体略小一档，依据写在那边），用这里的裁剪默认值；
+ * handlerError 的版本网格按上游几何逐像素对齐（旁边的框架图也按上游透明边内缩），
+ * 传上游的 `0 0 230 221`，同一个 h-16 下墨迹大小和相对文字列的左偏才与上游一致。
  */
-export const KkkLogo: React.FC<KkkLogoProps> = ({ className, color }) => (
-  <svg xmlns="http://www.w3.org/2000/svg" viewBox="28.5 21.4 178.3 178.3" className={className} style={{ color }}>
+export const KkkLogo: React.FC<KkkLogoProps> = ({ className, color, viewBox = '28.5 21.4 178.3 178.3' }) => (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox={viewBox} className={className} style={{ color }}>
     <path
       d="M132.75,87.37l-53.72-53.37c-4.66-4.63-1.38-12.58,5.18-12.58h115.13c6.57,0,9.84,7.95,5.18,12.58l-53.72,53.37c-4.99,4.96-13.06,4.96-18.05,0Z"
       fill="currentColor"
