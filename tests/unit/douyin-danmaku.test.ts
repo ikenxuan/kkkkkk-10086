@@ -1,7 +1,8 @@
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { access, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 const screenshotMock = vi.hoisted(() => vi.fn())
 const screenshotFileMock = vi.hoisted(() => vi.fn())
@@ -41,6 +42,7 @@ import {
 } from '@/module/platform/douyin/parse/danmaku'
 import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
 import {
+  DEFAULT_DANMAKU_TEMP_DIR,
   fetchDouyinEmojiList,
   formatLikeCount,
   generateDouyinASS,
@@ -55,6 +57,20 @@ const createTemporaryDirectory = async (): Promise<string> => {
   const directory = await mkdtemp(join(tmpdir(), 'kkkkkk-douyin-danmaku-'))
   temporaryDirectories.push(directory)
   return directory
+}
+
+// 默认目录落在真实 cwd 下（temp/ 已 gitignore），先记下跑前还不存在的那几层，收尾由深到浅只删空目录
+const createdDefaultDirectories: string[] = []
+for (let directory = DEFAULT_DANMAKU_TEMP_DIR; !existsSync(directory); directory = dirname(directory)) {
+  createdDefaultDirectories.push(directory)
+}
+
+/** 与 `runtime/puppeteer.ts` 静态 HTML 拦截同一判据：相对 cwd 不能为空、不能以 `..` 越出、不能仍是绝对路径（跨盘） */
+const expectInsideCwd = (path: string): void => {
+  const relativePath = relative(process.cwd(), path)
+  expect(relativePath, path).not.toBe('')
+  expect(relativePath === '..' || relativePath.startsWith(`..${sep}`), path).toBe(false)
+  expect(isAbsolute(relativePath), path).toBe(false)
 }
 
 const createPng = (width: number, height: number): Buffer => {
@@ -90,6 +106,12 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map(async directory => {
     await rm(directory, { recursive: true, force: true })
   }))
+})
+
+afterAll(async () => {
+  for (const directory of createdDefaultDirectories) {
+    await rmdir(directory).catch(() => undefined)
+  }
 })
 
 describe('formatLikeCount', () => {
@@ -255,6 +277,21 @@ describe('generateDouyinASS', () => {
       })
     )
     expect(screenshotFileMock.mock.calls[0]?.[2]).not.toHaveProperty('tplFile')
+    expect(result.overlays).toHaveLength(1)
+  })
+
+  it('defaults strip HTML into a directory under process.cwd() so the static-file intercept accepts it', async () => {
+    screenshotFileMock.mockResolvedValue(createPng(64, 20))
+
+    const result = await generateDouyinASS([
+      makeDanmaku('default-dir', 0, '默认目录[笑哭]')
+    ], 1080, 1920, { emojiList })
+    await Promise.all(result.tempFiles.map(async file => await rm(file, { force: true })))
+
+    expect(screenshotFileMock).toHaveBeenCalledTimes(1)
+    const htmlPath = String(screenshotFileMock.mock.calls[0]?.[1])
+    expectInsideCwd(htmlPath)
+    expect(dirname(htmlPath)).toBe(DEFAULT_DANMAKU_TEMP_DIR)
     expect(result.overlays).toHaveLength(1)
   })
 
@@ -571,5 +608,37 @@ describe('burnDouyinDanmaku', () => {
     expect(filterScript).toContain("overlay=x='")
     expect(filterScriptPath).not.toBe('')
     await expect(access(filterScriptPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps every intermediate file under process.cwd() by default and still cleans them all up', async () => {
+    const mediaDirectory = await createTemporaryDirectory()
+    const videoPath = join(mediaDirectory, 'source.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+    screenshotFileMock.mockResolvedValue(createPng(200, 32))
+    const preexisting = new Set(existsSync(DEFAULT_DANMAKU_TEMP_DIR) ? await readdir(DEFAULT_DANMAKU_TEMP_DIR) : [])
+    let scriptPath = ''
+    let created: string[] = []
+
+    await expect(burnDouyinDanmaku(videoPath, [
+      makeDanmaku('default-dir', 0, '默认目录[笑哭]')
+    ], join(mediaDirectory, 'output.mp4'), {
+      emojiList,
+      ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+      // 断言不能写在 runner 里：burnDouyinDanmaku 的 catch 会把断言失败吞成 false，这里只取证
+      ffmpegRunner: async (args, options) => {
+        scriptPath = resolve(options?.cwd ?? '', args[args.indexOf('-filter_complex_script') + 1] ?? '')
+        created = (await readdir(dirname(scriptPath)))
+          .filter(name => name.startsWith('douyin_danmaku_') && !preexisting.has(name))
+        return { status: true }
+      }
+    })).resolves.toBe(true)
+
+    expectInsideCwd(String(screenshotFileMock.mock.calls[0]?.[1]))
+    expectInsideCwd(scriptPath)
+    expect(created.map(name => name.slice(name.indexOf('.'))).sort())
+      .toEqual(['.ass', '.filter_complex.txt', '.html', '.png'])
+    for (const name of created) {
+      await expect(access(join(dirname(scriptPath), name))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
   })
 })

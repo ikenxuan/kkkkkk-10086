@@ -1,11 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
-import { generateDouyinASS } from './danmaku-ass'
+import { DEFAULT_DANMAKU_TEMP_DIR, generateDouyinASS } from './danmaku-ass'
 import {
   buildDouyinFfmpegPlan,
   calculateCanvas,
@@ -80,7 +79,7 @@ export interface DouyinDanmakuOptions {
   removeSource?: boolean
   videoCodec?: DouyinVideoCodec
   danmakuFontSize?: DouyinDanmakuFontSize
-  /** ASS / HTML / PNG 中间产物的目录 */
+  /** ASS / HTML / PNG 中间产物的目录，缺省为 `DEFAULT_DANMAKU_TEMP_DIR`；自定义时也要在 cwd 之下，否则弹幕条截图会被宿主拦截判越界 */
   tempDir?: string
   /** 调用方持有的列表，同一轮解析里的其它工作共用 */
   emojiList?: readonly DouyinEmojiInfo[]
@@ -255,7 +254,7 @@ export async function burnDouyinDanmaku (
 
   const temporaryFiles: string[] = []
   try {
-    const tempDir = options.tempDir ?? tmpdir()
+    const tempDir = options.tempDir ?? DEFAULT_DANMAKU_TEMP_DIR
     await mkdir(tempDir, { recursive: true })
     await mkdir(dirname(outputPath), { recursive: true })
 

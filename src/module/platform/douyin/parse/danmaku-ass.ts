@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { ClientPath, PluginPath } from '@/dir'
 import { isRecord } from '@/module/utils/primitives/record'
 import { escapeHtml } from '@/module/utils/primitives/html'
 import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
@@ -22,6 +22,12 @@ import type {
   TrackInfo
 } from './danmaku'
 import { finiteOr } from './danmaku-ffmpeg'
+
+/**
+ * 弹幕中间产物的默认目录，与 `Common.tempDri` 同根（不引 Common 是怕把真 Config 链拖进单测）。
+ * 必须在 cwd 之下：`runtime/puppeteer.ts` 的静态 HTML 拦截对越出 cwd 的路径返回 false，而 Windows 上 `tmpdir()` 常与 bot 不在一个盘。
+ */
+export const DEFAULT_DANMAKU_TEMP_DIR = join(ClientPath, 'temp', basename(PluginPath), 'danmaku')
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const FONT_SIZE_MAP: Record<DouyinDanmakuFontSize, { base: number, trackH: number }> = {
@@ -305,7 +311,7 @@ const prepareDanmakuStrips = async (
 
   const cache = new Map<string, Promise<DanmakuStrip | null>>()
   const renderer = options.renderStrip ?? defaultRenderStrip
-  const tempDir = options.tempDir ?? tmpdir()
+  const tempDir = options.tempDir ?? DEFAULT_DANMAKU_TEMP_DIR
   const namespace = randomUUID().replace(/-/g, '').slice(0, 10)
 
   for (const danmaku of sortedDanmaku) {
