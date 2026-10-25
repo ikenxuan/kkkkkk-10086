@@ -72,30 +72,6 @@ export interface ErrorDiagnostic {
 }
 
 /**
- * 内部错误类型
- */
-export interface InternalError {
-  /** 错误消息 */
-  message: string
-  /** 错误名称 */
-  name: string
-  /** 调用栈信息 */
-  stack: string
-}
-
-/**
- * 平台配置映射
- */
-export interface PlatformConfig {
-  /** 平台显示名称 */
-  displayName: string
-  /** 平台颜色主题 */
-  color: string
-  /** 平台图标 */
-  icon: string
-}
-
-/**
  * 日志等级类型
  */
 export type LogLevel = 'TRAC' | 'DEBU' | 'MARK' | 'INFO' | 'ERRO' | 'WARN' | 'FATA'
@@ -124,42 +100,6 @@ export interface AdapterInfo {
   platform?: string
   standard?: string
   [key: string]: unknown
-}
-
-/**
- * 平台配置映射表
- */
-export const PLATFORM_CONFIG: Record<ApiErrorData['platform'], PlatformConfig> = {
-  douyin: {
-    displayName: '抖音',
-    color: '#fe2c55',
-    icon: '🎵'
-  },
-  bilibili: {
-    displayName: '哔哩哔哩',
-    color: '#00a1d6',
-    icon: '📺'
-  },
-  kuaishou: {
-    displayName: '快手',
-    color: '#ff6600',
-    icon: '⚡'
-  },
-  xiaohongshu: {
-    displayName: '小红书',
-    color: '#ff2442',
-    icon: '📖'
-  },
-  system: {
-    displayName: '系统',
-    color: '#666666',
-    icon: '⚙️'
-  },
-  unknown: {
-    displayName: '未知平台',
-    color: '#666666',
-    icon: '❓'
-  }
 }
 
 /**

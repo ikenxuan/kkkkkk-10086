@@ -1,7 +1,7 @@
 import { Chip } from '@heroui/react'
 import { formatDistanceToNow, parse } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { Braces, CircleAlert, Clock, Cpu, FileText, FileWarning, GitBranch, Puzzle, QrCode, Terminal } from 'lucide-react'
+import { Braces, CircleAlert, Clock, Cpu, FileText, FileWarning, GitBranch, Network, Puzzle, QrCode, Terminal } from 'lucide-react'
 import _ from 'lodash'
 import React from 'react'
 import { MdSchedule } from 'react-icons/md'
@@ -307,26 +307,43 @@ const getAdapterLogoPath = (adapterInfo: AdapterInfo): string | undefined => {
   return ADAPTER_LOGO_RULES.find(rule => rule.pattern.test(values.join(' ')))?.path
 }
 
-const getAdapterLogo = (adapterInfo: AdapterInfo): React.ReactNode => {
-  const explicitLogo = typeof adapterInfo.logo === 'string' ? adapterInfo.logo : undefined
-  const logoPath = explicitLogo || getAdapterLogoPath(adapterInfo)
-  if (logoPath) return <img src={logoPath} className="h-20 w-auto object-contain" alt={adapterInfo.name} />
-  return <Puzzle size={64} className="text-danger/80" />
+/**
+ * 协议标准那一格的徽标，只按 standard 挑；按名字挑的是协议实现那一格。
+ * @param standard 适配器声明的协议标准，取值一律小写（OneBot 那条照旧大小写敏感，见 STANDARD_DISPLAY_NAMES）
+ * @returns 徽标路径；不是 Milky / Satori / OneBot 时为 undefined
+ */
+const standardLogoOf = (standard: unknown): string | undefined => {
+  const text = String(standard)
+  if (text.toLowerCase() === 'milky') return '/image/other/handlerError/Milky.png'
+  if (text.toLowerCase() === 'satori') return '/image/other/handlerError/satori.png'
+  if (text.includes('onebot')) return '/image/other/handlerError/onebot.png'
+  return undefined
 }
+
+/** 徽标的透明度渐变：右上角全不透明，往左下收到一半。 */
+const LOGO_MASK = 'linear-gradient(to bottom left, rgba(0,0,0,1) 0%, rgba(0,0,0,0.5) 100%)'
 
 /**
  * 适配器卡片格内的徽标，作为文字块的 flex 兄弟节点排版。
  *
- * 只定高不定宽：徽标长宽比由调用点决定，定宽会把非方图压扁。
- * 高度卡在 56px 是为了和两行文字块等高（text-sm 20 + mb-1 4 + text-2xl 32）——
- * 徽标更高会把整行撑高，且本格标签被 flex 居中后比同行其它格低几像素。
+ * 只定高不定宽：徽标长宽比由调用点决定（napcat 是竖图、onebot 是方图），定宽会把非方图压扁。
+ * 高度 64px 照上游，但两行文字块按本仓 class 只有 56px（text-sm 20 + mb-1 4 + text-2xl 32），
+ * 带徽标的格子因此高出 8px，网格行 stretch 后同行没徽标的格子底部跟着空出 8px；徽标再高还会继续撑高整行。
  * 不能换成 `h-full`：高度会先喂给宽度、再反过来撑开行高，格子直接涨到 600px。
- * @param src 徽标资源路径
+ * @param src 徽标资源路径，为空时整块不渲染、文字区照常铺满
  * @param alt 徽标替代文本
  */
-const CardLogo: React.FC<{ src: string; alt: string }> = ({ src, alt }) => (
-  <img src={src} alt={alt} className="h-14 w-auto object-contain shrink-0" />
-)
+const CardLogo: React.FC<{ src?: string; alt: string }> = ({ src, alt }) => {
+  if (!src) return null
+  return (
+    <img
+      src={src}
+      alt={alt}
+      className="h-16 w-auto object-contain shrink-0 self-center rounded-xl"
+      style={{ WebkitMaskImage: LOGO_MASK, maskImage: LOGO_MASK }}
+    />
+  )
+}
 
 const SectionTitle: React.FC<{ icon: React.ReactNode; en: string; zh: string; color: string }> = ({ icon, en, zh, color }) => (
   <div className="flex items-center gap-5 mb-6">
@@ -483,7 +500,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
       </div>
 
       {/* 内容层：高度由信息量决定，不用 h-full + mt-auto 撑出空白带 */}
-      <div className="relative z-10 flex flex-col p-20">
+      <div className="relative z-10 flex flex-col p-16">
         {/* 顶部状态栏 */}
         <div className="flex items-center justify-between mb-14">
           {/* 优化后的左侧状态标签 */}
@@ -807,7 +824,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
         )}
 
         {/* 底部版本信息 */}
-        <div className="pt-16" style={{ borderTop: `2px solid ${isDark ? 'rgba(248,113,113,0.15)' : 'rgba(252,165,165,0.3)'}` }}>
+        <div className="pt-12" style={{ borderTop: `2px solid ${isDark ? 'rgba(248,113,113,0.15)' : 'rgba(252,165,165,0.3)'}` }}>
           {/* 和页脚各一份版本信息不是重复：这份是出错环境的框架/插件版本（截图报 bug 最先要读的），页脚那份是全模板统一的品牌带；适配器信息页脚没有 */}
           <div className="grid grid-cols-2 gap-10 mb-12">
             <div className="flex items-center gap-6">
@@ -846,26 +863,22 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
               >
                 <div className="flex items-start justify-between gap-8 mb-6">
                   <div className="flex items-center gap-6 min-w-0">
-                    {getAdapterLogo(data.adapterInfo)}
+                    <Network size={64} className="text-danger/80 shrink-0" />
                     <div className="min-w-0">
                       <p className="text-xl mb-1" style={{ color: mutedColor }}>
                         Adapter / 适配器
                       </p>
-                      <div className="flex items-center gap-4 flex-wrap">
-                        {/* 适配器名取的是协议端真名（LLOneBot / NapCat.Onebot 这类），长度不受控，和同卡另外四格一样用 break-all 换行不裁；`truncate` 在 min-w-0 压窄 + 截图亚像素取整下会把末尾字母从中间切掉且不画省略号 */}
-                        <p className="text-3xl font-bold break-all min-w-0" style={{ color: accentColor }}>
-                          {data.adapterInfo.name}
-                        </p>
-                        <Chip size="lg" variant="soft" color="danger" className="text-lg">
-                          {data.adapterInfo.version.startsWith('v') ? data.adapterInfo.version : `v${data.adapterInfo.version}`}
-                        </Chip>
-                      </div>
+                      {/* 卡头这句和协议实现格的适配器名都用 break-all 换行不裁（上游是 truncate）：`truncate` 在 min-w-0 压窄 + 截图亚像素取整下会把末尾字母从中间切掉且不画省略号 */}
+                      <p className="text-3xl font-bold break-all min-w-0" style={{ color: accentColor }}>
+                        {standardSentenceOf(data.adapterInfo.standard)}
+                      </p>
                     </div>
                   </div>
                   <p className="text-xl font-medium mb-4" style={{ color: mutedColor }}>
                     事件信息来源
                   </p>
                 </div>
+                {/* 两列两行：协议实现那一格要装实现名与版本号，四列挤不开 */}
                 <div className="grid grid-cols-2 gap-4 text-lg" style={{ color: secondaryColor }}>
                   <div
                     className="rounded-2xl px-4 py-3"
@@ -875,29 +888,36 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                     <p className="font-semibold break-all text-2xl">{String(data.adapterInfo.platform)}</p>
                   </div>
                   <div
-                    className="rounded-2xl px-4 py-3 flex items-center justify-between gap-4"
+                    className="rounded-2xl px-4 py-3 flex items-stretch gap-4"
                     style={{ backgroundColor: isDark ? 'rgba(248,113,113,0.08)' : 'rgba(220,38,38,0.05)' }}
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="text-sm mb-1 opacity-75">Standard / 协议标准</p>
-                      <p className="font-semibold break-all text-2xl">{standardSentenceOf(data.adapterInfo.standard)}</p>
+                      <p className="font-semibold break-all text-2xl">{formatStandard(data.adapterInfo.standard)}</p>
                     </div>
-                    {String(data.adapterInfo.standard).toLowerCase() === 'milky' && (
-                      <CardLogo src="/image/other/handlerError/Milky.png" alt="Milky" />
-                    )}
-                    {String(data.adapterInfo.standard).toLowerCase() === 'satori' && (
-                      <CardLogo src="/image/other/handlerError/satori.png" alt="Satori" />
-                    )}
-                    {String(data.adapterInfo.standard).includes('onebot') && (
-                      <CardLogo src="/image/other/handlerError/onebot.png" alt="OneBot" />
-                    )}
+                    <CardLogo src={standardLogoOf(data.adapterInfo.standard)} alt="协议标准徽标" />
                   </div>
                   <div
-                    className="rounded-2xl px-4 py-3"
+                    className="rounded-2xl px-4 py-3 flex items-stretch gap-4"
                     style={{ backgroundColor: isDark ? 'rgba(248,113,113,0.08)' : 'rgba(220,38,38,0.05)' }}
                   >
-                    <p className="text-sm mb-1 opacity-75">Protocol / 协议实现</p>
-                    <p className="font-semibold break-all text-2xl">{String(data.adapterInfo.protocol)}</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm mb-1 opacity-75">Protocol / 协议实现</p>
+                      {/* 实现名与版本号跟 protocol 挤一行，这格才和另外三格同为两行；名字与 protocol 同字（llonebot 这类）时只印一次，名字过长换行撑高整行是不裁字的代价 */}
+                      <div className="flex items-center gap-3">
+                        <p className="font-semibold text-2xl shrink-0">{String(data.adapterInfo.protocol)}</p>
+                        {data.adapterInfo.name.toLowerCase() !== String(data.adapterInfo.protocol).toLowerCase() && (
+                          <p className="text-xl opacity-80 break-all min-w-0">{data.adapterInfo.name}</p>
+                        )}
+                        <Chip size="lg" variant="soft" color="danger" className="h-7 text-base shrink-0">
+                          {data.adapterInfo.version.startsWith('v') ? data.adapterInfo.version : `v${data.adapterInfo.version}`}
+                        </Chip>
+                      </div>
+                    </div>
+                    <CardLogo
+                      src={(typeof data.adapterInfo.logo === 'string' ? data.adapterInfo.logo : undefined) || getAdapterLogoPath(data.adapterInfo)}
+                      alt="协议实现徽标"
+                    />
                   </div>
                   <div
                     className="rounded-2xl px-4 py-3"
