@@ -1,0 +1,247 @@
+/**
+ * `#kkk设置` 的命令解析、取值校验与总览图 payload。
+ *
+ * 非法值不钳制成合法值再写：钳制后存进去的是另一个值，用户却会以为存的就是自己敲的。
+ * 所以一律不写配置，回一句说明合法范围或可选项的提示。
+ */
+import { SETTING_GROUPS, findSettingItem, SETTING_ITEMS } from '@/module/settings/catalog'
+import { readPath } from '@/module/utils/primitives/record'
+
+import type { SettingItem } from '@/module/settings/catalog'
+import type { SettingRowData } from '@/module/utils/template-contracts'
+import type { GuobaSchemaOption } from '@/types/guoba'
+
+/** 读一份 yaml 的当前内容；admin 侧传 `Config[file]` 进来，模块自身不碰 Config */
+export type ConfigReader = (file: SettingItem['file']) => unknown
+
+/** 解析成功：要写的值已经校验过 */
+interface ParsedSetting {
+  status: 'ok'
+  item: SettingItem
+  value: boolean | number | string | GuobaSchemaOption['value']
+  /** 回执与高亮用的展示文本 */
+  display: string
+}
+
+/** 项名对上了但值不合法：`hint` 是要回给用户的那句话 */
+interface InvalidSetting {
+  status: 'invalid'
+  item: SettingItem
+  hint: string
+}
+
+/** 项名都没对上 */
+interface UnknownSetting {
+  status: 'unknown'
+  name: string
+}
+
+export type SettingCommand = ParsedSetting | InvalidSetting | UnknownSetting
+
+const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * `#kkk设置<项><值>` 的正则。
+ *
+ * 项名按长度降序排进分支，`抖音推送画质` 才不会被 `抖音推送` 抢先吃掉前缀。
+ * 不写成 `#kkk设置(.+?)(值)` 那种通配：admin 的 priority（100）比 push（500）小，
+ * 通配会让这条规则先于 `#kkk设置推送机器人` 命中，把那条命令整个遮掉。
+ * 值部分收 `.*`（含空）而不是分类型写死，这样 `#kkk设置抖音推送` 也能进 handler，
+ * 回一句「可选 开启 / 关闭」而不是整条命令没反应。
+ */
+export const SETTING_COMMAND_REGEX = new RegExp(
+  `^#kkk设置\\s*(${SETTING_ITEMS
+    .flatMap(item => item.matchNames)
+    .sort((left, right) => right.length - left.length)
+    .map(escapeRegex)
+    .join('|')})\\s*(.*)$`,
+  'i'
+)
+
+/** 开关项的两个合法值；用 Map 是为了让 `__proto__`、`toString` 这类原型链上的键查不到 */
+const SWITCH_WORDS: ReadonlyMap<string, boolean> = new Map([['开启', true], ['关闭', false]])
+
+/**
+ * 数值项：允许带单位后缀（`50MB`、`30秒`），后缀只能是这一项自己的单位（大小写不敏感）。
+ *
+ * 后缀不参与换算，所以别的单位一律拒收：`2GB` 按 MB 存成 2、`3分钟` 按秒存成 3，都是另一个值。
+ * 只收整数 —— 清单里的数值项全都是整数语义（条数、端口、MB、毫秒），
+ * 而小数落到抖音 / B站的评论端点上是 `PARAM_INVALID`。
+ */
+const NUMBER_VALUE_REGEX = /^(-?\d+)\s*([^\s\d]*)$/
+
+/**
+ * 候选项的归一化比较键：去掉空白并转小写。
+ *
+ * 用户不会连「1080P 高清」中间那个空格一起敲，所以 `1080p高清` 也要能对上。
+ *
+ * @param text 候选项标签或用户输入
+ * @returns 比较用的键
+ */
+const normalizeChoice = (text: string): string => text.replace(/\s+/g, '').toLowerCase()
+
+/**
+ * 在候选项里找用户给的值。
+ *
+ * 三级优先：标签全等 → 落盘值全等 → 标签首段（`1080P 高清` 的 `1080P`）唯一命中。
+ * 首段要求唯一是为了躲开 B站 画质表里 `1080P 高清` / `1080P+ 高码率` / `1080P60 高帧率`
+ * 这种同前缀档位 —— 不唯一就按没对上处理，让用户看到完整候选表自己挑。
+ *
+ * @param options 候选项
+ * @param input 用户敲的值
+ * @returns 命中的候选项，没有则 undefined
+ */
+const matchOption = (options: readonly GuobaSchemaOption[], input: string): GuobaSchemaOption | undefined => {
+  const needle = normalizeChoice(input)
+  const byLabel = options.find(option => normalizeChoice(option.label) === needle)
+  if (byLabel) return byLabel
+  const byValue = options.find(option => normalizeChoice(String(option.value)) === needle)
+  if (byValue) return byValue
+  const byHead = options.filter(option => normalizeChoice(option.label.split(/\s+/)[0] ?? '') === needle)
+  return byHead.length === 1 ? byHead[0] : undefined
+}
+
+/** 候选项列表的展示文本，总览图与提示文案共用 */
+const optionLabels = (options: readonly GuobaSchemaOption[]): string => options.map(option => option.label).join(' / ')
+
+/**
+ * 数值项的合法区间文本。
+ *
+ * @param item 数值型可设置项
+ * @returns 形如 `5-4096 MB` 的区间文本；上下界都没配时只给单位
+ */
+const rangeText = (item: SettingItem): string => {
+  const unit = item.unit ? ` ${item.unit}` : ''
+  if (item.min !== undefined && item.max !== undefined) return `${item.min}-${item.max}${unit}`
+  if (item.min !== undefined) return `≥${item.min}${unit}`
+  if (item.max !== undefined) return `≤${item.max}${unit}`
+  return unit.trim()
+}
+
+/**
+ * 解析一条 `#kkk设置<项><值>` 命令。
+ *
+ * @param message 事件原文（`e.msg`）
+ * @returns 解析结果；整条命令都不匹配时返回 undefined
+ */
+export const parseSettingCommand = (message: string): SettingCommand | undefined => {
+  const matched = SETTING_COMMAND_REGEX.exec(message)
+  if (!matched) return undefined
+
+  // 小写 b 也放行（用户常敲 `b站`）：靠正则的 i 标志与 findSettingItem 的小写比较
+  const name = (matched[1] ?? '').trim()
+  const raw = (matched[2] ?? '').trim()
+  const item = findSettingItem(name)
+  if (!item) return { status: 'unknown', name }
+
+  if (item.kind === 'switch') {
+    const value = SWITCH_WORDS.get(raw)
+    if (value === undefined) return { status: 'invalid', item, hint: `「${item.name}」只能设为 开启 / 关闭` }
+    return { status: 'ok', item, value, display: raw }
+  }
+
+  if (item.kind === 'number') {
+    // 中文输入法常给出全角 `％` 与全角数字，NFKC 把它们折回半角；只动数值项，开关与单选照旧逐字比
+    const parsed = NUMBER_VALUE_REGEX.exec(raw.normalize('NFKC'))
+    const suffix = parsed?.[2] ?? ''
+    const unitOk = suffix === '' || suffix.toLowerCase() === item.unit?.toLowerCase()
+    const value = parsed && unitOk ? Number(parsed[1]) : Number.NaN
+    if (!Number.isInteger(value)) {
+      return { status: 'invalid', item, hint: `「${item.name}」要填整数，范围 ${rangeText(item)}` }
+    }
+    if ((item.min !== undefined && value < item.min) || (item.max !== undefined && value > item.max)) {
+      return { status: 'invalid', item, hint: `「${item.name}」超出范围，可填 ${rangeText(item)}` }
+    }
+    return { status: 'ok', item, value, display: `${value}${item.unit ?? ''}` }
+  }
+
+  const options = item.options ?? []
+  const option = matchOption(options, raw)
+  if (!option) {
+    return { status: 'invalid', item, hint: `「${item.name}」可选：${optionLabels(options)}` }
+  }
+  return { status: 'ok', item, value: option.value, display: option.label }
+}
+
+/**
+ * 读一条可设置项的当前值。
+ *
+ * 同义键里新键缺失时退到旧键，口径与运行时读配置的那些 `??` 链一致；
+ * 否则用户把新键删了，图上会显示「未设置」而解析侧照旧按旧键工作。
+ *
+ * @param item 可设置项
+ * @param read 读 yaml 的函数
+ * @returns 当前值，全都缺失时为 undefined
+ */
+const currentValue = (item: SettingItem, read: ConfigReader): unknown => {
+  const source = read(item.file)
+  for (const key of [item.key, ...item.mirrorKeys]) {
+    const value = readPath(source, key.split('.'))
+    if (value !== undefined && value !== null) return value
+  }
+  return undefined
+}
+
+/**
+ * 把一条可设置项排成总览图上的一行。
+ *
+ * @param item 可设置项
+ * @param read 读 yaml 的函数
+ * @param changed 是否是本次刚改的那一项
+ * @returns 这一行的展示数据
+ */
+const buildRow = (item: SettingItem, read: ConfigReader, changed: boolean): SettingRowData => {
+  const value = currentValue(item, read)
+  const base = {
+    name: item.name,
+    kind: item.kind,
+    description: item.description,
+    icon: item.icon,
+    // 展开进来的键不受多余属性检查，satisfies 让模板契约改名时这里也报错
+    ...(item.needsRestart ? { needsRestart: true } satisfies Partial<SettingRowData> : {}),
+    ...(changed ? { changed: true } satisfies Partial<SettingRowData> : {})
+  }
+
+  if (item.kind === 'switch') return { ...base, command: `#kkk设置${item.name} ${value === true ? '关闭' : '开启'}`, on: value === true }
+  if (item.kind === 'number') {
+    // 当前值在范围内就拿它当示例，否则退到下界：示例必须照着发就能过 parseSettingCommand 的范围校验
+    const inRange = typeof value === 'number' && Number.isInteger(value) &&
+      (item.min === undefined || value >= item.min) && (item.max === undefined || value <= item.max)
+    return {
+      ...base,
+      command: `#kkk设置${item.name} ${inRange ? value : item.min ?? 0}`,
+      value: typeof value === 'number' ? `${value}${item.unit ?? ''}` : '未设置',
+      range: rangeText(item)
+    }
+  }
+
+  const options = item.options ?? []
+  const active = options.find(option => option.value === value)
+  const sample = options.find(option => option !== active) ?? options[0]
+  return {
+    ...base,
+    command: `#kkk设置${item.name} ${sample?.label ?? ''}`.trimEnd(),
+    options: options.map(option => ({ label: option.label, active: option === active })),
+    // 候选表变了（或用户手改 yaml 填了别的）时整行会一个高亮都没有，不点明的话看不出是坏的还是没设
+    ...(active || value === undefined ? {} : { unknownValue: String(value) } satisfies Partial<SettingRowData>)
+  }
+}
+
+/**
+ * 构造 `other/settings` 的渲染 payload。
+ *
+ * 刻意不写返回类型：靠推断让 `Render('other/settings', …)` 的调用点真拿模板契约校验。
+ *
+ * @param read 读 yaml 的函数
+ * @param changed 本次刚改的那一项，不带表示只是看总览
+ * @returns 模板 payload
+ */
+export const buildSettingsPayload = (read: ConfigReader, changed?: { item: SettingItem, display: string }) => ({
+  total: SETTING_ITEMS.length,
+  changed: changed ? { name: changed.item.name, display: changed.display, needsRestart: changed.item.needsRestart } : undefined,
+  groups: SETTING_GROUPS.map(group => ({
+    title: group.title,
+    ...(group.note ? { note: group.note } : {}),
+    items: group.items.map(item => buildRow(item, read, item === changed?.item))
+  }))
+})

@@ -1,140 +1,14 @@
-import { Config, Version, Common } from '@/module/utils/index'
+import { Config, Version, Common, Render } from '@/module/utils/index'
 import { bilibiliLogin } from '@/module/platform/bilibili/login'
 import { dylogin } from '@/module/platform/douyin/login'
+import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX } from '@/module/settings/command'
 import fs from 'fs'
 import type { PluginTask } from 'trss-yunzai'
-import type { ConfigName } from '@/types/config'
+import type { ConfigReader } from '@/module/settings/command'
 import type { CommandEvent } from '@/types/message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
-/** 「中文配置项名 → yaml 字段名」映射表 */
-type CfgKeyMap = Record<string, string>
-
-const APPType: CfgKeyMap = {
-  缓存删除: 'removeCache',
-  视频解析工具总开关: 'videotool',
-  默认解析: 'defaulttool',
-  发送合并转发消息: 'sendforwardmsg',
-  深色主题: 'Theme',
-  渲染精度: 'renderScale',
-  放出API服务: 'APIServer',
-  API服务端口: 'APIServerPort',
-  自定义优先级: 'priority'
-}
-
-const DouYinType: CfgKeyMap = {
-  抖音解析开关: 'douyintool',
-  抖音评论数量: 'numcomments',
-  抖音真实评论数量: 'realCommentCount',
-  抖音高清语音: 'sendHDrecord',
-  抖音自动分辨率: 'autoResolution',
-  抖音推送开关: 'push.switch',
-  抖音推送解析: 'push.parsedynamic',
-  抖音推送日志: 'push.log'
-}
-
-const BilibiliType: CfgKeyMap = {
-  B站解析开关: 'bilibilitool',
-  B站评论数量: 'bilibilinumcomments',
-  B站真实评论数量: 'realCommentCount',
-  B站内容优先: 'videopriority',
-  B站画质偏好: 'videoQuality',
-  B站自动画质大小: 'maxAutoVideoSize',
-  B站推送开关: 'push.switch',
-  B站推送解析: 'push.parsedynamic',
-  B站推送日志: 'push.log',
-  B站推送画质: 'push.pushVideoQuality',
-  B站推送大小: 'push.pushMaxAutoVideoSize'
-}
-
-const KuaiShouType: CfgKeyMap = {
-  快手解析开关: 'kuaishoutool',
-  快手解析提示: 'kuaishoutip',
-  快手评论数量: 'kuaishounumcomments'
-}
-
-const XiaohongshuType: CfgKeyMap = {
-  小红书解析开关: 'switch'
-}
-
-const UploadType: CfgKeyMap = {
-  发送视频base64: 'sendbase64',
-  视频上传拦截: 'usefilelimit',
-  视频拦截阈值: 'filelimit',
-  压缩视频: 'compress',
-  触发压缩阈值: 'compresstrigger',
-  压缩后的值: 'compressvalue',
-  使用文件上传: 'usegroupfile',
-  群文件上传阈值: 'groupfilevalue'
-}
-
-const RequestType: CfgKeyMap = {
-  请求超时时间: 'timeout',
-  代理开关: 'proxy.switch'
-}
-
-/** 数值型配置项：所属配置文件、yaml 字段名，以及取值限制（范围字符串或候选值列表） */
-interface NumberCfgItem {
-  type: ConfigName
-  key: string
-  limit: string | number[]
-}
-
-const NumberCfgType: Record<string, NumberCfgItem> = {
-  抖音评论数量: { type: 'douyin', key: 'numcomments', limit: '1-50' },
-  B站评论数量: { type: 'bilibili', key: 'bilibilinumcomments', limit: '1-20' },
-  快手评论数量: { type: 'kuaishou', key: 'kuaishounumcomments', limit: '1-30' },
-  小红书评论数量: { type: 'xiaohongshu', key: 'numcomment', limit: '1-50' },
-  小红书自动画质大小: { type: 'xiaohongshu', key: 'maxAutoVideoSize', limit: '1-200' },
-  渲染精度: { type: 'app', key: 'renderScale', limit: '50-200' },
-  优先级: { type: 'app', key: 'priority', limit: '0-10000' },
-  API服务端口: { type: 'app', key: 'APIServerPort', limit: '1000-65535' },
-  B站画质偏好: { type: 'bilibili', key: 'videoQuality', limit: [0, 6, 16, 32, 64, 74, 80, 112, 116, 120, 127] },
-  B站自动画质大小: { type: 'bilibili', key: 'maxAutoVideoSize', limit: '1-200' },
-  B站推送画质: { type: 'bilibili', key: 'push.pushVideoQuality', limit: [0, 6, 16, 32, 64, 74, 80, 112, 116, 120, 127] },
-  B站推送大小: { type: 'bilibili', key: 'push.pushMaxAutoVideoSize', limit: '1-200' },
-  // 默认值已放开到 1536MB，而 checkNumberValue 是静默钳制，'5-200' 会把 1536 悄悄写成 200
-  视频拦截阈值: { type: 'upload', key: 'filelimit', limit: '5-4096' },
-  // 下面三项不跟着放大，见 config/default_config/upload.yaml
-  触发压缩阈值: { type: 'upload', key: 'compresstrigger', limit: '5-200' },
-  压缩后的值: { type: 'upload', key: 'compressvalue', limit: '5-200' },
-  群文件上传阈值: { type: 'upload', key: 'groupfilevalue', limit: '5-200' },
-  请求超时时间: { type: 'request', key: 'timeout', limit: '5000-60000' },
-  深色主题: { type: 'app', key: 'Theme', limit: '0-2' }
-}
-
-const SwitchCfgType: CfgKeyMap = {
-  ...APPType,
-  ...DouYinType,
-  ...BilibiliType,
-  ...KuaiShouType,
-  ...XiaohongshuType,
-  ...UploadType,
-  ...RequestType
-}
-
-const FileWitch = {
-  app: APPType,
-  douyin: DouYinType,
-  bilibili: BilibiliType,
-  kuaishou: KuaiShouType,
-  xiaohongshu: XiaohongshuType,
-  upload: UploadType,
-  request: RequestType
-} satisfies Partial<Record<ConfigName, CfgKeyMap>>
-
-const escapeRegex = (str: string): string => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const SwitchCfgReg = new RegExp(`^#kkk设置(${Object.keys(SwitchCfgType).map(escapeRegex).join('|')})\\s*(开启|关闭)$`, 'i')
-const NumberCfgReg = new RegExp(`^#kkk设置(${Object.keys(NumberCfgType).map(escapeRegex).join('|')})\\s*(\\d+)$`, 'i')
-
-// 各表的中文键互不重复，所以直接读 values[key] 就能定位到唯一的配置文件
-const findSwitchTarget = (key: string): { file: ConfigName, field: string } | undefined => {
-  for (const [file, values] of Object.entries(FileWitch) as Array<[ConfigName, CfgKeyMap]>) {
-    const field = values[key]
-    if (field !== undefined) return { file, field }
-  }
-  return undefined
-}
+const readConfig: ConfigReader = file => Config[file]
 
 export class kkkAdmin extends plugin<'message'> {
   constructor () {
@@ -144,13 +18,8 @@ export class kkkAdmin extends plugin<'message'> {
       priority: 100,
       rule: [
         {
-          reg: SwitchCfgReg,
-          fnc: 'ConfigSwitch',
-          permission: 'master'
-        },
-        {
-          reg: NumberCfgReg,
-          fnc: 'ConfigNumber',
+          reg: SETTING_COMMAND_REGEX,
+          fnc: 'ConfigSetting',
           permission: 'master'
         },
         {
@@ -259,42 +128,50 @@ export class kkkAdmin extends plugin<'message'> {
     return true
   }
 
-  async ConfigSwitch (e: CommandEvent): Promise<boolean> {
-    // 命令能派发到这里说明 SwitchCfgReg 已经匹配过，两个捕获组必然存在
-    const regRet = SwitchCfgReg.exec(e.msg)
-    const key = (regRet?.[1] ?? '').replace(/b站/g, 'B站')
-    const target = findSwitchTarget(key)
-    if (!target) {
+  /**
+   * `#kkk设置<项><值>`：校验通过才写配置，写完回总览图并高亮刚改的那一项。
+   *
+   * 非法值回提示、不落盘。主键写失败（用户 yaml 解析不了，YamlReader 拒写）就停、同义旧键也不碰：
+   * 只改了旧键的话，按 `新 ?? 旧` 读的地方仍是旧值、裸读旧键的地方却是新值，比两边都没改更糟。
+   * 主键写成功后同义旧键逐个都写，有没写进去的就如实回一句、不出图，免得回执上印着没存全的值。
+   * 截图失败时 Render 返回 false、宿主不发空消息，这时退回一句纯文本，配置已经落盘不能没有回执。
+   * @param e 触发命令的事件
+   * @returns 命令已处理时为 true；项名没对上时为 false，交还宿主
+   */
+  async ConfigSetting (e: CommandEvent): Promise<boolean> {
+    const command = parseSettingCommand(e.msg)
+    if (!command) return false
+    if (command.status === 'unknown') {
       await e.reply!('配置项不存在')
       return false
     }
-    const is = regRet?.[2] === '开启'
-    Config.modify(target.file, target.field, is)
-    await this.index_Settings(e)
-    return true
-  }
+    if (command.status === 'invalid') {
+      await e.reply!(command.hint)
+      return true
+    }
 
-  async ConfigNumber (e: CommandEvent): Promise<boolean> {
-    const regRet = e.msg.match(NumberCfgReg)
-    if (!regRet) return false
-    const key = (regRet[1] ?? '').replace(/b站/g, 'B站')
-    const type = NumberCfgType[key]
-    if (!type) {
-      await e.reply!('配置项不存在')
-      return false
+    const { item, value, display } = command
+    // videoSendMode 走 ModifyPro('app')：那里会同步写 sendbase64（上传侧按两者取或），不在这边另写一份联动
+    const written = item.file === 'upload' && item.key === 'videoSendMode'
+      ? Config.ModifyPro('app', { videoSendMode: value })
+      : Config.modify(item.file, item.key, value)
+    if (!written) {
+      await e.reply!(`「${item.name}」没能写入 config/config/${item.file}.yaml，这个文件可能有语法错误，修好后再试`)
+      return true
     }
-    const number = checkNumberValue(regRet[2], type.limit)
-    Config.modify(type.type, type.key, number)
-    await this.index_Settings(e)
+    const failedMirrors = item.mirrorKeys.filter(key => !Config.modify(item.file, key, value))
+    if (failedMirrors.length > 0) {
+      await e.reply!(`「${item.name}」已设为${display}，但旧键 ${failedMirrors.join('、')} 没能写入 config/config/${item.file}.yaml，再发一次这条命令补上`)
+      return true
+    }
+    const image = await Render('other/settings', buildSettingsPayload(readConfig, { item, display }))
+    await e.reply!(image || `已将「${item.name}」设为${display}${item.needsRestart ? '，这一项要重启 Bot 才生效' : ''}（总览图没能生成）`)
     return true
   }
 
   async index_Settings (e: CommandEvent): Promise<boolean> {
-    await e.reply!([
-      'KKK 配置页面已迁移到锅巴 Web 面板。',
-      '请安装 guoba-plugin 与 guoba-plugin-web，然后在「插件管理」中选择 kkkkkk-10086。',
-      '现有 #kkk设置<配置项><开启/关闭或数值> 命令仍可继续使用。'
-    ].join('\n'))
+    const image = await Render('other/settings', buildSettingsPayload(readConfig))
+    await e.reply!(image || '设置总览图没能生成。改单项发 #kkk设置<项><值>，完整配置在锅巴面板里看')
     return true
   }
 
@@ -368,26 +245,6 @@ export class kkkAdmin extends plugin<'message'> {
     this.finish('savexhsck')
     return true
   }
-}
-
-/**
- * @param value 要验证的值
- * @param limit 范围字符串（如 '1-100'）或候选值数组（如 [0,64,80]）
- * @returns 钳制后的数值；`limit` 为空时原样返回入参
- */
-function checkNumberValue (value: string | undefined, limit: string | number[]): string | number | undefined {
-  if (!limit) return value
-  const num = Number(value)
-
-  if (Array.isArray(limit)) {
-    return limit.includes(num) ? num : limit[0]
-  }
-
-  // 拆分不足两段时 min/max 为 undefined，比较恒为 false
-  const [min, max] = limit.split('-').map(Number)
-  if (min !== undefined && num < min) return min
-  if (max !== undefined && num > max) return max
-  return num
 }
 
 function removeAllFiles (directory: string): Promise<void> {

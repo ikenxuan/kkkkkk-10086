@@ -189,6 +189,12 @@ export const buildHelpGroups = (): HelpGroup[] => [
         roles: ['master']
       },
       {
+        title: '#kkk设置 + 项名 + 值',
+        description: '在聊天里改开关、数值或单选项；只发 #kkk设置 查看全部可设置项',
+        icon: 'ph:toggle-right-fill',
+        roles: ['master']
+      },
+      {
         title: '锅巴面板',
         description: '在锅巴插件管理中配置 kkkkkk-10086',
         icon: 'ph:sliders-horizontal-fill',

@@ -103,3 +103,43 @@ export interface DouyinSubComment {
   /** 回复的用户昵称 */
   reply_to_username: string
 }
+
+/** 单选项的一个候选 */
+interface SettingOptionView {
+  /** 候选项的中文名 */
+  label: string
+  /** 是不是当前生效的那一项 */
+  active: boolean
+}
+
+/**
+ * `other/settings` 的一条配置项，由 `src/module/settings/command.ts` 的 `buildRow` 构造。
+ *
+ * 用 `kind` + 各控件自己的可选字段而不是判别联合：`buildRow` 先拼公共字段、那时 `item.kind` 还没收窄。
+ */
+export interface SettingRowData {
+  /** 命令里用的项名 */
+  name: string
+  /** 这一行按哪种控件排版 */
+  kind: 'switch' | 'number' | 'choice'
+  /** 一句说明，两行以内 */
+  description: string
+  /** 行首图标键，模板里查不到就按 kind 回落 */
+  icon: string
+  /** 照着发就能生效的一条示例命令 */
+  command: string
+  /** 开关项的当前状态 */
+  on?: boolean
+  /** 数值项的当前值，已拼好单位 */
+  value?: string
+  /** 数值项的合法区间 */
+  range?: string
+  /** 单选项的全部候选 */
+  options?: SettingOptionView[]
+  /** 落盘值不在候选表里时的原值 */
+  unknownValue?: string
+  /** 改完要重启才生效 */
+  needsRestart?: boolean
+  /** 本次刚改的那一项 */
+  changed?: boolean
+}

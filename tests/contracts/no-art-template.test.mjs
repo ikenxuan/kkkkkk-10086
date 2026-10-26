@@ -27,7 +27,7 @@ test('image rendering has no legacy HTML fallback or bridge template', () => {
   assert.doesNotMatch(renderSource, /resources[\\/]template/)
   assert.doesNotMatch(read('src/module/server/index.ts'), /resources[\\/]template[\\/]videoView/)
   assert.doesNotMatch(read('src/apps/admin.ts'), /Render\(['"]admin\/index/)
-  assert.match(read('src/apps/admin.ts'), /锅巴/)
+  assert.match(read('src/apps/admin.ts'), /Render\(['"]other\/settings['"]/)
   assert.equal(fs.existsSync(path.join(root, 'resources', 'react-template', 'bridge.html')), false)
   assert.equal(fs.existsSync(path.join(root, 'resources', 'template')), false)
 })

@@ -35,6 +35,7 @@ export const REACT_TEMPLATE_ROUTES = [
   'other/live-photo-tip',
   'other/qrlogin',
   'other/runtime',
+  'other/settings',
   'other/updateHelp',
   'other/version_warning',
   'statistics/global',
