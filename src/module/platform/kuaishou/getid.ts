@@ -15,7 +15,7 @@ export interface KuaishouWorkId {
  * @param url 分享链接
  * @returns 成功时携带作品 ID，无法识别时为 unresolved
  */
-export default async function GetKuaishouID (url: string): Promise<ParseAttempt<KuaishouWorkId>> {
+export async function GetKuaishouID (url: string): Promise<ParseAttempt<KuaishouWorkId>> {
   const longLink = await new Networks({ url }).getLongLink()
   let result: KuaishouWorkId | undefined
   const warnUnrecognized = (): void => {

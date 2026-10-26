@@ -22,7 +22,7 @@ import { getPluginConstructor } from '../../src/module/loader/index'
 import { parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 import type { getBilibiliID } from '../../src/module/platform/bilibili/getid'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
-import type GetKuaishouID from '../../src/module/platform/kuaishou/getid'
+import type { GetKuaishouID } from '../../src/module/platform/kuaishou/getid'
 import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 
 const getidMocks = vi.hoisted(() => ({

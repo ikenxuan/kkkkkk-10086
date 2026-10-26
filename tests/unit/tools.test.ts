@@ -5,7 +5,7 @@ import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '.
 import type { ParseWorkType } from '../../src/types/database'
 import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bilibili/getid'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
-import type GetKuaishouID from '../../src/module/platform/kuaishou/getid'
+import type { GetKuaishouID } from '../../src/module/platform/kuaishou/getid'
 import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 
 const getKuaishouIDMock = vi.hoisted(() => vi.fn<typeof GetKuaishouID>())

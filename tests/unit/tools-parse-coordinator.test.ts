@@ -11,7 +11,7 @@ import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/mo
 import type { ParseTask } from '../../src/module/utils/parse/ParseScheduler'
 import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bilibili/getid'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
-import type GetKuaishouID from '../../src/module/platform/kuaishou/getid'
+import type { GetKuaishouID } from '../../src/module/platform/kuaishou/getid'
 import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 

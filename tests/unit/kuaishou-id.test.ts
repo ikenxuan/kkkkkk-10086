@@ -24,7 +24,7 @@ globalThis.logger = {
   debug: loggerDebug
 } as unknown as typeof logger
 
-const { default: GetKuaishouID } = await import('../../src/module/platform/kuaishou/getid')
+const { GetKuaishouID } = await import('../../src/module/platform/kuaishou/getid')
 const unresolvedResult = {
   outcome: 'unresolved',
   reason: '快手链接里取不到作品ID: https://v.kuaishou.com/share'
