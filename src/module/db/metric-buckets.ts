@@ -2,9 +2,8 @@
  * `ParseMetricStats` 表的分桶定义与归档函数。
  *
  * 独占一个文件而不是并进 `./statistics`：聚合层和单测都要直接 import 这套桶定义，
- * 而 `@/module/db/index` 里有三个顶层 await，测试一旦静态 import 到它就会连锁炸十个
- * 无关单测（全挂在宿主 `lib/config/config.js`）。所以这里刻意保持**零 import**，
- * 任何层都能安全引用它而不会把 db 单例的初始化拖进来。
+ * 而 `./statistics` 求值期就要加载 sqlite3、经 `Version` 同步读宿主 package.json。
+ * 所以这里刻意保持**零 import**，任何层都能安全引用它而不会把 db 层的求值期副作用拖进来。
  */
 
 /**

@@ -217,7 +217,7 @@ export class DouYin extends Base {
             if (streamForward) await send(streamForward)
           }
 
-          // 15 秒预览排进独立队列即返回，链接按 share_url 形状重建供重启恢复；必须动态 import：livePreview 静态依赖 db 层与 FFmpeg，静态引入会炸掉一批单测
+          // 15 秒预览排进独立队列即返回，链接按 share_url 形状重建供重启恢复；必须动态 import：livePreview 静态引的 FFmpeg 求值期会经 host/Common 去 await 宿主 lib/config，静态引入会炸掉没 mock 这条链的单测
           if (room.webRid) {
             const { enqueueLivePreview } = await import('@/module/platform/live/preview')
             await enqueueLivePreview(this.e, 'douyin', room.webRid, `https://live.douyin.com/${room.webRid}`)

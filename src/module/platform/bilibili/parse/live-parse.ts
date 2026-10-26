@@ -79,7 +79,7 @@ export const parseLiveRoomDetail = async (ctx: LiveParseContext, iddata: Bilibil
     if (streamForward) await ctx.e.reply(streamForward)
   }
 
-  // 15 秒预览排进独立队列；动态 import 是因为 livePreview 静态依赖 db 层与 FFmpeg
+  // 15 秒预览排进独立队列；动态 import 是因为 livePreview 静态引的 FFmpeg 求值期会经 host/Common 去 await 宿主 lib/config，静态引入会炸掉没 mock 这条链的单测
   const { enqueueLivePreview } = await import('@/module/platform/live/preview')
   await enqueueLivePreview(
     ctx.e,

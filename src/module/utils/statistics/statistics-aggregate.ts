@@ -7,8 +7,8 @@ import type { ParseWorkType, StatisticsPlatform } from '@/types/database'
  * 单独成层是为了可验证 —— 计算散在 handler 闭包里时，除了「跑一遍真实命令」没有别的办法验它；
  * 而海报模板的测试用的是手写夹具，只能证明「给模板这些数据能画出来」，证明不了「后端真能算出这些数据」。
  *
- * 桶定义只从 `@/module/db/metric-buckets` 取，本文件绝不 import `@/module/db`：后者有三个顶层
- * await，测试静态 import 到它就会连锁炸十个无关单测（全挂在宿主 `lib/config/config.js`）。
+ * 桶定义只从 `@/module/db/metric-buckets` 取，本文件绝不 import `@/module/db` 的其余模块：
+ * 它们求值期就要加载 sqlite3、同步读宿主 package.json，纯聚合层和它的单测不该背这些。
  */
 
 /** 趋势图回看天数 */
