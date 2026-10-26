@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { RenderContext } from '@/template-sdk/index'
-import { PluginPath } from '@/dir'
+import { PluginPath, TempPath } from '@/dir'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { templateFonts } from '@/module/utils/render/template-fonts'
 import { resolveReactTemplateRoute } from './routes'
@@ -38,10 +38,10 @@ const standaloneEntry = join(PluginPath, 'lib', 'react-template', 'index.mjs')
  *
  * 必须显式传 captureDir，不能依赖 ktr 自己的默认值：它是
  * `process.env.NODE_ENV === 'development' ? resolve('ktr/template') : undefined`，
- * 按 `process.cwd()` 解析 —— 而 Yunzai 启动时 cwd 是宿主根 `E:/Yunzai`
- * （见 `src/dir.ts` 的 `ClientPath = process.cwd()`），
- * 那样会把快照写到 `E:/Yunzai/ktr/template/` 这个不存在的目录去。
- * 这里改成 PluginPath 相对，无论从哪个 cwd 启动都落在本插件的模板树里。
+ * 按 `process.cwd()` 解析 —— 而 Yunzai 启动时 cwd 是宿主根
+ * （见 `src/dir.ts` 的 `ClientPath`；本插件的渲染临时目录 `TempPath` 也由它派生），
+ * 那样会把快照写到 `<宿主根>/ktr/template/` 这个不存在的目录去。
+ * 所以按 PluginPath 拼，无论从哪个 cwd 启动都落在本插件的模板树里。
  *
  * 默认关闭：捕获会在每次渲染时多写一次磁盘，且快照里含群号/用户昵称等真实数据。
  * `ktr/.gitignore` 的 `template/**\/*.json` 已经挡住这些文件，不会被提交。
@@ -49,7 +49,7 @@ const standaloneEntry = join(PluginPath, 'lib', 'react-template', 'index.mjs')
 const captureDir = process.env.KKK_TEMPLATE_CAPTURE === '1'
   ? join(PluginPath, 'ktr', 'template')
   : undefined
-const renderOutputRoot = join(process.cwd(), 'temp', 'html')
+const renderOutputRoot = join(TempPath, 'html')
 let standaloneModulePromise: Promise<StandaloneModule> | undefined
 
 const loadStandaloneModule = async (): Promise<StandaloneModule> => {

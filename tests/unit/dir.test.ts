@@ -12,6 +12,7 @@ import {
   DefaultConfigPath,
   PluginPath,
   ResourcePath,
+  TempPath,
   UserConfigPath
 } from '../../src/dir'
 
@@ -42,6 +43,11 @@ describe('plugin runtime paths', () => {
 
   it('uses the current working directory as the Yunzai client root', () => {
     expect(normalize(ClientPath)).toBe(normalize(process.cwd()))
+  })
+
+  it('keeps the shared temp directory under the client root, not the plugin', () => {
+    expect(normalize(TempPath)).toBe(join(normalize(process.cwd()), 'temp'))
+    expect(dirname(normalize(TempPath))).toBe(normalize(ClientPath))
   })
 
   it('imports host modules from the client lib directory', async () => {

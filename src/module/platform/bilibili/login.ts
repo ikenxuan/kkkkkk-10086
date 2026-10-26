@@ -2,6 +2,7 @@ import { Common, Config, Render } from '@/module/utils/index'
 import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagi/amagi-client'
 import * as QRCode from 'qrcode'
 import fs from 'node:fs'
+import { join } from 'node:path'
 import { isRecord } from '@/module/utils/primitives/record'
 import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/primitives/avatar'
 import type { MessageEvent } from '@/types/message'
@@ -126,7 +127,8 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
         const qrimg = await QRCode.toDataURL(qrcode.content) // 将二维码URL转换为base64图片
         const base64Data = qrimg ? qrimg.replace(/^data:image\/\w+;base64,/, '') : '' // 提取base64数据
         const buffer = Buffer.from(base64Data, 'base64') // 将base64数据转换为Buffer
-        fs.writeFileSync(`${Common.tempDri.default}BilibiliLoginQrcode.png`, new Uint8Array(buffer)) // 将二维码图片保存到临时目录
+        await Common.mkdir(Common.tempDri.default)
+        fs.writeFileSync(join(Common.tempDri.default, 'BilibiliLoginQrcode.png'), new Uint8Array(buffer)) // 将二维码图片保存到临时目录
 
         // 发送免责声明和二维码
         const disclaimerMsg = await e.reply('免责声明:\n您将通过扫码完成获取哔哩哔哩网页端的用户登录凭证（ck），该ck将用于请求哔哩哔哩WEB API接口。\n本BOT不会上传任何有关你的信息到第三方，所配置的 ck 只会用于请求官方 API 接口。\n我方仅提供视频解析及相关哔哩哔哩内容服务,若您的账号封禁、被盗等处罚与我方无关。\n害怕风险请勿扫码 ~') // 发送免责声明

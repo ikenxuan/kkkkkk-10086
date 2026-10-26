@@ -4,6 +4,7 @@ import path, { join, sep } from 'node:path'
 import { scan } from '@ikenxuan/qrcode'
 import type { HostMessageSegments, MessageContent, MessageElement, MessageEvent, MessageMedia, MessageSegment } from '@/types/message'
 import { Base } from './Base'
+import { TempPath } from '@/dir'
 import { resolveUseDarkTheme } from '@/module/utils/render/theme-decision'
 import Config from '@/module/utils/config/Config'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
@@ -71,7 +72,7 @@ class Tools {
   readonly videoPreviews = new Map<string, VideoPreview>()
 
   constructor () {
-    const defaultPath = join(Version.clientPath, 'temp', Version.pluginName)
+    const defaultPath = join(TempPath, Version.pluginName)
     this.tempDri = {
       default: defaultPath,
       video: join(defaultPath, 'kkkdownload', 'video') + sep,
@@ -326,9 +327,10 @@ class Tools {
 
   async removeFile (dirname: string, force = false): Promise<boolean> {
     if (!Config.app.removeCache && !force) return true
+    // 归一化只给日志看：Linux 上 `\` 是合法文件名字符，拿替换后的路径去 unlink 会删错或删不掉
     const normalizedPath = dirname.replace(/\\/g, '/')
     try {
-      await fs.promises.unlink(normalizedPath)
+      await fs.promises.unlink(dirname)
       kkkLogger.mark(`缓存文件: ${normalizedPath} 删除成功！`)
       return true
     } catch (error: unknown) {

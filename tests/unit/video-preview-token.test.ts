@@ -10,11 +10,17 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
  * - 以前没登记的文件名会回落到临时目录里找，临时目录里谁的文件都能按名字拉走。
  */
 
-// Tools 在模块求值时就按 clientPath 定死临时目录，所以目录要在 hoisted 里先建好
+// Tools 在模块求值时就按 TempPath 定死临时目录，所以目录要在 hoisted 里先建好；不替换的话视频会写进仓库真实的 temp/
 const state = await vi.hoisted(async () => {
   const [nodeFs, nodePath, nodeOs] = await Promise.all([import('node:fs'), import('node:path'), import('node:os')])
-  return { clientPath: nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'kkk-preview-')) }
+  const clientPath = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'kkk-preview-'))
+  return { clientPath, tempPath: nodePath.join(clientPath, 'temp') }
 })
+
+vi.mock('../../src/dir', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/dir')>(),
+  TempPath: state.tempPath
+}))
 
 vi.mock('../../src/module/utils/host/Base', () => ({
   Base: { getBotAdapterName: () => '' }
@@ -26,7 +32,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class NetworksMock {}
 }))
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
-  default: { clientPath: state.clientPath, pluginName: 'preview-test' }
+  default: { pluginName: 'preview-test' }
 }))
 
 const { default: Common } = await import('../../src/module/utils/host/Common')

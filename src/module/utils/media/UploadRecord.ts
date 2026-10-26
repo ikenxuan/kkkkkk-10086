@@ -7,6 +7,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { importHost } from '@/runtime/import-host'
 
 type ProtobufValue = {
   [key: number]: ProtobufValue | ProtobufValue[] | number | string | Buffer | undefined
@@ -114,13 +115,29 @@ try {
   core = icqq.core as unknown as Core
 } catch {
   try {
-    const icqq = await import(`file://${process.cwd()}/plugins/ICQQ-Plugin/node_modules/icqq/lib/index.js`)
-    core = icqq.core as Core
+    const icqq = await importHost<{ core: Core }>('plugins', 'ICQQ-Plugin', 'node_modules', 'icqq', 'lib', 'index.js')
+    core = icqq.core
   } catch { }
 }
 
 const TMP_DIR = os.tmpdir()
 const IS_WIN = os.platform() === 'win32'
+
+/**
+ * `file://` 地址还原成本地路径，照 icqq `lib/message/image.js:229-230` 的剥法：只剥 `file://` 这 7 个字符。
+ * Windows 上剥完若是 `/X:` 再砍一个斜杠（`file:///E:/a` → `E:/a`）；POSIX 上那个斜杠就是根目录，必须留着。
+ * 与 icqq 不同的两处：只认 `/X:` 而不是任意前导 `/`，否则 Windows 上 `file:///tmp/a` 会被砍成相对路径；
+ * 不把 `%20` 还原成空格，与宿主 `lib/util.js` 的 `Buffer()` 一致（它也只剥前缀），免得同一个地址两条路径解析出两个文件。
+ * @param file 调用方传入的地址；不带 `file://` 的原样返回
+ * @param isWin 是否按 Windows 路径处理，缺省取运行平台
+ * @returns 可直接交给 `fs` 的本地路径
+ */
+export function stripFileScheme (file: string, isWin = IS_WIN): string {
+  if (!file.startsWith('file://')) return file
+  const local = file.slice('file://'.length)
+  return isWin && /^\/[A-Za-z]:/.test(local) ? local.slice(1) : local
+}
+
 const md5 = (data: crypto.BinaryLike): Buffer => crypto.createHash('md5').update(data).digest()
 const uuid = (): `${string}-${string}-${string}-${string}-${string}` => crypto.randomUUID()
 
@@ -348,10 +365,7 @@ async function prepareAudioFile (file: RecordSource): Promise<string> {
         throw new Error(`下载音频文件失败: ${error}`)
       }
     } else if (file.startsWith('file://') || await fs.promises.access(file).then(() => true).catch(() => false)) {
-      let localFile = file.replace(/^file:\/\/\//, '')
-      // Windows 系统可能需要移除前导斜杠
-      if (IS_WIN && localFile.startsWith('/')) localFile = localFile.slice(1)
-      await fs.promises.copyFile(localFile, filePath)
+      await fs.promises.copyFile(stripFileScheme(file), filePath)
     } else {
       throw new Error('提供的路径不是有效的文件、URL 或 base64 数据。')
     }

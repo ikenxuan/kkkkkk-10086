@@ -20,7 +20,7 @@ const clientPath = ClientPath
 
 export default {
   get version (): string {
-    return readPackageMetadata(`${pluginPath}/package.json`).version
+    return readPackageMetadata(join(PluginPath, 'package.json')).version
   },
   pluginName,
   pluginPath,
