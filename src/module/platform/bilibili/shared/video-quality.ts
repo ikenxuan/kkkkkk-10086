@@ -93,7 +93,7 @@ export const bilibiliProcessVideos = async <T extends BilibiliVideoStream & { ba
   const hardLimit = Config.upload.usefilelimit ? Config.upload.filelimit : undefined
   // 任一填 0 表示该路不设限，靠 filter 滤掉
   const limits = [preferredMaxSize, hardLimit].filter((value): value is number => typeof value === 'number' && value > 0)
-  // 兜底 100：两项在 src/types/config.ts 里都是可选字段，缺省时 `size <= undefined` 恒为 false，每条流都被判超限、直接掉进最低画质兜底，自动挡形同废掉
+  // 兜底 100：两项在 src/types/config/bilibili.ts 与 upload.ts 里都是可选字段，缺省时 `size <= undefined` 恒为 false，每条流都被判超限、直接掉进最低画质兜底，自动挡形同废掉
   const maxSize = limits.length > 0 ? Math.min(...limits) : 100
   kkkLogger.info('最大允许大小:', maxSize, 'MB')
 

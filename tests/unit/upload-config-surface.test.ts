@@ -4,7 +4,7 @@
  * 一个 upload 配置键要真正可用，得同时出现在四个地方：
  *
  * 1. `config/default_config/upload.yaml` —— 用户拿到的默认值；
- * 2. `UploadConfig`（`src/types/config.ts`）—— 读取侧的类型；
+ * 2. `UploadConfig`（`src/types/config/upload.ts`）—— 读取侧的类型；
  * 3. `APP_UPLOAD_KEYS`（`src/module/utils/config/Config.ts`）—— 老版本把这些键写在 `app`
  *    段里，写入时要被分流回 upload.yaml；
  * 4. 锅巴面板的 `upload.*` 表单项 —— 没有这一条，用户只能手改 yaml。

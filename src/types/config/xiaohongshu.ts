@@ -1,0 +1,11 @@
+import type { VideoQuality } from '@/types/platform'
+
+export interface XiaohongshuConfig {
+  switch?: boolean
+  sendContent?: Array<'info' | 'image' | 'video' | 'comment'>
+  numcomment?: number
+  /** 画质偏好：adapt 按 maxAutoVideoSize 自动选，其余为固定画质 */
+  videoQuality?: VideoQuality
+  /** 自动画质模式下的视频体积上限，单位 MB */
+  maxAutoVideoSize?: number
+}

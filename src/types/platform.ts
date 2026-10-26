@@ -4,6 +4,10 @@ export type Platform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 
 export type VideoQuality = '540p' | '720p' | '1080p' | '2k' | '4k' | 'adapt'
 
+export type DanmakuFontSize = 'small' | 'medium' | 'large'
+export type VerticalMode = 'off' | 'standard' | 'force'
+export type VideoCodec = 'h264' | 'h265' | 'av1'
+
 export interface FileTitle {
   originTitle?: string
   timestampTitle?: string
