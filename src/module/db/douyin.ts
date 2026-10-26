@@ -79,7 +79,7 @@ export class DouyinDBBase {
       kkkLogger.debug('[DouyinDB] 数据库模型同步成功')
       kkkLogger.debug('[DouyinDB] 正在同步配置订阅...')
       kkkLogger.debug('[DouyinDB] 配置项数量:', Config.pushlist.douyin?.length || 0)
-      await this.syncConfigSubscriptions(Config.pushlist.douyin || [])
+      if (!Config.pushlistParseFailed()) await this.syncConfigSubscriptions(Config.pushlist.douyin || [])
       kkkLogger.debug('[DouyinDB] 配置订阅同步成功')
       kkkLogger.debug(logger.green('--------------------------[DouyinDB] 初始化数据库完成--------------------------'))
     } catch (error) {

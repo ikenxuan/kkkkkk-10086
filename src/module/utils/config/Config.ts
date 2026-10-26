@@ -33,7 +33,7 @@ export type {
   BilibiliPushItem as bilibiliPushItem
 } from '@/types/config'
 import { isRecord } from '@/module/utils/primitives/record'
-import { recordConfigParseFailure, recordConfigParseSuccess } from './config-health'
+import { getDegradedConfigSnapshot, recordConfigParseFailure, recordConfigParseSuccess } from './config-health'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 const APP_UPLOAD_KEYS = new Set([
@@ -147,6 +147,7 @@ type ConfigService = PluginConfigMap & {
   /** 运行时的 Proxy 会转发这个方法，业务代码里以 `Config.getConfig?.(name)` 的形式调用 */
   getConfig: Cfg['getConfig']
   syncConfigToDatabase: Cfg['syncConfigToDatabase']
+  pushlistParseFailed: Cfg['pushlistParseFailed']
   initCfg: Cfg['initCfg']
   closeWatchers: Cfg['closeWatchers']
 }
@@ -472,19 +473,33 @@ export class Cfg {
 
   async syncPushlistToDatabase (): Promise<void> {
     const { getDouyinDB, getBilibiliDB } = await import('@/module/db/index')
+    // 两个平台各自兜错：一个库打不开时另一个的过滤词照常对账
+    const failures: unknown[] = []
     try {
       const pushlistConfig = this.getDefOrConfig('pushlist')
       if (pushlistConfig.douyin?.length) {
-        await this.syncFilterConfigToDb(pushlistConfig.douyin, await getDouyinDB(), 'sec_uid')
+        try {
+          await this.syncFilterConfigToDb(pushlistConfig.douyin, await getDouyinDB(), 'sec_uid')
+        } catch (error: unknown) {
+          failures.push(error)
+          kkkLogger.error('[DouyinDB] 同步pushlist配置到数据库失败:', error)
+        }
       }
       if (pushlistConfig.bilibili?.length) {
-        await this.syncFilterConfigToDb(pushlistConfig.bilibili, await getBilibiliDB(), 'host_mid')
+        try {
+          await this.syncFilterConfigToDb(pushlistConfig.bilibili, await getBilibiliDB(), 'host_mid')
+        } catch (error: unknown) {
+          failures.push(error)
+          kkkLogger.error('[BilibiliDB] 同步pushlist配置到数据库失败:', error)
+        }
       }
-      kkkLogger.info('[Config] pushlist的过滤配置已同步到数据库')
+      if (failures.length === 0) kkkLogger.info('[Config] pushlist的过滤配置已同步到数据库')
     } catch (error: unknown) {
       kkkLogger.error('[Config] 同步pushlist配置到数据库失败:', error)
       throw error
     }
+    // 照旧以拒绝收尾：watcher 靠它打「文件监听同步数据库失败」，它的 finally 照常跑订阅对账
+    if (failures.length > 0) throw failures[0]
   }
 
   async syncFilterConfigToDb<
@@ -594,19 +609,40 @@ export class Cfg {
     return added
   }
 
+  /**
+   * 用户的 pushlist.yaml 当前是否解析失败，为真时调用方跳过订阅同步、库原样保留。
+   * 解析失败的 pushlist 整份退回默认值 null，拿它对账会删光订阅、过滤词和推送去重缓存，修好文件后一天内的内容还会重推一遍。
+   * 先读一次再查登记：登记只反映最近一次解析，watcher 清掉缓存后不读，查到的还是改好之前那次的结果。
+   * @returns 解析失败返回 true
+   */
+  pushlistParseFailed (): boolean {
+    this.getConfig('pushlist')
+    return getDegradedConfigSnapshot().some(entry => entry.directory === 'config' && entry.file === 'pushlist.yaml')
+  }
+
   async syncConfigToDatabase (): Promise<void> {
     try {
+      if (this.pushlistParseFailed()) return
       const pushCfg = this.getDefOrConfig('pushlist')
       const { getDouyinDB, getBilibiliDB } = await import('@/module/db/index')
-      if (pushCfg.bilibili) {
+      // 两个平台各自兜错：一个库打不开（文件被锁）时另一个照常对账，否则它删掉的订阅会继续推送
+      let synced = true
+      try {
+        // null / 缺键与 [] 同义，和 db 层 init 的启动对账一致；跳过的话删光的订阅会一直留在库里和推送列表上
         const bilibiliDB = await getBilibiliDB()
-        await bilibiliDB.syncConfigSubscriptions(pushCfg.bilibili)
+        await bilibiliDB.syncConfigSubscriptions(pushCfg.bilibili || [])
+      } catch (error: unknown) {
+        synced = false
+        kkkLogger.error('[BilibiliDB] 同步配置到数据库失败:', error)
       }
-      if (pushCfg.douyin) {
+      try {
         const douyinDB = await getDouyinDB()
-        await douyinDB.syncConfigSubscriptions(pushCfg.douyin)
+        await douyinDB.syncConfigSubscriptions(pushCfg.douyin || [])
+      } catch (error: unknown) {
+        synced = false
+        kkkLogger.error('[DouyinDB] 同步配置到数据库失败:', error)
       }
-      kkkLogger.debug('[BilibiliDB] + [DouyinDB] 配置已同步到数据库')
+      if (synced) kkkLogger.debug('[BilibiliDB] + [DouyinDB] 配置已同步到数据库')
     } catch (error: unknown) {
       kkkLogger.error('同步配置到数据库失败:', error)
     }

@@ -34,12 +34,11 @@ export const normalizePushTypes = (pushTypes: unknown): DouyinPushType[] => {
 }
 
 export const syncConfigToDatabase = async (): Promise<void> => {
-  if (!Config.pushlist.douyin || Config.pushlist.douyin.length === 0) {
-    return
-  }
-
+  if (Config.pushlistParseFailed()) return
+  // 列表在 await 之前取：等库期间 yaml 被改坏的话，之后再读拿到的是退回默认值的 null，会按空列表清库
+  const pushList = Config.pushlist.douyin || []
   const douyinDB = await getDouyinDB()
-  await douyinDB.syncConfigSubscriptions(Config.pushlist.douyin)
+  await douyinDB.syncConfigSubscriptions(pushList)
 }
 
 /**

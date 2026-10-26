@@ -305,6 +305,128 @@ describe('Cfg', () => {
     expect(database.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith([])
   })
 
+  it.each(['douyin', 'bilibili'] as const)('%s 键为 null 时按空列表同步给数据库', async (platform) => {
+    const root = await createPushlistRoot()
+    // 只写被测平台的留空键（`douyin:` 解析为 null），另一个平台缺键、回落到 default 的 []
+    await writeFile(join(root, 'config', 'config', 'pushlist.yaml'), `${platform}:\n`)
+    const cfg = createCfg(root)
+    const database = platform === 'douyin' ? dbMocks : bilibiliDbMocks
+
+    await cfg.syncConfigToDatabase()
+
+    expect(cfg.pushlist[platform]).toBeNull()
+    expect(database.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith([])
+  })
+
+  const isolationPushlist: PushlistConfig = {
+    douyin: [{ switch: true, sec_uid: 'sec-1', short_id: '123', group_id: ['group-1:bot-1'], remark: '博主' }],
+    bilibili: [{ switch: true, host_mid: 42, group_id: ['group-1:bot-1'], remark: 'UP主' }]
+  }
+
+  // 两种抛法各占一个平台：B站库打不开（getter 抛）、抖音对账写库时抛
+  it.each([
+    { failing: 'bilibili', healthy: 'douyin', label: '[BilibiliDB]' },
+    { failing: 'douyin', healthy: 'bilibili', label: '[DouyinDB]' }
+  ] as const)('$failing 那一步抛错时 $healthy 照常同步，错误日志点名 $failing', async ({ failing, healthy, label }) => {
+    const root = await createPushlistRoot()
+    await writeFile(join(root, 'config', 'config', 'pushlist.yaml'), YAML.stringify(isolationPushlist))
+    const cfg = createCfg(root)
+    const failure = new Error('SQLITE_BUSY')
+    if (failing === 'bilibili') dbGetters.getBilibiliDB.mockRejectedValueOnce(failure)
+    else dbMocks.syncConfigSubscriptions.mockRejectedValueOnce(failure)
+    const healthyDatabase = healthy === 'douyin' ? dbMocks : bilibiliDbMocks
+
+    await cfg.syncConfigToDatabase()
+
+    expect(healthyDatabase.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith(isolationPushlist[healthy])
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(`${label} 同步配置到数据库失败:`, failure)
+    expect(logger.debug).not.toHaveBeenCalledWith('[BilibiliDB] + [DouyinDB] 配置已同步到数据库')
+  })
+
+  it('两个平台都同步成功才打汇总 debug', async () => {
+    const root = await createPushlistRoot()
+    await writeFile(join(root, 'config', 'config', 'pushlist.yaml'), YAML.stringify(isolationPushlist))
+    const cfg = createCfg(root)
+
+    await cfg.syncConfigToDatabase()
+
+    expect(bilibiliDbMocks.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith(isolationPushlist.bilibili)
+    expect(dbMocks.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith(isolationPushlist.douyin)
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.debug).toHaveBeenCalledWith('[BilibiliDB] + [DouyinDB] 配置已同步到数据库')
+  })
+
+  // 抖音库打不开（getter 抛）、B站读过滤词时抛；getFilterTags 排在最后，被调到说明那个平台对账跑完了
+  it.each([
+    { failing: 'douyin', healthy: 'bilibili', label: '[DouyinDB]' },
+    { failing: 'bilibili', healthy: 'douyin', label: '[BilibiliDB]' }
+  ] as const)('过滤配置：$failing 那一步抛错时 $healthy 照常同步，错误日志点名 $failing', async ({ failing, healthy, label }) => {
+    const root = await createPushlistRoot()
+    await writeFile(join(root, 'config', 'config', 'pushlist.yaml'), YAML.stringify(isolationPushlist))
+    const cfg = createCfg(root)
+    const failure = new Error('SQLITE_BUSY')
+    if (failing === 'douyin') dbGetters.getDouyinDB.mockRejectedValueOnce(failure)
+    else bilibiliDbMocks.getFilterWords.mockRejectedValueOnce(failure)
+    const healthyDatabase = healthy === 'douyin' ? dbMocks : bilibiliDbMocks
+    const healthyId = healthy === 'douyin' ? 'sec-1' : 42
+
+    await expect(cfg.syncPushlistToDatabase()).rejects.toBe(failure)
+
+    expect(healthyDatabase.getFilterTags).toHaveBeenCalledExactlyOnceWith(healthyId)
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(`${label} 同步pushlist配置到数据库失败:`, failure)
+    expect(logger.info).not.toHaveBeenCalledWith('[Config] pushlist的过滤配置已同步到数据库')
+  })
+
+  it('过滤配置：两个平台都同步成功才打汇总 info', async () => {
+    const root = await createPushlistRoot()
+    await writeFile(join(root, 'config', 'config', 'pushlist.yaml'), YAML.stringify(isolationPushlist))
+    const cfg = createCfg(root)
+
+    await expect(cfg.syncPushlistToDatabase()).resolves.toBeUndefined()
+
+    expect(dbMocks.getFilterTags).toHaveBeenCalledExactlyOnceWith('sec-1')
+    expect(bilibiliDbMocks.getFilterTags).toHaveBeenCalledExactlyOnceWith(42)
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith('[Config] pushlist的过滤配置已同步到数据库')
+  })
+
+  it('pushlist.yaml 解析失败时不同步订阅', async () => {
+    const root = await createPushlistRoot()
+    const file = join(root, 'config', 'config', 'pushlist.yaml')
+    await writeFile(file, 'douyin: [broken\n')
+    const cfg = createCfg(root)
+
+    await cfg.syncConfigToDatabase()
+
+    expect(dbGetters.getDouyinDB).not.toHaveBeenCalled()
+    expect(dbGetters.getBilibiliDB).not.toHaveBeenCalled()
+    expect(dbMocks.syncConfigSubscriptions).not.toHaveBeenCalled()
+    expect(bilibiliDbMocks.syncConfigSubscriptions).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining(`[Config] 解析配置文件失败，该文件的配置已全部退回默认值: ${file}`),
+      expect.anything()
+    )
+  })
+
+  it('pushlist.yaml 改好后下一次同步照常对账，不被上一次的解析失败登记挡住', async () => {
+    const root = await createPushlistRoot()
+    const file = join(root, 'config', 'config', 'pushlist.yaml')
+    await writeFile(file, 'douyin: [broken\n')
+    const cfg = createCfg(root)
+    await cfg.syncConfigToDatabase()
+    expect(dbMocks.syncConfigSubscriptions).not.toHaveBeenCalled()
+
+    // 先撤监听再改文件，免得 watcher 自己再同步一次、让调用计数取决于文件事件的时序
+    await cfg.closeWatchers()
+    await writeFile(file, 'douyin: []\nbilibili: []\n')
+    // 等价于 watcher 收到 change 时清缓存；登记里仍是改好之前那次的失败
+    delete cfg.config['config.pushlist']
+    await cfg.syncConfigToDatabase()
+
+    expect(dbMocks.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith([])
+    expect(bilibiliDbMocks.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith([])
+  })
+
   it('All 将 getter 初始化失败直接抛出，不当成空数据库', async () => {
     const root = await createPushlistRoot()
     const cfg = createCfg(root)

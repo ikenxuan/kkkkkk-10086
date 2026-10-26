@@ -18,7 +18,7 @@ const pluginRoot = join(tmpdir(), `kkkkkk-db-disposal-${process.pid}`)
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { pluginPath: pluginRoot } }))
 
 vi.mock('../../src/module/utils/config/Config', () => ({
-  default: { pushlist: { douyin: [], bilibili: [] } }
+  default: { pushlist: { douyin: [], bilibili: [] }, pushlistParseFailed: () => false }
 }))
 
 globalThis.logger = {

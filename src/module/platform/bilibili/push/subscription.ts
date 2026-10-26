@@ -19,12 +19,11 @@ export const normalizeBilibiliPushTypes = (pushTypes: unknown): BilibiliPushType
 }
 
 export const syncConfigToDatabase = async (): Promise<void> => {
-  if (!Config.pushlist.bilibili || Config.pushlist.bilibili.length === 0) {
-    return
-  }
-
+  if (Config.pushlistParseFailed()) return
+  // 列表在 await 之前取：等库期间 yaml 被改坏的话，之后再读拿到的是退回默认值的 null，会按空列表清库
+  const pushList = Config.pushlist.bilibili || []
   const bilibiliDB = await getBilibiliDB()
-  await bilibiliDB.syncConfigSubscriptions(Config.pushlist.bilibili)
+  await bilibiliDB.syncConfigSubscriptions(pushList)
 }
 
 /**

@@ -9,9 +9,12 @@ vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: join(tmpdir(), 'kkkkkk-pushdb-unused') }
 }))
 
-vi.mock('../../src/module/utils/config/Config', () => ({
-  default: { pushlist: { douyin: [], bilibili: [] } }
+const config = vi.hoisted(() => ({
+  pushlist: { douyin: [], bilibili: [] } as Record<string, unknown[] | null>,
+  pushlistParseFailed: (): boolean => false
 }))
+
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 
 globalThis.logger = {
   debug: vi.fn(),
@@ -434,6 +437,104 @@ describe('syncConfigSubscriptions 的空配置清理', () => {
 
     expect(await db.isSubscribed(42, 'group-1')).toBe(false)
     expect(await db.getGroupSubscriptions('group-1')).toEqual([])
+    expect(await db.getFilterWords(42)).toEqual([])
+    expect(await db.getFilterTags(42)).toEqual([])
+    expect(await db.getQuery('SELECT host_mid FROM BilibiliUsers WHERE host_mid = ?', [42])).toBeUndefined()
+  })
+})
+
+describe('init 遇解析失败的 pushlist 保留订阅', () => {
+  afterEach(() => {
+    config.pushlist = { douyin: [], bilibili: [] }
+    config.pushlistParseFailed = () => false
+  })
+
+  /** 关掉旧连接模拟进程退出，之后在同一目录上重新 init，让启动对账真跑一遍 */
+  const closeForRestart = async (db: PushDatabase): Promise<void> => {
+    const index = openDatabases.indexOf(db)
+    if (index !== -1) openDatabases.splice(index, 1)
+    await closeDatabase(db)
+  }
+
+  // 与真实 Config 读到坏文件时一致：整份退回默认值 null，登记报解析失败
+  const breakPushlist = (): void => {
+    config.pushlist = { douyin: null, bilibili: null }
+    config.pushlistParseFailed = () => true
+  }
+
+  const seedDouyin = async (): Promise<string> => {
+    const { db, dataPath } = await createDouyinDB()
+    await db.syncConfigSubscriptions([
+      { switch: true, sec_uid: 'sec-1', short_id: '123', group_id: ['group-1:bot-1'], remark: '博主' }
+    ])
+    await db.addAwemeCache('aweme-1', 'sec-1', 'group-1')
+    await db.addFilterWord('sec-1', '恰饭')
+    await db.addFilterTag('sec-1', '广告')
+    await closeForRestart(db)
+    return dataPath
+  }
+
+  const seedBilibili = async (): Promise<string> => {
+    const { db, dataPath } = await createBilibiliDB()
+    await db.syncConfigSubscriptions([
+      { switch: true, host_mid: 42, group_id: ['group-1:bot-1'], remark: 'UP主' }
+    ])
+    await db.addDynamicCache('dynamic-1', 42, 'group-1')
+    await db.addFilterWord(42, '恰饭')
+    await db.addFilterTag(42, '广告')
+    await closeForRestart(db)
+    return dataPath
+  }
+
+  it('抖音：解析失败时订阅、推送缓存、过滤词都还在', async () => {
+    const dataPath = await seedDouyin()
+    breakPushlist()
+
+    const db = await new DouyinDBBase(dataPath).init()
+    openDatabases.push(db)
+
+    expect(await db.isSubscribed('sec-1', 'group-1')).toBe(true)
+    expect(await db.isAwemePushed('aweme-1', 'sec-1', 'group-1')).toBe(true)
+    expect(await db.getFilterWords('sec-1')).toEqual(['恰饭'])
+    expect(await db.getFilterTags('sec-1')).toEqual(['广告'])
+  })
+
+  it('抖音对照：解析成功、键为 null 时按空列表清掉', async () => {
+    const dataPath = await seedDouyin()
+    config.pushlist = { douyin: null, bilibili: null }
+
+    const db = await new DouyinDBBase(dataPath).init()
+    openDatabases.push(db)
+
+    expect(await db.isSubscribed('sec-1', 'group-1')).toBe(false)
+    expect(await db.isAwemePushed('aweme-1', 'sec-1', 'group-1')).toBe(false)
+    expect(await db.getDouyinUser('sec-1')).toBeNull()
+    expect(await db.getFilterWords('sec-1')).toEqual([])
+    expect(await db.getFilterTags('sec-1')).toEqual([])
+  })
+
+  it('B站：解析失败时订阅、推送缓存、过滤词都还在', async () => {
+    const dataPath = await seedBilibili()
+    breakPushlist()
+
+    const db = await new BilibiliDBBase(dataPath).init()
+    openDatabases.push(db)
+
+    expect(await db.isSubscribed(42, 'group-1')).toBe(true)
+    expect(await db.isDynamicPushed('dynamic-1', 42, 'group-1')).toBe(true)
+    expect(await db.getFilterWords(42)).toEqual(['恰饭'])
+    expect(await db.getFilterTags(42)).toEqual(['广告'])
+  })
+
+  it('B站对照：解析成功、键为 null 时按空列表清掉', async () => {
+    const dataPath = await seedBilibili()
+    config.pushlist = { douyin: null, bilibili: null }
+
+    const db = await new BilibiliDBBase(dataPath).init()
+    openDatabases.push(db)
+
+    expect(await db.isSubscribed(42, 'group-1')).toBe(false)
+    expect(await db.isDynamicPushed('dynamic-1', 42, 'group-1')).toBe(false)
     expect(await db.getFilterWords(42)).toEqual([])
     expect(await db.getFilterTags(42)).toEqual([])
     expect(await db.getQuery('SELECT host_mid FROM BilibiliUsers WHERE host_mid = ?', [42])).toBeUndefined()

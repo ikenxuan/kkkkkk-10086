@@ -113,7 +113,7 @@ export class BilibiliDBBase {
       kkkLogger.debug('[BilibiliDB] 数据库模型同步成功')
       kkkLogger.debug('[BilibiliDB] 正在同步配置订阅...')
       kkkLogger.debug('[BilibiliDB] 配置项数量:', Config.pushlist.bilibili?.length || 0)
-      await this.syncConfigSubscriptions(Config.pushlist.bilibili || [])
+      if (!Config.pushlistParseFailed()) await this.syncConfigSubscriptions(Config.pushlist.bilibili || [])
       kkkLogger.debug('[BilibiliDB] 配置订阅同步成功')
       kkkLogger.debug(logger.green('--------------------------[BilibiliDB] 初始化数据库完成--------------------------'))
     } catch (error) {
