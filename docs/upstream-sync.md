@@ -177,6 +177,12 @@
 - **`ff54ba57` 的 `touchAwemeCache`**：本仓 `KEEP_PER_TARGET` 保证每个订阅目标最新 100 条永远受保护，与清理跑在续期之前还是之后无关，免疫上游那个顺序陷阱，还多覆盖 B站直播场次。两套都上只会把陷阱引进来。
 - **axios 换回官方包**：`axios` 是别名 `npm:@karinjs/axios`，官方发布的版本号在本仓没有意义。别名是宿主 TRSS-Yunzai 生态的统一选择（`sqlite3` 同款），换回官方等于单方面脱队、可能和宿主及其他插件的 axios 行为分叉，而在装的这版没有已知影响本仓的缺陷（用户 2026-09-18 裁决）。
 
+### 8. 错误卡片 reason 的标签按 `platform.message` 判，不按 `raw`（本仓修复，偏离上游）
+
+上游 `packages/core/ktr/template/other/handlerError/components/handlerError.tsx:742`（按 `f7656b43` 取，该文件最后一次改动是 `f764ca7a`）写的是 `{data.amagi.raw ? '错误说明' : '平台原文'}`。`raw` 只收字符串响应体，于是「没有 raw」里混着两种情况：平台回了带文案的 JSON（reason 确是平台原文），和压根没拿到响应 —— 网络失败、超时、参数校验，那时 reason 是 amagi 自己写的句子，照上游会被印成「平台原文」。
+
+本仓改按 `ErrorHandler/diagnostics.ts` 的 `collectAmagiDetail` 输出的 `fromPlatform`（`platform.message` 是非空字符串）判：amagi 的 `fromVerdict` 把 `extractPlatformMessage` 取到的同一句同时填进 `message` 与 `platform.message`，其余造错路径都不写 `platform.message`，所以它在场时 reason 必然是平台原文（用户 2026-10-26 拍板）。下一轮同步不要改回按 `raw` 判。
+
 ## 已决：三处 B站 调用刻意匿名取（本仓与上游的一处语义分叉）
 
 v7 下 cookie 由 `createClient({ cookies, request })` 实例自带，调用点不传就走实例 cookie，这一点本仓与上游一致。

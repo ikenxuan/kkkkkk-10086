@@ -1,3 +1,5 @@
+import type { AmagiError as AmagiErrorContract } from '@ikenxuan/amagi'
+
 import Version from '@/module/utils/diagnostics/Version'
 import { isRecord } from '@/module/utils/primitives/record'
 import { readRiskVoucher } from '@/module/platform/bilibili/risk-voucher'
@@ -129,6 +131,29 @@ const resolveFailureAdvice = (
 }
 
 /**
+ * 接口、接口地址、建议三项的取值，诊断行与 amagi 块共用这一份，两处印出来的才不会是两套说法。
+ * @param platform 平台名，用来选那句建议
+ * @param method 接口方法名，给不出时退到 `meta.endpoint`
+ * @param error 原始失败对象，判 voucher 要从根上走路径
+ * @param inner amagi v7 的结构化错误契约
+ * @param meta 信封上的 `meta`
+ * @param code 已经取好的业务码
+ * @returns 三项的值，取不到的是空串
+ */
+const describeCall = (
+  platform: string,
+  method: string | undefined,
+  error: unknown,
+  inner: Record<string, unknown>,
+  meta: Record<string, unknown>,
+  code: string
+) => ({
+  endpoint: pick(method, meta.endpoint),
+  requestUrl: pick(inner.requestUrl, inner.request_url),
+  advice: resolveFailureAdvice(platform, code, inner, error)
+})
+
+/**
  * 把 amagi v7 的分层报错整理成键值对，供模板的故障详情区独立展示。
  *
  * 两条出卡路径共用（`Base.ts` 的 `buildApiErrorImage`、`render.ts` 的 `renderErrorReport`）：
@@ -165,16 +190,17 @@ export const collectApiDiagnostics = (
   const code = pick(platformError.code, record.code)
   const durationMs = asText(meta.durationMs)
   const issues = Array.isArray(inner.issues) ? inner.issues : []
+  const call = describeCall(platform, method, error, inner, meta, code)
 
   return [
     { label: '平台', value: pick(platform, meta.platform) },
-    { label: '接口', value: pick(method, meta.endpoint) },
+    { label: '接口', value: call.endpoint },
     { label: '业务码', value: code },
     { label: '错误分类', value: [asText(inner.kind), asText(inner.code)].filter(Boolean).join('/') },
     // 这三个 v6 键留着兜底：v7 的 compat 导出仍声明它们，而 toFailureEnvelope 的合成分支就是承认残缺形状在生产里真实存在
     { label: '请求类型', value: pick(inner.requestType, inner.request_type) },
     { label: '错误描述', value: pick(inner.message, platformError.message, inner.errorDescription, inner.amagiMessage) },
-    { label: '接口地址', value: pick(inner.requestUrl, inner.request_url) },
+    { label: '接口地址', value: call.requestUrl },
     { label: 'HTTP 状态', value: [asText(http.status), asText(http.statusText)].filter(Boolean).join(' ') },
     { label: '可重试', value: typeof inner.retryable === 'boolean' ? (inner.retryable ? '是' : '否') : '' },
     { label: '请求次数', value: asText(meta.attempts) },
@@ -187,6 +213,88 @@ export const collectApiDiagnostics = (
         .filter(Boolean)
         .join('；')
     },
-    { label: '建议', value: resolveFailureAdvice(platform, code, inner, error) }
+    { label: '建议', value: call.advice }
   ].filter(item => item.value !== '')
+}
+
+/** 只认有限数字：`NaN` / 字符串数字印到格子里都像解析出错 */
+const asFiniteNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined
+
+/** amagi 的 12 个错误大类。`satisfies` 让 amagi 加一类时这里编译失败，模板侧手写的联合才不会悄悄落后 */
+const AMAGI_ERROR_KINDS = {
+  validation: true,
+  auth: true,
+  rate_limit: true,
+  risk: true,
+  not_found: true,
+  forbidden: true,
+  unavailable: true,
+  network: true,
+  timeout: true,
+  parse: true,
+  internal: true,
+  unknown: true
+} as const satisfies Record<AmagiErrorContract['kind'], true>
+
+/**
+ * 模板按 kind 查处置提示表，认不出的 kind 会让整张卡渲染失败，所以这里先收窄。
+ * @param value 契约上的 `kind`
+ * @returns 是 amagi 已知大类时为 true
+ */
+const isAmagiErrorKind = (value: unknown): value is keyof typeof AMAGI_ERROR_KINDS =>
+  typeof value === 'string' && Object.hasOwn(AMAGI_ERROR_KINDS, value)
+
+/**
+ * 把 amagi v7 的分层报错整理成卡片「解析库错误诊断」块要的结构化字段。
+ *
+ * 字段集与 {@link collectApiDiagnostics} 是同一份白名单：**不取 `meta.trace`**，卡片会直接发回群里，
+ * 而 trace 里每条 URL 都带签名参数（上游会印，本仓不印，这是对用户的承诺）；
+ * `issues` 只留 `path` 与 `message`，`received` 可能就是 cookie 本身。
+ * 响应体原文也不在这里取：模板的原文框直接用 {@link collectRawBody} 脱敏过的那份，免得多出一条未脱敏的通道。
+ *
+ * 按契约形状认、不用 `instanceof`：`Base.ts` 传进来的是拆好的记录，契约在 `error` 上；`AmagiError` 实例的在 `rawError` 上。
+ *
+ * @param error 抛出来的 `AmagiError`，或 `Base.ts` 整理过的记录
+ * @param platform 调用方知道的平台名，信封没带 `meta.platform`（合成信封）时用它
+ * @param method 接口方法名，给不出时退到 `meta.endpoint`
+ * @returns 结构化诊断字段；不是 amagi v7 失败（kind / code / retryable 不齐、或 kind 认不出）时为 undefined
+ */
+export const collectAmagiDetail = (error: unknown, platform = '', method?: string) => {
+  const record = isRecord(error) ? error : {}
+  const inner = isRecord(record.rawError) ? record.rawError : isRecord(record.error) ? record.error : {}
+  const { kind, code, retryable } = inner
+  if (!isAmagiErrorKind(kind) || typeof code !== 'string' || typeof retryable !== 'boolean') return undefined
+
+  const platformError = isRecord(inner.platform) ? inner.platform : {}
+  const http = isRecord(inner.http) ? inner.http : {}
+  const envelope = isRecord(record.envelope) ? record.envelope : {}
+  const meta = isRecord(envelope.meta) ? envelope.meta : {}
+  const issues = Array.isArray(inner.issues) ? inner.issues : []
+  // 平台名先认信封 meta，契约里的 `platform` 是 `{ code, message }` 业务码对象、不是平台名
+  const platformName = pick(meta.platform, platform)
+  const call = describeCall(platformName, method, error, inner, meta, pick(platformError.code, record.code))
+
+  return {
+    platform: platformName || undefined,
+    kind,
+    code,
+    // 平台原文里可能夹着本机路径（内部错误的 message），同响应体一样先清洗再上卡
+    reason: scrubDumpString(asText(inner.message)),
+    // amagi 的 fromVerdict 把同一句平台文案同时填进 message 与 platform.message，网络失败、超时、参数校验这几条路只有它自己的话、没有 platform.message
+    fromPlatform: asText(platformError.message) !== '',
+    retryable,
+    platformCode: asText(platformError.code) || undefined,
+    httpStatus: asFiniteNumber(http.status),
+    requestId: asText(meta.requestId) || undefined,
+    attempts: asFiniteNumber(meta.attempts),
+    durationMs: asFiniteNumber(meta.durationMs),
+    issues: issues
+      .filter(isRecord)
+      .map(issue => ({ path: asText(issue.path), message: asText(issue.message) }))
+      .filter(issue => issue.path !== '' || issue.message !== ''),
+    endpoint: call.endpoint || undefined,
+    requestUrl: call.requestUrl || undefined,
+    advice: call.advice || undefined
+  }
 }

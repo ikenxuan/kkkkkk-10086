@@ -1,7 +1,27 @@
 import { Chip } from '@heroui/react'
 import { formatDistanceToNow, parse } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { Braces, CircleAlert, Clock, Cpu, FileText, FileWarning, GitBranch, Network, Puzzle, QrCode, Terminal } from 'lucide-react'
+import {
+  Braces,
+  CircleAlert,
+  Clock,
+  Cpu,
+  FileText,
+  FileWarning,
+  Fingerprint,
+  Gauge,
+  GitBranch,
+  Globe,
+  ListChecks,
+  Network,
+  Puzzle,
+  QrCode,
+  Radio,
+  Repeat,
+  ShieldAlert,
+  Terminal,
+  Timer
+} from 'lucide-react'
 import _ from 'lodash'
 import React from 'react'
 import { MdSchedule } from 'react-icons/md'
@@ -13,7 +33,7 @@ import { generateQRCode } from '../../../../utils/QRcode'
 import { isDark as isDarkMode } from '../../../../utils/theme'
 import { getRandomErrorTitle } from './errorTitles'
 import { highlightStack } from './stackHighlight'
-import type { AdapterInfo, BusinessError, LogLevel } from './types'
+import type { AdapterInfo, AmagiErrorKind, BusinessError, ErrorDiagnostic, LogLevel } from './types'
 import type { ApiErrorData } from './types'
 
 /**
@@ -345,14 +365,96 @@ const CardLogo: React.FC<{ src?: string; alt: string }> = ({ src, alt }) => {
   )
 }
 
+/**
+ * amagi 12 个错误大类的中文名与「该怎么办」。
+ *
+ * 印 `kind` 本身对看图的人没用，有用的是它指向哪一类处置：改配置、等一会儿、还是提 issue。
+ */
+const ERROR_KIND_META: Record<AmagiErrorKind, { zh: string; hint: string }> = {
+  validation: { zh: '参数校验', hint: '调用参数不合法，通常是插件自身的问题' },
+  auth: { zh: '身份失效', hint: 'Cookie 缺失或已过期，重新扫码登录即可' },
+  rate_limit: { zh: '触发限流', hint: '请求太频繁，等一会儿再试' },
+  // 风险类远不止人机验证（限流、令牌失效、签名被拒都落在这里），先给对所有成因都成立的动作：等几分钟重试
+  risk: { zh: '命中风控', hint: '平台拦了这次请求：多为请求过频或令牌失效，少数才是人机验证。先等几分钟重试，仍失败再考虑换 Cookie' },
+  not_found: { zh: '内容不存在', hint: '作品可能已删除、被设为私密或仅粉丝可见' },
+  forbidden: { zh: '无权访问', hint: '当前账号看不到这份内容（付费 / 地区 / 权限）' },
+  unavailable: { zh: '服务不可用', hint: '平台侧临时故障，稍后重试' },
+  network: { zh: '网络错误', hint: '检查代理配置与出口网络' },
+  // 上游写的是 amagi.timeout，本仓的超时在「请求配置」（request.yaml 的 timeout）
+  timeout: { zh: '请求超时', hint: '调大「请求配置」里的请求超时时间，或检查代理链路' },
+  parse: { zh: '响应解析失败', hint: '平台改了协议，或返回的是反爬页面' },
+  internal: { zh: 'amagi 内部错误', hint: '解析库内部异常，建议反馈' },
+  unknown: { zh: '未分类错误', hint: '平台返回了未被识别的错误码' }
+}
+
+/** amagi `meta.platform` 的中文名；ktr 是独立模板树引不到 src，与 runtime-report 的桶名表各持一份 */
+const AMAGI_PLATFORM_LABELS: Readonly<Record<string, string>> = {
+  douyin: '抖音',
+  bilibili: '哔哩哔哩',
+  kuaishou: '快手',
+  xiaohongshu: '小红书'
+}
+
+/** 诊断区的一格：小标签 + 大值，值缺失时整格不渲染 */
+const DetailCell: React.FC<{
+  icon: React.ReactNode
+  label: string
+  value?: string | number
+  color: string
+  valueColor: string
+}> = ({ icon, label, value, color, valueColor }) => {
+  if (value === undefined || value === null || value === '') return null
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-3 opacity-70">
+        {icon}
+        <span className="whitespace-nowrap text-xl font-semibold tracking-[0.12em]" style={{ color }}>
+          {label}
+        </span>
+      </div>
+      <span className="text-3xl font-bold font-mono break-all" style={{ color: valueColor }}>
+        {value}
+      </span>
+    </div>
+  )
+}
+
+/** 键值对诊断行。结构化字段用分隔线与间距分区，不嵌套小卡片 */
+const DiagnosticList: React.FC<{ items: ErrorDiagnostic[]; isDark: boolean; labelColor: string }> = ({ items, isDark, labelColor }) => (
+  <dl className="flex flex-col">
+    {items.map((item, index) => (
+      <div
+        key={item.label}
+        className="flex gap-8 py-5"
+        style={{
+          borderTop: index === 0
+            ? undefined
+            : `1px solid ${isDark ? 'rgba(248,113,113,0.14)' : 'rgba(220,38,38,0.1)'}`
+        }}
+      >
+        <dt className="text-2xl font-medium shrink-0 w-56" style={{ color: labelColor }}>
+          {item.label}
+        </dt>
+        <dd
+          className="text-2xl font-mono leading-relaxed break-all min-w-0 flex-1"
+          style={{ color: isDark ? 'rgba(255,255,255,0.85)' : 'rgba(127,29,29,0.9)' }}
+        >
+          {item.value}
+        </dd>
+      </div>
+    ))}
+  </dl>
+)
+
 const SectionTitle: React.FC<{ icon: React.ReactNode; en: string; zh: string; color: string }> = ({ icon, en, zh, color }) => (
   <div className="flex items-center gap-5 mb-6">
     {icon}
+    {/* 这一列宽度按内容收缩，截图克隆舍入宽度后较长那行会折成两行，所以两行都禁止换行（上游没有 nowrap） */}
     <div className="flex flex-col leading-tight">
-      <span className="text-xl font-semibold tracking-[0.2em] uppercase" style={{ color }}>
+      <span className="whitespace-nowrap text-xl font-semibold tracking-[0.2em] uppercase" style={{ color }}>
         {en}
       </span>
-      <span className="text-base font-medium tracking-[0.08em] opacity-80" style={{ color }}>
+      <span className="whitespace-nowrap text-base font-medium tracking-[0.08em] opacity-80" style={{ color }}>
         {zh}
       </span>
     </div>
@@ -385,14 +487,28 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
   const displayMethod = businessError?.businessName || data.method
   // 接口类错误没有 JS 调用栈，此时改用结构化诊断字段填充该区块；两者都为空时整块不渲染，避免出现空盒子
   const stackText = String(businessError?.stack || data.error?.stack || '')
+  const amagi = data.amagi
   const diagnostics = businessError?.diagnostics ?? []
-  const hasFailureDetail = stackText !== '' || diagnostics.length > 0
+  // 有 amagi 时诊断行与 chip / 网格重复，不在故障详情里再印一遍；块内只补网格覆盖不到的三项
+  const listedDiagnostics = amagi ? [] : diagnostics
+  const amagiExtras = amagi
+    ? [
+        { label: '接口', value: amagi.endpoint },
+        { label: '接口地址', value: amagi.requestUrl },
+        { label: '建议', value: amagi.advice }
+      ].filter((item): item is ErrorDiagnostic => Boolean(item.value))
+    : []
+  const hasFailureDetail = stackText !== '' || listedDiagnostics.length > 0
+  const rawBody = businessError?.rawBody
   // name/message 单独渲染、不依赖 stack：render.ts:15 的 normalizeError 对 `throw '字符串'` 这类非对象抛出只给得出 message，stack 为空会让整块被跳过，卡片上一个字的错误原因都没有
   const errorName = String(data.error?.name || '')
   const errorMessage = String(data.error?.message || '')
-  const errorSummary = [errorName === 'Error' ? '' : errorName, errorMessage]
-    .filter(Boolean)
-    .join(': ')
+  // amagi 异常由诊断块的 reason 承担这一句，再印 name: message 就是同一句话两遍
+  const errorSummary = amagi
+    ? ''
+    : [errorName === 'Error' ? '' : errorName, errorMessage]
+        .filter(Boolean)
+        .join(': ')
   const buildTimeAgo = formatBuildTimeAgo(data.buildTime)
 
   // 631 配色 - 红/珊瑚色系
@@ -546,12 +662,12 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 {/* 文字信息 */}
                 <div className="flex flex-col">
                   <span
-                    className="text-xs font-mono font-bold tracking-[0.4em] uppercase mb-1 opacity-50"
+                    className="whitespace-nowrap text-xs font-mono font-bold tracking-[0.4em] uppercase mb-1 opacity-50"
                     style={{ color: secondaryColor }}
                   >
                     System Alert
                   </span>
-                  <span className="text-2xl font-bold tracking-[0.25em] uppercase" style={{ color: primaryColor }}>
+                  <span className="whitespace-nowrap text-2xl font-bold tracking-[0.25em] uppercase" style={{ color: primaryColor }}>
                     Runtime Exception
                   </span>
                 </div>
@@ -569,7 +685,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
             {/* 时间数字显示 */}
             <div className="text-right">
               <div className="flex items-center justify-end gap-3 mb-1">
-                <span className="text-xs font-bold tracking-[0.3em] uppercase opacity-60" style={{ color: mutedColor }}>
+                <span className="whitespace-nowrap text-xs font-bold tracking-[0.3em] uppercase opacity-60" style={{ color: mutedColor }}>
                   System Time
                 </span>
                 <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: primaryColor }} />
@@ -614,12 +730,185 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
           )}
         </div>
 
+        {/* amagi 错误诊断：只有失败来自解析库时才有这一块 */}
+        {amagi && (
+          <div className="mb-16">
+            <SectionTitle
+              icon={<ShieldAlert size={36} style={{ color: mutedColor }} />}
+              en="Amagi Diagnosis"
+              zh="解析库错误诊断"
+              color={mutedColor}
+            />
+            <div
+              className="p-12 rounded-[36px]"
+              style={{
+                backgroundColor: isDark ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.55)',
+                border: `1px solid ${isDark ? 'rgba(248,113,113,0.18)' : 'rgba(252,165,165,0.45)'}`
+              }}
+            >
+              {/* 第一行：错误大类 + 是否可重试。这两个决定「现在该做什么」 */}
+              <div className="flex items-center gap-6 flex-wrap mb-4">
+                <span
+                  className="whitespace-nowrap px-8 py-3 rounded-full text-3xl font-bold tracking-wide"
+                  style={{
+                    backgroundColor: isDark ? 'rgba(248,113,113,0.18)' : 'rgba(220,38,38,0.12)',
+                    color: primaryColor
+                  }}
+                >
+                  {ERROR_KIND_META[amagi.kind].zh}
+                </span>
+                <span
+                  className="whitespace-nowrap px-6 py-3 rounded-full text-2xl font-bold tracking-wide"
+                  style={{
+                    backgroundColor: amagi.retryable
+                      ? isDark
+                        ? 'rgba(74,222,128,0.16)'
+                        : 'rgba(22,163,74,0.12)'
+                      : isDark
+                        ? 'rgba(148,163,184,0.16)'
+                        : 'rgba(100,116,139,0.12)',
+                    color: amagi.retryable ? (isDark ? '#4ade80' : '#15803d') : isDark ? '#cbd5e1' : '#475569'
+                  }}
+                >
+                  {amagi.retryable ? '可以重试' : '重试无用'}
+                </span>
+                <span className="font-mono text-2xl opacity-70" style={{ color: mutedColor }}>
+                  {amagi.kind}
+                </span>
+              </div>
+
+              <p className="text-3xl mb-10" style={{ color: secondaryColor }}>
+                {ERROR_KIND_META[amagi.kind].hint}
+              </p>
+
+              {/* 不按 rawBody 判：它只收字符串响应体，没有它也可能是网络失败、超时，那时 reason 是 amagi 自己的话 */}
+              <div
+                className="p-8 rounded-7xl mb-10"
+                style={{ backgroundColor: isDark ? 'rgba(220,38,38,0.12)' : 'rgba(254,202,202,0.35)' }}
+              >
+                <div className="text-xl font-semibold tracking-[0.12em] opacity-70 mb-3" style={{ color: mutedColor }}>
+                  {amagi.fromPlatform ? '平台原文' : '错误说明'}
+                </div>
+                <p className="text-3xl leading-relaxed break-all" style={{ color: accentColor }}>
+                  {amagi.reason || '(平台未给出说明)'}
+                </p>
+              </div>
+
+              {/* 响应体原文：只有反爬页 / 拦截文本那一类才有。用的是 collectRawBody 脱敏截断后的那份，不是 amagi 的原始 raw */}
+              {rawBody && (
+                <div
+                  className="p-8 rounded-7xl mb-10"
+                  style={{
+                    backgroundColor: isDark ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.55)',
+                    border: `1px solid ${isDark ? 'rgba(248,113,113,0.2)' : 'rgba(220,38,38,0.14)'}`
+                  }}
+                >
+                  <div className="flex items-center gap-3 mb-3 opacity-70">
+                    <FileWarning size={26} style={{ color: mutedColor }} />
+                    <span className="whitespace-nowrap text-xl font-semibold tracking-[0.12em]" style={{ color: mutedColor }}>
+                      响应体原文
+                    </span>
+                  </div>
+                  <pre className="text-2xl leading-relaxed whitespace-pre-wrap break-all font-mono" style={{ color: accentColor }}>
+                    {rawBody}
+                  </pre>
+                </div>
+              )}
+
+              {/* 分层错误码与请求归因 */}
+              <div className="grid grid-cols-3 gap-x-12 gap-y-10">
+                <DetailCell
+                  icon={<Globe size={26} style={{ color: mutedColor }} />}
+                  label="平台"
+                  value={amagi.platform && (AMAGI_PLATFORM_LABELS[amagi.platform] ?? amagi.platform)}
+                  color={mutedColor}
+                  valueColor={accentColor}
+                />
+                <DetailCell
+                  icon={<CircleAlert size={26} style={{ color: mutedColor }} />}
+                  label="AMAGI 码"
+                  value={amagi.code}
+                  color={mutedColor}
+                  valueColor={accentColor}
+                />
+                <DetailCell
+                  icon={<Radio size={26} style={{ color: mutedColor }} />}
+                  label="平台业务码"
+                  value={amagi.platformCode}
+                  color={mutedColor}
+                  valueColor={accentColor}
+                />
+                <DetailCell
+                  icon={<Gauge size={26} style={{ color: mutedColor }} />}
+                  label="HTTP 状态"
+                  value={amagi.httpStatus}
+                  color={mutedColor}
+                  valueColor={accentColor}
+                />
+                <DetailCell
+                  icon={<Fingerprint size={26} style={{ color: mutedColor }} />}
+                  label="请求 ID"
+                  value={amagi.requestId}
+                  color={mutedColor}
+                  valueColor={accentColor}
+                />
+                <DetailCell
+                  icon={<Repeat size={26} style={{ color: mutedColor }} />}
+                  label="实际请求次数"
+                  value={amagi.attempts}
+                  color={mutedColor}
+                  valueColor={accentColor}
+                />
+                <DetailCell
+                  icon={<Timer size={26} style={{ color: mutedColor }} />}
+                  label="耗时"
+                  value={amagi.durationMs === undefined ? undefined : `${amagi.durationMs} ms`}
+                  color={mutedColor}
+                  valueColor={accentColor}
+                />
+              </div>
+
+              {/* 参数校验的字段级错误，只有 kind === 'validation' 时有 */}
+              {amagi.issues && amagi.issues.length > 0 && (
+                <div className="mt-12">
+                  <div className="flex items-center gap-3 mb-5 opacity-70">
+                    <ListChecks size={26} style={{ color: mutedColor }} />
+                    <span className="whitespace-nowrap text-xl font-semibold tracking-[0.12em]" style={{ color: mutedColor }}>
+                      参数问题
+                    </span>
+                  </div>
+                  <ul className="space-y-4">
+                    {amagi.issues.map((issue, index) => (
+                      <li key={`${issue.path}-${index}`} className="flex gap-5 text-2xl leading-relaxed">
+                        <span className="font-mono font-bold shrink-0" style={{ color: primaryColor }}>
+                          {issue.path || '(根)'}
+                        </span>
+                        <span style={{ color: accentColor }}>{issue.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* 本仓独有的接口 / 接口地址 / 建议三行：上游没有，网格与 chip 又覆盖不到。请求轨迹（trace）刻意不印，URL 带签名参数 */}
+              {amagiExtras.length > 0 && (
+                <div
+                  className="mt-12 pt-6"
+                  style={{ borderTop: `1px solid ${isDark ? 'rgba(248,113,113,0.2)' : 'rgba(220,38,38,0.14)'}` }}
+                >
+                  <DiagnosticList items={amagiExtras} isDark={isDark} labelColor={mutedColor} />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 验证二维码 */}
         {data.isVerification && data.verificationUrl && (
           <div className="mb-16 p-12 rounded-[40px]" style={{ backgroundColor: isDark ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.6)' }}>
             <div className="flex items-center gap-6 mb-10">
               <QrCode size={40} className="text-warning" />
-              <span className="text-3xl font-semibold" style={{ color: accentColor }}>
+              <span className="whitespace-nowrap text-3xl font-semibold" style={{ color: accentColor }}>
                 人机验证
               </span>
             </div>
@@ -668,8 +957,16 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
           <div className="mb-14">
             <SectionTitle
               icon={<CircleAlert size={36} style={{ color: mutedColor }} />}
-              en={diagnostics.length > 0 ? 'Failure Details' : 'Stack Trace'}
-              zh={diagnostics.length > 0 ? '故障详情' : businessError?.dump ? '调用栈（对象转储见下）' : '错误堆栈'}
+              en={listedDiagnostics.length > 0 ? 'Failure Details' : 'Stack Trace'}
+              zh={
+                listedDiagnostics.length > 0
+                  ? '故障详情'
+                  : amagi
+                    ? '调用栈（结构化上下文见上）'
+                    : businessError?.dump
+                      ? '调用栈（对象转储见下）'
+                      : '错误堆栈'
+              }
               color={mutedColor}
             />
             <div
@@ -679,36 +976,13 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 border: `1px solid ${isDark ? 'rgba(248,113,113,0.2)' : 'rgba(252,165,165,0.5)'}`
               }}
             >
-              {/* 结构化字段用分隔线与间距分区，不嵌套小卡片 */}
-              {diagnostics.length > 0 && (
-                <dl className="flex flex-col">
-                  {diagnostics.map((item, index) => (
-                    <div
-                      key={item.label}
-                      className="flex gap-8 py-5"
-                      style={{
-                        borderTop: index === 0
-                          ? undefined
-                          : `1px solid ${isDark ? 'rgba(248,113,113,0.14)' : 'rgba(220,38,38,0.1)'}`
-                      }}
-                    >
-                      <dt className="text-2xl font-medium shrink-0 w-56" style={{ color: mutedColor }}>
-                        {item.label}
-                      </dt>
-                      <dd
-                        className="text-2xl font-mono leading-relaxed break-all min-w-0 flex-1"
-                        style={{ color: isDark ? 'rgba(255,255,255,0.85)' : 'rgba(127,29,29,0.9)' }}
-                      >
-                        {item.value}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
+              {listedDiagnostics.length > 0 && (
+                <DiagnosticList items={listedDiagnostics} isDark={isDark} labelColor={mutedColor} />
               )}
 
               {stackText && (
                 <>
-                  {diagnostics.length > 0 && (
+                  {listedDiagnostics.length > 0 && (
                     <p
                       className="text-xl font-semibold tracking-[0.18em] uppercase mt-8 mb-4 pt-6"
                       style={{
@@ -752,8 +1026,8 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
           </div>
         )}
 
-        {/* 响应体原文：只有反爬页 / 拦截文本那一类才有，诊断区那句「错误描述」在这种响应下是 amagi 的兜底句 */}
-        {businessError?.rawBody && (
+        {/* 响应体原文：只有反爬页 / 拦截文本那一类才有，诊断区那句「错误描述」在这种响应下是 amagi 的兜底句；有 amagi 时已印在诊断块里 */}
+        {!amagi && rawBody && (
           <div className="mb-14">
             <SectionTitle
               icon={<FileWarning size={36} style={{ color: mutedColor }} />}
@@ -769,7 +1043,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 className="text-2xl leading-relaxed whitespace-pre-wrap break-all font-mono"
                 style={{ color: isDark ? 'rgba(255,255,255,0.85)' : 'rgba(127,29,29,0.9)' }}
               >
-                {businessError.rawBody}
+                {rawBody}
               </pre>
             </div>
           </div>
@@ -831,7 +1105,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
               {/* 本仓这张 Yunzai 图没有透明边，按上游 frame-logo.png 的边距比例（648 宽、墨迹 x 64–640）内缩，文字列起点与上游一致 */}
               <img src="/image/frame-logo.png" className="h-16 w-16 object-contain pl-[6.32px] pr-[0.79px]" alt="Framework" />
               <div>
-                <p className="text-xl" style={{ color: mutedColor }}>
+                <p className="whitespace-nowrap text-xl" style={{ color: mutedColor }}>
                   Framework / 框架版本
                 </p>
                 <p className="text-3xl font-bold" style={{ color: accentColor }}>
@@ -844,7 +1118,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
               {/* 路径数据全仓只此一份，内联第二份会被 tests/contracts/react-template-branding.test.ts 拦住 */}
               <KkkLogo className="h-16 w-auto" color={accentColor} viewBox="0 0 230 221" />
               <div>
-                <p className="text-xl" style={{ color: mutedColor }}>
+                <p className="whitespace-nowrap text-xl" style={{ color: mutedColor }}>
                   Plugin / 插件版本
                 </p>
                 <p className="text-3xl font-bold" style={{ color: accentColor }}>
@@ -862,10 +1136,10 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 }}
               >
                 <div className="flex items-start justify-between gap-8 mb-6">
-                  <div className="flex items-center gap-6 min-w-0">
+                  <div className="flex items-center gap-6 flex-1 min-w-0">
                     <Network size={64} className="text-danger/80 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-xl mb-1" style={{ color: mutedColor }}>
+                    <div className="min-w-0 flex-1">
+                      <p className="whitespace-nowrap text-xl mb-1" style={{ color: mutedColor }}>
                         Adapter / 适配器
                       </p>
                       {/* 卡头这句和协议实现格的适配器名都用 break-all 换行不裁（上游是 truncate）：`truncate` 在 min-w-0 压窄 + 截图亚像素取整下会把末尾字母从中间切掉且不画省略号 */}
@@ -874,7 +1148,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                       </p>
                     </div>
                   </div>
-                  <p className="text-xl font-medium mb-4" style={{ color: mutedColor }}>
+                  <p className="whitespace-nowrap text-xl font-medium mb-4" style={{ color: mutedColor }}>
                     事件信息来源
                   </p>
                 </div>
@@ -905,7 +1179,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                       <p className="text-sm mb-1 opacity-75">Protocol / 协议实现</p>
                       {/* 实现名与版本号跟 protocol 挤一行，这格才和另外三格同为两行；名字与 protocol 同字（llonebot 这类）时只印一次，名字过长换行撑高整行是不裁字的代价 */}
                       <div className="flex items-center gap-3">
-                        <p className="font-semibold text-2xl shrink-0">{String(data.adapterInfo.protocol)}</p>
+                        <p className="whitespace-nowrap font-semibold text-2xl shrink-0">{String(data.adapterInfo.protocol)}</p>
                         {data.adapterInfo.name.toLowerCase() !== String(data.adapterInfo.protocol).toLowerCase() && (
                           <p className="text-xl opacity-80 break-all min-w-0">{data.adapterInfo.name}</p>
                         )}
@@ -930,10 +1204,10 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
               </div>
             )}
           </div>
-          {/* 次要信息 */}
-          <div className="flex items-center gap-10 text-xl mb-12" style={{ color: mutedColor }}>
+          {/* 次要信息：每项自己禁止折行（截图路径会把「于 2 个月前」断开），整行放不下时整项换到下一行，40 位哈希才不会把末项挤出卡片 */}
+          <div className="flex flex-wrap items-center gap-x-10 gap-y-4 text-xl mb-12" style={{ color: mutedColor }}>
             {data.buildTime && (
-              <div className="flex items-center gap-3">
+              <div className="whitespace-nowrap flex items-center gap-3">
                 <MdSchedule size={24} />
                 <span>
                   Built Time: {data.buildTime}
@@ -943,7 +1217,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
               </div>
             )}
             {data.commitHash && (
-              <div className="flex items-center gap-3">
+              <div className="whitespace-nowrap flex items-center gap-3">
                 <GitBranch size={24} />
                 <span>Commit Hash: {data.commitHash}</span>
               </div>
@@ -952,13 +1226,13 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
             {!props.ctx?.version && (
               <>
                 {data.pluginVersion && (
-                  <div className="flex items-center gap-3">
+                  <div className="whitespace-nowrap flex items-center gap-3">
                     <Puzzle size={24} />
                     <span>Plugin: {data.pluginVersion}</span>
                   </div>
                 )}
                 {data.frameworkVersion && (
-                  <div className="flex items-center gap-3">
+                  <div className="whitespace-nowrap flex items-center gap-3">
                     <Cpu size={24} />
                     <span>Framework: {data.frameworkVersion}</span>
                   </div>

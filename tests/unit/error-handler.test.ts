@@ -234,6 +234,7 @@ describe('业务错误卡片带上接口诊断', () => {
     expect(renderMock).toHaveBeenCalledTimes(1)
     return renderMock.mock.calls[0][1] as {
       error: { stack: string, diagnostics?: Array<{ label: string, value: string }>, dump?: string }
+      amagi?: Record<string, unknown>
     }
   }
 
@@ -263,6 +264,43 @@ describe('业务错误卡片带上接口诊断', () => {
       错误描述: '请求被拦截 (客户端 ip 被服务端风控)',
       接口地址: 'https://api.bilibili.com/x/web-interface/view?bvid=BV1'
     })
+  })
+
+  it('amagi v7 失败带上诊断块要的结构化字段，非 amagi 异常不带', async () => {
+    const { AmagiError } = await import('../../src/module/utils/amagi/soft-error')
+    const error = new AmagiError({
+      success: false,
+      error: { kind: 'rate_limit', code: 'RATE_LIMITED', message: '请求被拦截', retryable: true, platform: { code: -412 } },
+      message: '请求被拦截',
+      meta: { platform: 'bilibili', endpoint: 'bilibili.videoInfo', requestId: 'req-r', attempts: 3, durationMs: 50 }
+    })
+
+    // 调用点没传 platform，平台格只能来自信封 meta
+    expect((await cardOf(error)).amagi).toMatchObject({
+      platform: 'bilibili',
+      kind: 'rate_limit',
+      code: 'RATE_LIMITED',
+      retryable: true,
+      platformCode: '-412',
+      requestId: 'req-r',
+      attempts: 3
+    })
+    expect((await cardOf(bilibiliBanned(), 'bilibili')).amagi).toBeUndefined()
+  })
+
+  it('信封没带 meta 时 amagi 块的平台与建议取调用点的 platform，与诊断行一致', async () => {
+    const { AmagiError } = await import('../../src/module/utils/amagi/soft-error')
+    // toFailureEnvelope 合成分支的形状：kind 落 unknown、照传 result.meta，抖音那个占位 500 就是这样
+    const error = new AmagiError({
+      success: false,
+      error: { kind: 'unknown', code: 'UNKNOWN_ERROR', message: '请求失败', retryable: false, platform: { code: 500 } },
+      message: '请求失败'
+    })
+    const card = await cardOf(error, 'douyin')
+    const advice = card.error.diagnostics?.find(item => item.label === '建议')?.value
+
+    expect(advice).toContain('稍后再试')
+    expect(card.amagi).toMatchObject({ platform: 'douyin', advice })
   })
 
   it('-412 给一句「等」，不引导用户去找验证码', async () => {

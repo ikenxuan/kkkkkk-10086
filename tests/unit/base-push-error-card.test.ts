@@ -72,7 +72,7 @@ vi.mock('../../src/module/utils/host/Common', () => ({
   }
 }))
 
-import type { AmagiError as AmagiErrorContract, Platform } from '@ikenxuan/amagi'
+import type { AmagiError as AmagiErrorContract } from '@ikenxuan/amagi'
 import { Base } from '../../src/module/utils/host/Base'
 import type { AmagiFetchers } from '../../src/module/utils/primitives/types'
 import { AmagiError } from '../../src/module/utils/amagi/soft-error'
@@ -102,19 +102,22 @@ const throwingFetcher = <T> (error: unknown): T =>
     get: () => vi.fn().mockRejectedValue(error)
   }) as T
 
+/** amagi 信封 `meta.endpoint` 记的是端点的 `def.name`，不是调用方的方法名 `fetchXxx` */
+const ENDPOINT_OF = { douyin: 'douyin.videoWork', bilibili: 'bilibili.videoInfo' } as const
+
 /**
  * 一个 amagi v7 失败信封抛出来的 `AmagiError`。
  *
  * 业务码写在 `error.platform.code`（v7 顶层已经没有 `code`），原始响应体写在 `error.raw`
  * —— 后者只有 `createClient({ debug: true })` 才会填，而 `-352` 的 `v_voucher` 只可能在那里。
- * @param platform 平台名，进 `meta.platform`，卡片的平台一格靠它
+ * @param platform 平台名，进 `meta.platform`，卡片的平台一格靠它；`meta.endpoint` 也按它取
  * @param code 平台业务码
  * @param message 平台原文
  * @param raw 原始响应体
  * @param classification amagi 判出来的大类与字符串码，默认按「平台侧报错」填
  */
 const amagiError = (
-  platform: Platform,
+  platform: keyof typeof ENDPOINT_OF,
   code: number,
   message: string,
   raw?: unknown,
@@ -131,10 +134,10 @@ const amagiError = (
     raw
   },
   message,
-  meta: { platform, endpoint: 'fetchVideoWork', requestId: 'req-card', attempts: 2, durationMs: 123 }
+  meta: { platform, endpoint: ENDPOINT_OF[platform], requestId: 'req-card', attempts: 2, durationMs: 123 }
 })
 
-const failingFetcher = <T> (platform: Platform, code: number, message: string, raw?: unknown): T =>
+const failingFetcher = <T> (platform: keyof typeof ENDPOINT_OF, code: number, message: string, raw?: unknown): T =>
   throwingFetcher<T>(amagiError(platform, code, message, raw))
 
 /**
@@ -163,6 +166,7 @@ const napCatBot = () => ({
 
 interface ErrorCardPayload {
   logs?: Array<{ message: string }>
+  amagi?: Record<string, unknown>
   adapterInfo?: {
     name: string
     version: string
@@ -305,6 +309,46 @@ describe('push error card target rows', () => {
   it('tolerates surrounding whitespace in a config line', async () => {
     expect(await contextRows({ pushContext: { groupWithBot: [' 114514 : 2854196310 '] } }))
       .toEqual(['群: 114514'])
+  })
+
+  it('carries the structured amagi detail for the diagnosis block', async () => {
+    // 这条路拿到的是 toApiErrorRecord 拆好的记录，契约在 error、信封在 envelope，两样都得接上
+    const payload = await errorCard({ pushContext: { groupWithBot: ['114514:2854196310'] } })
+
+    expect(payload.amagi).toMatchObject({
+      platform: 'douyin',
+      kind: 'unavailable',
+      code: 'PLATFORM_ERROR',
+      reason: '抖音接口炸了',
+      retryable: false,
+      platformCode: '500',
+      requestId: 'req-card',
+      attempts: 2,
+      durationMs: 123,
+      // 信封的 meta.endpoint 是 `douyin.videoWork`，这一格取的是调用方的方法名
+      endpoint: 'fetchVideoWork'
+    })
+  })
+
+  it('falls back to the caller platform when the envelope carries no meta', async () => {
+    // toFailureEnvelope 的合成分支照传 result.meta，残缺信封到这里时 meta 是 undefined，平台名只剩调用方知道
+    installBots({})
+    const base = new Base(undefined, {
+      ...amagiDependencies,
+      douyinFetcher: throwingFetcher<AmagiFetchers['douyin']>(new AmagiError({
+        success: false,
+        error: { kind: 'unknown', code: 'UNKNOWN_ERROR', message: '请求失败', retryable: false, platform: { code: 500 } },
+        message: '请求失败'
+      }))
+    })
+    base.pushContext = { groupWithBot: ['114514:2854196310'] }
+
+    await expect(base.amagi.douyin.fetchVideoWork({ aweme_id: '1' })).rejects.toThrow('请求失败')
+
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    const { amagi } = renderMock.mock.calls[0][1] as ErrorCardPayload
+    expect(amagi).toMatchObject({ platform: 'douyin', endpoint: 'fetchVideoWork' })
+    expect(amagi?.advice).toContain('稍后再试')
   })
 
   it('adds no context rows at all when there is neither event nor push context', async () => {

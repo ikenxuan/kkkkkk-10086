@@ -8,7 +8,7 @@ import { Render } from '@/module/utils/render/Render'
 import Version from '@/module/utils/diagnostics/Version'
 import { getAdapterInfo } from '@/module/utils/ErrorHandler/adapter'
 import { getActiveLogEntries } from '@/module/utils/ErrorHandler/log-context'
-import { collectApiDiagnostics, collectRawBody, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
+import { collectAmagiDetail, collectApiDiagnostics, collectRawBody, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
 import { buildContextLogEntries, buildEventContextLogEntries } from '@/module/utils/ErrorHandler/render'
 import { getBuildMetadata, formatBuildTime } from '@/module/tooling/build-metadata'
 import type { MessageEvent } from '@/types/message'
@@ -133,6 +133,7 @@ const buildApiErrorImage = async (
         diagnostics: collectApiDiagnostics(platform, method, err),
         rawBody: collectRawBody(err)
       },
+      amagi: collectAmagiDetail(err, platform, method),
       logs: [
         ...getActiveLogEntries().filter(entry => entry.level !== 'TRAC').reverse(),
         ...contextEntries

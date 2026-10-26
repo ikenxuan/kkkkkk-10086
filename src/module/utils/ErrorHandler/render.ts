@@ -5,7 +5,7 @@ import Version from '@/module/utils/diagnostics/Version'
 import { formatBuildTime } from '@/module/tooling/build-metadata'
 import { AmagiError } from '@/module/utils/amagi/soft-error'
 import type { Platform } from '@/types/platform'
-import { collectApiDiagnostics, collectRawBody, scrubDumpString, scrubStackPaths } from './diagnostics'
+import { collectAmagiDetail, collectApiDiagnostics, collectRawBody, scrubDumpString, scrubStackPaths } from './diagnostics'
 import type { ErrorHandlerContext } from './types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -242,6 +242,7 @@ export const renderErrorReport = async (
         dump: dumpOf(ctx.error),
         rawBody: collectRawBody(ctx.error)
       },
+      amagi: collectAmagiDetail(ctx.error, platform),
       logs: [
         ...ctx.logs.slice().reverse(),
         ...buildEventContextLogEntries(ctx.event)
