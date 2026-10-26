@@ -89,6 +89,33 @@ if (!staticHtmlBypassInstalled) {
   kkkLogger.error('[puppeteer] 宿主渲染后端缺少 dealTpl，KKK 的静态文档拦截没能装上：截图会被宿主 art-template 重新编译并另存到 temp/html/<name>/ 下，相对路径的样式表与字体随之失效，成图没有样式')
 }
 
+/**
+ * 删掉宿主为这份一次性文档留下的模板缓存与 watcher。
+ *
+ * 调度模式下宿主 `render()` 先 `Renderer.readTpl(tplFile)`（lib/renderer/loader.js:71），
+ * 把 HTML 存进静态表并开一个 chokidar watcher，只在 change 时清缓存、从不 close。
+ * 本插件每次截图换一个临时目录，删文件只触发 unlink，所以不清就每张图泄漏一份。
+ * 直连模式不经过 `readTpl`，两张表里没有这个键，这里空转。
+ * 清理失败只记 debug：它不能盖住截图本身的结果或错误。
+ *
+ * @param htmlPath 传给宿主的 `tplFile` 原串，也就是两张表的键
+ */
+const releaseHostTemplateCache = (htmlPath: string): void => {
+  try {
+    const host = globalThis.Renderer
+    if (host?.html) delete host.html[htmlPath]
+    const watchers = host?.watcher
+    const watcher = watchers?.[htmlPath]
+    if (!watchers || !watcher) return
+    delete watchers[htmlPath]
+    Promise.resolve(watcher.close?.()).catch((error: unknown) => {
+      kkkLogger.debug(`[puppeteer] 关闭宿主模板 watcher 失败：${htmlPath}`, error)
+    })
+  } catch (error) {
+    kkkLogger.debug(`[puppeteer] 清理宿主模板缓存失败：${htmlPath}`, error)
+  }
+}
+
 const withStaticHtml = (
   htmlPath: string,
   data: Record<string, unknown>
@@ -119,11 +146,21 @@ const puppeteer: HostPuppeteer = {
     return images ? await Promise.all(images.map(toSendableImage)) : images
   },
   screenshotFile: async (name, htmlPath, data) => {
-    const image = await hostPuppeteer.screenshot(name, withStaticHtml(htmlPath, data))
+    let image: ScreenshotResult | false
+    try {
+      image = await hostPuppeteer.screenshot(name, withStaticHtml(htmlPath, data))
+    } finally {
+      releaseHostTemplateCache(htmlPath)
+    }
     return image ? await toSendableImage(image) : image
   },
   screenshotsFile: async (name, htmlPath, data) => {
-    const images = await hostPuppeteer.screenshots(name, withStaticHtml(htmlPath, data))
+    let images: ScreenshotResult[] | false
+    try {
+      images = await hostPuppeteer.screenshots(name, withStaticHtml(htmlPath, data))
+    } finally {
+      releaseHostTemplateCache(htmlPath)
+    }
     return images ? await Promise.all(images.map(toSendableImage)) : images
   }
 }

@@ -88,4 +88,17 @@ declare module 'trss-yunzai' {
   }
 }
 
+declare global {
+  /**
+   * 宿主渲染器基类的静态模板缓存（宿主 lib/renderer/loader.js:8 `global.Renderer = Renderer`，
+   * 字段见 lib/renderer/Renderer.js:26-27、:70-111）。两张表都按传给 `readTpl` 的 `tplFile` 原串做键；
+   * watcher 是 chokidar 实例，只在 change 时清 `html`，宿主从不 close。
+   * 按可选收：旧宿主或别的插件替换了这个全局时形状可能不同。
+   */
+  var Renderer: {
+    html?: Record<string, unknown>
+    watcher?: Record<string, { close?: () => unknown } | undefined>
+  } | undefined
+}
+
 export {}
