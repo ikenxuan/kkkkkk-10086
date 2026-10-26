@@ -90,7 +90,7 @@ export interface RuntimeReportData {
       enabled: boolean
       /** 是否已经产生过至少一次可缓存的查询。false 时命中率无意义，模板应改写文案 */
       sampled: boolean
-      /** 已格式化的百分数，例如 `87.5%`。模板会直接当进度条宽度用 */
+      /** 已格式化的百分数，例如 `87.5%`。模板直接当文本印出来，不做二次解析 */
       hitRate: string
       /** 直接命中缓存的次数 */
       hits: number

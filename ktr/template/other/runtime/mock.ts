@@ -79,7 +79,7 @@ export const runtimeStable: RuntimeReportData = {
     heapUsed: '186.24 MB'
   },
   concurrency: {
-    // 照抄 getApiCacheSnapshot() 经 collectRuntimeReport 格式化后的形状（hitRate 已是能直接当 CSS width 用的百分数文本，tiers[].detail 已在 core 拼好）；值刻意带上合并、失败缓存、排队，这三格全 0 时看不出排版问题
+    // 照抄 getApiCacheSnapshot() 经 collectRuntimeReport 格式化后的形状（hitRate 是模板原样印出的百分数文本、不当 CSS 宽度用，tiers[].detail 已在 core 拼好）；值刻意带上合并、失败缓存、排队，这三格全 0 时看不出排版问题
     cache: {
       enabled: true,
       sampled: true,
@@ -181,4 +181,101 @@ export const runtimeConfigDegraded: RuntimeReportData = {
       { file: 'upload.yaml', origin: '默认模板', reason: 'YAML root must be a non-array record' }
     ]
   }
+}
+
+/**
+ * 超长取值态：版本号与参数格的字号自适应全部走到边界。
+ *
+ * 24 字的开发版版本号落进英雄位最小的 80px 档；CPU 型号与 WSL 内核串在参数格里缩到 32px
+ * 下限后仍要折成两行，看的是 line-clamp-2 兜底；宿主串缩到下限之上（约 35px），看的是按比例缩那一段。
+ * 缓存计数取长跑几天后的五位数，元信息那行会在 `·` 处折行。
+ */
+export const runtimeLongValues: RuntimeReportData = {
+  ...runtimeStable,
+  identity: {
+    ...runtimeStable.identity,
+    pluginVersion: '2.41.0-dev.20261025.1a2b',
+    karinVersion: 'TRSS-Yunzai 3.1.6-beta.20261025',
+    releaseType: 'Dev'
+  },
+  build: { ...runtimeStable.build, state: 'mismatched', version: '2.41.0' },
+  runtime: { ...runtimeStable.runtime, os: 'Linux 5.15.167.4-microsoft-standard-WSL2', platform: 'linux' },
+  adapter: { ...runtimeStable.adapter, name: 'NapCat.Onebot', version: '4.8.124' },
+  resources: { ...runtimeStable.resources, cpuModel: 'Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz', cpuCores: 64 },
+  concurrency: {
+    ...runtimeStable.concurrency,
+    cache: {
+      ...runtimeStable.concurrency.cache,
+      hitRate: '81.7%',
+      hits: 12873,
+      coalesced: 4521,
+      misses: 3302,
+      entries: 128,
+      capacity: 128,
+      negativeEntries: 17,
+      inflight: 6
+    }
+  }
+}
+
+/**
+ * 刚启动的空闲态：每一个空状态分支都走一遍。
+ *
+ * 缓存开着但还没查过（「尚未产生请求」、档位清单不画），解析协调器未登记（「未初始化」），
+ * 下载桶、惩罚期、测速缓存全空，构建元数据缺失，变更日志不可用。
+ */
+export const runtimeIdle: RuntimeReportData = {
+  ...runtimeStable,
+  build: { state: 'unavailable' },
+  concurrency: {
+    cache: {
+      enabled: true,
+      sampled: false,
+      hitRate: '0.0%',
+      hits: 0,
+      coalesced: 0,
+      misses: 0,
+      entries: 0,
+      capacity: 128,
+      negativeEntries: 0,
+      inflight: 0,
+      tiers: []
+    },
+    download: { limit: 8, buckets: [] },
+    cdn: { resources: 0, hosts: 0, probedHosts: 0, penalized: [], probes: [] },
+    parse: { available: false, concurrency: 0, running: 0, queued: 0, pending: 0 }
+  },
+  releaseNotes: { markdown: '', available: false }
+}
+
+/**
+ * 接口缓存关闭态：CACHE HIT 那格印「已关闭」且没有 meta 行，档位清单不画。
+ *
+ * 契约允许 `enabled: false`，但 `getApiCacheSnapshot` 目前写死 `enabled: true`（api-cache.ts 的返回值），
+ * 线上暂时走不到这一支；mock 留着是为了这一支的排版有地方看。计数照关闭后的实际情况全给 0。
+ */
+export const runtimeCacheDisabled: RuntimeReportData = {
+  ...runtimeStable,
+  concurrency: {
+    ...runtimeStable.concurrency,
+    cache: {
+      enabled: false,
+      sampled: false,
+      hitRate: '0.0%',
+      hits: 0,
+      coalesced: 0,
+      misses: 0,
+      entries: 0,
+      capacity: 128,
+      negativeEntries: 0,
+      inflight: 0,
+      tiers: []
+    }
+  }
+}
+
+/** 预览通道：页头徽章印「预览版」。版本号三条分支相同，只换 releaseType */
+export const runtimePreview: RuntimeReportData = {
+  ...runtimeStable,
+  identity: { ...runtimeStable.identity, releaseType: 'Preview' }
 }

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
 import { RuntimeReport } from '../../ktr/template/other/runtime/components/runtime'
-import { runtimeConfigDegraded, runtimeStable } from '../../ktr/template/other/runtime/mock'
+import { runtimeCacheDisabled, runtimeConfigDegraded, runtimeIdle, runtimeLongValues, runtimePreview, runtimeStable } from '../../ktr/template/other/runtime/mock'
 import type { RuntimeReportData } from '../../ktr/template/other/runtime/components/types'
 import type { PosterContext } from '../../ktr/template/types/ctx'
 
@@ -21,11 +21,15 @@ const ctx = { scale: 1, theme: { mode: 'light' } } as unknown as PosterContext
 
 const render = (data: RuntimeReportData) => renderToStaticMarkup(createElement(RuntimeReport, { data, ctx }))
 
-/** 取英雄位版本号那格的行内字号：-0.08em 的字距整张卡只此一处，用它定位就不依赖 style 里两条声明的先后 */
+/** 取英雄位版本号那格的行内字号：`tracking-[-0.08em]` 整张卡只此一处，用它定位就不依赖类名与 style 的先后 */
 const heroFontSize = (html: string): number => {
-  const style = html.match(/style="[^"]*letter-spacing:-0\.08em[^"]*"/)?.[0] ?? ''
-  return Number(style.match(/font-size:(\d+)px/)?.[1] ?? -1)
+  const tag = html.match(/<div class="[^"]*tracking-\[-0\.08em\][^"]*" style="[^"]*"/)?.[0] ?? ''
+  return Number(tag.match(/font-size:(\d+)px/)?.[1] ?? -1)
 }
+
+/** 取参数格数值的行内字号：只有 SpecRow 数值位同时带 line-clamp-2 和 -0.02em 行内字距，按出现顺序返回 */
+const specValueSizes = (html: string): number[] =>
+  [...html.matchAll(/<div class="[^"]*line-clamp-2[^"]*" style="font-size:(\d+)px;letter-spacing:-0\.02em"/g)].map(m => Number(m[1]))
 
 describe('运行诊断卡的配置告警', () => {
   it('一份配置都没坏时整段不画', () => {
@@ -67,11 +71,10 @@ describe('运行诊断卡的配置告警', () => {
 })
 
 /**
- * 英雄位版本号的字号自适应。
+ * 英雄位版本号的字号分档。
  *
- * 钉的是「负字距要算进宽度估算」：这一格印着 -0.08em 的负字距，漏算它就把实占 1144px 的
- * 11 字预发布版本号估成 1320px、判成顶破 1200px 的格子，于是白降一档字号 —— 图上没有任何
- * 报错，只是版本号莫名比该有的小一圈，光看渲染结果看不出来，所以只能在这里按像素钉死。
+ * 照上游按字符数分 200 / 152 / 112 / 80 四档（≤9 / ≤14 / ≤20 / 其余）。钉每档的边界：
+ * 分档写错一位，图上没有任何报错，只是版本号莫名大一圈顶出画布或小一圈，光看渲染结果看不出来。
  */
 describe('运行诊断卡的版本号字号', () => {
   const withVersion = (pluginVersion: string): RuntimeReportData => ({
@@ -79,12 +82,90 @@ describe('运行诊断卡的版本号字号', () => {
     identity: { ...runtimeStable.identity, pluginVersion }
   })
 
-  it('11 字的预发布版本号算上负字距仍放得下，不许降档', () => {
-    expect(heroFontSize(render(withVersion('2.46.0-rc.1')))).toBe(200)
+  it.each([
+    ['2.39.3', 200],
+    ['2.46.0-rc', 200],
+    ['2.46.0-rc.1', 152],
+    ['2.46.0-rc.1+b7', 152],
+    ['2.46.0-rc.1+build.7', 112],
+    ['2.46.0-rc.1+build.789', 80]
+  ])('%s 落在 %ipx 档', (version, size) => {
+    expect(heroFontSize(render(withVersion(version)))).toBe(size)
   })
 
-  it('真放不下时按带字距的宽度缩，不多缩一截', () => {
-    // 19 字：带字距估 1976px 缩到 121px；漏算字距会估成 2280px，一路多缩到 105px
-    expect(heroFontSize(render(withVersion('2.46.0-rc.1+build.7')))).toBe(121)
+  it('超长取值 mock 的开发版版本号落进最小档', () => {
+    expect(heroFontSize(render(runtimeLongValues))).toBe(80)
+  })
+})
+
+/**
+ * 参数格数值的字号自适应：60px 起按估算宽度缩，到 32px 为止，再长交给 line-clamp-2。
+ *
+ * 钉的是「缩到下限」与「按比例缩」两段都真的生效：漏接 fitValueSize 时长 CPU 型号会以 60px
+ * 两行截断，信息丢掉一半，而图上照样没有报错。
+ */
+describe('运行诊断卡的参数格字号', () => {
+  it('正常取值的六格里只有偏长的系统串与 CPU 型号缩小', () => {
+    expect(specValueSizes(render(runtimeStable)).slice(0, 6)).toEqual([53, 60, 60, 60, 33, 60])
+  })
+
+  it('超长取值缩到 32px 下限，宿主串停在下限之上', () => {
+    const [os, , host, , cpu] = specValueSizes(render(runtimeLongValues))
+    expect(os).toBe(32)
+    expect(cpu).toBe(32)
+    expect(host).toBe(36)
+  })
+})
+
+describe('运行诊断卡的并发与缓存空状态', () => {
+  it('刚启动时每一格都写清楚为什么没有数，而不是画 0', () => {
+    const html = render(runtimeIdle)
+
+    expect(html).toContain('尚未产生请求')
+    expect(html).toContain('未初始化')
+    expect(html).toContain('暂无下载任务')
+    expect(html).toContain('没有节点在惩罚期')
+    expect(html).not.toContain('CDN 测速缓存')
+    expect(html).not.toContain('缓存档位')
+    expect(html).toContain('当前构建没有可用的变更日志')
+  })
+
+  it('正常态的每个并发数字都印出来', () => {
+    const html = render(runtimeStable)
+    const { cache, download, cdn, parse } = runtimeStable.concurrency
+
+    expect(html).toContain(`命中 ${cache.hits} · 合并 ${cache.coalesced} · 未命中 ${cache.misses}`)
+    expect(html).toContain(`${cache.entries} / ${cache.capacity}`)
+    expect(html).toContain(`失败缓存 ${cache.negativeEntries} · 进行中 ${cache.inflight}`)
+    expect(html).toContain(`${parse.running} / ${parse.concurrency}`)
+    expect(html).toContain(`排队 ${parse.queued} · 在办 ${parse.pending}`)
+    expect(html).toContain(`每桶上限 ${download.limit}`)
+    for (const bucket of download.buckets) expect(html).toContain(`${bucket.running} / ${download.limit}`)
+    for (const tier of cache.tiers) expect(html).toContain(tier.detail)
+    for (const entry of cdn.penalized) expect(html).toContain(`${entry.reason} ×${entry.failures} · 还避 ${entry.remaining}`)
+    for (const probe of cdn.probes) expect(html).toContain(`TTFB ${probe.ttfb}`)
+    expect(html).toContain(`CDN 测速缓存 · ${cdn.probedHosts} 个主机`)
+    expect(html).toContain(`地址簿记着 ${cdn.resources} 份资源`)
+  })
+
+  it('不再画进度条：没有任何按百分比给宽度的元素', () => {
+    // 画布根节点自带 width:1440px，进度条的特征是百分比宽度
+    expect(render(runtimeStable)).not.toMatch(/style="[^"]*width:[\d.]+%/)
+  })
+
+  it('缓存关闭时命中率那格写「已关闭」，不印计数也不画档位', () => {
+    const html = render(runtimeCacheDisabled)
+
+    expect(html).toContain('已关闭')
+    expect(html).not.toContain('尚未产生请求')
+    expect(html).not.toContain('命中 0 · 合并 0 · 未命中 0')
+    expect(html).not.toContain('缓存档位')
+  })
+})
+
+describe('运行诊断卡的发布通道徽章', () => {
+  it('预览通道印「预览版」，正式版那张不印', () => {
+    expect(render(runtimePreview)).toContain('预览版')
+    expect(render(runtimeStable)).not.toContain('预览版')
   })
 })

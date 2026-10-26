@@ -165,7 +165,7 @@ const formatProbeSpeed = (kbPerSecond: number): string => {
 }
 
 /**
- * 夹到 0~1 再乘 100：这个字符串会被模板直接当 CSS `width` 用，越界会画出溢出容器的进度条。
+ * 夹到 0~1 再乘 100：模板把这个字符串原样印出来，越界的百分数会当成真实命中率被读。
  * @param ratio 0~1 的比率
  */
 const formatPercent = (ratio: number): string => {
