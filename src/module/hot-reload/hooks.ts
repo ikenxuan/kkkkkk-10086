@@ -1,4 +1,5 @@
-import { registerHooks } from 'node:module'
+// 不能具名导入 registerHooks：原生 ESM 在链接期校验具名导出，22.12–22.14 没有它会让整个插件加载失败，降级判断根本走不到
+import * as nodeModule from 'node:module'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import {
   currentGeneration,
@@ -21,7 +22,7 @@ import {
 export const isHotReloadSupported = (): boolean => {
   const runtime = getRuntime()
   if (runtime.supported !== undefined) return runtime.supported
-  const supported = typeof registerHooks === 'function' &&
+  const supported = typeof nodeModule.registerHooks === 'function' &&
     satisfiesVersion(process.versions.node, MIN_NODE_VERSION)
   runtime.supported = supported
   return supported
@@ -50,7 +51,7 @@ export const installGenerationHooks = (): boolean => {
   }
 
   try {
-    registerHooks({
+    nodeModule.registerHooks({
       resolve: (specifier, context, nextResolve) => {
         const resolved = nextResolve(specifier, context)
         if (!shouldTagUrl(resolved.url)) return resolved

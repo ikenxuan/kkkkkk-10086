@@ -26,6 +26,19 @@ const withNodeVersion = async (version: string, fn: () => Promise<void> | void):
   }
 }
 
+/**
+ * 让 `node:module` 整个没有 registerHooks 导出，结束后换回带替身的形状。
+ * 键要留着、值给 undefined：mock 成 `({})` 时 vitest 的代理一读缺失键就抛 No export defined，真实 Node 的命名空间只会给 undefined。
+ */
+const withoutRegisterHooks = async (fn: () => Promise<void> | void): Promise<void> => {
+  vi.doMock('node:module', () => ({ registerHooks: undefined }))
+  try {
+    await fn()
+  } finally {
+    vi.doMock('node:module', () => ({ registerHooks }))
+  }
+}
+
 beforeEach(() => {
   resetRuntime()
   vi.clearAllMocks()
@@ -78,6 +91,40 @@ describe('Node 版本不足时降级', () => {
       const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
       expect(installGenerationHooks()).toBe(false)
       expect(loggerMock.error).toHaveBeenCalled()
+    })
+  })
+
+  it('22.12 上 node:module 根本没有 registerHooks 导出时照样降级，不抛错', async () => {
+    await withoutRegisterHooks(async () => {
+      await withNodeVersion('22.12.0', async () => {
+        const { installGenerationHooks, isHotReloadSupported } = await import('../../src/module/hot-reload/hooks')
+
+        expect(isHotReloadSupported()).toBe(false)
+        expect(installGenerationHooks()).toBe(false)
+        const notice = loggerMock.info.mock.calls.map(call => String(call[0])).join('\n')
+        expect(notice).toContain('22.12.0')
+      })
+    })
+  })
+
+  it('版本够但导出被摘掉时只靠函数判断降级', async () => {
+    await withoutRegisterHooks(async () => {
+      await withNodeVersion('22.18.0', async () => {
+        const { installGenerationHooks, isHotReloadSupported } = await import('../../src/module/hot-reload/hooks')
+
+        // 版本闸门放行，这里能拦住的只有 typeof 那一道
+        expect(isHotReloadSupported()).toBe(false)
+        expect(installGenerationHooks()).toBe(false)
+        expect(loggerMock.error).not.toHaveBeenCalled()
+      })
+    })
+  })
+
+  it('换回带 registerHooks 的形状后照常装钩子', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
+      expect(installGenerationHooks()).toBe(true)
+      expect(registerHooks).toHaveBeenCalledTimes(1)
     })
   })
 })
