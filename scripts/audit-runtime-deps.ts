@@ -2,6 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import ts from 'typescript'
+
 /**
  * 校验构建产物里的运行时导入都声明在 `dependencies` 里。
  *
@@ -16,7 +18,6 @@ import { fileURLToPath } from 'node:url'
  */
 
 const repositoryRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
-const libRoot = join(repositoryRoot, 'lib')
 
 /**
  * Node 内置模块。带 `node:` 前缀的直接放过，这里列的是可以裸写的那批。
@@ -28,38 +29,49 @@ const NODE_BUILTINS = new Set([
   'tls', 'url', 'util', 'worker_threads', 'zlib'
 ])
 
-/**
- * 扫描前先剥掉注释。
- *
- * 产物里到处是 `@typedef {import('highlight.js').X}` 这类 JSDoc，standalone 包里还有
- * 第三方源码把 `const eoLocale = require('date-fns/locale/eo')` 写在示例注释里 ——
- * 后者连「前面是等号」这种表达式位置判断都骗得过，只有真正去掉注释才不会误报。
- *
- * 剥不干净的风险方向是安全的：万一某个字符串字面量里含 `/*`，会多剥掉一段代码，
- * 结果是少扫到几个导入（漏报），而不是凭空造出一个不存在的依赖（误报）。
- * `//` 只在前面不是 `:` 时才当行注释，免得把 `'https://…'` 从中间截断。
- */
-const stripComments = (source: string): string =>
-  source
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/(^|[^:])\/\/.*/g, '$1')
+/** 认出 `require()`、`require.resolve()`、`import()`、`import.meta.resolve()` 四种调用，其余返回 null */
+const moduleCallKind = (call: ts.CallExpression): string | null => {
+  const callee = call.expression
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) return 'import()'
+  if (ts.isIdentifier(callee)) return callee.text === 'require' ? 'require()' : null
+  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'resolve') return null
+  if (ts.isIdentifier(callee.expression) && callee.expression.text === 'require') return 'require.resolve()'
+  return ts.isMetaProperty(callee.expression) && callee.expression.keywordToken === ts.SyntaxKind.ImportKeyword
+    ? 'import.meta.resolve()'
+    : null
+}
 
 /**
- * 真正的说明符位置。
+ * 取出产物文件里的全部模块说明符：静态 import/export，以及出现在任意位置（`return` 后、函数体内）的上面四种调用。
  *
- * - 行首的 `import ... from '...'` / `import '...'`（tsc 产物与 vite 产物都是这个形状）
- * - 行首的 `export ... from '...'`
- * - 表达式位置的 `import('...')` 与 `require('...')`
+ * 走语法树而不是正则：注释、`@typedef {import('highlight.js').X}` 这类 JSDoc 和字符串内容都不是节点，
+ * 天然不计入；也不会因为字符串里含 `/*` 就把后面一整段代码当注释剥掉。
  *
- * **只认字面量说明符**，所以「由宿主提供、本插件刻意不声明」的模块要把说明符写成
+ * **只认字面量说明符**（含无插值的模板串），所以「由宿主提供、本插件刻意不声明」的模块要把说明符写成
  * `string` 变量来绕开——目前只有 `utils/media/UploadRecord.ts` 的 icqq 是这种情况，理由写在那里。
  * 加这类例外时务必在调用点写清楚，否则跟「忘了声明」在产物里长得一模一样。
+ * 非字面量的调用只记行号和种类，由调用方计数，不判红。
+ *
+ * @param sourceFile 已解析的产物文件
+ * @returns 字面量说明符，以及非字面量调用的行号与种类
  */
-const SPECIFIER_PATTERNS = [
-  /^\s*import\s+(?:[^'"();]*?\s+from\s+)?['"]([^'"\n]+)['"]/gm,
-  /^\s*export\s+[^'"();]*?\s+from\s+['"]([^'"\n]+)['"]/gm,
-  /(?:^|[=(,;]|\bawait)\s*(?:import|require)\s*\(\s*['"]([^'"\n]+)['"]\s*\)/gm
-]
+const readSpecifiers = (sourceFile: ts.SourceFile) => {
+  const specifiers: string[] = []
+  const nonLiteral: Array<{ line: number, kind: string }> = []
+  const visit = (node: ts.Node): void => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      specifiers.push(node.moduleSpecifier.text)
+    } else if (ts.isCallExpression(node)) {
+      const kind = moduleCallKind(node)
+      const argument = node.arguments[0]
+      if (kind && argument && ts.isStringLiteralLike(argument)) specifiers.push(argument.text)
+      else if (kind) nonLiteral.push({ line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1, kind })
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  return { specifiers, nonLiteral }
+}
 
 /** `date-fns/locale/zh-CN` -> `date-fns`；`@scope/pkg/sub` -> `@scope/pkg` */
 const toPackageName = (specifier: string): string => {
@@ -76,13 +88,17 @@ const collectFiles = (dir: string, out: string[] = []): string[] => {
   return out
 }
 
-const main = (): void => {
-  if (!existsSync(libRoot)) {
-    console.error(`[audit:runtime-deps] 找不到构建产物：${libRoot}，请先执行 pnpm build`)
-    process.exit(1)
-  }
-
-  const packageJson = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')) as {
+/**
+ * 扫描 `<root>/lib` 下的构建产物，找出没有声明在 `dependencies` 里的运行时导入。
+ *
+ * 全部文件建一个 Program，因为语法诊断的公开 API 只在 Program 上（`createSourceFile` 那份不在公开声明里）。
+ * 有语法错误的文件记进 `parseErrors` 且不再取说明符：残缺的语法树会静默少报导入，必须让调用方判红。
+ *
+ * @param root 仓库根目录，读它的 `package.json` 与 `lib/`
+ * @returns 扫描文件数、未声明的包（包名 -> 引用它的产物文件）、devDependencies 名单、语法错误与非字面量调用（都带 `文件:行`）
+ */
+export const auditRuntimeDeps = (root: string) => {
+  const packageJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
     name?: string
     dependencies?: Record<string, string>
     devDependencies?: Record<string, string>
@@ -92,40 +108,79 @@ const main = (): void => {
 
   /** 包名 -> 引用它的产物文件 */
   const offenders = new Map<string, Set<string>>()
-  let scanned = 0
+  const parseErrors: string[] = []
+  const nonLiteral: string[] = []
+  const files = collectFiles(join(root, 'lib'))
+  const program = ts.createProgram(files, { allowJs: true, noResolve: true, noLib: true, noEmit: true, types: [] })
 
-  for (const file of collectFiles(libRoot)) {
-    scanned++
-    const source = stripComments(readFileSync(file, 'utf8'))
-    for (const pattern of SPECIFIER_PATTERNS) {
-      pattern.lastIndex = 0
-      let matched: RegExpExecArray | null
-      while ((matched = pattern.exec(source)) !== null) {
-        const specifier = matched[1]!
-        if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('node:')) continue
-        const name = toPackageName(specifier)
-        if (NODE_BUILTINS.has(name) || name === packageJson.name) continue
-        if (dependencies.has(name)) continue
-        const relative = file.slice(repositoryRoot.length + 1).replaceAll('\\', '/')
-        const bucket = offenders.get(name) ?? new Set<string>()
-        bucket.add(relative)
-        offenders.set(name, bucket)
+  for (const file of files) {
+    const relative = file.slice(root.length + 1).replaceAll('\\', '/')
+    const sourceFile = program.getSourceFile(file)
+    if (!sourceFile) {
+      parseErrors.push(`${relative} TypeScript 没有收录这个文件`)
+      continue
+    }
+    const diagnostics = program.getSyntacticDiagnostics(sourceFile)
+    if (diagnostics.length > 0) {
+      for (const diagnostic of diagnostics) {
+        const { line, character } = sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0)
+        parseErrors.push(`${relative}:${line + 1}:${character + 1} ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`)
       }
+      continue
+    }
+    const extracted = readSpecifiers(sourceFile)
+    for (const call of extracted.nonLiteral) nonLiteral.push(`${relative}:${call.line} ${call.kind}`)
+    for (const specifier of extracted.specifiers) {
+      if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('node:')) continue
+      const name = toPackageName(specifier)
+      if (NODE_BUILTINS.has(name) || name === packageJson.name) continue
+      if (dependencies.has(name)) continue
+      const bucket = offenders.get(name) ?? new Set<string>()
+      bucket.add(relative)
+      offenders.set(name, bucket)
     }
   }
 
-  if (offenders.size === 0) {
+  return { scanned: files.length, offenders, devDependencies, parseErrors, nonLiteral }
+}
+
+/**
+ * 命令行入口：打印审计结果，有未声明的运行时导入或解析失败的产物就以退出码 1 结束。
+ *
+ * @param root 仓库根目录，默认是本脚本所在仓库
+ */
+export const main = (root: string = repositoryRoot): void => {
+  const libRoot = join(root, 'lib')
+  if (!existsSync(libRoot)) {
+    console.error(`[audit:runtime-deps] 找不到构建产物：${libRoot}，请先执行 pnpm build`)
+    process.exit(1)
+  }
+
+  const { scanned, offenders, devDependencies, parseErrors, nonLiteral } = auditRuntimeDeps(root)
+  console.log(`[audit:runtime-deps] 非字面量说明符的 import()/require()/resolve() 调用共 ${nonLiteral.length} 处（读不出说明符，只计数不判红）`)
+
+  if (offenders.size === 0 && parseErrors.length === 0) {
     console.log(`[audit:runtime-deps] ${scanned} 个产物文件，运行时导入全部声明在 dependencies 中`)
     return
   }
 
-  console.error('[audit:runtime-deps] 以下运行时导入没有声明在 dependencies 中：')
-  console.error('  发布流水线会执行 `pnpm pkg delete devDependencies`，用户装不到这些包。')
-  for (const [name, files] of [...offenders].sort(([a], [b]) => a.localeCompare(b))) {
-    console.error(`\n  ${name}  [${devDependencies.has(name) ? 'devDependencies' : '未声明'}]`)
-    for (const file of [...files].sort()) console.error(`      ${file}`)
+  if (parseErrors.length > 0) {
+    console.error('[audit:runtime-deps] 以下产物文件解析失败，无法确认它们的运行时导入：')
+    for (const error of parseErrors) console.error(`  ${error}`)
+  }
+  if (offenders.size > 0) {
+    console.error('[audit:runtime-deps] 以下运行时导入没有声明在 dependencies 中：')
+    console.error('  发布流水线会执行 `pnpm pkg delete devDependencies`，用户装不到这些包。')
+    for (const [name, files] of [...offenders].sort(([a], [b]) => a.localeCompare(b))) {
+      console.error(`\n  ${name}  [${devDependencies.has(name) ? 'devDependencies' : '未声明'}]`)
+      for (const file of [...files].sort()) console.error(`      ${file}`)
+    }
   }
   process.exit(1)
 }
 
-main()
+/** 入口比较前统一路径形状：`resolve` 收掉相对路径，但不折叠盘符大小写，Windows 上要另外转小写 */
+const comparablePath = (path: string): string => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
+
+// 被测试 import 时不能跑 main()；不用 import.meta.main，engines 的下限 22.12 不保证有它。
+if (process.argv[1] && comparablePath(process.argv[1]) === comparablePath(fileURLToPath(import.meta.url))) main()
