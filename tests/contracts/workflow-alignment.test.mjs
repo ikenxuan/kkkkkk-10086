@@ -29,6 +29,8 @@ const issueWorkflowPaths = [
 
 const findStep = (workflow, jobName, predicate) =>
   workflow.jobs[jobName].steps.find(predicate)
+// `if:` 带不带 `${{ }}` 在 GitHub 上等价，比较前统一剥掉
+const expr = value => String(value ?? '').replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim()
 
 test('dev publishes preview builds and owns the v4 release-please line', () => {
   assert.equal(existsSync(previewPath), true)
@@ -165,6 +167,86 @@ test('published artifacts are stamped with the branch they ship to, not the bran
   }
 })
 
+test('发布 workflow 删完 devDependencies 后、推送 master 前，对要发的那份 package.json 跑依赖 pin 硬检查', () => {
+  const steps = readWorkflow(releasePath).jobs['release-please'].steps
+  const publish = steps.at(-1)
+  const publishDir = publish.with.publish_dir
+  const pruneIndex = steps.findIndex(step => step.run === 'pnpm pkg delete devDependencies')
+  assert.ok(pruneIndex > 0, '找不到删 devDependencies 的步骤')
+  assert.equal(steps[pruneIndex]['working-directory'], publishDir, '删 devDependencies 的必须是要推送的那个目录')
+
+  const checks = steps.filter(step => (step.run ?? '').includes('check-dependency-pins'))
+  assert.equal(checks.length, 1, 'release-please job 里应当恰好有一个依赖 pin 检查步骤')
+  const [check] = checks
+  // 检查之后不能再有步骤改写产物，否则查过的就不是推出去的那份
+  assert.equal(steps.indexOf(check), steps.length - 2, '依赖 pin 检查必须紧贴在推送前')
+  assert.ok(steps.indexOf(check) > pruneIndex, '依赖 pin 检查必须排在删 devDependencies 之后')
+  assert.equal(check.run, `node scripts/check-dependency-pins.mjs ${publishDir}/package.json`, '查的必须是 publish_dir 里那份，且不带 --soft')
+  assert.equal(check['working-directory'], undefined)
+  assert.equal(check.env, undefined, '硬检查不许经环境变量改变行为')
+  assert.equal(check['continue-on-error'], undefined, '硬检查失败必须挡住推送')
+  assert.equal(expr(check.if), expr(publish.if), '检查与推送的执行条件必须一致，不能出现推送了却跳过检查')
+})
+
+test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files 清单检查，过了 release-please 才建 Release 打 tag', () => {
+  const release = readWorkflow(releasePath)
+  const releaseJob = release.jobs['release-please']
+  const gate = release.jobs['release-gate']
+  assert.ok(gate, '缺少 release-gate job')
+  // release-please 一跑就建 Release、打 tag（v2.41.0 那次 Release 比 verify 早 35 秒），检查必须在它之前跑完
+  assert.ok([releaseJob.needs].flat().includes('release-gate'), 'release-please 必须 needs release-gate')
+  assert.doesNotMatch(String(releaseJob.if), /always\(\)|failure\(\)|cancelled\(\)/, 'release-please 的条件不能绕过 gate 的失败')
+  assert.equal(gate.if, releaseJob.if, 'gate 与 release-please 的分支条件必须一致')
+  assert.equal(gate['continue-on-error'], undefined)
+
+  const steps = gate.steps
+  assert.ok(
+    steps.every(step => !/^(googleapis\/release-please-action|peaceiris\/)/.test(step.uses ?? '')),
+    'gate 只做检查，不建 Release、不推送'
+  )
+  const decideIndex = steps.findIndex(step => step.id === 'gate')
+  assert.ok(decideIndex >= 0, 'release-gate 缺少 id 为 gate 的判定步骤')
+  for (const step of steps.slice(0, decideIndex + 1)) {
+    assert.equal(step.if, undefined, `${step.name}: 判定以前的步骤必须无条件执行`)
+    assert.equal(step['continue-on-error'], undefined, `${step.name}: 判定以前的步骤失败必须让 gate 失败`)
+  }
+
+  // 判定先置 pending=true，只有读到版本号且 tag 确实存在才改成 false：任何一环出错都停在 true
+  const decide = steps[decideIndex]
+  assert.equal(decide.shell, 'bash')
+  const lines = decide.run.split('\n').map(line => line.trim()).filter(Boolean)
+  const ifIndex = lines.findIndex(line => line.startsWith('if '))
+  // 不带 --exit-code 时 ls-remote 查不到 tag 也退出 0，pending 会被误判成 false
+  const lsRemoteIndex = lines.findIndex(line => line.includes('git ls-remote --exit-code --tags origin'))
+  const falseIndex = lines.indexOf('pending=false')
+  assert.equal(lines[0], 'pending=true', '判定步骤第一句必须先把 pending 置成 true')
+  assert.equal(lines.filter(line => line.startsWith('pending=')).length, 2, '只许一处把 pending 改成 false')
+  assert.ok(ifIndex > 0 && ifIndex <= lsRemoteIndex && lsRemoteIndex < falseIndex, 'tag 查询必须在 if 条件里，pending=false 只能写在它成立的分支')
+  assert.equal(lines[falseIndex + 1], 'fi', 'pending=false 所在分支后面不能再有别的语句')
+  assert.match(decide.run, /\.release-please-manifest\.json/)
+  assert.doesNotMatch(decide.run, /(^|[\s;&|])exit(\s|;|$)/m, '判定步骤不许提前 exit：出错要落到 pending=true')
+  assert.doesNotMatch(decide.run, /\$\{\{/, '判定步骤的 run 里不许直接内插表达式')
+  assert.equal(lines.at(-1), 'echo "pending=$pending" >> "$GITHUB_OUTPUT"')
+
+  const checks = steps.slice(decideIndex + 1)
+  for (const step of checks) {
+    // 用 != 'false' 不用 == 'true'：判定步骤没写出输出时也按待发版跑检查
+    assert.equal(expr(step.if), "steps.gate.outputs.pending != 'false'", `${step.name}: 判定之后的步骤必须以 pending 为条件`)
+    assert.equal(step['continue-on-error'], undefined, `${step.name}: 检查失败必须让 gate 失败`)
+  }
+  const install = checks.findIndex(step => step.run === 'pnpm install --frozen-lockfile')
+  const verify = checks.findIndex(step => step.run === 'pnpm verify')
+  const files = checks.findIndex(step => /packageJson\.files/.test(step.run ?? '') && /existsSync/.test(step.run ?? '') && /throw new Error/.test(step.run ?? ''))
+  const pins = checks.filter(step => (step.run ?? '').includes('check-dependency-pins'))
+  assert.ok(install >= 0 && verify > install, 'gate 里要先装依赖再跑 pnpm verify')
+  // lib 由 verify 构建出来，files 清单里有它，所以存在性检查只能排在 verify 之后
+  assert.ok(files > verify, 'files 清单存在性检查必须排在 pnpm verify 之后')
+  assert.equal(checks[verify].env?.KKK_PUBLISH_BRANCH, releaseJob.steps.at(-1).with.publish_branch, 'gate 构建的必须是发布 job 要推的同一份产物')
+  assert.equal(pins.length, 1, 'gate 里应当恰好有一个依赖 pin 检查步骤')
+  assert.equal(pins[0].run, 'node scripts/check-dependency-pins.mjs package.json', 'gate 的依赖 pin 检查必须是硬模式')
+  assert.equal(pins[0].env, undefined, '硬检查不许经环境变量改变行为')
+})
+
 test('build workflow command layers stay aligned with local validation', () => {
   const ci = readWorkflow(ciPath)
   const preview = readWorkflow(previewPath)
@@ -193,7 +275,8 @@ test('build workflow command layers stay aligned with local validation', () => {
 
   for (const [workflow, jobName] of [
     [preview, 'build-and-push'],
-    [release, 'release-please']
+    [release, 'release-please'],
+    [release, 'release-gate']
   ]) {
     assert.equal(
       findStep(workflow, jobName, step => step.uses === 'pnpm/action-setup@v6').with

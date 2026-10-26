@@ -18,8 +18,82 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # release-please 一跑就建 Release、打 tag，比下面那个 job 的 verify 早；要发版时先在这里把检查跑完。
+  release-gate:
+    runs-on: ubuntu-latest
+    if: github.ref_name == 'dev'
+
+    steps:
+      - name: 📥 检出插件代码
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # release PR 合并后 manifest 已升版而 tag 还没打，这时才算待发版；判定本身出错也按待发版处理。
+      - name: 🔎 判断这次推送会不会发版
+        id: gate
+        shell: bash
+        run: |
+          pending=true
+          if version=$(node -p "require('./.release-please-manifest.json')['.']") \
+            && [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            && git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            pending=false
+          fi
+          echo "manifest 版本 ${version:-读取失败}，待发版：$pending"
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+
+      - name: 📦 配置 pnpm
+        if: ${{ steps.gate.outputs.pending != 'false' }}
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.9
+
+      - name: ⚙️ 设置 Node.js 环境
+        if: ${{ steps.gate.outputs.pending != 'false' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          cache: pnpm
+
+      - name: 📦 安装依赖
+        if: ${{ steps.gate.outputs.pending != 'false' }}
+        run: pnpm install --frozen-lockfile
+
+      - name: 🛠️ 构建并验证插件
+        if: ${{ steps.gate.outputs.pending != 'false' }}
+        env:
+          # 与发布 job 构建同一份产物
+          KKK_PUBLISH_BRANCH: master
+        run: pnpm verify
+
+      # 准备发布文件与删 devDependencies 都不碰 dependencies / optionalDependencies / peerDependencies，查根目录这份与查推送那份结论相同
+      - name: 🔒 检查要发的依赖都是 registry 版本
+        if: ${{ steps.gate.outputs.pending != 'false' }}
+        run: node scripts/check-dependency-pins.mjs package.json
+
+      - name: 📁 检查 files 清单都已生成
+        if: ${{ steps.gate.outputs.pending != 'false' }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const { existsSync, readFileSync } = require('node:fs')
+
+          const packageJson = JSON.parse(readFileSync('package.json', 'utf8'))
+          if (!Array.isArray(packageJson.files) || packageJson.files.length === 0) {
+            throw new Error('package.json files must be a non-empty array')
+          }
+          const missing = packageJson.files.filter(relativePath => !existsSync(relativePath))
+          if (missing.length > 0) {
+            throw new Error(`Required release file does not exist: ${missing.join(', ')}`)
+          }
+          console.log(`[files] ${packageJson.files.length} entries present`)
+          NODE
+
   release-please:
     runs-on: ubuntu-latest
+    # gate 失败或被跳过时这个 job 整个跳过，不建 Release、不打 tag
+    needs: release-gate
     # workflow_dispatch 在 Actions 界面里默认选中仓库默认分支（本仓库是 master）。
     # 不加这个判断的话，手点一次「Run workflow」就会用 v4 manifest 语义对 master 开发布 PR，
     # 和 master 自己那份 v3 release-please.yml 正面撞车——正是上面注释要避免的情况。
@@ -100,6 +174,12 @@ jobs:
         if: ${{ steps.release.outputs.release_created }}
         working-directory: temp_lib_content
         run: pnpm pkg delete devDependencies
+
+      # 查的是推送前最后一版 package.json：URL / git / tarball pin 在 lockfile 里没有 integrity，预览包还会过期。
+      # 硬模式不认任何放行名单，也不读环境变量；这一步红了就不推送。
+      - name: 🔒 检查要发的依赖都是 registry 版本
+        if: ${{ steps.release.outputs.release_created }}
+        run: node scripts/check-dependency-pins.mjs temp_lib_content/package.json
 
       # keep_files: true 是必需的，不是偷懒。
       #
