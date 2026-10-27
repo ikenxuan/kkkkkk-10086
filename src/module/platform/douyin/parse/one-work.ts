@@ -490,7 +490,7 @@ const buildVideoTask = (
             headers: {
               ...baseHeaders,
               Referer: ctx.g_video_url,
-              Cookies: ''
+              Cookie: ''
             },
             candidates: ctx.g_video_candidates,
             resource: `douyin:${data.aweme_id}:video`,

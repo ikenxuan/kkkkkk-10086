@@ -2,6 +2,7 @@ import { baseHeaders, Common, Config, downloadFile, mergeFile, readMessageId, Re
 import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
 import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardOriginalContent } from '@/module/platform/bilibili/shared/dynamic-info'
 import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bilibili/shared/dynamic-payload'
+import { bilibiliCdnHeaders } from '@/module/platform/bilibili/shared/cdn'
 import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliDash, getBilibiliPayload } from '@/module/platform/bilibili/shared/stream'
 import { bilibiliProcessVideos, getvideosize } from '@/module/platform/bilibili/shared/video-quality'
 import {
@@ -26,11 +27,10 @@ const { DynamicType, MajorType } = loadAmagiEnums()
 
 export const asAmagiResponse = <T>(value: unknown): AmagiResponse<T> => value as AmagiResponse<T>
 
-/** 形状对齐 downloadFileOptions['headers'] */
+/** 形状对齐 downloadFileOptions['headers']；推送侧只拿它打流 / 图片 CDN，地址自带签名，带 Cookie 反而会被判风控，所以恒为空 */
 const bilibiliBaseHeaders = {
   ...baseHeaders,
-  Referer: 'https://api.bilibili.com/',
-  Cookie: Config.cookies.bilibili
+  ...bilibiliCdnHeaders('https://api.bilibili.com/')
 }
 
 /**

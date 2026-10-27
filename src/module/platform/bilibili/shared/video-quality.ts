@@ -1,5 +1,6 @@
 import { baseHeaders, Config, Networks } from '@/module/utils/index'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { bilibiliCdnHeaders } from './cdn'
 import { pickBilibiliStreamUrl } from './stream'
 import type { BilibiliQualityOptions, BilibiliQualityResult, BilibiliVideoStream } from '@/module/platform/bilibili/types'
 
@@ -165,8 +166,7 @@ const getContentRangeSize = (contentRange: string | undefined): number => {
 export const getvideosize = async (videourl: string, audiourl: string, bvid: string): Promise<string> => {
   const streamHeaders = {
     ...baseHeaders,
-    Referer: `https://api.bilibili.com/video/${bvid}`,
-    Cookie: Config.cookies.bilibili
+    ...bilibiliCdnHeaders(`https://api.bilibili.com/video/${bvid}`)
   }
   // 探不到按 0 计、不往上抛：调用点只拿它做上传前的准入判断，0 会放行并继续下载（PCDN 地址本机解析不出来时，裸抛会在下载都没开始时带走整条支线）。`maxRetries: 0` 是因为 getHeaders 的重试不看状态码，默认 3 次把一次 403 放大成 4 次请求 + 6 秒退避
   const probeStreamSize = async (url: string): Promise<number> => {

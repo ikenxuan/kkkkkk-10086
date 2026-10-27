@@ -150,14 +150,18 @@ describe('fetchBilibiliLiveStream request headers', () => {
     expect(networksOptions[0]?.headers?.Referer).toBe('https://live.bilibili.com/654321')
   })
 
-  it('returns the same headers it used so the recorder can reuse them', async () => {
+  it('取流接口带 ck，交给录制的 CDN 头 Referer/Origin 相同、Cookie 置空', async () => {
     getData.mockResolvedValue(okResponse)
 
     const pick = await fetchBilibiliLiveStream(654321)
 
+    const apiHeaders = networksOptions[0]?.headers
+    expect(apiHeaders?.Cookie).toBe('SESSDATA=test')
+    expect(apiHeaders?.Origin).toBe('https://live.bilibili.com')
+    expect(pick.headers).toEqual({ ...apiHeaders, Cookie: '' })
     expect(pick.headers.Referer).toBe('https://live.bilibili.com/654321')
     expect(pick.headers.Origin).toBe('https://live.bilibili.com')
-    expect(pick.headers.Cookie).toBe('SESSDATA=test')
+    expect(pick.headers.Cookie).toBe('')
   })
 
   it('keeps the shared baseHeaders', async () => {
@@ -316,6 +320,8 @@ describe('listBilibiliLiveStreams', () => {
     // 第一次问原画顺便发现 accept_qn，剩下三档各一次
     expect(networksOptions).toHaveLength(4)
     expect(networksOptions.map(options => requestedQn(options.url))).toEqual([10000, 400, 250, 150])
+    // 逐档问的每一次都是取流接口，必须带 ck，否则高码率档位被降级、清单缺档
+    expect(networksOptions.map(options => options.headers?.Cookie)).toEqual(Array(4).fill('SESSDATA=test'))
   })
 
   // 官方对某些房间会把所有档都降级到同一个 current_qn，那时清单只该有一条

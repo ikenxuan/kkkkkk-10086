@@ -1,4 +1,4 @@
-import { Common, Config, Render, baseHeaders } from '@/module/utils/index'
+import { Common, Render, baseHeaders } from '@/module/utils/index'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import common from '@/runtime/common'
 import { formatBilibiliVideoDescRichText } from '@/module/platform/bilibili/shared/dynamic-text'
@@ -9,6 +9,7 @@ import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bil
 import { createBilibiliRichTextForwardMessage } from '@/module/platform/bilibili/shared/richtext-message'
 import { buildDynamicImageMessages } from '@/module/platform/bilibili/shared/dynamic-images'
 import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
+import { bilibiliCdnHeaders } from '@/module/platform/bilibili/shared/cdn'
 import { bilibiliComments, mapping_table, oid } from './comments'
 import { hasBilibiliContent } from './content-guard'
 import { bilibiliCommentLimit } from '@/module/platform/common/comment-limit'
@@ -64,14 +65,9 @@ const parseDrawDynamic: DynamicParser = async scope => {
     const tempFiles: Array<{ filepath?: string }> = []
     const imgArray = await buildDynamicImageMessages(pics, {
       pickUrl: item => item?.url,
-      livePhotoHeaders: {
-        ...baseHeaders,
-        Referer: 'https://www.bilibili.com/'
-      },
-      imageHeaders: {
-        Referer: 'https://www.bilibili.com/',
-        Cookie: Config.cookies.bilibili || ''
-      },
+      // 图片 CDN 地址自带签名，再带 Cookie 反而会被判风控；显式置空，不留给下游默认头去决定
+      livePhotoHeaders: { ...baseHeaders, ...bilibiliCdnHeaders('https://www.bilibili.com/') },
+      imageHeaders: bilibiliCdnHeaders('https://www.bilibili.com/'),
       title: dynamicInfo.data.data.item.modules.module_author?.name || 'B站动态图片',
       tempFiles,
       signal

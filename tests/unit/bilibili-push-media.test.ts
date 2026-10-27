@@ -173,12 +173,12 @@ afterAll(() => {
   rmSync(videoTempRoot, { recursive: true, force: true })
 })
 
-/** `bilibiliBaseHeaders`：推送侧普通图下载用它 */
-const apiHeaders = { Referer: 'https://api.bilibili.com/', Cookie: 'SESSDATA=test' }
-/** 视频 / 音频流下载在 apiHeaders 之上清空 Cookie：流地址自带鉴权参数，再带 Cookie 反而会被判风控 */
+/** `bilibiliBaseHeaders`：推送侧普通图下载用它；配置里有 ck 也发空串，CDN 地址自带签名，带 Cookie 反而会被判风控 */
+const apiHeaders = { Referer: 'https://api.bilibili.com/', Cookie: '' }
+/** 视频 / 音频流下载：与 apiHeaders 同值，流地址同样自带鉴权参数 */
 const streamHeaders = { Referer: 'https://api.bilibili.com/', Cookie: '' }
 /** 实况图另走 www 域，与 apiHeaders 的 Referer 故意不同 */
-const livePhotoHeaders = { Referer: 'https://www.bilibili.com/', Cookie: 'SESSDATA=test' }
+const livePhotoHeaders = { Referer: 'https://www.bilibili.com/', Cookie: '' }
 
 const userProfile = {
   data: {

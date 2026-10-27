@@ -40,8 +40,9 @@ export const getRandomUserAgent = (): string => {
   return found?.ua || agents[0]?.ua || ''
 }
 
-export const baseHeaders: AxiosRequestConfig['headers'] = {
+// 冻结：它曾被 Base 别名成实例头、再由 B站构造器原地写入 Referer/Cookie，串给了所有平台；下一个误写者在写入点直接抛 TypeError
+export const baseHeaders: AxiosRequestConfig['headers'] = Object.freeze({
   Accept: '*/*',
   'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
   'User-Agent': getRandomUserAgent()
-}
+})

@@ -283,6 +283,7 @@ export class Base {
    * 才不会把那点差异也一起带进错误卡片。
    */
   pushContext: { groupWithBot: string[] } | undefined
+  /** 每个实例一份 `baseHeaders` 的拷贝，子类往里写本平台的 Referer/Cookie 不会串到别的平台 */
   headers: AxiosRequestConfig['headers']
   /**
    * 只暴露 bilibili / douyin 两个包过错误卡片的 fetcher：只有这两个平台的失败要出卡片，
@@ -292,7 +293,7 @@ export class Base {
 
   constructor (e?: BaseEvent, overrides: Partial<AmagiDependencies> = {}) {
     this.e = e
-    this.headers = baseHeaders
+    this.headers = { ...baseHeaders }
     const {
       bilibiliErrorCodeMap,
       bilibiliFetcher: bilibili,

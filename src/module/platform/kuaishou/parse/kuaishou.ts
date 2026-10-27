@@ -67,26 +67,21 @@ interface KuaishouEmojiPayload {
 }
 
 /**
- * 探测视频体积用的请求头。
+ * 快手视频 CDN 的请求头，探测体积与视频下载共用这一份。
  *
- * 迁移前 `KuaishouData` 的构造函数会把 `Referer` / `Origin` / `Host` / `X-Requested-With`
- * 以及快手 ck **直接写进 `this.headers`** —— 而 `Base` 的 `this.headers` 就是
- * `Network/user-agent.ts` 里那个**模块级共享**的 `baseHeaders` 对象，赋值等于全局修改：
- * 一次快手解析之后，抖音 / B站 / 小红书的默认请求头里也带上了 `Host: www.kuaishou.com`
- * 和用户的快手 Cookie。
+ * `Base` 的 `this.headers` 是冻结的 `baseHeaders` 的按实例拷贝，只有 UA / Accept / accept-language
+ * 三个通用字段、不含任何平台的 Referer/Cookie；这两跳都不走 amagi（是本仓库自己用 `Networks` /
+ * `downloadVideo` 发的），快手的防盗链头只能在这里补。
  *
- * 迁移到 amagi 后 cookie 与业务请求头都由 amagi 自己组装（`getKuaishouDefaultConfig`），
- * 那段污染代码随 `getdata.ts` 的重写一起删掉了。但**下面这次 HEAD 探测不走 amagi**，
- * 它是本仓库自己用 `Networks` 发的；而它之前恰好是靠那份污染拿到 `Referer` 的。
- * 所以在这里显式补上，免得把污染删掉的同时静默丢掉防盗链头。
- *
- * 只补 `Referer` / `Origin`：`Host` 由 axios 按 URL 自己算（写死会指错 CDN 域名），
- * Cookie 对取 `content-length` 没有必要，也不该把 ck 发给视频 CDN。
+ * 只补 `Referer` / `Origin`：`Host` 由 axios 按 URL 自己算（写死会指错 CDN 域名）。
+ * Cookie 显式置空：取 `content-length` 和下载视频都用不着它，也不该把 ck 发给视频 CDN，
+ * 置空而不是不写，是为了不让 `base` 里将来混进来的 Cookie 透传出去。
  */
 const kuaishouMediaHeaders = (base: AxiosRequestConfig['headers']): AxiosRequestConfig['headers'] => ({
   ...(base as Record<string, unknown>),
   Referer: 'https://www.kuaishou.com/',
-  Origin: 'https://www.kuaishou.com'
+  Origin: 'https://www.kuaishou.com',
+  Cookie: ''
 })
 
 /**
@@ -262,6 +257,7 @@ export default class KuaiShou extends Base {
           timestampTitle: `tmp_${Date.now()}.mp4`,
           originTitle: `${photo.caption || '快手作品'}.mp4`
         },
+        headers: kuaishouMediaHeaders(this.headers),
         candidates: videoCandidates,
         // 键取响应里的 `photoId` 而不是 payload 上那个：后者是链接里的短 ID，同一作品的长短两种链接会各记一本地址簿
         resource: `kuaishou:${photo.photoId}:video`,

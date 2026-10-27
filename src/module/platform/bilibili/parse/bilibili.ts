@@ -77,8 +77,13 @@ export class Bilibili extends Base {
     this.downloadfilename = ''
     this.forceBurnDanmaku = options?.forceBurnDanmaku ?? false
     this.headers = this.headers || {}
-    this.headers.Referer ||= 'https://www.bilibili.com/'
-    this.headers.Cookie ||= Config.cookies.bilibili || ''
+    this.headers.Referer = 'https://www.bilibili.com/'
+    this.headers.Cookie = Config.cookies.bilibili || ''
+  }
+
+  /** 打视频流 / 封面这类 CDN 资源用的头：地址自带签名，再带 Cookie 反而会被判风控；实例头里的 ck 只留给 playurl 这类 API */
+  private get mediaHeaders () {
+    return { ...this.headers, Cookie: '' }
   }
 
   /**
@@ -239,10 +244,7 @@ export class Bilibili extends Base {
           return
         }
 
-        const processedCover = await processImageUrl(pic, title || 'B站视频封面', 0, {
-          Referer: 'https://www.bilibili.com/',
-          Cookie: Config.cookies.bilibili || ''
-        })
+        const processedCover = await processImageUrl(pic, title || 'B站视频封面', 0, this.mediaHeaders)
         const contentMap = {
           cover: await segment.image(processedCover),
           title: `\n📺 标题: ${title}\n`,
@@ -616,7 +618,7 @@ export class Bilibili extends Base {
     if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
       const videoFile = await downloadFile(videoUrl, {
         title: `Bil_V_tmp_${Date.now()}.mp4`,
-        headers: this.headers,
+        headers: this.mediaHeaders,
         candidates: videoCandidates,
         resource,
         probeCdn
@@ -638,6 +640,7 @@ export class Bilibili extends Base {
     return await downloadVideo(this.e, {
       video_url: videoUrl,
       title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` },
+      headers: this.mediaHeaders,
       candidates: videoCandidates,
       resource,
       probeCdn
@@ -670,7 +673,7 @@ export class Bilibili extends Base {
       if (!videoUrl) {
         const videoStream = getBilibiliVideoStream(playUrlData)
         if (videoStream?.url) {
-          return await downloadVideo(this.e, { video_url: videoStream.url, title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` } })
+          return await downloadVideo(this.e, { video_url: videoStream.url, title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` }, headers: this.mediaHeaders })
         }
         kkkLogger.error(`无法下载视频,请配置CooKie后重试: ${String(videoId ?? '未知')}`)
         return false

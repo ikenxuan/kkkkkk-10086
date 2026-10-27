@@ -440,8 +440,8 @@ describe('KuaishouWorkPayload 原样喂给 KuaiShou.parse', () => {
     expect(options.headers.Origin).toBe('https://www.kuaishou.com')
     // Base 的原有请求头不能被丢掉
     expect(options.headers.Accept).toBe('*/*')
-    // ck 不该发给视频 CDN
-    expect('Cookie' in options.headers).toBe(false)
+    // ck 不发给视频 CDN：显式发空串，顶掉下游可能补上的默认 Cookie
+    expect(options.headers.Cookie).toBe('')
   })
 
   it('取数回来是空数据时退化成「不支持解析的视频」，不渲染也不下载', async () => {

@@ -1,4 +1,5 @@
-import { Common, Config, processImageUrl } from '@/module/utils/index'
+import { Common, processImageUrl } from '@/module/utils/index'
+import { bilibiliCdnHeaders } from './cdn'
 import { buildBilibiliArticleCategories, buildBilibiliArticleRichText, buildBilibiliRichTextForwardNodes } from './dynamic-text'
 import type { buildDynamicAuthorFields } from './dynamic-info'
 import type { ArticleData } from '@/module/platform/bilibili/types'
@@ -50,10 +51,7 @@ export const loadBilibiliArticle = async (
     title,
     summary,
     shareUrl,
-    imageResolver: (url, index) => processImageUrl(url, `${title}图片`, index, {
-      Referer: 'https://www.bilibili.com/',
-      Cookie: Config.cookies.bilibili || ''
-    })
+    imageResolver: (url, index) => processImageUrl(url, `${title}图片`, index, bilibiliCdnHeaders('https://www.bilibili.com/'))
   })
 
   return {

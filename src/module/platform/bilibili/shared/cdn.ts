@@ -167,3 +167,6 @@ export const isUposMirrorUrl = (url: string): boolean => {
     return false
   }
 }
+
+/** B站资源请求（CDN、图片、视频流）的防盗链头：地址自带签名，带 ck 反而会被判风控，所以 Cookie 显式发空串顶掉下游默认头，ck 只留给 API。 */
+export const bilibiliCdnHeaders = (referer: string): { Referer: string, Cookie: string } => ({ Referer: referer, Cookie: '' })

@@ -2,6 +2,7 @@ import Config from '@/module/utils/config/Config'
 import { at, isRecord } from '@/module/utils/primitives/record'
 import { baseHeaders, Networks } from '@/module/utils/Network/index'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { bilibiliCdnHeaders } from '@/module/platform/bilibili/shared/cdn'
 
 /**
  * B站直播拉流地址。自己打官方接口：amagi 6.x 没有直播 playurl 能力（`BilibiliMethodRoutes` 只有稿件/番剧的 stream，d.ts 里搜不到 `getRoomPlayInfo`）。
@@ -32,7 +33,7 @@ export interface BilibiliLiveStreamPick {
   qualityName: string
   /** 实际命中的容器格式（`flv` / `fmp4` / `ts`），用于决定录制时的落盘后缀 */
   format: string
-  /** 这次请求实际用的请求头，交给 `recordLiveStream` 原样带上（B站拉流缺 Referer 就是 403） */
+  /** 拉 CDN 流用的请求头，交给 `recordLiveStream` 原样带上（B站拉流缺 Referer 就是 403）；与取流接口那份只差 Cookie 置空 */
   headers: Record<string, string>
 }
 
@@ -64,11 +65,16 @@ interface PlayurlCombo {
   url: string
 }
 
-/** 直播拉流请求头。B站的 CDN 校验 Referer，不带就是 403，Origin 一并给上更稳 */
-const liveStreamHeaders = (roomId: number | string): Record<string, string> => ({
+/** 拉 CDN 流（录制、预览）的请求头。B站的 CDN 校验 Referer，不带就是 403，Origin 一并给上更稳；Cookie 跟其它 B站资源请求一样发空串 */
+const liveCdnHeaders = (roomId: number | string): Record<string, string> => ({
   ...(baseHeaders as Record<string, string>),
   Origin: 'https://live.bilibili.com',
-  Referer: `https://live.bilibili.com/${roomId}`,
+  ...bilibiliCdnHeaders(`https://live.bilibili.com/${roomId}`)
+})
+
+/** 取流接口的请求头：在 CDN 那份上补回 ck，高码率档位对未登录用户会降级 */
+const liveStreamHeaders = (roomId: number | string): Record<string, string> => ({
+  ...liveCdnHeaders(roomId),
   Cookie: Config.cookies.bilibili
 })
 
@@ -97,15 +103,14 @@ const readQualityName = (qnDesc: unknown, qn: number): string => {
  * 不需要 wbi 签名（2026-08-31 真实房间实测 `code: 0`）；Cookie 仍带上，高码率档位对未登录用户会被降级。官方在 `qn` 不可用时自动降级并在响应里回报实际档位。
  * @param roomId 真实房间号（长号）。短号也能调通，但官方建议用长号
  * @param qn 期望画质，默认 10000（原画）。官方会在不可用时自动降级并在响应里回报实际档位
- * @returns 选中的地址、画质与请求头；任何一层缺失都返回空 `url` 而不抛
+ * @returns 选中的地址、画质与拉 CDN 流用的请求头（不带 Cookie）；任何一层缺失都返回空 `url` 而不抛
  */
 export const fetchBilibiliLiveStream = async (
   roomId: number | string,
   qn = 10000
 ): Promise<BilibiliLiveStreamPick> => {
-  const headers = liveStreamHeaders(roomId)
-  const response = await requestPlayurl(roomId, qn, headers)
-  return pickFromPlayurl(response, qn, headers).pick
+  const response = await requestPlayurl(roomId, qn, liveStreamHeaders(roomId))
+  return pickFromPlayurl(response, qn, liveCdnHeaders(roomId)).pick
 }
 
 /**
@@ -143,7 +148,7 @@ const requestPlayurl = async (
  * 从一份 `getRoomPlayInfo` 响应里挑出可播地址，并顺带收集 `accept_qn`：官方一次只回被请求那一档，列清单只能按它逐个再问，放在同一次解析里不额外花请求。
  * @param requestedQn 入参画质，`current_qn` 缺失时的兜底
  * @param response 未解析的响应体
- * @param headers 这次请求用的请求头，原样塞进结果
+ * @param headers 拉 CDN 流用的请求头（`liveCdnHeaders` 造的），原样塞进结果
  * @returns 挑选结果与该房间可用的画质列表
  */
 const pickFromPlayurl = (
@@ -234,7 +239,8 @@ export const listBilibiliLiveStreams = async (
   roomId: number | string
 ): Promise<BilibiliLiveStreamEntry[]> => {
   const headers = liveStreamHeaders(roomId)
-  const first = pickFromPlayurl(await requestPlayurl(roomId, 10000, headers), 10000, headers)
+  const cdnHeaders = liveCdnHeaders(roomId)
+  const first = pickFromPlayurl(await requestPlayurl(roomId, 10000, headers), 10000, cdnHeaders)
 
   const entries: BilibiliLiveStreamEntry[] = []
   // key 是 `画质:协议`：同一档的 FLV 和 M3U8 是两条，而同一档同协议的 avc/hevc 只留一条
@@ -268,7 +274,7 @@ export const listBilibiliLiveStreams = async (
   for (const qn of rest) {
     // 一档失败不该拖掉整张清单：这一档没转码、或 CDN 单独拒了这一档都算常态
     try {
-      const round = pickFromPlayurl(await requestPlayurl(roomId, qn, headers), qn, headers)
+      const round = pickFromPlayurl(await requestPlayurl(roomId, qn, headers), qn, cdnHeaders)
       collect(round.combos, () => round.pick.qualityName || String(round.pick.qn))
     } catch (error) {
       kkkLogger.debug(`[B站] 取 qn=${qn} 的拉流地址失败，跳过`, error)
