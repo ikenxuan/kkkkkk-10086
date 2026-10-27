@@ -116,7 +116,9 @@ const resolveFailureAdvice = (
   error: unknown
 ): string => {
   const numeric = Number(code)
-  if (THROTTLED_CODES[platform]?.includes(numeric)) {
+  // HTML 拦截页没有平台码，HTTP 412 是唯一信号；要求无平台码，是为了不盖住装在 412 里回来的 -352 的 voucher 分支
+  const blockedPage = platform === 'bilibili' && isRecord(inner.http) && inner.http.status === 412 && !isRecord(inner.platform)
+  if (THROTTLED_CODES[platform]?.includes(numeric) || blockedPage) {
     return '当前出口 IP 被服务端风控，没有验证码可过，等一会儿再试；反复触发就得换出口或配代理'
   }
   // 判据必须复用 readRiskVoucher —— 它同时是 `riskControl.match` 的判据，各写一份的下场是卡片说「没有验证码可过」而策略同时在发二维码
@@ -132,8 +134,9 @@ const resolveFailureAdvice = (
 
 /**
  * 接口、接口地址、建议三项的取值，诊断行与 amagi 块共用这一份，两处印出来的才不会是两套说法。
+ * 接口格先认 `meta.endpoint`：它是 amagi `api:error` 日志里的那个名字，两条出卡路径印同一个值才能拿去对日志。
  * @param platform 平台名，用来选那句建议
- * @param method 接口方法名，给不出时退到 `meta.endpoint`
+ * @param method 接口方法名，信封没有 `meta.endpoint` 时的兜底
  * @param error 原始失败对象，判 voucher 要从根上走路径
  * @param inner amagi v7 的结构化错误契约
  * @param meta 信封上的 `meta`
@@ -148,7 +151,7 @@ const describeCall = (
   meta: Record<string, unknown>,
   code: string
 ) => ({
-  endpoint: pick(method, meta.endpoint),
+  endpoint: pick(meta.endpoint, method),
   requestUrl: pick(inner.requestUrl, inner.request_url),
   advice: resolveFailureAdvice(platform, code, inner, error)
 })
@@ -165,7 +168,7 @@ const describeCall = (
  * 同理 `issues[].received` 只取 `path` 与 `message`：收到的值可能就是 cookie 本身。
  *
  * @param platform 平台名，用来选那句建议；留空时退到 `meta.platform`
- * @param method 接口方法名。业务路径给不出（它只有 businessName），这时退到 `meta.endpoint`
+ * @param method 接口方法名，信封没有 `meta.endpoint` 时的兜底；业务路径只有 businessName，传 undefined
  * @param error 抛出来的 `AmagiError`，或任意对象
  */
 export const collectApiDiagnostics = (
@@ -257,7 +260,7 @@ const isAmagiErrorKind = (value: unknown): value is keyof typeof AMAGI_ERROR_KIN
  *
  * @param error 抛出来的 `AmagiError`，或 `Base.ts` 整理过的记录
  * @param platform 调用方知道的平台名，信封没带 `meta.platform`（合成信封）时用它
- * @param method 接口方法名，给不出时退到 `meta.endpoint`
+ * @param method 接口方法名，信封没有 `meta.endpoint` 时的兜底
  * @returns 结构化诊断字段；不是 amagi v7 失败（kind / code / retryable 不齐、或 kind 认不出）时为 undefined
  */
 export const collectAmagiDetail = (error: unknown, platform = '', method?: string) => {

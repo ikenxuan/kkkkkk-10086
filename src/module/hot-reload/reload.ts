@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { CodePath } from '@/dir'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { runDisposers } from './disposers'
-import { installGenerationHooks, isHotReloadSupported } from './hooks'
+import { installGenerationHooks, isHotReloadSupported, isNodeVersionTooLow } from './hooks'
 import { reloadHostPlugin, type HostReloadResult } from './host-reload'
 import { GENERATION_QUERY, getRuntime, MIN_NODE_VERSION } from './runtime'
 
@@ -82,7 +82,10 @@ export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadR
   if (!isHotReloadSupported()) {
     return {
       ok: false,
-      reason: `当前 Node ${process.versions.node} 低于 ${MIN_NODE_VERSION}，热重载不可用`,
+      // 版本够时只剩两种成因（导出缺失、安装抛错），这里分不开，所以不说死是哪一种
+      reason: isNodeVersionTooLow()
+        ? `当前 Node ${process.versions.node} 低于 ${MIN_NODE_VERSION}，热重载不可用`
+        : '当前运行时的 module.registerHooks 不可用或安装失败，热重载不可用；启动日志里有详情',
       generation: runtime.generation,
       disposed: 0,
       failed: 0

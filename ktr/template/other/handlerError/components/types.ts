@@ -111,7 +111,7 @@ export interface AmagiErrorDetail {
   durationMs?: number
   /** 参数校验的字段级错误，通常只有 `kind === 'validation'` 时非空 */
   issues?: AmagiIssue[]
-  /** 接口名：调用方给的方法名，没有时是 `meta.endpoint`（`bilibili.videoInfo` 这类） */
+  /** 接口名：信封的 `meta.endpoint`（`bilibili.videoInfo` 这类），没有时是调用方给的方法名 */
   endpoint?: string
   /** 接口地址，只有 v6 兼容形状带；v7 契约不给，`meta.trace` 里的 URL 带签名参数不取 */
   requestUrl?: string

@@ -22,6 +22,7 @@ vi.mock('../../src/module/platform/bilibili/risk-voucher', () => ({ readRiskVouc
 
 const { collectAmagiDetail, collectApiDiagnostics, collectRawBody } = await import('../../src/module/utils/ErrorHandler/diagnostics')
 const { AmagiError } = await import('../../src/module/utils/amagi/soft-error')
+const { readRiskVoucher } = await import('../../src/module/platform/bilibili/risk-voucher')
 
 const SIGNED_URL = 'https://api.bilibili.com/x/web-interface/wbi/view?bvid=BV1&w_rid=3f9a0c1e7b2d4a6f&wts=1756132267'
 const COOKIE_VALUE = 'SESSDATA=abcdef0123456789'
@@ -321,8 +322,8 @@ const antibotPageFailure = new AmagiError({
 })
 
 describe('errorAmagiDiagnosis 的错误形状对得上 amagi dist', () => {
-  /** mock 为了一张图点到每一行补了 issues / requestUrl / advice，只比这次失败真会产出的字段 */
-  const DIST_KEYS = ['platform', 'kind', 'code', 'reason', 'fromPlatform', 'retryable', 'platformCode', 'httpStatus', 'requestId', 'attempts', 'durationMs', 'endpoint']
+  /** mock 为了一张图点到每一行补了 issues / requestUrl，只比这次失败真会产出的字段；advice 也比，免得 mock 画出生产给不出的建议 */
+  const DIST_KEYS = ['platform', 'kind', 'code', 'reason', 'fromPlatform', 'retryable', 'platformCode', 'httpStatus', 'requestId', 'attempts', 'durationMs', 'endpoint', 'advice']
   const pickDistKeys = (value: object) => Object.fromEntries(Object.entries(value).filter(([key]) => DIST_KEYS.includes(key)))
 
   const loadMock = async () => (await importTemplate('mock.ts')).errorAmagiDiagnosis as {
@@ -343,6 +344,45 @@ describe('errorAmagiDiagnosis 的错误形状对得上 amagi dist', () => {
     expect(mock.error.stack.split('\n')[0]).toBe(`AmagiError: ${antibotPageFailure.message}`)
     expect(mock.error.diagnostics).toEqual(expect.arrayContaining(collectApiDiagnostics('bilibili', undefined, antibotPageFailure)))
     expect(mock.error.rawBody).toBe(collectRawBody(antibotPageFailure))
+  })
+})
+
+describe('B站 HTTP 412 拦截页的「建议」', () => {
+  // 同一个 IP 风控处境：业务码 -412 的 JSON 那条现成就给这句，拦截页要拿到的是同一句
+  const throttled = collectAmagiDetail(failureOf({ kind: 'rate_limit', code: 'RATE_LIMITED', message: '请求被拦截', retryable: true, platform: { code: -412 }, http: { status: 412 } }, 'bilibili'))?.advice
+
+  /** 两处出口（amagi 块、诊断行）各自给的建议，必须同源 */
+  const adviceOf = (error: unknown, platform: string) => ({
+    amagi: collectAmagiDetail(error, platform)?.advice,
+    row: collectApiDiagnostics(platform, undefined, error).find(item => item.label === '建议')?.value
+  })
+
+  it('412 + HTML 拦截页给 IP 风控那句', () => {
+    expect(throttled).toContain('出口 IP')
+    expect(adviceOf(antibotPageFailure, 'bilibili')).toEqual({ amagi: throttled, row: throttled })
+  })
+
+  it('502 的 HTML 网关页不给：那是平台故障，不是风控', () => {
+    const gateway = failureOf({ kind: 'risk', code: 'ANTIBOT_PAGE', message: '平台返回了反爬页面', retryable: true, http: { status: 502, statusText: 'Bad Gateway' }, raw: '<html>502 Bad Gateway</html>' }, 'bilibili')
+
+    expect(adviceOf(gateway, 'bilibili')).toEqual({ amagi: undefined, row: undefined })
+  })
+
+  it('装在 412 里回来的 -352 带 voucher 时不给，不能盖住 riskControl 发二维码', () => {
+    const riskControl = failureOf({ kind: 'risk', code: 'RISK_CONTROL', message: '风控校验失败', retryable: false, platform: { code: -352 }, http: { status: 412 }, raw: { code: -352, data: { v_voucher: 'voucher_412' } } }, 'bilibili')
+    // 文件顶部把 readRiskVoucher 钉成恒无 voucher，这条要的正是「有 voucher」那一支
+    vi.mocked(readRiskVoucher).mockImplementation(() => 'voucher_412')
+    try {
+      expect(adviceOf(riskControl, 'bilibili')).toEqual({ amagi: undefined, row: undefined })
+    } finally {
+      vi.mocked(readRiskVoucher).mockImplementation(() => undefined)
+    }
+  })
+
+  it('别的平台的 412 拦截页不给：抖音的反爬按单次请求的 token 判，换出口没用', () => {
+    const douyin = failureOf({ kind: 'risk', code: 'ANTIBOT_PAGE', message: '平台返回了反爬页面', retryable: true, http: { status: 412 }, raw: 'Blocked by ArgusSecurityPlugin Uifid Not Found' }, 'douyin')
+
+    expect(adviceOf(douyin, 'douyin')).toEqual({ amagi: undefined, row: undefined })
   })
 })
 

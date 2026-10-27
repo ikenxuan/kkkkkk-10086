@@ -237,7 +237,7 @@ export const renderErrorReport = async (
         // 清洗绝对路径：这张卡片会直接回到群里，`C:/Users/某人/...` 会连带把服务器目录结构和系统用户名一起贴出去
         stack: scrubStackPaths(error.stack),
         businessName: ctx.options.businessName,
-        // `normalizeError` 只读 name / message / stack，而 v7 真正有定位价值的 kind / error.code / platform.code / requestId 全只活在 `AmagiError` 上；接口方法名这条路给不出（只有 businessName），由 `collectApiDiagnostics` 退到 `meta.endpoint`
+        // `normalizeError` 只读 name / message / stack，而 v7 真正有定位价值的 kind / error.code / platform.code / requestId 全只活在 `AmagiError` 上；「接口」格先认 `meta.endpoint`，方法名只是它缺席时的兜底；这条路只有 businessName、没有方法名，故传 undefined
         diagnostics: collectApiDiagnostics(platform ?? '', undefined, ctx.error),
         dump: dumpOf(ctx.error),
         rawBody: collectRawBody(ctx.error)

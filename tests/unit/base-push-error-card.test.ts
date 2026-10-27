@@ -165,6 +165,8 @@ const napCatBot = () => ({
 })
 
 interface ErrorCardPayload {
+  method?: string
+  error?: { businessName?: string }
   logs?: Array<{ message: string }>
   amagi?: Record<string, unknown>
   adapterInfo?: {
@@ -325,9 +327,17 @@ describe('push error card target rows', () => {
       requestId: 'req-card',
       attempts: 2,
       durationMs: 123,
-      // 信封的 meta.endpoint 是 `douyin.videoWork`，这一格取的是调用方的方法名
-      endpoint: 'fetchVideoWork'
+      // 接口格先认信封的 meta.endpoint，主人才能拿它去对 amagi 的 `api:error` 日志；方法名由标题承担
+      endpoint: 'douyin.videoWork'
     })
+  })
+
+  it('keeps the caller method name in the card title', async () => {
+    // 模板标题取 `businessName || method`：接口格改印 endpoint 之后，推送卡上只剩这里还能看出是哪个 fetcher 挂的
+    const payload = await errorCard({ pushContext: { groupWithBot: ['114514:2854196310'] } })
+
+    expect(payload.method).toBe('fetchVideoWork')
+    expect(payload.error?.businessName).toBe('fetchVideoWork')
   })
 
   it('falls back to the caller platform when the envelope carries no meta', async () => {
@@ -347,6 +357,7 @@ describe('push error card target rows', () => {
 
     expect(renderMock).toHaveBeenCalledTimes(1)
     const { amagi } = renderMock.mock.calls[0][1] as ErrorCardPayload
+    // 没有 meta.endpoint 可认，接口格退回调用方的方法名
     expect(amagi).toMatchObject({ platform: 'douyin', endpoint: 'fetchVideoWork' })
     expect(amagi?.advice).toContain('稍后再试')
   })

@@ -258,8 +258,8 @@ export const errorQQBotAdapter: ApiErrorData = {
  * 留着它是为了让面板能看出 errorSummary 确实被藏了。
  * `diagnostics` 是 collectApiDiagnostics 对同一个失败的输出（业务码退到 HTTP 状态），amagi 在场时模板不印它；块内附加的三行读 `amagi`
  * 的 endpoint / requestUrl / advice，与诊断行里的接口 / 接口地址 / 建议同源。
- * 下面三样是为了一张图点到每一行而补的，这种失败里其实没有：v7 契约不带 requestUrl（「接口地址」只在 v6 残缺形状上才有）；
- * 建议那句只认业务码 -412，HTTP 412 的拦截页拿不到；`issues` 只在 validation 时非空。
+ * 下面两样是为了一张图点到每一行而补的，这种失败里其实没有：v7 契约不带 requestUrl（「接口地址」只在 v6 残缺形状上才有）；
+ * `issues` 只在 validation 时非空。建议那句是真产出：B站 HTTP 412 且没有平台码的拦截页，与业务码 -412 给同一句 IP 风控建议。
  */
 export const errorAmagiDiagnosis: ApiErrorData = {
   type: 'business_error',

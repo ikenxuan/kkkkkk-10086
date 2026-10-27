@@ -94,6 +94,21 @@ describe('Node 版本不足时降级', () => {
     })
   })
 
+  it('registerHooks 抛错之后再 #kkk重载，回复不说版本不够', async () => {
+    registerHooks.mockImplementationOnce(() => { throw new Error('hooks 被环境摘掉了') })
+    await withNodeVersion('22.18.0', async () => {
+      const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
+      const { reloadPlugin } = await import('../../src/module/hot-reload/reload')
+      expect(installGenerationHooks()).toBe(false)
+
+      // 抛错把跨代的 supported 记成 false，之后每次重载都在第一道闸门被拦
+      const result = await reloadPlugin()
+      expect(result.ok).toBe(false)
+      expect(result.reason).toContain('registerHooks')
+      expect(result.reason).not.toContain('低于')
+    })
+  })
+
   it('22.12 上 node:module 根本没有 registerHooks 导出时照样降级，不抛错', async () => {
     await withoutRegisterHooks(async () => {
       await withNodeVersion('22.12.0', async () => {
@@ -116,6 +131,23 @@ describe('Node 版本不足时降级', () => {
         expect(isHotReloadSupported()).toBe(false)
         expect(installGenerationHooks()).toBe(false)
         expect(loggerMock.error).not.toHaveBeenCalled()
+        // 版本是够的，再叫用户「升级 Node」就是一条无效指令
+        const notice = loggerMock.info.mock.calls.map(call => String(call[0])).join('\n')
+        expect(notice).toContain('registerHooks')
+        expect(notice).not.toContain('低于')
+      })
+    })
+  })
+
+  it('版本够但导出被摘掉时 reloadPlugin 的拒绝原因不说版本不够', async () => {
+    await withoutRegisterHooks(async () => {
+      await withNodeVersion('22.18.0', async () => {
+        const { reloadPlugin } = await import('../../src/module/hot-reload/reload')
+        const result = await reloadPlugin()
+
+        expect(result.ok).toBe(false)
+        expect(result.reason).toContain('registerHooks')
+        expect(result.reason).not.toContain('低于')
       })
     })
   })
