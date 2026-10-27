@@ -7,6 +7,8 @@ import { basename, dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { localPackage } from '../helpers/local-package.mjs'
+
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const packageJson = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
 const toPosix = path => path.replaceAll('\\', '/')
@@ -181,23 +183,6 @@ const CASES = [
     allowed: ['./react-template/cli-options.ts']
   }
 ]
-
-/**
- * 解析插件本地安装的包：宿主根 .bin 与全局副本都可能静默顶替，所以入口必须落在本仓 node_modules 里。
- * @param {string} name 包名
- * @returns {{ entry: string, root: string, manifest: Record<string, any> }} 入口文件、包目录与它的 package.json
- */
-const localPackage = name => {
-  const entry = realpathSync(fileURLToPath(import.meta.resolve(name)))
-  const localModules = realpathSync(join(repositoryRoot, 'node_modules'))
-  assert.ok(toPosix(entry).startsWith(`${toPosix(localModules)}/`), `${name} 必须解析到插件本地 node_modules，实际是 ${entry}`)
-  for (let root = dirname(entry); ; root = dirname(root)) {
-    const manifestPath = join(root, 'package.json')
-    const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : undefined
-    if (manifest?.name === name) return { entry, root, manifest }
-    assert.notEqual(dirname(root), root, `找不到 ${name} 自己的 package.json`)
-  }
-}
 
 /**
  * 读样本并记下每个说明符所在行：判定按行归属，同一说明符出现两次或一行塞两个都会让归属失真。

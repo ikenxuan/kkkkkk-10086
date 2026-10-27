@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join, relative, win32 } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { isInside, localPackage } from '../helpers/local-package.mjs'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const scripts = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')).scripts ?? {}
@@ -29,23 +31,6 @@ const OXLINT_WARNINGS = {
   'tests/contracts/react-template-theme.test.ts react(no-children-prop)': 1,
   'tests/integration/server.test.ts eslint(no-unused-expressions)': 1,
   'tests/unit/update-check-app.test.ts eslint(no-unsafe-optional-chaining)': 2
-}
-
-/**
- * 解析插件本地安装的包：宿主根 .bin 与全局副本都可能静默顶替，所以入口必须落在本仓 node_modules 里。
- * @param {string} name 包名
- * @returns {{ entry: string, root: string, manifest: Record<string, any> }} 入口文件、包目录与它的 package.json
- */
-const localPackage = name => {
-  const entry = realpathSync(fileURLToPath(import.meta.resolve(name)))
-  const localModules = realpathSync(join(repositoryRoot, 'node_modules'))
-  assert.ok(toPosix(entry).startsWith(`${toPosix(localModules)}/`), `${name} 必须解析到插件本地 node_modules，实际是 ${entry}`)
-  for (let root = dirname(entry); ; root = dirname(root)) {
-    const manifestPath = join(root, 'package.json')
-    const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : undefined
-    if (manifest?.name === name) return { entry, root, manifest }
-    assert.notEqual(dirname(root), root, `找不到 ${name} 自己的 package.json`)
-  }
 }
 
 /**
@@ -88,6 +73,19 @@ const runCli = (name, args) => {
     assert.fail(`${name} 没吐 JSON，EXIT=${result.status}\n${result.stderr.slice(-2000)}`)
   }
 }
+
+test('isInside 按 win32 语义判包含：盘符大小写不同仍在内，同前缀兄弟目录、.. 越界、别的盘、目录本身都在外', () => {
+  const root = 'e:\\Yunzai\\plugins\\kkkkkk-10086\\node_modules'
+  const cases = [
+    ['盘符大小写不同', 'E:\\Yunzai\\plugins\\kkkkkk-10086\\node_modules\\.pnpm\\eslint@10.12.0\\node_modules\\eslint\\lib\\api.js', true],
+    ['同前缀兄弟目录', 'e:\\Yunzai\\plugins\\kkkkkk-10086\\node_modules-evil\\eslint\\lib\\api.js', false],
+    ['.. 越界', 'e:\\Yunzai\\plugins\\kkkkkk-10086\\node_modules\\..\\..\\..\\node_modules\\eslint\\lib\\api.js', false],
+    ['别的盘', 'D:\\Yunzai\\plugins\\kkkkkk-10086\\node_modules\\eslint\\lib\\api.js', false],
+    ['目录本身', 'E:\\Yunzai\\plugins\\kkkkkk-10086\\node_modules', false]
+  ]
+  const wrong = cases.filter(([, target, inside]) => isInside(root, target, win32) !== inside).map(([label]) => label)
+  assert.deepEqual(wrong, [], 'isInside 在 win32 语义下判错了这些情形')
+})
 
 test('eslint 跑生产受检路径：零 error，warning 恰好是基线的文件 × 规则 × 条数', t => {
   assert.ok(scripts.lint?.split('&&').map(step => step.trim()).includes('pnpm lint:ox'), 'pnpm lint 必须同时跑 lint:ox，否则 oxlint 侧不算生产门禁')

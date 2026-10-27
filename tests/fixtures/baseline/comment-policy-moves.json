@@ -211,7 +211,8 @@
     { "from": { "file": "src/types/config.ts", "key": "InterfaceDeclaration:UploadConfig#1" }, "to": { "file": "src/types/config/upload.ts", "key": "InterfaceDeclaration:UploadConfig#1" }, "reason": "TYPES-1 照上游按配置文件拆分 types/config，归入 upload.yaml 对应模块" },
     { "from": { "file": "src/types/config.ts", "key": "InterfaceDeclaration:PluginConfigMap#1" }, "to": { "file": "src/types/config/index.ts", "key": "InterfaceDeclaration:PluginConfigMap#1" }, "reason": "TYPES-1 照上游按配置文件拆分 types/config；不属于单份 yaml 的汇总类型留在目录出口 index.ts" },
     { "from": { "file": "src/types/config.ts", "key": "TypeAliasDeclaration:ConfigName#1" }, "to": { "file": "src/types/config/index.ts", "key": "TypeAliasDeclaration:ConfigName#1" }, "reason": "TYPES-1 照上游按配置文件拆分 types/config；不属于单份 yaml 的汇总类型留在目录出口 index.ts" },
-    { "from": { "file": "src/types/config.ts", "key": "ExportSpecifier:VideoQuality#1" }, "to": { "file": "src/types/config/index.ts", "key": "ExportSpecifier:VideoQuality#1" }, "reason": "TYPES-1 照上游按配置文件拆分 types/config；VideoQuality 的透传出口留在目录出口 index.ts" }
+    { "from": { "file": "src/types/config.ts", "key": "ExportSpecifier:VideoQuality#1" }, "to": { "file": "src/types/config/index.ts", "key": "ExportSpecifier:VideoQuality#1" }, "reason": "TYPES-1 照上游按配置文件拆分 types/config；VideoQuality 的透传出口留在目录出口 index.ts" },
+    { "from": { "file": "tests/contracts/lint-warning-baseline.test.mjs", "key": "VariableDeclaration:localPackage#1" }, "to": { "file": "tests/helpers/local-package.mjs", "key": "VariableDeclaration:localPackage#1" }, "reason": "lint-warning-baseline 与 oxlint-guards 逐字相同的两份合并进 tests/helpers，JSDoc 与 @param/@returns 随声明迁移；两个来源不能认领同一目标，oxlint-guards 那份按整体删除计" }
   ],
   "commentMoves": []
 }
