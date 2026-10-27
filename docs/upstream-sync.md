@@ -122,7 +122,7 @@
 
 所以能对齐的是**调用形态与错误语义**，不是 amagi 本体版本。
 
-调用形态已经是 v7 的实例制：`utils/amagiClient.ts` 的 `currentClient()` 按 `[cookies, request]` 签名缓存 `createClient({ cookies, request, debug: true })`，四平台 fetcher 取 `client.<平台>.fetcher` 再过 `wrapAmagiClient` 把失败信封抛成 `AmagiError`，于是调用点只剩成功分支（`Success*Fetcher`）。cookie 与 UA 都是**构造期快照**，配置变了只能换实例 —— 所以签名里必须带 `request`，`sec-ch-ua` 是从构造期 UA 派生的。
+调用形态已经是 v7 的实例制：`utils/amagi/amagi-client.ts` 的 `currentClient()` 按 `[cookies, request]` 签名缓存 `createClient({ cookies, request, debug: true })`，四平台 fetcher 取 `client.<平台>.fetcher` 再过 `wrapAmagiClient` 把失败信封抛成 `AmagiError`，于是调用点只剩成功分支（`Success*Fetcher`）。cookie 与 UA 都是**构造期快照**，配置变了只能换实例 —— 所以签名里必须带 `request`，`sec-ch-ua` 是从构造期 UA 派生的。
 
 **URL 形式的 pin 发版前必须换成 registry 版本**：`package.json` 在 `files` 里、发版流程从不改写依赖，而 lockfile 对它记成 `resolution: {tarball: …}` 且没有 `integrity` 字段，`--frozen-lockfile` 照样 EXIT=0，所以 CI 全绿证明不了内容一致。预览包还会过期，过期后用户的全新安装直接装不上。
 
@@ -139,15 +139,15 @@
 - xiaohongshu：`link` `livePhoto`
 - utils：`imagePayload`（消息段图片字节读写，隐水印删除后留下的那部分）、`avatar`（触发者头像，替上游那个 async 的 `e.bot.getAvatarUrl`）
 
-`platform/bilibili/amagi-runtime` 曾在这张清单上，**已删除**：它存在的理由是那份手写的枚举兜底副本要能被契约测试单独 import，而副本本身跟上游一样不该有 —— 没有任何编译期约束，上游改名后它会安静地把对应类型的动态从推送里抹掉。现在枚举统一由 `utils/amagiClient.ts` 的 `loadAmagiEnums()` 取，require 失败就抛（amagi 在 `dependencies` 里，装不上就是坏安装），`bilibili.ts` 里那份重复的 loader 也一并合掉。
+`platform/bilibili/amagi-runtime` 曾在这张清单上，**已删除**：它存在的理由是那份手写的枚举兜底副本要能被契约测试单独 import，而副本本身跟上游一样不该有 —— 没有任何编译期约束，上游改名后它会安静地把对应类型的动态从推送里抹掉。现在枚举统一由 `utils/amagi/amagi-client.ts` 的 `loadAmagiEnums()` 取，require 失败就抛（amagi 在 `dependencies` 里，装不上就是坏安装），`bilibili.ts` 里那份重复的 loader 也一并合掉。
 
-`tests/contracts/amagi-enums.test.ts` 相应只剩「全仓读到的每个成员在真包里都真实存在」这一半 —— 那才是真正在守的东西。挡掉 `amagiClient` 的单测要在工厂里补一项 `loadAmagiEnums`，用 `tests/helpers/amagi-enums.ts` 里的真包加载器，别手写副本。
+`tests/contracts/amagi-enums.test.ts` 相应只剩「全仓读到的每个成员在真包里都真实存在」这一半 —— 那才是真正在守的东西。挡掉 `amagi-client` 的单测要在工厂里补一项 `loadAmagiEnums`，用 `tests/helpers/amagi-enums.ts` 里的真包加载器，别手写副本。
 
 ### 5. `AmagiError.message` 不塞 `util.inspect`
 
 上游 `amagiClient.ts` 把 `util.inspect({ code, data, message, error }, { depth: 10, colors: true, showHidden: true })` 的结果整段塞进 `AmagiError.message`。
 
-本仓只放人读的那一句（见 `utils/amagiClient.ts` 的 `toAmagiError`）。两个理由：
+本仓只放人读的那一句（见 `utils/amagi/amagi-client.ts` 的 `toAmagiError`）。两个理由：
 
 1. `colors: true` 的 ANSI 转义进了错误卡片的 HTML 就是一串乱码；
 2. 那个 message 还会流进发给触发者的 `处理失败：...` 纯文本回复和 `softFetch` 的 `SoftFailureResult`，用户会收到一大坨 dump。
@@ -162,7 +162,7 @@
 
 下一轮同步不要把这一支也删掉。
 
-也不要顺势把 `Base` 改成上游的 `class Base extends AmagiBase`：本仓的客户端实例由 `amagiClient.ts` 按配置签名统一缓存复用，继承一个「每个 Base 子类各持一份实例」的基类等于把那层缓存拆掉。反过来，保留下来的推送出卡口需要 `self.e` 与 `self.pushContext` 两样**每实例**的东西（发给谁、印不印群号），它们进不了模块级单例 —— 所以那层包装只能待在构造函数里。
+也不要顺势把 `Base` 改成上游的 `class Base extends AmagiBase`：本仓的客户端实例由 `utils/amagi/amagi-client.ts` 按配置签名统一缓存复用，继承一个「每个 Base 子类各持一份实例」的基类等于把那层缓存拆掉。反过来，保留下来的推送出卡口需要 `self.e` 与 `self.pushContext` 两样**每实例**的东西（发给谁、印不印群号），它们进不了模块级单例 —— 所以那层包装只能待在构造函数里。
 
 ### 7. 清账确认不跟的上游提交（2026-10-14）
 
@@ -182,6 +182,18 @@
 上游 `packages/core/ktr/template/other/handlerError/components/handlerError.tsx:742`（按 `f7656b43` 取，该文件最后一次改动是 `f764ca7a`）写的是 `{data.amagi.raw ? '错误说明' : '平台原文'}`。`raw` 只收字符串响应体，于是「没有 raw」里混着两种情况：平台回了带文案的 JSON（reason 确是平台原文），和压根没拿到响应 —— 网络失败、超时、参数校验，那时 reason 是 amagi 自己写的句子，照上游会被印成「平台原文」。
 
 本仓改按 `ErrorHandler/diagnostics.ts` 的 `collectAmagiDetail` 输出的 `fromPlatform`（`platform.message` 是非空字符串）判：amagi 的 `fromVerdict` 把 `extractPlatformMessage` 取到的同一句同时填进 `message` 与 `platform.message`，其余造错路径都不写 `platform.message`，所以它在场时 reason 必然是平台原文（用户 2026-10-26 拍板）。下一轮同步不要改回按 `raw` 判。
+
+### 9. 请求头按实例拷贝，B站 / 快手资源下载发空 Cookie（本仓修复，偏离上游，`597c1079`）
+
+上游 `packages/core/src/module/utils/Base.ts:108`（按 `0fc91a22` 取）是 `this.headers = baseHeaders`，所有实例共用一个模块级对象。B站构造器往里写 Referer 和 Cookie，等于全局改写：之后抖音、快手不显式传头的下载和探体积请求，都会把 B站 ck 发给第三方 CDN。本仓修复前还有几条 B站路径（两处 `downloadVideo`、Live Photo）是靠这份串用才拿到 Referer / Cookie 的，所以不能只把 `Base` 改成拷贝。
+
+本仓的做法：
+
+- `Network/user-agent.ts` 的 `baseHeaders` 冻结，`Base` 按实例拷贝 `{ ...baseHeaders }`。冻结是为了让下一个误写者在写入点直接抛 TypeError，而不是又一次静默串号。
+- B站、快手的**资源下载**一律显式发 `Cookie: ''`。判据看请求打到哪：媒体和图片 CDN（视频流、HEAD 探体积、封面、文章图、Live Photo、直播拉流）不带，打 API 的（playurl、直播取流接口、弹幕 xml、amagi）照旧带 ck。CDN 地址自带签名，带 ck 只会多一个风控信号。写空串而不是不写，是为了顶掉下游合并进来的默认头。B站这份头只在 `bilibili/shared/cdn.ts` 的 `bilibiliCdnHeaders` 一处造。
+- 快手视频下载带快手自己的 Referer / Origin，与探体积共用 `kuaishouMediaHeaders`。上游这里不传头；本仓修复前它靠串用拿到的是 B站的 Referer。
+
+下一轮同步不要改回共享别名，也不要照上游 `push.ts` 的 `bilibiliBaseHeaders` 给 B站下载补回 `Config.amagi.cookies.bilibili`。抖音、小红书显式带的 ck 不在这次范围内（用户 2026-10-26 拍板）。
 
 ## 已决：三处 B站 调用刻意匿名取（本仓与上游的一处语义分叉）
 
@@ -203,7 +215,7 @@ v7 下 cookie 由 `createClient({ cookies, request })` 实例自带，调用点�
 
 合并前 `Base.ts` 的闸门只认 2 条、`riskControl` 的策略认 4 条，口径不一致：voucher 落在闸门不认的路径上时，用户先收一张「接口失败」卡、再被要求扫码。
 
-**已做**（`145d6bf8`）：取不到 voucher 时把信封的**键名**落进日志，见 `utils/amagiClient.ts` 的 `logRiskControlShape`。只记键名不记值（里面可能有 cookie 指纹）。放在 amagi 客户端而不是 `riskControl`：后者的 `match` 要求 voucher 非空，没有 voucher 的 -352 根本进不到它的 handle，日志写在里面等于永不执行。
+**已做**（`145d6bf8`）：取不到 voucher 时把信封的**键名**落进日志，见 `utils/amagi/amagi-client.ts` 的 `logRiskControlShape`。只记键名不记值（里面可能有 cookie 指纹）。放在 amagi 客户端而不是 `riskControl`：后者的 `match` 要求 voucher 非空，没有 voucher 的 -352 根本进不到它的 handle，日志写在里面等于永不执行。
 
 **未决**：真实 -352 响应体究竟把 voucher 放在哪，**仍未确证**。-352 不能按需复现，所以 8 条路径是刻意撒网而不是对某一条的判断；实测拿到的 -352 信封只有 `{code, message, ttl}`，连 `data` 都不存在。下一次真撞上时，靠上面那条日志读键名收口。
 
