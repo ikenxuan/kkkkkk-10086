@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@ikenxuan/amagi':
-        specifier: https://pkg.pr.new/@ikenxuan/amagi@094238d
-        version: https://pkg.pr.new/@ikenxuan/amagi@094238d
+        specifier: 7.0.0-beta.10
+        version: 7.0.0-beta.10
       '@ikenxuan/qrcode':
         specifier: ^1.5.0
         version: 1.5.0
@@ -491,9 +491,8 @@ packages:
     peerDependencies:
       react: ^16.13 || ^17 || ^18 || ^19
 
-  '@ikenxuan/amagi@https://pkg.pr.new/@ikenxuan/amagi@094238d':
-    resolution: {tarball: https://pkg.pr.new/@ikenxuan/amagi@094238d}
-    version: 7.1.0-beta.20261018003943.094238d
+  '@ikenxuan/amagi@7.0.0-beta.10':
+    resolution: {integrity: sha512-pPFzvPMMLDs/YPzgpYZq8MXyNGs4fbGumgCSkxb0TPv1Jtpx7etGkuJrMVYVA5Ty7cH7+1OAGo99mIS7eWjh/A==}
 
   '@ikenxuan/qrcode@1.5.0':
     resolution: {integrity: sha512-tF7q9LVVWGlG9KJQx1AiY313lrR2uFjTzkQGpmTC2msZ+vArgnjgSIFvUjv7WMl2nPR9hySl6/NkAU2Wwn1iZg==}
@@ -3701,7 +3700,7 @@ snapshots:
     dependencies:
       react: 19.3.0
 
-  '@ikenxuan/amagi@https://pkg.pr.new/@ikenxuan/amagi@094238d':
+  '@ikenxuan/amagi@7.0.0-beta.10':
     dependencies:
       axios: 1.20.0
       express: 5.2.1

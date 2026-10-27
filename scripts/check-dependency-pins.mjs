@@ -19,14 +19,7 @@ const SHIPPED_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencie
  * 软模式的临时放行：包名与 pin 逐字相同才放；依赖换掉后条目判为失效，软模式也跟着红，逼着把它删掉。
  * 硬模式不读这份名单。
  */
-export const SOFT_ALLOWLIST = [
-  {
-    name: '@ikenxuan/amagi',
-    spec: 'https://pkg.pr.new/@ikenxuan/amagi@094238d',
-    reason: '现用接口只在 amagi main 的 pkg.pr.new 预览构建里（7.1.0-beta.20261018003943.094238d），dev 上临时可用；AM1 换成 registry 精确版本后删除本条',
-    since: '2026-10-18'
-  }
-]
+export const SOFT_ALLOWLIST = []
 
 const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/
 // semver 版本、范围与 dist-tag 用得到的全部字符；出现 `:` `/` `#` `@` 就不是 registry 写法

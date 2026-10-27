@@ -118,7 +118,7 @@
 | | 形态 |
 |---|---|
 | 上游 | git submodule `packages/amagi`，pin `4c970ab2`（`e093d056` 时），`workspace:*` 链进去（**该 submodule 本地未 checkout**，读不到上游在用的源码） |
-| 本仓 | 钉在 `pkg.pr.new` 的 main 预览构建 `094238d`，实装 `7.1.0-beta.20261018003943.094238d`（PR #203 已于 2026-10-17 合并，但 npm 仍停在 `7.0.0-beta.9`，URL pin 照旧卡发版） |
+| 本仓 | 钉 registry 精确版本 `7.0.0-beta.10`（与先前的 main 预览构建 `094238d` 产物逐字节等价），lockfile 带 integrity |
 
 所以能对齐的是**调用形态与错误语义**，不是 amagi 本体版本。
 
