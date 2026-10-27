@@ -1,5 +1,6 @@
 import { DouyinPushPreview } from '@/module/platform/douyin/push/push-preview'
 import { Config, wrapWithErrorHandler } from '@/module/utils/index'
+import { getConfigValue, isDefaultTool } from '@/module/utils/config/app-config'
 import type { CommandEvent } from '@/types/message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -17,7 +18,8 @@ export class kkkTestPush extends plugin<'message'> {
       name: 'kkkkkk-10086-测试推送',
       dsc: '测试推送',
       event: 'message',
-      priority: 100,
+      // 必须与 tools 同档：出厂 tools 是 -Infinity，任何数字都排在它后面、带抖音链接的测试命令会被当成普通解析；同档时 testPush.js 按文件名先于 tools.js 入队
+      priority: isDefaultTool(Config.app) ? -Infinity : Config.app.priority,
       rule: [
         {
           reg: /^#测试抖音(作品|喜欢列表|推荐列表|直播状态)推送/,
@@ -35,7 +37,7 @@ export class kkkTestPush extends plugin<'message'> {
   }
 
   async handleDouyinPush (e: CommandEvent): Promise<boolean> {
-    if (!Config.douyin?.douyintool) {
+    if (!getConfigValue(Config.douyin?.switch, Config.douyin?.douyintool)) {
       await e.reply!('抖音解析开关未开启')
       return true
     }

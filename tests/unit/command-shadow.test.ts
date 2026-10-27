@@ -2,8 +2,8 @@
  * 命令遮挡契约：把全部 app 的 `rule[]` 按宿主真实派发顺序串成一条链，每条对用户公开的命令
  * 照原样发一遍，断言第一个接走它的 handler 就是预期那个。
  *
- * 规则正文读 app 契约基线；优先级读 `src/apps/*.ts` 源码并按出厂配置求值 —— 基线里 tools / push
- * 的 500 是 `defaulttool: false` 替身下量出来的，出厂两者都是 `-Infinity`，下面专门断言这一点。
+ * 规则正文读 app 契约基线；优先级读 `src/apps/*.ts` 源码并按出厂配置求值 —— 基线里 tools / push / testPush
+ * 的 500 是 `defaulttool: false` 替身下量出来的，出厂三者都是 `-Infinity`，下面专门断言这一点。
  *
  * 宿主语义（`lib/plugins/loader.js`，fa0a404）：`load()` 按 priority 升序 `orderBy`（宿主的 lodash
  * 是 es-toolkit/compat，`Array#sort` 稳定，同优先级保持入队顺序）；`deal()` 按插件顺序、插件内按
@@ -100,6 +100,9 @@ const buildChain = (priorityOf: (app: string) => number): ChainRule[] =>
     })
 
 const CHAIN = buildChain(productionPriority)
+
+/** 派发链折回 app 级的先后次序 */
+const appOrder = (chain: ChainRule[]): string[] => [...new Set(chain.map(rule => rule.id.slice(0, rule.id.indexOf('.'))))]
 /** 发命令的人 */
 interface Sender {
   isMaster: boolean
@@ -196,6 +199,8 @@ const HELP_SAMPLES: Array<[title: string, message: string, handler: string]> = [
   ['「#解析」「#kkk解析」「#弹幕解析」', '#解析', 'tools.prefix'],
   ['「#解析」「#kkk解析」「#弹幕解析」', '#kkk解析', 'tools.prefix'],
   ['「#解析」「#kkk解析」「#弹幕解析」', '#弹幕解析', 'tools.prefix'],
+  ['「#解析」「#kkk解析」「#弹幕解析」', `#弹幕解析 ${B23}`, 'tools.prefix'],
+  ['「#解析」「#kkk解析」「#弹幕解析」', `#弹幕解析 ${DOUYIN_VIDEO}`, 'tools.prefix'],
   ['#kkk录直播 + 直播间链接', `#kkk录直播 ${DOUYIN_LIVE}`, 'tools.recordLive'],
   ['#kkk录直播 + 直播间链接', `#kkk录直播 ${BILIBILI_LIVE}`, 'tools.recordLive'],
   ['#kkk录直播 + 直播间链接', '#kkk录直播', 'tools.recordLive'],
@@ -251,8 +256,10 @@ const EXTRA_SAMPLES: Array<[message: string, handler: string, sender?: Sender]> 
   ['#kkk设置快手ck', 'admin.setksck'],
   ['#kkk设置小红书ck', 'admin.setxhsck'],
   ['#kkk设置 b站ck', 'admin.setbilick'],
-  // testPush.ts 的 HELP 文案；不带链接时它只回用法，带链接的那半见「真遮挡」
+  // testPush.ts 的 HELP 文案；带链接的两条同时命中 tools 的平台规则，见 OVERLAPS
   ['#测试抖音作品推送', 'testPush.testDouyinPush'],
+  [`#测试抖音作品推送 ${DOUYIN_VIDEO}`, 'testPush.testDouyinPush'],
+  [`#测试抖音直播状态推送 ${DOUYIN_LIVE}`, 'testPush.testDouyinPush'],
   ['#BGM7123456789012345678', 'tools.uploadRecord'],
   // 引用了一条带链接的消息、自己没打字：宿主的 msg 是空串
   ['', 'tools.imageQrCode', { isMaster: true, resolved: DOUYIN_VIDEO }]
@@ -310,66 +317,66 @@ const OVERLAPS: Overlap[] = [
   {
     message: `#解析 ${DOUYIN_VIDEO}`,
     sender: MASTER,
-    hits: ['tools.douyin', 'tools.prefix'],
+    hits: ['tools.prefix', 'tools.douyin'],
     passed: [],
-    handler: 'tools.douyin',
-    why: 'prefix 被平台规则挡住，但两条都是 dispatchLinks(e, 同一段正文)、都不带 forceBurnDanmaku，用户拿到的结果一样'
+    handler: 'tools.prefix',
+    why: 'prefix 排在平台规则前；getReplyMessage 见正文含链接就原样返回，dispatchLinks 拿到同一段正文、forceBurnDanmaku 为 false，结果与平台规则接走时一样'
   },
   {
     message: `#kkk解析 ${B23}`,
     sender: MASTER,
-    hits: ['tools.bilibili', 'tools.prefix'],
+    hits: ['tools.prefix', 'tools.bilibili'],
     passed: [],
-    handler: 'tools.bilibili',
+    handler: 'tools.prefix',
     why: '同上，B站短链'
   },
   {
     message: '#解析 我在 bilibili.com 上看到的',
     sender: MASTER,
-    hits: ['tools.bilibili', 'tools.prefix'],
-    passed: ['tools.bilibili'],
+    hits: ['tools.prefix', 'tools.bilibili'],
+    passed: [],
     handler: 'tools.prefix',
-    why: '路由正则只认 host，抽取器要求 host 后跟 /路径；抽不出链接 dispatchLinks 返回 false，交给 prefix 去读引用'
+    why: 'prefix 先命中就去读引用；被挡住的 tools.bilibili 只认 host、抽不出链接，本来也会交给 prefix'
   },
   {
     message: '#测试抖音直播状态推送 live.douyin.com',
     sender: MASTER,
-    hits: ['tools.douyin', 'testPush.testDouyinPush'],
-    passed: ['tools.douyin'],
+    hits: ['testPush.testDouyinPush', 'tools.douyin'],
+    passed: [],
     handler: 'testPush.testDouyinPush',
-    why: '同上：只有 host、抽不出链接，tools.douyin 交出去，testPush 回「请在命令后提供…链接」'
-  }
-]
-
-/** 真遮挡：排在前面的规则接走了本该属于后面那条的命令。current 钉现状，want 是应有的去处（写成 it.fails） */
-const SHADOWS: Array<{ message: string, hits: string[], current: string, want: string, harm: string }> = [
+    why: 'testPush 与 tools 同为 -Infinity、testPush.js 先入队；只有 host、抽不出链接，testPush 回「请在命令后提供…链接」'
+  },
   {
     message: `#测试抖音作品推送 ${DOUYIN_VIDEO}`,
-    hits: ['tools.douyin', 'testPush.testDouyinPush'],
-    current: 'tools.douyin',
-    want: 'testPush.testDouyinPush',
-    harm: '出厂 defaulttool 开着，tools 是 -Infinity、testPush 是 100；带链接的测试推送命令全被当成普通解析，testPush 只剩「没带链接回用法」这一个分支能到'
+    sender: MASTER,
+    hits: ['testPush.testDouyinPush', 'tools.douyin'],
+    passed: [],
+    handler: 'testPush.testDouyinPush',
+    why: '与 tools 同为 -Infinity，testPush.js 先入队；被挡住的平台规则对测试推送命令是错的去处'
   },
   {
     message: `#测试抖音直播状态推送 ${DOUYIN_LIVE}`,
-    hits: ['tools.douyin', 'testPush.testDouyinPush'],
-    current: 'tools.douyin',
-    want: 'testPush.testDouyinPush',
-    harm: '同上，直播状态推送预览'
+    sender: MASTER,
+    hits: ['testPush.testDouyinPush', 'tools.douyin'],
+    passed: [],
+    handler: 'testPush.testDouyinPush',
+    why: '同上，直播状态推送预览'
   },
   {
     message: `#弹幕解析 ${B23}`,
-    hits: ['tools.bilibili', 'tools.prefix'],
-    current: 'tools.bilibili',
-    want: 'tools.prefix',
-    harm: '平台规则排在 prefix 前，dispatchLinks 不带 forceBurnDanmaku；出厂 burnDanmaku: false，用户拿到的是不烧弹幕的普通解析'
+    sender: MASTER,
+    hits: ['tools.prefix', 'tools.bilibili'],
+    passed: [],
+    handler: 'tools.prefix',
+    why: 'prefix 排在平台规则前，forceBurnDanmaku 才能带上；平台入口的 dispatchLinks 不传这个开关'
   },
   {
     message: `#弹幕解析 ${DOUYIN_VIDEO}`,
-    hits: ['tools.douyin', 'tools.prefix'],
-    current: 'tools.douyin',
-    want: 'tools.prefix',
-    harm: '同上，抖音'
+    sender: MASTER,
+    hits: ['tools.prefix', 'tools.douyin'],
+    passed: [],
+    handler: 'tools.prefix',
+    why: '同上，抖音'
   }
 ]
 /** 帮助菜单每个条目的标题与 roles 源码（`pushRole(...)` 出厂按 master 算） */
@@ -381,16 +388,16 @@ describe('派发顺序（按生产优先级，不按基线替身）', () => {
     expect(Object.keys(baseline).sort()).toEqual([...APP_FILES].sort())
   })
 
-  it('出厂配置让 tools / push 走 -Infinity，基线里的 500 只是 defaulttool: false 的替身', () => {
+  it('出厂配置让 tools / push / testPush 走 -Infinity，基线里的 500 只是 defaulttool: false 的替身', () => {
     expect(isDefaultTool(DEFAULT_APP)).toBe(true)
-    for (const app of ['tools', 'push']) {
+    for (const app of ['tools', 'push', 'testPush']) {
       expect(productionPriority(app), app).toBe(-Infinity)
       expect(baseline[app]?.priority, app).toBe('500')
     }
   })
 
   it('其余 app 的优先级是源码里的数字字面量，与基线一致', () => {
-    for (const app of APP_FILES.filter(name => name !== 'tools' && name !== 'push')) {
+    for (const app of APP_FILES.filter(name => name !== 'tools' && name !== 'push' && name !== 'testPush')) {
       expect(String(productionPriority(app)), app).toBe(baseline[app]?.priority)
     }
   })
@@ -401,18 +408,18 @@ describe('派发顺序（按生产优先级，不按基线替身）', () => {
       const config = YAML.parse(readRepoFile(`config/default_config/${platform}.yaml`)) as { switch?: boolean }
       expect(config.switch, platform).toBe(true)
     }
-    expect(baseline.tools?.rule.map(rule => rule.fnc)).toEqual(['recordLive', 'douyin', 'bilibili', 'kuaishou', 'xiaohongshu', 'imageQrCode', 'prefix', 'uploadRecord'])
+    expect(baseline.tools?.rule.map(rule => rule.fnc)).toEqual(['recordLive', 'prefix', 'douyin', 'bilibili', 'kuaishou', 'xiaohongshu', 'imageQrCode', 'uploadRecord'])
   })
 
-  it('生产派发顺序：push、tools 同为 -Infinity 且 push 先入队，其后按数字升序、平局按文件名', () => {
-    const order = [...new Set(CHAIN.map(rule => rule.id.slice(0, rule.id.indexOf('.'))))]
-    expect(order).toEqual(['push', 'tools', 'admin', 'qrlogin', 'testPush', 'update', 'help', 'statistics'])
+  it('生产派发顺序：push、testPush、tools 同为 -Infinity，按文件名入队，其后按数字升序、平局按文件名', () => {
+    expect(appOrder(CHAIN)).toEqual(['push', 'testPush', 'tools', 'admin', 'qrlogin', 'update', 'help', 'statistics'])
   })
 
-  it('换成基线替身值排序，带链接的测试推送就轮得到 testPush：用哪套优先级真会改结论', () => {
+  it('换成基线替身值排序，app 次序就不同：用哪套优先级真会改结论', () => {
     const standIn = buildChain(app => Number(baseline[app]?.priority))
-    expect(dispatch(`#测试抖音作品推送 ${DOUYIN_VIDEO}`, MASTER, standIn).handler).toBe('testPush.testDouyinPush')
-    expect(dispatch(`#测试抖音作品推送 ${DOUYIN_VIDEO}`).handler).toBe('tools.douyin')
+    expect(appOrder(standIn)).toEqual(['admin', 'qrlogin', 'push', 'testPush', 'tools', 'update', 'help', 'statistics'])
+    const production = appOrder(CHAIN)
+    expect(production.indexOf('tools')).toBeLessThan(production.indexOf('admin'))
   })
 
   it('模型的前提：权限只有 master / all / 不设，规则上没有单独的 event', () => {
@@ -482,6 +489,11 @@ const MEMBER_FALLBACKS: Array<{ message: string, expected: Dispatch }> = [
   {
     message: `#kkk推送全局忽略 ${DOUYIN_VIDEO}`,
     expected: { hits: ['push.globalIgnore', 'tools.douyin'], passed: [], handler: null, denied: 'push.globalIgnore' }
+  },
+  // 测试推送是主人专用：群员带链接发也回「暂无权限」，不落到普通解析
+  {
+    message: `#测试抖音作品推送 ${DOUYIN_VIDEO}`,
+    expected: { hits: ['testPush.testDouyinPush', 'tools.douyin'], passed: [], handler: null, denied: 'testPush.testDouyinPush' }
   }
 ]
 
@@ -540,26 +552,38 @@ describe('反例：-Infinity 的链接解析与 # 命令', () => {
     }
   })
 
-  it('带链接的 # 命令去哪儿全部登记过：要么在合法重叠里，要么在真遮挡里', () => {
-    const registered = new Set([...OVERLAPS.map(item => item.message), ...SHADOWS.map(item => item.message)])
-    const linked = [...POSITIVE, ...OVERLAPS, ...SHADOWS].map(item => item.message).filter(message => message.startsWith('#') && !hasNoLink(message))
+  it('带链接的 # 命令去哪儿全部登记过：都登记在合法重叠里', () => {
+    const registered = new Set(OVERLAPS.map(item => item.message))
+    const linked = [...POSITIVE, ...OVERLAPS].map(item => item.message).filter(message => message.startsWith('#') && !hasNoLink(message))
     expect(linked.length).toBeGreaterThan(0)
     for (const message of linked) {
       expect(dispatch(message).hits.length, message).toBeGreaterThan(1)
       expect(registered.has(message), message).toBe(true)
     }
   })
+
+  it('平台规则抽不出链接就交出去：只有 host 的正文整条链无人接走，交还宿主', () => {
+    expect(dispatch('我在 bilibili.com 上看到的')).toEqual({ hits: ['tools.bilibili'], passed: ['tools.bilibili'], handler: null, denied: null })
+  })
 })
 
-describe('真遮挡（现状钉住；修好后 it.fails 会翻红，届时挪进正向样例）', () => {
-  it.each(SHADOWS)('现状：$message → $current', ({ message, hits, current, harm }) => {
-    expect(harm).not.toBe('')
-    expect(dispatch(message)).toEqual({ hits, passed: [], handler: current, denied: null })
+describe('变异钉：两处靠排列次序成立的归属', () => {
+  it('prefix 挪回平台规则之后的副本：#弹幕解析 带链接被 tools.bilibili 接走，forceBurnDanmaku 丢失', () => {
+    const prefix = CHAIN.filter(rule => rule.id === 'tools.prefix')
+    const rest = CHAIN.filter(rule => rule.id !== 'tools.prefix')
+    const anchor = rest.findIndex(rule => rule.id === 'tools.imageQrCode')
+    expect(prefix).toHaveLength(1)
+    expect(anchor).toBeGreaterThan(-1)
+    const demoted = [...rest.slice(0, anchor + 1), ...prefix, ...rest.slice(anchor + 1)]
+    expect(dispatch(`#弹幕解析 ${B23}`, MASTER, demoted)).toMatchObject({ hits: ['tools.bilibili', 'tools.prefix'], handler: 'tools.bilibili' })
   })
 
-  for (const { message, want } of SHADOWS) {
-    it.fails(`应有：${message} → ${want}`, () => {
-      expect(dispatch(message).handler).toBe(want)
-    })
-  }
+  it('testPush 排到 tools 之后的副本（模拟改名后入队顺序变了）：带链接的测试推送被 tools.douyin 接走', () => {
+    const testPush = CHAIN.filter(rule => rule.id.startsWith('testPush.'))
+    const rest = CHAIN.filter(rule => !rule.id.startsWith('testPush.'))
+    const lastTools = rest.findLastIndex(rule => rule.id.startsWith('tools.'))
+    expect(testPush.length).toBeGreaterThan(0)
+    const reordered = [...rest.slice(0, lastTools + 1), ...testPush, ...rest.slice(lastTools + 1)]
+    expect(dispatch(`#测试抖音作品推送 ${DOUYIN_VIDEO}`, MASTER, reordered)).toMatchObject({ hits: ['tools.douyin', 'testPush.testDouyinPush'], handler: 'tools.douyin' })
+  })
 })

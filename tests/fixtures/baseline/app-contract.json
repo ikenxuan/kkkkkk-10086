@@ -200,7 +200,7 @@
     "name": "kkkkkk-10086-测试推送",
     "dsc": "测试推送",
     "event": "message",
-    "priority": "100",
+    "priority": "500",
     "rule": [
       {
         "reg": "/^#测试抖音(作品|喜欢列表|推荐列表|直播状态)推送/",
@@ -222,6 +222,12 @@
         "reg": "/^#?kkk录直播(?![一-龥])/",
         "regType": "RegExp",
         "fnc": "recordLive",
+        "permission": null
+      },
+      {
+        "reg": "/^#?(解析|kkk解析|弹幕解析)(?![一-龥])/",
+        "regType": "RegExp",
+        "fnc": "prefix",
         "permission": null
       },
       {
@@ -252,12 +258,6 @@
         "reg": "/^(\\[图片\\])?$/",
         "regType": "RegExp",
         "fnc": "imageQrCode",
-        "permission": null
-      },
-      {
-        "reg": "/^#?(解析|kkk解析|弹幕解析)(?![一-龥])/",
-        "regType": "RegExp",
-        "fnc": "prefix",
         "permission": null
       },
       {

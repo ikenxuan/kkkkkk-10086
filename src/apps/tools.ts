@@ -337,12 +337,12 @@ export class kkkTools extends plugin<'message'> {
       event: 'message',
       priority: isDefaultTool(Config.app) ? -Infinity : Config.app.priority,
       rule: [
-        // 必须排在 `generateRules()` 前面：宿主按 `i.plugin.rule` 的数组顺序逐条试（lib/plugins/loader.js:283），本 app 在「默认解析」开启时是 -Infinity，没有数值优先级能救，放后面的话 `#kkk录直播 <直播间链接>` 会先被平台链接规则吃掉、用户拿到普通直播卡片而不是录像；`^` 和 `(?![一-龥])` 两个锚也不能少，否则正文里带这几个字的任何消息、以及 `#kkk录直播列表` 这种更长的中文命令都会被截走。
+        // 本条与下面的 prefix 都必须排在 `generateRules()` 前面：宿主按 `i.plugin.rule` 的数组顺序逐条试（lib/plugins/loader.js:305），本 app 在「默认解析」开启时是 -Infinity，没有数值优先级能救，放后面的话 `#kkk录直播 <直播间链接>` 会先被平台链接规则吃掉、用户拿到普通直播卡片而不是录像，`#弹幕解析 <链接>` 也会被平台规则接走、丢掉 forceBurnDanmaku；`^` 和 `(?![一-龥])` 两个锚也不能少，否则正文里带这几个字的任何消息、以及 `#kkk录直播列表` 这种更长的中文命令都会被截走。
         { reg: /^#?kkk录直播(?![一-龥])/, fnc: 'recordLive' },
-        ...generateRules(),
-        ...(isVideoToolEnabled(Config.app) ? [{ reg: /^(\[图片\])?$/, fnc: 'imageQrCode' }] : []),
         // 关键字后面不能紧跟汉字：这条规则没有结尾锚点，少了否定断言 `#kkk解析统计` 会被一起吃掉 —— 本 app 比 statistics 先派发，而 prefix() 无论有没有匹配到平台都返回 true，统计卡片就永远出不来。
         { reg: /^#?(解析|kkk解析|弹幕解析)(?![一-龥])/, fnc: 'prefix' },
+        ...generateRules(),
+        ...(isVideoToolEnabled(Config.app) ? [{ reg: /^(\[图片\])?$/, fnc: 'imageQrCode' }] : []),
         // 必须有 `^`：本 app 在「默认解析」开启时是 -Infinity，比任何插件都先派发，而 uploadRecord 不像 imageQrCode 那样不认就 `return false` 交还派发权——它直接去请求音乐数据并回「获取音乐数据失败」，没有锚点时任何一条正文里带 `BGM123` 的消息都会被截走并收到这句报错。
         { reg: /^#?BGM(\d+)/, fnc: 'uploadRecord' }
         // 选集（「1」「第3集」）走宿主 setContext 而不是常驻 rule：后者会让群里每个纯数字消息都先进本插件，见 kkkSelection。
