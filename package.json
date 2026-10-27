@@ -55,7 +55,7 @@
     "@lobehub/webfont-harmony-sans-sc": "^1.0.0",
     "@outpacelabs/avatars": "^0.6.0",
     "axios": "npm:@karinjs/axios@^1.13.2",
-    "chokidar": "^5.0.0",
+    "chokidar": "^6.0.0",
     "cors": "^2.8.6",
     "date-fns": "^4.4.0",
     "emoji-datasource-apple": "16.0.0",

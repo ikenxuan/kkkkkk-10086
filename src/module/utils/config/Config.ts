@@ -350,10 +350,10 @@ export class Cfg {
     const key = `${type}.${name}`
     if (this.watcher[key]) return
 
-    // chokidar 5 监听已存在文件时初始扫描会发一次 `add`，不压掉会在启动时删缓存、打假日志、多同步一次库
+    // chokidar 监听已存在文件时初始扫描会发一次 `add`，不压掉会在启动时删缓存、打假日志、多同步一次库
     const watcher = chokidar.watch(file, { ignoreInitial: true })
 
-    // 实测 chokidar 5 + win32 三种改法都会发 `change`，补 add / unlink 只是兜底：删掉重建那条链的 change 是重新 add 时顺带发的
+    // 实测 chokidar 6 + win32 三种改法都会发 `change`，补 add / unlink 只是兜底：删掉重建那条链的 change 是重新 add 时顺带发的
     const invalidate = async (event: 'change' | 'add' | 'unlink'): Promise<void> => {
       delete this.config[key]
       kkkLogger.mark(`[${Version.pluginName}][修改配置文件][${type}][${name}]`)
