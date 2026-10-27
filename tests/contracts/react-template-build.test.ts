@@ -2,7 +2,8 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import type { Alias } from 'vite'
+import { describe, expect, it, vi } from 'vitest'
 import { createTemplateRegistrySource } from '../../scripts/react-template/registry-generator'
 
 interface PackageJson {
@@ -254,5 +255,41 @@ describe('React template distribution contract', () => {
     expect(existsSync(resolve(root, 'tsconfig.template.json'))).toBe(true)
     expect(existsSync(resolve(root, 'scripts', 'react-template', 'registry-cli.ts'))).toBe(true)
     expect(existsSync(resolve(root, 'ktr', 'template', 'other', 'help', 'index.tsx'))).toBe(true)
+  })
+
+  it('resolves @kkk/richtext and @/ through the evaluated vite alias for both serve and build', async () => {
+    // vite 不读 tsconfig paths，这两条 alias 一丢 ktr dev 面板就解析不了模板里的 `@/` 导入，而构建与类型检查都不报错
+    // 用 doMock 而非文件级 vi.mock：后者会被提升，连带其它用例；恒等 defineConfig 与真包语义一致
+    vi.doMock('@karinjs/template-react', () => ({ defineConfig: <Value>(value: Value): Value => value }))
+    try {
+      const { default: config } = await import('../../karin.template')
+      const specifier = '@/module/utils/template-contracts'
+
+      for (const command of ['serve', 'build'] as const) {
+        const alias = config.vite({ command }).resolve?.alias
+        expect(Array.isArray(alias), `${command}: alias 应为数组`).toBe(true)
+        const entries = alias as readonly Alias[]
+
+        const richtext = entries.find((entry) => entry.find === '@kkk/richtext')
+        const richtextTarget = richtext?.replacement ?? ''
+        expect(existsSync(richtextTarget), `${command}: @kkk/richtext 指向的文件不存在`).toBe(true)
+        expect(resolve(richtextTarget)).toBe(resolve(root, 'ktr', 'richtext', 'index.ts'))
+
+        const atAlias = entries.find((entry) => entry.find instanceof RegExp && entry.find.test(specifier))
+        expect(atAlias, `${command}: 没有能匹配 ${specifier} 的正则 alias`).toBeDefined()
+        const pattern = atAlias?.find as RegExp
+        expect(pattern.test('@kkk/richtext'), `${command}: ${pattern} 吞掉了 @kkk/richtext`).toBe(false)
+        expect(pattern.test('@karinjs/template-react'), `${command}: ${pattern} 吞掉了 @karinjs/template-react`).toBe(false)
+
+        const target = specifier.replace(pattern, atAlias?.replacement ?? '')
+        expect(
+          [`${target}.ts`, `${target}/index.ts`].some((file) => existsSync(file)),
+          `${command}: ${specifier} 被换成 ${target}，补 .ts 或 /index.ts 都找不到文件`
+        ).toBe(true)
+      }
+    } finally {
+      vi.doUnmock('@karinjs/template-react')
+      vi.resetModules()
+    }
   })
 })
