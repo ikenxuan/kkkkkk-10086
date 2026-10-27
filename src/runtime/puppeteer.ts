@@ -1,5 +1,6 @@
 import { isAbsolute, relative, sep } from 'node:path'
 
+import { ClientPath } from '@/dir'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { importHost } from './import-host'
 import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from './screenshot-options'
@@ -73,7 +74,7 @@ for (const renderer of templateRenderers) {
   renderer.dealTpl = (name, data) => {
     const staticHtmlPath = data[STATIC_HTML_FILE_KEY]
     if (typeof staticHtmlPath === 'string') {
-      const relativePath = relative(process.cwd(), staticHtmlPath)
+      const relativePath = relative(ClientPath, staticHtmlPath)
       const escapesRoot = relativePath === '..' ||
         relativePath.startsWith(`..${sep}`) ||
         isAbsolute(relativePath)

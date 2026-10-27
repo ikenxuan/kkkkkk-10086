@@ -15,6 +15,7 @@ import { getDegradedConfigSnapshot } from '@/module/utils/config/config-health'
 import { getDownloadBudgetSnapshot } from '@/module/utils/Network/DownloadBudget'
 import { getParseCoordinatorSnapshot } from '@/module/utils/parse/ParseCoordinator'
 import { getAdapterInfo } from '@/module/utils/ErrorHandler/adapter'
+import { PLATFORM_LABELS } from '@/module/utils/template-contracts'
 import Version from './Version'
 
 /**
@@ -115,13 +116,7 @@ export const getConnectedFor = (event: MessageEvent): string => {
 }
 
 // 桶名是英文平台标识，卡是给用户看的；认不出的桶名原样显示，比消失好
-const DOWNLOAD_BUCKET_LABELS: Readonly<Record<string, string>> = {
-  bilibili: '哔哩哔哩',
-  douyin: '抖音',
-  kuaishou: '快手',
-  xiaohongshu: '小红书',
-  default: '默认'
-}
+const DOWNLOAD_BUCKET_LABELS: Readonly<Record<string, string>> = { ...PLATFORM_LABELS, default: '默认' }
 
 /** 缓存 TTL 档位到卡上中文措辞的映射 */
 const API_CACHE_TIER_LABELS: Readonly<Record<ApiCacheTier, string>> = {

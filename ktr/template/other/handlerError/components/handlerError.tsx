@@ -31,6 +31,7 @@ import { KkkLogo } from '../../../components/KkkLogo'
 import type { PosterProps } from '../../../types/ctx'
 import { generateQRCode } from '../../../../utils/QRcode'
 import { isDark as isDarkMode } from '../../../../utils/theme'
+import { PLATFORM_LABELS } from '@/module/utils/template-contracts'
 import { getRandomErrorTitle } from './errorTitles'
 import { highlightStack } from './stackHighlight'
 import type { AdapterInfo, AmagiErrorKind, BusinessError, ErrorDiagnostic, LogLevel } from './types'
@@ -385,14 +386,6 @@ const ERROR_KIND_META: Record<AmagiErrorKind, { zh: string; hint: string }> = {
   parse: { zh: '响应解析失败', hint: '平台改了协议，或返回的是反爬页面' },
   internal: { zh: 'amagi 内部错误', hint: '解析库内部异常，建议反馈' },
   unknown: { zh: '未分类错误', hint: '平台返回了未被识别的错误码' }
-}
-
-/** amagi `meta.platform` 的中文名；ktr 是独立模板树引不到 src，与 runtime-report 的桶名表各持一份 */
-const AMAGI_PLATFORM_LABELS: Readonly<Record<string, string>> = {
-  douyin: '抖音',
-  bilibili: '哔哩哔哩',
-  kuaishou: '快手',
-  xiaohongshu: '小红书'
 }
 
 /** 诊断区的一格：小标签 + 大值，值缺失时整格不渲染 */
@@ -820,7 +813,7 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
                 <DetailCell
                   icon={<Globe size={26} style={{ color: mutedColor }} />}
                   label="平台"
-                  value={amagi.platform && (AMAGI_PLATFORM_LABELS[amagi.platform] ?? amagi.platform)}
+                  value={amagi.platform && (PLATFORM_LABELS[amagi.platform] ?? amagi.platform)}
                   color={mutedColor}
                   valueColor={accentColor}
                 />

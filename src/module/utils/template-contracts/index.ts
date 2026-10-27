@@ -4,10 +4,18 @@
  * 声明留在 `src/` 是因为 `rootDir` 是 `./src`，从 `src/` import `ktr/**` 的 .ts 会 TS6059；
  * 只能反过来让模板侧引它。两侧都写 `@/module/utils/template-contracts`。
  *
- * 本目录必须零运行时 import：ktr 的 vite 只配了 `@kkk/richtext` 别名、没有 `@/`，
- * 全是类型时 esbuild 会把整条 import 擦掉，一旦引入值导出模板构建立刻解析失败。
+ * 本目录可以导出纯字面量值，但不许值 import（只能 `import type`）：ktr 独立构建是
+ * `ssr.noExternal: true`，这里引到的模块会被整份打进模板包，宿主侧的依赖链也跟着进去。
  */
 import type { RichTextDocument } from '@kkk/richtext'
+
+/** amagi `meta.platform` 与下载桶共用的平台中文名；查不到的键由调用点原样显示 */
+export const PLATFORM_LABELS: Readonly<Record<string, string>> = {
+  douyin: '抖音',
+  bilibili: '哔哩哔哩',
+  kuaishou: '快手',
+  xiaohongshu: '小红书'
+}
 
 /**
  * 装饰卡片数据

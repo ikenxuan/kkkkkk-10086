@@ -13,11 +13,14 @@ async function verifyRendererCompatibility () {
   const vm = await import('node:vm')
   const { stripTypeScriptTypes } = await import('node:module')
   const code = stripTypeScriptTypes(fs.readFileSync(process.argv[1], 'utf8'))
+  // 替身宿主根故意不等于 cwd：两者相等时退回 relative(process.cwd(), …) 也照样绿
+  const clientRoot = path.join(process.cwd(), 'kkk-client-root')
 
   const loadWith = async host => {
     const errors = []
     const stubs = {
       'node:path': { isAbsolute: path.isAbsolute, relative: path.relative, sep: path.sep },
+      '@/dir': { ClientPath: clientRoot },
       './import-host': { importHost: async () => ({ default: host }) },
       '@/module/utils/primitives/logger': { kkkLogger: { error: (...args) => { errors.push(args.map(String).join(' ')) } } },
       './screenshot-options': { convertScreenshotToPng: async value => value, ensureImageSegment: value => value, withPngScreenshot: value => value }
@@ -54,11 +57,12 @@ async function verifyRendererCompatibility () {
   for (const [host, backends] of [[direct, [direct]], [dispatcher, [first, second]]]) {
     assert.deepEqual(await loadWith(host), [], '至少装上一个后端时不该报 dealTpl 缺失')
     for (const renderer of backends) {
-      const html = path.join(process.cwd(), 'temp', 'html', 'standalone.html')
+      const html = path.join(clientRoot, 'temp', 'html', 'standalone.html')
       assert.equal(renderer.dealTpl('static', { __kkkStaticHtmlFile: html }), './temp/html/standalone.html')
       assert.equal(renderer.calls, 0, '独立文档必须绕过宿主的模板预处理')
       assert.equal(renderer.dealTpl('ordinary', { value: 42 }), 'ordinary:ordinary:42')
       assert.equal(renderer.calls, 1, '普通模板仍走原 dealTpl，且保留原 this')
+      assert.equal(renderer.dealTpl('static', { __kkkStaticHtmlFile: path.join(process.cwd(), 'temp', 'html', 'standalone.html') }), false, '相对路径要按宿主根 ClientPath 算，不是按 cwd')
       assert.equal(renderer.dealTpl('static', { __kkkStaticHtmlFile: path.resolve(process.cwd(), '..', 'outside.html') }), false)
       assert.equal(renderer.dealTpl('static', { __kkkStaticHtmlFile: process.cwd() }), false)
     }
