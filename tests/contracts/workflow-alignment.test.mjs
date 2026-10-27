@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { parse } from 'yaml'
@@ -31,6 +32,10 @@ const findStep = (workflow, jobName, predicate) =>
   workflow.jobs[jobName].steps.find(predicate)
 // `if:` 带不带 `${{ }}` 在 GitHub 上等价，比较前统一剥掉
 const expr = value => String(value ?? '').replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim()
+// 正式版产物不许被盖成 rc：release job 与 gate 的 verify 都不能传 KKK_PUBLISH_VERSION
+const assertNoPublishVersion = (step, label) => assert.equal(
+  Object.hasOwn(step.env ?? {}, 'KKK_PUBLISH_VERSION'), false, `${label}: 正式版构建不许传 KKK_PUBLISH_VERSION`
+)
 
 test('dev publishes preview builds and owns the v4 release-please line', () => {
   assert.equal(existsSync(previewPath), true)
@@ -39,9 +44,9 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
   // 旧路径不许回来。GitHub 按路径存 workflow 实体，ci.yml 那条实体的名字停在
   // 移植时的 'CI'，改回旧文件名等于把侧边栏那个错标签一起带回来。
   assert.equal(existsSync('.github/workflows/ci.yml'), false)
-  // release-please.yml (v3, release-type: node) still lives on origin/master and is intentionally
-  // NOT carried onto dev — dev's release line is release-and-push-build.yml (v4, manifest-driven).
-  // Verify with: git ls-tree -r --name-only origin/master -- .github/workflows/
+  // v3 的 release-please.yml 在 master 与 dev 上都已不存在：master 的 .github/workflows 只剩 issue_* 与 stale.yml，
+  // dev 的发布线只有 release-and-push-build.yml（v4、manifest 驱动）。
+  // 核对：gh api repos/ikenxuan/kkkkkk-10086/contents/.github/workflows?ref=master --jq '.[].name'
   assert.equal(existsSync('.github/workflows/release-please.yml'), false)
   assert.equal(existsSync('.github/workflows/issue_close.yml'), false)
   assert.equal(existsSync('.github/workflows/stale.yml'), true)
@@ -65,10 +70,8 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
   assert.equal(release.permissions.contents, 'write')
   assert.equal(release.permissions['pull-requests'], 'write')
   assert.equal(release.permissions.issues, 'write')
-  // The two dev guards. workflow_dispatch defaults to the repo default branch (master) in the
-  // Actions UI, so without the job-level `if` one manual run would open a v4 manifest release PR
-  // against master, colliding with master's own v3 release-please.yml. `target-branch` is pinned
-  // rather than derived from github.ref_name for the same reason.
+  // 两道 dev 守卫。job 级 if 挡住 workflow_dispatch 从别的分支手点时把那棵树推上 master；
+  // target-branch 写死 dev 而不从 github.ref_name 推导，理由相同。
   assert.equal(release.jobs['release-please'].if, "github.ref_name == 'dev'")
   assert.equal(
     release.jobs['release-please'].steps[0].with['target-branch'],
@@ -148,6 +151,21 @@ test('published artifacts are stamped with the branch they ship to, not the bran
     buildMetadataSource.indexOf('KKK_PUBLISH_BRANCH') < buildMetadataSource.indexOf('GITHUB_REF_NAME'),
     'KKK_PUBLISH_BRANCH 必须比 GITHUB_REF_NAME 优先'
   )
+  // preview 的 -rc.N 只在推送产物的 package.json 上，烘进元数据的版本号只能从 env 来，且必须压过源码树里的 version
+  assert.match(buildMetadataSource, /KKK_PUBLISH_VERSION/)
+  assert.ok(
+    buildMetadataSource.indexOf('KKK_PUBLISH_VERSION') < buildMetadataSource.indexOf('packageJson.version'),
+    'KKK_PUBLISH_VERSION 必须比 packageJson.version 优先'
+  )
+  const previewVerify = findStep(readWorkflow(previewPath), 'build-and-push', step => step.run === 'pnpm verify')
+  assert.match(
+    previewVerify.env?.KKK_PUBLISH_VERSION ?? '',
+    /^\$\{\{ steps\.rc\.outputs\.version \}\}$/,
+    'preview 的构建必须拿到 rc 步骤算出的版本号，否则 build-metadata 与产物 package.json 不一致'
+  )
+  const release = readWorkflow(releasePath)
+  assertNoPublishVersion(findStep(release, 'release-please', step => step.run === 'pnpm verify'), 'release-please job')
+  assertNoPublishVersion(findStep(release, 'release-gate', step => step.run === 'pnpm verify'), 'release-gate')
 
   for (const [path, jobName] of [[previewPath, 'build-and-push'], [releasePath, 'release-please']]) {
     const workflow = readWorkflow(path)
@@ -167,25 +185,30 @@ test('published artifacts are stamped with the branch they ship to, not the bran
   }
 })
 
-test('发布 workflow 删完 devDependencies 后、推送 master 前，对要发的那份 package.json 跑依赖 pin 硬检查', () => {
-  const steps = readWorkflow(releasePath).jobs['release-please'].steps
-  const publish = steps.at(-1)
-  const publishDir = publish.with.publish_dir
-  const pruneIndex = steps.findIndex(step => step.run === 'pnpm pkg delete devDependencies')
-  assert.ok(pruneIndex > 0, '找不到删 devDependencies 的步骤')
-  assert.equal(steps[pruneIndex]['working-directory'], publishDir, '删 devDependencies 的必须是要推送的那个目录')
+test('发布 workflow 删完 devDependencies 后、推送前，对要发的那份 package.json 跑依赖 pin 硬检查', () => {
+  for (const [label, job] of [
+    ['release-please job', readWorkflow(releasePath).jobs['release-please']],
+    ['preview build-and-push job', readWorkflow(previewPath).jobs['build-and-push']]
+  ]) {
+    const steps = job.steps
+    const publish = steps.at(-1)
+    const publishDir = publish.with.publish_dir
+    const pruneIndex = steps.findIndex(step => step.run === 'pnpm pkg delete devDependencies')
+    assert.ok(pruneIndex > 0, `${label}: 找不到删 devDependencies 的步骤`)
+    assert.equal(steps[pruneIndex]['working-directory'], publishDir, `${label}: 删 devDependencies 的必须是要推送的那个目录`)
 
-  const checks = steps.filter(step => (step.run ?? '').includes('check-dependency-pins'))
-  assert.equal(checks.length, 1, 'release-please job 里应当恰好有一个依赖 pin 检查步骤')
-  const [check] = checks
-  // 检查之后不能再有步骤改写产物，否则查过的就不是推出去的那份
-  assert.equal(steps.indexOf(check), steps.length - 2, '依赖 pin 检查必须紧贴在推送前')
-  assert.ok(steps.indexOf(check) > pruneIndex, '依赖 pin 检查必须排在删 devDependencies 之后')
-  assert.equal(check.run, `node scripts/check-dependency-pins.mjs ${publishDir}/package.json`, '查的必须是 publish_dir 里那份，且不带 --soft')
-  assert.equal(check['working-directory'], undefined)
-  assert.equal(check.env, undefined, '硬检查不许经环境变量改变行为')
-  assert.equal(check['continue-on-error'], undefined, '硬检查失败必须挡住推送')
-  assert.equal(expr(check.if), expr(publish.if), '检查与推送的执行条件必须一致，不能出现推送了却跳过检查')
+    const checks = steps.filter(step => (step.run ?? '').includes('check-dependency-pins'))
+    assert.equal(checks.length, 1, `${label} 里应当恰好有一个依赖 pin 检查步骤`)
+    const [check] = checks
+    // 检查之后不能再有步骤改写产物，否则查过的就不是推出去的那份
+    assert.equal(steps.indexOf(check), steps.length - 2, `${label}: 依赖 pin 检查必须紧贴在推送前`)
+    assert.ok(steps.indexOf(check) > pruneIndex, `${label}: 依赖 pin 检查必须排在删 devDependencies 之后`)
+    assert.equal(check.run, `node scripts/check-dependency-pins.mjs ${publishDir}/package.json`, `${label}: 查的必须是 publish_dir 里那份，且不带 --soft`)
+    assert.equal(check['working-directory'], undefined, label)
+    assert.equal(check.env, undefined, `${label}: 硬检查不许经环境变量改变行为`)
+    assert.equal(check['continue-on-error'], undefined, `${label}: 硬检查失败必须挡住推送`)
+    assert.equal(expr(check.if), expr(publish.if), `${label}: 检查与推送的执行条件必须一致，不能出现推送了却跳过检查`)
+  }
 })
 
 test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files 清单检查，过了 release-please 才建 Release 打 tag', () => {
@@ -198,6 +221,8 @@ test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files �
   assert.doesNotMatch(String(releaseJob.if), /always\(\)|failure\(\)|cancelled\(\)/, 'release-please 的条件不能绕过 gate 的失败')
   assert.equal(gate.if, releaseJob.if, 'gate 与 release-please 的分支条件必须一致')
   assert.equal(gate['continue-on-error'], undefined)
+  // gate 跑的是待发版那份依赖的脚本；job 级 permissions 整体替换 workflow 级那三项 write，只留读
+  assert.deepEqual(gate.permissions, { contents: 'read' }, 'release-gate 的令牌只能有 contents: read')
 
   const steps = gate.steps
   assert.ok(
@@ -242,9 +267,128 @@ test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files �
   // lib 由 verify 构建出来，files 清单里有它，所以存在性检查只能排在 verify 之后
   assert.ok(files > verify, 'files 清单存在性检查必须排在 pnpm verify 之后')
   assert.equal(checks[verify].env?.KKK_PUBLISH_BRANCH, releaseJob.steps.at(-1).with.publish_branch, 'gate 构建的必须是发布 job 要推的同一份产物')
+  assertNoPublishVersion(checks[verify], 'release-gate')
   assert.equal(pins.length, 1, 'gate 里应当恰好有一个依赖 pin 检查步骤')
   assert.equal(pins[0].run, 'node scripts/check-dependency-pins.mjs package.json', 'gate 的依赖 pin 检查必须是硬模式')
   assert.equal(pins[0].env, undefined, '硬检查不许经环境变量改变行为')
+})
+
+test('release job 只在正式版时构建并推 master，beta 只留 release-please 打的 tag 与 Pre-release', () => {
+  const steps = readWorkflow(releasePath).jobs['release-please'].steps
+  // action 不输出 prerelease 标志，只能看版本号里有没有 `-`；漏改一步，beta 合并时那一步就会单独执行
+  const stableOnly = "steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-')"
+  assert.equal(steps[0].id, 'release', 'release-please action 必须是第一步')
+  assert.equal(steps[0].if, undefined, 'release-please action 本身必须无条件执行')
+  assert.ok(steps.length > 1)
+  for (const step of steps.slice(1)) {
+    assert.equal(expr(step.if), stableOnly, `${step.name}: 只许在正式版发布时执行`)
+  }
+  assert.equal(steps.at(-1).with.tag_name, undefined, 'tag 归 release-please 管，推 master 时不许再打')
+})
+
+test('preview 由 CI 现算 -rc.N，只盖在推送产物上，并随推送打同名 tag', () => {
+  const preview = readWorkflow(previewPath)
+  const release = readWorkflow(releasePath)
+  const steps = preview.jobs['build-and-push'].steps
+  const publish = steps.at(-1)
+  // 从别的分支手点 workflow_dispatch 会把那棵树推上 preview 并留下永久的 rc tag，算号守卫拦不住（号照样更大）
+  assert.equal(preview.jobs['build-and-push'].if, "github.ref_name == 'dev'", 'preview job 必须只在 dev 上运行，if 表达式逐字一致')
+
+  const rcSteps = steps.filter(step => step.id === 'rc')
+  assert.equal(rcSteps.length, 1, 'preview 里应当恰好有一个 id 为 rc 的步骤')
+  const [rc] = rcSteps
+  const rcIndex = steps.indexOf(rc)
+  const setupNodeIndex = steps.findIndex(step => (step.uses ?? '').startsWith('actions/setup-node@'))
+  const installIndex = steps.findIndex(step => step.run === 'pnpm install --frozen-lockfile')
+  // 算号只用 git 与 node 内置模块，排在 install 之前：守卫失败时不白跑 install 与 pnpm check
+  assert.ok(setupNodeIndex >= 0 && setupNodeIndex < rcIndex && rcIndex < installIndex, 'rc 步骤必须在 setup-node 之后、install 之前')
+  assert.equal(rc.shell, 'bash')
+
+  const rcLines = rc.run.split('\n').map(line => line.trim())
+  // 正式 tag 从 HEAD^ 找：正式版合并提交上不论 tag 先到后到都算出 X-rc.N（小于 X）
+  const describeLine = rcLines.find(line => line.includes('git describe'))
+  assert.ok(describeLine?.includes("--exclude '*-*' HEAD^"), 'describe 必须排除 beta tag 并从 HEAD^ 找正式 tag')
+  for (const needle of ['.release-please-manifest.json', 'refs/remotes/origin/preview:package.json', 'git ls-remote --exit-code --tags', 'version=']) {
+    assert.ok(rc.run.includes(needle), `rc 步骤缺少 ${needle}`)
+  }
+  assert.doesNotMatch(rc.run, /\$\{\{/, 'rc 步骤的 run 里不许直接内插表达式')
+  // previous 是守卫的比较对象，取不到就必须失败；message 步骤那条 `if git fetch` 能容忍失败，是因为它有回退
+  const fetchIndex = rcLines.findIndex(line => line.includes('git fetch'))
+  assert.equal(rcLines[fetchIndex], "git fetch --quiet origin '+refs/heads/preview:refs/remotes/origin/preview'", 'rc 步骤的 fetch 必须独占一行、失败即退出')
+  const beforeFetch = rcLines.slice(0, fetchIndex)
+  assert.equal(beforeFetch.filter(line => /^if\s/.test(line)).length, beforeFetch.filter(line => line === 'fi').length, 'rc 步骤的 fetch 不许包在 if 里')
+  // ls-remote --exit-code 只有 2 表示没有这个 tag；0 是已存在、其余是查询失败，放行任何一种都会撞已有 tag 或带病推送
+  const lsRemoteIndex = rcLines.findIndex(line => line.startsWith('git ls-remote '))
+  assert.deepEqual(rcLines.slice(lsRemoteIndex - 1, lsRemoteIndex + 3), ['set +e', 'git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null', 'status=$?', 'set -e'], 'ls-remote 的退出码必须在关掉 -e 时紧接着原样存进 status')
+  assert.equal(rcLines[lsRemoteIndex + 3], 'if [ "$status" -ne 2 ]; then', 'ls-remote 只许退出码 2（tag 不存在）放行，判据必须是 -ne 2')
+  assert.equal(rcLines[rcLines.indexOf('fi', lsRemoteIndex) - 1], 'exit 1', 'ls-remote 退出码不是 2 时必须让步骤失败')
+
+  // dev 树里的 package.json 与 manifest 归 release-please 管，盖号只许发生在 preview 的推送目录里
+  const stamps = [preview, release].flatMap(workflow => Object.values(workflow.jobs).flatMap(job => job.steps))
+    .filter(step => (step.run ?? '').includes('pkg set') && (step.run ?? '').includes('version='))
+  assert.equal(stamps.length, 1, '两个 workflow 里应当恰好有一个盖版本号的步骤')
+  const [stamp] = stamps
+  const stampIndex = steps.indexOf(stamp)
+  const pruneIndex = steps.findIndex(step => step.run === 'pnpm pkg delete devDependencies')
+  const pinIndex = steps.findIndex(step => (step.run ?? '').includes('check-dependency-pins'))
+  assert.ok(stampIndex >= 0, '盖版本号的步骤必须在 preview 里')
+  assert.equal(stamp['working-directory'], publish.with.publish_dir, '盖号只许改要推送的那个目录')
+  assert.ok(pruneIndex >= 0 && pruneIndex < stampIndex && stampIndex < pinIndex, '盖号必须排在删 devDependencies 之后、依赖 pin 检查之前')
+  assert.deepEqual(Object.keys(stamp.env ?? {}), ['KKK_PUBLISH_VERSION'], '盖号步骤只许经 env 拿 rc 版本号')
+  assert.match(stamp.env.KKK_PUBLISH_VERSION, /^\$\{\{ steps\.rc\.outputs\.version \}\}$/, '盖号步骤的版本号必须来自 rc 步骤')
+  // 回读是盖号的唯一校验：它前面任何一行短路、它自己被 `|| true` 吞掉、或整步 continue-on-error，盖错的号都会原样推上 preview
+  const stampLines = stamp.run.split('\n').map(line => line.trim()).filter(Boolean)
+  assert.match(stampLines.at(-1), /^node -e "const v = require\('\.\/package\.json'\)\.version; if \(v !== process\.env\.KKK_PUBLISH_VERSION\) throw new Error\([^"]*\)"$/, '盖号步骤最后一行必须是回读校验，且不许带任何短路前后缀')
+  assert.deepEqual(stampLines.slice(0, -1), ['pnpm pkg set "version=$KKK_PUBLISH_VERSION"'], '回读之前只许有 pnpm pkg set 这一行，不许有 || true、; true、exit 0 之类的短路')
+  assert.equal(stamp['continue-on-error'], undefined, '盖号步骤不许 continue-on-error，回读失败必须拦下推送')
+
+  // rc 后缀与 release-please 的 vX.Y.Z / vX.Y.Z-beta.N 互斥，打在 preview 的提交上，dev 历史里不可达
+  assert.match(publish.with.tag_name ?? '', /^v\$\{\{ steps\.rc\.outputs\.version \}\}$/, 'preview 推送必须打 v<rc 版本号> 的 tag')
+  assert.match(publish.with.tag_message ?? '', /\$\{\{ steps\.rc\.outputs\.version \}\}/, 'tag 说明里要有 rc 版本号')
+  assert.match(publish.with.tag_message ?? '', /\$\{\{ github\.sha \}\}/, 'tag 说明里要有源提交')
+})
+
+test('rc 步骤的算号脚本取正式 tag 的 patch+1 与 manifest 核心版本中较大者，并且必须大于 preview 上一版', () => {
+  const rc = findStep(readWorkflow(previewPath), 'build-and-push', step => step.id === 'rc')
+  // 直接跑 workflow 里那段 heredoc，不复制实现：复制的话改了 yml 而测试还绿
+  const heredoc = /node - <<'NODE'\n([\s\S]*?)\n\s*NODE/.exec(rc.run)
+  assert.ok(heredoc, 'rc 步骤里找不到以 NODE 为终止符的 node heredoc')
+  const body = heredoc[1].split('\n')
+  const indent = Math.min(...body.filter(line => line.trim()).map(line => /^ */.exec(line)[0].length))
+  const input = body.map(line => line.slice(indent)).join('\n')
+
+  const regress = /拒绝倒退/
+  const unparsable = /无法解析版本输入/
+  const cases = [
+    ['v2.41.0', '16', '2.41.0', '2.41.0', '2.41.1-rc.16', '今天的实际值'],
+    ['v2.41.0', '3', '2.42.0-beta.0', '2.41.1-rc.2', '2.42.0-rc.3', '合 beta PR 后 rc 要大于 beta'],
+    ['v2.41.0', '6', '2.42.0', '2.42.0-rc.5', '2.42.0-rc.6', '正式版合并提交上 tag 还没被看见'],
+    ['v2.42.0', '1', '2.42.0', '2.42.0-rc.6', '2.42.1-rc.1', '正式 tag 出现后进入下一个 patch'],
+    ['v2.42.0', '2', '2.42.0', '2.42.0-rc.7', '2.42.1-rc.2', '合并提交与 tag 之间的竞态下一次自愈'],
+    ['v2.41.0', '5', '2.41.0', '2.41.1-rc.5', regress, '同一提交重跑（相等）'],
+    ['v2.41.0', '4', '2.41.0', '2.41.1-rc.5', regress, 'force push 后号倒退'],
+    ['v2.41.0', '6', '2.42.0', '2.42.0', regress, 'preview 上已是正式版，缺 rc 段按无穷大'],
+    ['v2.41.0', '7', '2.41.5', '2.42.0-rc.6', regress, 'Release-As 低于当前 base'],
+    ['v2.41', '1', '2.41.0', '2.41.0', unparsable, '坏 STABLE_TAG'],
+    ['v2.41.0', '', '2.41.0', '2.41.0', unparsable, '坏 SINCE'],
+    ['v2.41.0', '1', 'undefined', '2.41.0', unparsable, 'manifest 读取失败时 node -p 打印 undefined'],
+    ['v2.41.0', '1', '2.41.0', '2.42.0-beta.0', unparsable, 'preview 上出现 rc 以外的预发布号']
+  ]
+  const mismatches = []
+  for (const [STABLE_TAG, SINCE, MANIFEST, PREVIOUS, expected, label] of cases) {
+    const result = spawnSync(process.execPath, ['-'], {
+      input, encoding: 'utf8', env: { ...process.env, STABLE_TAG, SINCE, MANIFEST, PREVIOUS }
+    })
+    // 失败行要按原因判：脚本本身语法坏了也是非零退出，只看退出码分不出来
+    const ok = typeof expected === 'string'
+      ? result.status === 0 && result.stdout.trim() === expected
+      : result.status !== 0 && expected.test(result.stderr)
+    if (!ok) {
+      const error = result.stderr.split('\n').find(line => line.startsWith('Error')) ?? ''
+      mismatches.push(`${label}（${STABLE_TAG}|${SINCE}|${MANIFEST}|${PREVIOUS}）：status=${result.status} stdout=${result.stdout.trim()} ${error}`)
+    }
+  }
+  assert.deepEqual(mismatches, [])
 })
 
 test('build workflow command layers stay aligned with local validation', () => {
@@ -451,6 +595,14 @@ test('release configuration and package file contract are present', () => {
     'config/default_config'
   ])
   assert.equal(releaseConfig.packages['.']['release-type'], 'node')
+  // dev 出 beta：不写 versioning 就是默认策略，它不读 prerelease 两个键，照样出正式号
+  const releasePackage = releaseConfig.packages['.']
+  assert.equal(releasePackage.versioning, 'prerelease')
+  assert.equal(releasePackage.prerelease, true)
+  assert.equal(releasePackage['prerelease-type'], 'beta.0')
+  // 配置里的 release-as 永久生效，此后每次发布都算出同一个号、撞上已有 tag；指定版本只走提交页脚 Release-As
+  assert.equal('release-as' in releasePackage, false, 'release-as 不许写进 packages["."]')
+  assert.equal('release-as' in releaseConfig, false, 'release-as 不许写进配置顶层')
   assert.equal(releaseManifest['.'], packageJson.version)
 
   assert.equal(tsconfig.compilerOptions.target, 'ES2024')

@@ -8,7 +8,9 @@
       "bump-minor-pre-major": false,
       "bump-patch-for-minor-pre-major": false,
       "draft": false,
-      "prerelease": false
+      "prerelease": true,
+      "prerelease-type": "beta.0",
+      "versioning": "prerelease"
     }
   },
   "pull-request-header": ":robot: Release Please 自动发布",

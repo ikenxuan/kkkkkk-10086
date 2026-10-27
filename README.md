@@ -40,16 +40,12 @@ pnpm install
 
 ### 稳定版（正式发布构建产物）
 
-`master` 只在 `dev` 上的 release-please 发布 PR 合并后更新，适合希望优先保持稳定的用户。
+`master` 只在 `dev` 上正式版的发布 PR 合并后更新（beta 预发布不会推送到这里），适合希望优先保持稳定的用户。
 
 ```bash
 git clone --depth=1 --branch master https://github.com/ikenxuan/kkkkkk-10086.git ./plugins/kkkkkk-10086
 pnpm install
 ```
-
-> [!NOTE]
->
-> `master` 在首次正式发版后才会变成编译产物。在此之前它还是重写前的 JavaScript 源码，请先安装 `preview`。
 
 安装或更新依赖后重启 Yunzai。后续可使用主人命令 `#kkk更新` 更新当前安装分支；依赖发生变化时，请再次在 Yunzai 根目录执行 `pnpm install`。
 
@@ -86,6 +82,19 @@ pnpm install
 
 切到源码分支（`dev`）用的是同一套命令，但源码分支不含 `lib/`，切过去必须自己构建才能运行，见下面的开发说明。
 
+### 各分支的版本号
+
+| 分支 | 版本号形如 | 什么时候变 |
+| --- | --- | --- |
+| `master` | `2.42.0` | 正式版发布时 |
+| `preview` | `2.42.1-rc.3` | `dev` 每次推送并通过检查后 |
+| `dev` | `2.42.0` 或 `2.43.0-beta.1` | 发布 PR 合并时 |
+
+- 核心版本号相同时：正式版 > `rc` > `beta`。例如 `2.42.0` > `2.42.0-rc.6` > `2.42.0-beta.1`。
+- `rc` 后面的数字只增不减，新的正式版发布后从头计数。
+- `beta` 只在 GitHub Releases 里标为 Pre-release，不推送到任何安装分支。
+- `#kkk更新` 和更新提醒只与当前安装分支的远端比较。
+
 ## 开发说明 🛠️
 
 仓库采用“源码分支 → 构建分支”的发布方式：
@@ -93,7 +102,7 @@ pnpm install
 | 源码分支 | 构建分支 | 用途 |
 | --- | --- | --- |
 | `dev` | `preview` | 日常开发；每次推送后由 Actions 检查、构建并发布预览版 |
-| `dev` | `master` | 正式发布；release-please 的发布 PR 合并后构建并发布稳定版 |
+| `dev` | `master` | 正式发布；release-please 的正式版发布 PR 合并后构建并发布稳定版（beta 只出 Pre-release） |
 
 `dev` 保存 TypeScript、React 模板与构建配置；`preview` 和 `master` 只保存运行所需文件及生成后的 `lib/`。请勿直接修改构建分支。
 
@@ -117,7 +126,7 @@ pnpm --dir ./plugins/kkkkkk-10086 check
 pnpm --dir ./plugins/kkkkkk-10086 build:watch
 ```
 
-提交开发改动前请再次运行 `pnpm check`。`lib/`、`.generated/` 等生成目录不会提交，由 GitHub Actions 重新构建；`tests/**` 仅保留作本地验证并已被忽略，请勿强制加入 Git。
+提交开发改动前请再次运行 `pnpm check`。`lib/`、`.generated/` 等生成目录不会提交，由 GitHub Actions 重新构建；`tests/**` 随源码一起提交，`pnpm check` 会跑其中的单元测试与契约测试。
 
 ## 贡献者 🌟
 

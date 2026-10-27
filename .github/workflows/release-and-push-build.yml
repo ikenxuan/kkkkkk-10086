@@ -4,8 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      # 仅监听 dev：master 仍由旧的 release-please.yml（v3、release-type: node）负责，
-      # 两者同时监听 master 会各自开出版本方案不同的发布 PR。
+      # 只监听 dev：这个文件只存在于 dev，版本号与发布 PR 都在 dev 上；master 只接收产物推送，监听它也触发不了。
       - dev
 
 permissions:
@@ -22,6 +21,9 @@ jobs:
   release-gate:
     runs-on: ubuntu-latest
     if: github.ref_name == 'dev'
+    # 这个 job 跑的是待发版那份依赖的脚本，令牌只给读权限，脚本被投毒也推不了东西。
+    permissions:
+      contents: read
 
     steps:
       - name: 📥 检出插件代码
@@ -94,9 +96,7 @@ jobs:
     runs-on: ubuntu-latest
     # gate 失败或被跳过时这个 job 整个跳过，不建 Release、不打 tag
     needs: release-gate
-    # workflow_dispatch 在 Actions 界面里默认选中仓库默认分支（本仓库是 master）。
-    # 不加这个判断的话，手点一次「Run workflow」就会用 v4 manifest 语义对 master 开发布 PR，
-    # 和 master 自己那份 v3 release-please.yml 正面撞车——正是上面注释要避免的情况。
+    # workflow_dispatch 能选任何带这个文件的分支；不加判断的话，从 dev 拉出的功能分支手点一次就会把那棵树构建后推上 master。
     if: github.ref_name == 'dev'
 
     steps:
@@ -110,31 +110,32 @@ jobs:
           config-file: .release-please-config.json
           manifest-file: .release-please-manifest.json
 
+      # 版本号带 `-` 的是 beta：action 不输出 prerelease 标志，只能看版本号；beta 只留 tag 与 Pre-release，后面各步一律跳过、不推 master。
       - name: 📥 检出插件代码
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: 📦 配置 pnpm
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         uses: pnpm/action-setup@v6
         with:
           version: 9.15.9
 
       - name: ⚙️ 设置 Node.js 环境
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
           cache: pnpm
 
       - name: 📦 安装依赖
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         run: pnpm install --frozen-lockfile
 
       - name: 🛠️ 构建并验证插件
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         env:
           # 这个工作流跑在 dev 上，产物推到 master。必须显式告诉构建产物「你属于 master」，
           # 否则 build-metadata 会烘进 GITHUB_REF_NAME（dev），压缩包安装的用户在稳定版上
@@ -143,7 +144,7 @@ jobs:
         run: pnpm verify
 
       - name: 📁 准备发布文件
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         shell: bash
         run: |
           node <<'NODE'
@@ -171,14 +172,14 @@ jobs:
           NODE
 
       - name: 🧹 移除开发依赖
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         working-directory: temp_lib_content
         run: pnpm pkg delete devDependencies
 
       # 查的是推送前最后一版 package.json：URL / git / tarball pin 在 lockfile 里没有 integrity，预览包还会过期。
       # 硬模式不认任何放行名单，也不读环境变量；这一步红了就不推送。
       - name: 🔒 检查要发的依赖都是 registry 版本
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         run: node scripts/check-dependency-pins.mjs temp_lib_content/package.json
 
       # keep_files: true 是必需的，不是偷懒。
@@ -196,7 +197,7 @@ jobs:
       # 所以：不删任何东西 -> 推送不含 workflow 文件 -> GITHUB_TOKEN 就够，不需要 PAT。
       # 代价是以后从 files 里去掉的文件会残留在 master 上，需要时手动清一次。
       - name: 📤 推送到 master 分支
-        if: ${{ steps.release.outputs.release_created }}
+        if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}

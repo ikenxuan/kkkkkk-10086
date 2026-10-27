@@ -8,9 +8,8 @@ import { getBuildMetadata } from './build-metadata'
 /**
  * 发布通道。
  *
- * 不能用「版本号里有没有 `-` 前缀」来判断：`.release-please-config.json` 里
- * `prerelease: false`，release-please 永远不会产出带 `-` 的版本号，那个判断恒为
- * Stable。真正区分安装来源的只有分支。
+ * 不能用「版本号里有没有 `-`」来判断：dev 的 package.json 在 beta 期间带 `-beta.N`、在正式版合并提交上不带，
+ * preview 的 `-rc.N` 只盖在推送产物上。同一条线时有时无，真正区分安装来源的只有分支。
  */
 export type ReleaseChannel = 'Stable' | 'Preview' | 'Dev'
 

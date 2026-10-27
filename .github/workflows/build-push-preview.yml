@@ -17,6 +17,8 @@ concurrency:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    # 从别的分支手点 workflow_dispatch 会把那棵树推上 preview 并留下永久的 rc tag，算号守卫拦不住（号照样更大）。
+    if: github.ref_name == 'dev'
 
     steps:
       - name: 📥 检出插件代码
@@ -35,6 +37,53 @@ jobs:
           node-version: 'lts/*'
           cache: pnpm
 
+      # 号由 CI 现算、只盖在推送产物上：dev 树里的版本号归 release-please 管，preview 一改就会让两条线互相改写。
+      - name: 🔢 计算预览版本号
+        id: rc
+        shell: bash
+        run: |
+          git fetch --quiet origin '+refs/heads/preview:refs/remotes/origin/preview'
+          stable_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' HEAD^)
+          since=$(git rev-list --count "$stable_tag..HEAD")
+          manifest=$(node -p "require('./.release-please-manifest.json')['.']")
+          previous=$(git show refs/remotes/origin/preview:package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")
+          version=$(STABLE_TAG="$stable_tag" SINCE="$since" MANIFEST="$manifest" PREVIOUS="$previous" node - <<'NODE'
+          const { STABLE_TAG, SINCE, MANIFEST, PREVIOUS } = process.env
+          const stable = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(STABLE_TAG ?? '')
+          const manifest = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/.exec(MANIFEST ?? '')
+          const previous = /^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$/.exec(PREVIOUS ?? '')
+          if (!stable || !manifest || !previous || !/^\d+$/.test(SINCE ?? '')) {
+            throw new Error(`无法解析版本输入：STABLE_TAG=${STABLE_TAG} SINCE=${SINCE} MANIFEST=${MANIFEST} PREVIOUS=${PREVIOUS}`)
+          }
+          const nums = (m, n) => m.slice(1, 1 + n).map(Number)
+          const cmp = (a, b) => {
+            for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]
+            return 0
+          }
+          const [major, minor, patch] = nums(stable, 3)
+          const fromTag = [major, minor, patch + 1]
+          const fromManifest = nums(manifest, 3)
+          const base = cmp(fromManifest, fromTag) > 0 ? fromManifest : fromTag
+          const candidate = [...base, Number(SINCE)]
+          // 正式版排在自己所有 rc 之后（SemVer §11），缺 rc 段按无穷大比
+          const prev = [...nums(previous, 3), previous[4] === undefined ? Infinity : Number(previous[4])]
+          if (cmp(candidate, prev) <= 0) {
+            throw new Error(`预览版本号 ${base.join('.')}-rc.${SINCE} 不大于 preview 上的 ${PREVIOUS}，拒绝倒退`)
+          }
+          console.log(`${base.join('.')}-rc.${SINCE}`)
+          NODE
+          )
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null
+          status=$?
+          set -e
+          if [ "$status" -ne 2 ]; then
+            echo "::error::tag v$version 已存在或无法查询（ls-remote 退出码 $status），不推送"
+            exit 1
+          fi
+          echo "预览版本号 $version（正式 tag $stable_tag，其后 $since 个提交；manifest $manifest；preview 上一版 $previous）"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: 📦 安装依赖
         run: pnpm install --frozen-lockfile
 
@@ -43,6 +92,8 @@ jobs:
           # 同 release-and-push-build.yml：构建发生在 dev，产物推到 preview。
           # 不设这个的话 build-metadata 会烘成 dev，预览版会被标成 Dev。
           KKK_PUBLISH_BRANCH: preview
+          # -rc.N 只盖在推送产物的 package.json 上，build-metadata 得从这里拿到同一个号，否则运行诊断判版本不一致。
+          KKK_PUBLISH_VERSION: ${{ steps.rc.outputs.version }}
         run: pnpm verify
 
       - name: 📁 准备发布文件
@@ -75,6 +126,14 @@ jobs:
       - name: 🧹 移除开发依赖
         working-directory: temp_lib_content
         run: pnpm pkg delete devDependencies
+
+      - name: 🔖 写入预览版本号
+        working-directory: temp_lib_content
+        env:
+          KKK_PUBLISH_VERSION: ${{ steps.rc.outputs.version }}
+        run: |
+          pnpm pkg set "version=$KKK_PUBLISH_VERSION"
+          node -e "const v = require('./package.json').version; if (v !== process.env.KKK_PUBLISH_VERSION) throw new Error('package.json 版本 ' + v + ' 与预期 ' + process.env.KKK_PUBLISH_VERSION + ' 不符')"
 
       # 一次推多个提交、或上一次运行被取消时，head_commit 只代表最后一个；起点取 preview 上次记下的源提交才不漏。
       - name: 📝 生成预览提交信息
@@ -120,6 +179,11 @@ jobs:
           delimiter="EOF_$(openssl rand -hex 16)"
           printf 'message<<%s\n%s\n%s\n' "$delimiter" "$message" "$delimiter" >> "$GITHUB_OUTPUT"
 
+      # 查的是推送前最后一版 package.json：URL / git / tarball pin 在 lockfile 里没有 integrity，预览包还会过期。
+      # 硬模式不认任何放行名单，也不读环境变量；这一步红了就不推送。
+      - name: 🔒 检查要发的依赖都是 registry 版本
+        run: node scripts/check-dependency-pins.mjs temp_lib_content/package.json
+
       - name: 📤 推送到 preview 分支
         uses: peaceiris/actions-gh-pages@v4
         with:
@@ -128,5 +192,7 @@ jobs:
           publish_dir: temp_lib_content
           force_orphan: false
           full_commit_message: ${{ steps.message.outputs.message }}
+          tag_name: v${{ steps.rc.outputs.version }}
+          tag_message: 预览版 v${{ steps.rc.outputs.version }}（源提交 ${{ github.sha }}）
           user_name: github-actions[bot]
           user_email: github-actions[bot]@users.noreply.github.com

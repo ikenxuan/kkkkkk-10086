@@ -61,7 +61,8 @@ export const generateBuildMetadata = (): BuildMetadata => {
   const commitHash = readGitValue(['rev-parse', 'HEAD'])
   const shortCommitHash = readGitValue(['rev-parse', '--short', 'HEAD'])
   const metadata: BuildMetadata = {
-    version: text(packageJson.version) || '0.0.0',
+    // preview 的 -rc.N 只盖在推送产物的 package.json 上，源码树里没有，只能由 CI 经 env 传进来
+    version: text(process.env.KKK_PUBLISH_VERSION).trim() || text(packageJson.version) || '0.0.0',
     buildTime,
     buildTimestamp: Date.now(),
     name: text(packageJson.name) || 'kkkkkk-10086',
