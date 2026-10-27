@@ -4,15 +4,11 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { readWorkingSources } from '../helpers/source-files.mjs'
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const read = relative => fs.readFileSync(path.join(root, relative), 'utf8')
 const packageJson = JSON.parse(read('package.json'))
-
-const sourceFiles = directory => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
-  const target = path.join(directory, entry.name)
-  if (entry.isDirectory()) return sourceFiles(target)
-  return /\.(?:ts|tsx)$/.test(entry.name) ? [target] : []
-})
 
 test('the plugin does not install art-template as a rendering dependency', () => {
   assert.equal(packageJson.dependencies?.['art-template'], undefined)
@@ -60,10 +56,9 @@ test('the React renderer owns the static HTML handoff to Yunzai Puppeteer', () =
 test('every literal Render call resolves to a React route', () => {
   const routeSource = read('src/module/utils/react-template/routes.ts')
   const registered = new Set([...routeSource.matchAll(/^\s*'([^']+)'/gm)].map(match => match[1]))
-  const used = sourceFiles(path.join(root, 'src')).flatMap(file => {
-    const source = fs.readFileSync(file, 'utf8')
-    return [...source.matchAll(/\bRender\(\s*['"]([^'"]+)['"]/g)].map(match => match[1])
-  })
+  const { sources } = readWorkingSources('src', file => /\.(?:ts|tsx)$/.test(file))
+  const used = [...sources.values()].flatMap(source =>
+    [...source.matchAll(/\bRender\(\s*['"]([^'"]+)['"]/g)].map(match => match[1]))
   const missing = [...new Set(used)].filter(route => !registered.has(route))
   assert.deepEqual(missing, [])
 })

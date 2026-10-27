@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { extname } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
 
+import { isExcluded, readWorkingSources } from '../helpers/source-files.mjs'
+
 const sourceExtensions = new Set(['.ts', '.tsx', '.mts', '.cts'])
-const excludedDirectories = new Set(['lib', 'node_modules', 'data', 'temp', 'logs', '.git'])
-const isExcluded = file => file.split('/').some(part => excludedDirectories.has(part)) || /(^|\/)config\/config(?:\/|$)/.test(file)
 const isSourceFile = file => file.startsWith('src/') && !isExcluded(file) && sourceExtensions.has(extname(file))
 
 const auditDoubleAssertions = sources => {
@@ -140,19 +139,7 @@ test('双断言自测：源码文件范围不含产物、依赖或运行数据',
 })
 
 test('双断言仓库：当前全部 src 文件与历史存量表逐文件完全相等', t => {
-  const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
-  const sources = new Map()
-  const skipped = []
-  const visit = directory => {
-    for (const entry of readdirSync(join(repositoryRoot, directory), { withFileTypes: true })) {
-      const file = `${directory}/${entry.name}`
-      if (entry.isDirectory()) {
-        if (isExcluded(file)) skipped.push(file)
-        else visit(file)
-      } else if (entry.isFile() && isSourceFile(file)) sources.set(file, readFileSync(join(repositoryRoot, file), 'utf8'))
-    }
-  }
-  visit('src')
+  const { sources, skipped } = readWorkingSources('src', isSourceFile)
   const baseline = JSON.parse(readFileSync(new URL('../fixtures/baseline/double-assertions.json', import.meta.url), 'utf8'))
   const result = auditDoubleAssertions(sources)
   t.diagnostic(`实际扫描 ${sources.size} 个 src 文件（含未跟踪文件）；${Object.keys(result.counts).length} 个文件共 ${result.occurrences.length} 处双断言；表按文件完全相等，不检测同文件等量替换。`)

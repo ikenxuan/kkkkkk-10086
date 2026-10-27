@@ -1,37 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { extname } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { analyzeSource, auditCommentPolicy, historyCoverage, sameSyntax } from '../helpers/comment-ast.mjs'
+import { isExcluded, readWorkingSources } from '../helpers/source-files.mjs'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const codeDirectories = new Set(['src', 'scripts', 'contracts', 'tests', 'ktr'])
 const codeExtensions = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
-const excludedDirectories = new Set(['lib', 'node_modules', 'data', 'temp', 'logs', '.git'])
-const isExcluded = file => file.split('/').some(part => excludedDirectories.has(part)) || /(^|\/)config\/config(?:\/|$)/.test(file)
 const isCodeFile = file => !isExcluded(file) && codeExtensions.has(extname(file)) &&
   (!file.includes('/') || codeDirectories.has(file.split('/')[0]))
-
-const readWorkingSources = () => {
-  const sources = new Map()
-  const skipped = []
-  const visit = directory => {
-    for (const entry of readdirSync(join(repositoryRoot, directory), { withFileTypes: true })) {
-      const file = directory ? `${directory}/${entry.name}` : entry.name
-      if (isExcluded(file)) {
-        skipped.push(file)
-        continue
-      }
-      if (entry.isDirectory() && (directory || codeDirectories.has(entry.name))) visit(file)
-      else if (entry.isFile() && isCodeFile(file)) sources.set(file, readFileSync(join(repositoryRoot, file), 'utf8'))
-    }
-  }
-  visit('')
-  return { sources: new Map([...sources].sort(([a], [b]) => a.localeCompare(b))), skipped }
-}
 
 const readHistorySources = requestedBase => {
   let baseCommit
@@ -451,7 +432,8 @@ test('注释自测：源码集合排除任何层级的产物、依赖与运行�
 })
 
 test('注释仓库：真实代码集合的注释保持、风格差分与历史覆盖', t => {
-  const { sources: after, skipped } = readWorkingSources()
+  const { sources: unsorted, skipped } = readWorkingSources('', isCodeFile, directory => codeDirectories.has(directory.split('/')[0]))
+  const after = new Map([...unsorted].sort(([a], [b]) => a.localeCompare(b)))
   const { sources: before, history } = readHistorySources(process.env.COMMENT_POLICY_BASE || 'HEAD')
   const moves = JSON.parse(readFileSync(new URL('../fixtures/baseline/comment-policy-moves.json', import.meta.url), 'utf8'))
   const result = auditCommentPolicy(before, after, { ...moves, comparisonAvailable: Boolean(history.baseCommit) })
