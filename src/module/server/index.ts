@@ -36,12 +36,11 @@ interface VideoPreviewDependencies {
   markVideoPreviewRemoved: (token: string) => void
 }
 
-interface AmagiRouteFactories {
-  createBilibiliRoutes: (cookie?: string | null) => RequestHandler
-  createDouyinRoutes: (cookie?: string | null) => RequestHandler
-  createKuaishouRoutes: (cookie?: string | null) => RequestHandler
-  createXiaohongshuRoutes: (cookie?: string | null) => RequestHandler
-}
+/** require 拿到的是 any，类型只能从包身上取；手写一份签名会让上游改名、改签名拖到运行时才炸 */
+type AmagiModule = Pick<typeof import('@ikenxuan/amagi'), 'createBilibiliRoutes' | 'createDouyinRoutes' | 'createKuaishouRoutes' | 'createXiaohongshuRoutes'>
+
+/** 形参收窄成调用点实际传的 string：照抄包的形参（小红书还收会话对象）会把只收字符串的测试替身挡在注入口外 */
+type AmagiRouteFactories = { [K in keyof AmagiModule]: (cookie: string) => ReturnType<AmagiModule[K]> }
 
 interface PluginServerDependencies extends Partial<VideoPreviewDependencies> {
   amagiRoutes?: AmagiRouteFactories
@@ -56,7 +55,8 @@ let serverInstance: Server | null = null
 let defaultAmagiRoutes: AmagiRouteFactories | undefined
 
 const getDefaultAmagiRoutes = (): AmagiRouteFactories => {
-  defaultAmagiRoutes ||= require('@ikenxuan/amagi') as AmagiRouteFactories
+  // 只断言成包自身的类型，再由赋值去对 AmagiRouteFactories：签名漂移在这里报 TS2322，直接断言成后者会把它盖住
+  defaultAmagiRoutes ||= require('@ikenxuan/amagi') as AmagiModule
   return defaultAmagiRoutes
 }
 
@@ -192,7 +192,7 @@ const createVideoEvents = (dependencies: VideoPreviewDependencies) => (
  */
 const createAmagiHandler = (
   platform: keyof CookiesConfig,
-  createRoutes: (cookie?: string | null) => RequestHandler
+  createRoutes: AmagiRouteFactories[keyof AmagiRouteFactories]
 ): RequestHandler => {
   let current: { cookie: string | undefined, router: RequestHandler } | undefined
   return (req, res, next) => {
