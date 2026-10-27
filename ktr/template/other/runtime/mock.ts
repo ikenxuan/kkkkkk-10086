@@ -27,7 +27,7 @@ export const runtimeStable: RuntimeReportData = {
     // 本仓跑在 Yunzai 上，这格填的是宿主名 + 宿主版本，不是 Karin 版本
     karinVersion: 'TRSS-Yunzai 3.1.6',
     releaseType: 'Stable',
-    requiredNodeVersion: '>=22.12.0',
+    requiredNodeVersion: '>=24.0.0',
     requiredKarinVersion: '>=3.1.3'
   },
   build: {
@@ -44,7 +44,7 @@ export const runtimeStable: RuntimeReportData = {
     files: []
   },
   runtime: {
-    nodeVersion: 'v22.18.0',
+    nodeVersion: 'v24.22.1',
     nodeEnv: 'production',
     os: 'Windows_NT 10.0.19045',
     platform: 'win32',

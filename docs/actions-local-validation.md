@@ -4,9 +4,9 @@
 
 ## 当前结论
 
-截至 2026-08-18，当前 Windows 开发环境为：
+截至 2026-10-27，当前 Windows 开发环境为：
 
-- Node.js：`v22.18.0`；
+- Node.js：`v24.22.1`；
 - pnpm：`9.15.9`；
 - `act`：未安装；
 - Docker：未安装；
@@ -46,8 +46,8 @@ node --test tests/contracts/workflow-alignment.test.mjs
 该本地测试会通过 `yaml` 解析关键 workflow，并验证：
 
 - CI 同时声明 `ubuntu-latest` 与 `windows-latest`；
-- CI 使用 Node 22、pnpm 9.15.9、冻结锁文件安装和 `pnpm check`；
-- Preview/Release 使用 Node 22.12.0、pnpm 9.15.9、冻结锁文件安装和 `pnpm verify`；
+- CI 使用 Node `lts/*`、pnpm 9.15.9、冻结锁文件安装和 `pnpm check`；
+- Preview/Release 使用 Node `lts/*`、pnpm 9.15.9、冻结锁文件安装和 `pnpm verify`；
 - Issue 自动化仅请求 `issues: write`；
 - 发布推送目标分支（`release-and-push-build.yml` 推 `master`、`build-push-preview.yml` 推 `preview`）、release-please、stale 权限和项目发布契约保持一致。
 

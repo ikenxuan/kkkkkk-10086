@@ -25,7 +25,7 @@
 
 ## 安装插件 📦
 
-请先准备 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) 或 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai)。插件要求 Node.js 22.12.0 及以上版本，推荐使用 pnpm 9.15.9。
+请先准备 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) 或 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai)。插件要求 Node.js 24 及以上版本，推荐使用 pnpm 9.15.9。
 
 普通用户应安装已经编译完成的 `master` 或 `preview` 分支，不需要在本地执行构建。请在 **Yunzai 根目录**任选一个版本安装。
 
