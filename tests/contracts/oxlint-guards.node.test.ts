@@ -7,21 +7,36 @@ import { basename, dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { localPackage } from '../helpers/local-package.mjs'
+import { localPackage, type OxlintReport } from '../helpers/local-package.ts'
+
+/** 两套 lint 归一化后的一条诊断 */
+interface Diagnostic {
+  file: string
+  line: number
+  rule: string | null
+}
+
+/** CASES 的一项 */
+interface GuardCase {
+  target: string
+  stripTypes: boolean
+  forbidden: [specifier: string, label: string][]
+  allowed: string[]
+}
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
-const packageJson = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
-const toPosix = path => path.replaceAll('\\', '/')
+const packageJson: { type?: string, scripts?: Record<string, string> } = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
+const toPosix = (path: string): string => path.replaceAll('\\', '/')
 
 /**
  * 取 lint:ox 里 `-c` 指定的配置：自检必须跑生产实际加载的那一份，不能自己挑副本。
- * @param {string} script lint:ox 的完整命令
- * @returns {string} 仓库根下的配置文件名
+ * @param script lint:ox 的完整命令
+ * @returns 仓库根下的配置文件名
  */
-const configArgument = script => {
+const configArgument = (script: string): string => {
   const tokens = script.split(/\s+/)
   const value = tokens[tokens.indexOf('-c') + 1]
-  assert.ok(tokens.includes('-c') && value, `lint:ox 必须用 -c 显式指定配置：${script}`)
+  assert.ok(tokens.includes('-c') && value !== undefined && value !== '', `lint:ox 必须用 -c 显式指定配置：${script}`)
   assert.equal(basename(value), value, 'oxlint 配置必须在仓库根：overrides 的 glob 锚在 cwd 上，探针要原样复刻这个布局')
   return value
 }
@@ -33,11 +48,11 @@ const PROBE_PREFIX = 'kkk-oxlint-guards-'
 const OWNER_MARKER = '.kkk-oxlint-guards-owner'
 const CONTROL_LINE = 'const lintControl = 0'
 // 只认导入护栏规则；同一行上 no-unused-vars、import-x 之类的噪声不参与应拦/合法判定。
-const GUARD_RULES = {
+const GUARD_RULES: Record<'oxlint' | 'eslint', Set<string | null>> = {
   oxlint: new Set(['eslint(no-restricted-imports)', 'kkk(no-relative-dynamic-import)']),
   eslint: new Set(['no-restricted-imports', 'no-restricted-syntax'])
 }
-const CONTROL_RULES = {
+const CONTROL_RULES: Record<'oxlint' | 'eslint', Set<string | null>> = {
   oxlint: new Set(['eslint(no-unused-vars)']),
   eslint: new Set(['@typescript-eslint/no-unused-vars'])
 }
@@ -46,7 +61,7 @@ const CONTROL_RULES = {
  * 样本复制到 target（去掉 .fixture 后缀）再交给两套 lint。forbidden 的标签只进命中表，
  * 判定只看「这一行有没有护栏命中」，不看 message：文案随 oxlint 版本变，说明符不变。
  */
-const CASES = [
+const CASES: GuardCase[] = [
   {
     target: 'src/module/utils/guard-sample.ts',
     stripTypes: false,
@@ -186,12 +201,12 @@ const CASES = [
 
 /**
  * 读样本并记下每个说明符所在行：判定按行归属，同一说明符出现两次或一行塞两个都会让归属失真。
- * @param {{ target: string }} entry CASES 里的一项
- * @returns {{ lines: Map<string, number>, controlLine: number }} 说明符到行号的映射与 control 行号
+ * @param entry CASES 里的一项
+ * @returns 说明符到行号的映射与 control 行号
  */
-const readSample = ({ target }) => {
-  const lines = new Map()
-  const controlLines = []
+const readSample = ({ target }: Pick<GuardCase, 'target'>): { lines: Map<string, number>, controlLine: number | undefined } => {
+  const lines = new Map<string, number>()
+  const controlLines: number[] = []
   readFileSync(join(fixtureRoot, `${target}.fixture`), 'utf8').split(/\r?\n/).forEach((text, index) => {
     if (text.trim() === CONTROL_LINE) controlLines.push(index + 1)
     const specifier = /^(?:import|export)\b[^'"]*['"]([^'"]+)['"]/.exec(text)?.[1] ?? /\bimport\(\s*['"]([^'"]+)['"]/.exec(text)?.[1]
@@ -206,10 +221,10 @@ const readSample = ({ target }) => {
 
 /**
  * 从配置源码里抠 STRIP_TYPES_ENTRYPOINTS：oxlint 那份副本没有加载期自检，只能在这里逐条比。
- * @param {string} file 仓库根下的配置文件名
- * @returns {string[]} 名单原样顺序
+ * @param file 仓库根下的配置文件名
+ * @returns 名单原样顺序
  */
-const stripEntrypoints = file => {
+const stripEntrypoints = (file: string): (string | undefined)[] => {
   const list = /const STRIP_TYPES_ENTRYPOINTS = \[([^\]]*)\]/.exec(readFileSync(join(repositoryRoot, file), 'utf8'))?.[1]
   assert.ok(list, `${file} 里找不到 STRIP_TYPES_ENTRYPOINTS`)
   return [...list.matchAll(/'([^']+)'/g)].map(match => match[1])
@@ -217,14 +232,14 @@ const stripEntrypoints = file => {
 
 /**
  * 只删本次新建的探针：父目录、前缀、owner 标记三者都对上才动手；目录里有任何链接就拒删，免得顺着它删到仓库外。
- * @param {string} root 探针目录
- * @param {string} owner 建目录时写进标记文件的随机值
+ * @param root 探针目录
+ * @param owner 建目录时写进标记文件的随机值
  */
-const removeProbe = (root, owner) => {
+const removeProbe = (root: string, owner: string): void => {
   assert.equal(realpathSync(dirname(root)), realpathSync(tmpdir()), `探针不在系统临时目录：${root}`)
   assert.ok(basename(root).startsWith(PROBE_PREFIX), `探针目录名不对：${root}`)
   assert.equal(readFileSync(join(root, OWNER_MARKER), 'utf8'), owner, `探针 owner 对不上，拒删：${root}`)
-  const links = readdirSync(root, { recursive: true }).filter(name => lstatSync(join(root, name)).isSymbolicLink())
+  const links = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(name => lstatSync(join(root, name)).isSymbolicLink())
   assert.deepEqual(links, [], `探针里出现了链接，拒删：${root}`)
   rmSync(root, { recursive: true })
 }
@@ -232,11 +247,11 @@ const removeProbe = (root, owner) => {
 /**
  * 在临时目录复刻 lint:ox 的布局：配置在根、样本按 target 落位，overrides 的 glob 才锚得上；不建 junction。
  * 配置里 `from 'oxlint'` 改指本地包入口，其余逐字不变，jsPlugins 引到的文件原样复制。
- * @param {string} root 已建好且写了 owner 标记的探针目录
- * @param {string} oxlintEntry 插件本地 oxlint 包的入口文件
+ * @param root 已建好且写了 owner 标记的探针目录
+ * @param oxlintEntry 插件本地 oxlint 包的入口文件
  */
-const populateProbe = (root, oxlintEntry) => {
-  const write = (path, text) => {
+const populateProbe = (root: string, oxlintEntry: string): void => {
+  const write = (path: string, text: string): void => {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     writeFileSync(join(root, path), text)
   }
@@ -247,7 +262,7 @@ const populateProbe = (root, oxlintEntry) => {
   const foreign = [...config.matchAll(/\bfrom '([^']+)'/g)].map(match => match[1]).filter(name => name !== 'oxlint')
   assert.deepEqual(foreign, [], `${oxlintConfigName} 多了别的导入，探针没复制它们`)
   write(oxlintConfigName, config.replace(packageImport, `from '${pathToFileURL(oxlintEntry).href}'`))
-  const plugins = [.../jsPlugins:\s*\[([^\]]*)\]/.exec(config)?.[1].matchAll(/'([^']+)'/g) ?? []].map(match => match[1])
+  const plugins = [.../jsPlugins:\s*\[([^\]]*)\]/.exec(config)?.[1]?.matchAll(/'([^']+)'/g) ?? []].map(match => match[1])
   assert.ok(plugins.length > 0, `${oxlintConfigName} 的 jsPlugins 为空，kkk(no-relative-dynamic-import) 无从加载`)
   for (const plugin of plugins) {
     assert.ok(plugin.startsWith('./') && !plugin.includes('..'), `jsPlugins 只能是仓库内相对路径：${plugin}`)
@@ -260,11 +275,11 @@ const populateProbe = (root, oxlintEntry) => {
 
 /**
  * 在探针根跑 oxlint：cwd 必须是配置所在目录，否则 overrides 一条都不生效而退出码照样好看。
- * @param {string} root 探针目录
- * @param {string} bin 本地 oxlint 包的 JS 入口
- * @returns {{ file: string, line: number, rule: string }[]} 归一化后的诊断
+ * @param root 探针目录
+ * @param bin 本地 oxlint 包的 JS 入口
+ * @returns 归一化后的诊断
  */
-const runOxlint = (root, bin) => {
+const runOxlint = (root: string, bin: string): Diagnostic[] => {
   const result = spawnSync(process.execPath, [bin, '-c', oxlintConfigName, '--format', 'json', ...CASES.map(({ target }) => target)], {
     cwd: root,
     encoding: 'utf8',
@@ -272,7 +287,7 @@ const runOxlint = (root, bin) => {
     timeout: 120_000
   })
   assert.equal(result.error, undefined, `oxlint 没跑起来：${result.error}`)
-  let report
+  let report: OxlintReport
   try {
     report = JSON.parse(result.stdout)
   } catch {
@@ -288,13 +303,14 @@ const runOxlint = (root, bin) => {
 
 /**
  * 进程内跑 eslint：直接用仓库真配置，按 target 的虚拟路径喂样本文本，不需要复制配置。
- * @param {string} entry 本地 eslint 包的入口
- * @returns {Promise<{ file: string, line: number, rule: string }[]>} 归一化后的诊断
+ * @param entry 本地 eslint 包的入口
+ * @returns 归一化后的诊断
  */
-const runEslint = async entry => {
-  const { ESLint } = await import(pathToFileURL(entry).href)
-  const eslint = new ESLint({ cwd: repositoryRoot })
-  const diagnostics = []
+const runEslint = async (entry: string): Promise<Diagnostic[]> => {
+  const { ESLint }: typeof import('eslint') = await import(pathToFileURL(entry).href)
+  // 与生产 lint 同一条加载路径：不带这个 flag，eslint.config.ts 会改走顺带装进来的 jiti
+  const eslint = new ESLint({ cwd: repositoryRoot, flags: ['unstable_native_nodejs_ts_config'] })
+  const diagnostics: Diagnostic[] = []
   for (const { target } of CASES) {
     const [result] = await eslint.lintText(readFileSync(join(fixtureRoot, `${target}.fixture`), 'utf8'), { filePath: join(repositoryRoot, target) })
     // ruleId 为空是解析失败、文件被忽略或没有配置覆盖，这三种都说明样本根本没被规则看过。
@@ -308,17 +324,17 @@ const runEslint = async entry => {
 /**
  * 按「样本文件 + 说明符所在行」判一侧的结论：应拦 ≥1、合法 0、control 行必须有未用变量诊断。
  * re-export 可能报两次，所以只判 ≥1；落在没登记行上的护栏命中只计数不判，它不会掩盖任何一条漏拦。
- * @param {'oxlint' | 'eslint'} side 哪一套 lint
- * @param {{ file: string, line: number, rule: string }[]} diagnostics 该侧的全部诊断
- * @returns {{ failures: string[], rows: string[] }} 判定失败项与每个样本一行的命中摘要
+ * @param side 哪一套 lint
+ * @param diagnostics 该侧的全部诊断
+ * @returns 判定失败项与每个样本一行的命中摘要
  */
-const judge = (side, diagnostics) => {
-  const failures = []
-  const rows = []
+const judge = (side: 'oxlint' | 'eslint', diagnostics: Diagnostic[]): { failures: string[], rows: string[] } => {
+  const failures: string[] = []
+  const rows: string[] = []
   for (const entry of CASES) {
     const { lines, controlLine } = readSample(entry)
     const own = diagnostics.filter(item => item.file === entry.target)
-    const guardHits = line => own.filter(item => item.line === line && GUARD_RULES[side].has(item.rule)).length
+    const guardHits = (line: number | undefined): number => own.filter(item => item.line === line && GUARD_RULES[side].has(item.rule)).length
     const forbiddenHits = entry.forbidden.map(([specifier, label]) => {
       const hits = guardHits(lines.get(specifier))
       if (hits < 1) failures.push(`${side} 漏拦 ${entry.target}:${lines.get(specifier)} ${specifier}（${label}）`)
@@ -345,7 +361,7 @@ test('fixture 清单与样本逐条对得上，strip-types 样本落在两份真
     .sort()
   assert.deepEqual(onDisk, CASES.map(({ target }) => `${target}.fixture`).sort(), 'fixture 目录与 CASES 必须一一对应，散落的样本不会被任何人判')
 
-  const eslintStrip = stripEntrypoints('eslint.config.js')
+  const eslintStrip = stripEntrypoints('eslint.config.ts')
   assert.deepEqual(stripEntrypoints(oxlintConfigName), eslintStrip, '两份 STRIP_TYPES_ENTRYPOINTS 必须逐条一致，否则两套门禁方向相反')
   const lintedRoots = new Set((packageJson.scripts?.['lint:ox'] ?? '').split(/\s+/))
   for (const entry of CASES) {
@@ -361,11 +377,13 @@ test('fixture 清单与样本逐条对得上，strip-types 样本落在两份真
 test('oxlint 与 eslint 对每条护栏结论一致：应拦全命中、合法零命中、control 证明真的 lint 过', async t => {
   const oxlint = localPackage('oxlint')
   const eslint = localPackage('eslint')
-  const oxlintBin = join(oxlint.root, typeof oxlint.manifest.bin === 'string' ? oxlint.manifest.bin : oxlint.manifest.bin.oxlint)
+  const oxlintBinName = typeof oxlint.manifest.bin === 'string' ? oxlint.manifest.bin : oxlint.manifest.bin?.oxlint
+  assert.ok(oxlintBinName, 'oxlint 的 package.json 里找不到 oxlint bin')
+  const oxlintBin = join(oxlint.root, oxlintBinName)
   const owner = randomUUID()
   const root = mkdtempSync(join(tmpdir(), PROBE_PREFIX))
   writeFileSync(join(root, OWNER_MARKER), owner)
-  let oxlintDiagnostics
+  let oxlintDiagnostics: Diagnostic[] = []
   try {
     populateProbe(root, oxlint.entry)
     oxlintDiagnostics = runOxlint(root, oxlintBin)

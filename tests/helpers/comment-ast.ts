@@ -2,7 +2,119 @@ import { createHash } from 'node:crypto'
 
 import ts from 'typescript'
 
-const protectedTags = ['param', 'returns', 'throws']
+type ProtectedTag = 'param' | 'returns' | 'throws'
+type TagCounts = Record<ProtectedTag, number>
+type SyntaxTree = [ts.SyntaxKind, SyntaxTree[] | string]
+
+/** 一段注释的原文与分类；pos/end 沿用 parser 给的范围 */
+export interface CommentInfo extends ts.CommentRange {
+  text: string
+  jsdoc: boolean
+  singleLine: boolean
+  tags: TagCounts
+}
+
+/** 命名声明或带受保护标签的非命名归属 */
+export interface Owner {
+  file: string
+  key: string
+  name: string | undefined
+  named: boolean
+  line: number
+  comments: CommentInfo[]
+  declarationStyle: boolean
+  fingerprint: string | undefined
+}
+
+/** 单个文件的分析结果 */
+export interface SourceAnalysis {
+  file: string
+  masked: string
+  comments: CommentInfo[]
+  declarations: Owner[]
+  anchors: Map<string, Owner>
+  taggedAnchors: Owner[]
+  parseErrors: string[]
+  syntax: string
+}
+
+/** 文件 + 声明 key */
+interface DeclarationRef {
+  file: string
+  key: string
+}
+
+/** comment-policy-moves.json 的三类登记；JSON 读进来没有类型保证，所以下面照旧逐项校验 */
+export interface AuditOptions {
+  fileMoves?: { from: string, to: string, reason: string }[]
+  declarationMoves?: { from: DeclarationRef, to: DeclarationRef, reason: string }[]
+  commentMoves?: { from: DeclarationRef & { comment: number }, to: DeclarationRef, reason: string, commentSha256?: string }[]
+  comparisonAvailable?: boolean
+}
+
+type DeclarationMove = NonNullable<AuditOptions['declarationMoves']>[number]
+type CommentMove = NonNullable<AuditOptions['commentMoves']>[number]
+
+/** 一条保持性失败 */
+interface Loss {
+  file: string
+  key: string
+  line: number
+  rule: string
+  afterFile: string
+  afterKey: string
+  afterLine: number
+  before?: number
+  after?: number
+}
+
+/** 一处声明前多行非 JSDoc 注释 */
+interface StyleViolation {
+  file: string
+  key: string
+  line: number
+  comments: string[]
+}
+
+/** 一次比较的完整结果 */
+export interface AuditResult {
+  beforeFiles: number
+  afterFiles: number
+  changedFiles: string[]
+  historicalChangedFiles: string[]
+  commentOnlyFiles: string[]
+  pairs: { before: Owner, after: Owner, reason: string }[]
+  losses: Loss[]
+  mappingErrors: string[]
+  styleViolations: StyleViolation[]
+  existingStyleViolations: StyleViolation[]
+  uncoveredStyleViolations: StyleViolation[]
+  parseErrors: string[]
+  removedDeclarations: Owner[]
+  appliedDeclarationMoves: DeclarationMove[]
+  inactiveDeclarationMoves: DeclarationMove[]
+  appliedCommentMoves: CommentMove[]
+  inactiveCommentMoves: CommentMove[]
+}
+
+/** 比较基准从哪来；读不到时带上原因 */
+export interface HistorySource {
+  requestedBase: string
+  baseCommit?: string
+  unavailableReason?: string
+}
+
+const protectedTags: ProtectedTag[] = ['param', 'returns', 'throws']
+const isProtectedTag = (name: string): name is ProtectedTag => protectedTags.some(tag => tag === name)
+
+/**
+ * parser 的语法诊断挂在 SourceFile 上，但 typescript.d.ts 没把这个字段公开；几份契约都靠它判「源码能完整解析」。
+ * @param source createSourceFile 的结果
+ * @returns 解析期诊断，没有就是空数组
+ */
+export const parseDiagnosticsOf = (source: ts.SourceFile): readonly ts.DiagnosticWithLocation[] =>
+  (source as ts.SourceFile & { parseDiagnostics: ts.DiagnosticWithLocation[] }).parseDiagnostics
+
 const namedKinds = new Set([
   ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.Parameter, ts.SyntaxKind.BindingElement,
   ts.SyntaxKind.FunctionDeclaration, ts.SyntaxKind.FunctionExpression,
@@ -17,12 +129,12 @@ const namedKinds = new Set([
   ts.SyntaxKind.NamespaceImport, ts.SyntaxKind.ImportEqualsDeclaration, ts.SyntaxKind.ExportSpecifier
 ])
 
-const isJSDocNode = node => node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode
-const identity = owner => `${owner.file}::${owner.key}`
-const digest = text => createHash('sha256').update(text).digest('hex')
-const normalizeComment = text => text.replaceAll('\r\n', '\n')
+const isJSDocNode = (node: ts.Node): boolean => node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode
+const identity = (owner: DeclarationRef): string => `${owner.file}::${owner.key}`
+const digest = (text: string): string => createHash('sha256').update(text).digest('hex')
+const normalizeComment = (text: string): string => text.replaceAll('\r\n', '\n')
 
-const syntaxTree = (node, source, masked) => {
+const syntaxTree = (node: ts.Node, source: ts.SourceFile, masked: string): SyntaxTree => {
   const children = node.getChildren(source).filter(child => !isJSDocNode(child))
   if (children.length || node.kind > ts.SyntaxKind.LastToken) {
     return [node.kind, children.map(child => syntaxTree(child, source, masked))]
@@ -30,15 +142,17 @@ const syntaxTree = (node, source, masked) => {
   return [node.kind, masked.slice(node.getStart(source), node.end)]
 }
 
-const commentInfo = (range, text) => {
+const commentInfo = (range: ts.CommentRange, text: string): CommentInfo => {
   const raw = text.slice(range.pos, range.end)
   const jsdoc = raw.startsWith('/**')
-  const tags = Object.fromEntries(protectedTags.map(tag => [tag, 0]))
+  const tags: TagCounts = { param: 0, returns: 0, throws: 0 }
   if (jsdoc && raw.includes('@')) {
     const parsed = ts.createSourceFile('comment.ts', `${raw}\nfunction anchor() {}`, ts.ScriptTarget.Latest, true)
-    for (const doc of parsed.statements[0]?.jsDoc ?? []) {
+    // jsDoc 是 parser 挂上去的内部字段，公开 API 只有 getJSDocTags 一类按种类过滤的读法
+    const anchor = parsed.statements[0] as (ts.Statement & { jsDoc?: ts.JSDoc[] }) | undefined
+    for (const doc of anchor?.jsDoc ?? []) {
       for (const tag of doc.tags ?? []) {
-        if (protectedTags.includes(tag.tagName.text)) tags[tag.tagName.text]++
+        if (isProtectedTag(tag.tagName.text)) tags[tag.tagName.text]++
       }
     }
   }
@@ -47,15 +161,15 @@ const commentInfo = (range, text) => {
 
 /**
  * 在完整 parser 的节点边界取 trivia，不能让模板、正则或 JSX 正文变成注释。
- * @param {string} file 只用于语法种类和定位，不会加载模块
- * @param {string} text 源码原文，允许包含 NUL
- * @returns {object} 注释、命名声明、非命名归属和完整语法指纹
+ * @param file 只用于语法种类和定位，不会加载模块
+ * @param text 源码原文，允许包含 NUL
+ * @returns 注释、命名声明、非命名归属和完整语法指纹
  */
-export const analyzeSource = (file, text) => {
+export const analyzeSource = (file: string, text: string): SourceAnalysis => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-  const ranges = new Map()
-  const tokens = []
-  const collect = node => {
+  const ranges = new Map<number, ts.CommentRange>()
+  const tokens: { start: number, end: number }[] = []
+  const collect = (node: ts.Node): void => {
     if (isJSDocNode(node)) return
     for (const range of [
       ...ts.getLeadingCommentRanges(text, node.pos) ?? [],
@@ -83,17 +197,17 @@ export const analyzeSource = (file, text) => {
   pieces.push(text.slice(previous))
   const masked = pieces.join('')
   const cleanSource = ts.createSourceFile(file, masked, ts.ScriptTarget.Latest, true)
-  const parseErrors = source.parseDiagnostics.map(error => {
+  const parseErrors = parseDiagnosticsOf(source).map(error => {
     const { line, character } = source.getLineAndCharacterOfPosition(error.start ?? 0)
     return `${file}:${line + 1}:${character + 1}: ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`
   })
   const commentByPosition = new Map(comments.map(comment => [comment.pos, comment]))
-  const declarations = []
-  const anchors = new Map()
-  const occurrences = new Map()
-  const claimedComments = new Set()
-  const candidates = []
-  const calleeIdentity = node => {
+  const declarations: Owner[] = []
+  const anchors = new Map<string, Owner>()
+  const occurrences = new Map<string, number>()
+  const claimedComments = new Set<number>()
+  const candidates: Owner[] = []
+  const calleeIdentity = (node: ts.Node): string => {
     if (ts.isIdentifier(node) || node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword) return node.getText(source)
     if (ts.isPropertyAccessExpression(node)) return `${calleeIdentity(node.expression)}.${node.name.text}`
     if (ts.isElementAccessExpression(node)) return `${calleeIdentity(node.expression)}[${node.argumentExpression.getText(source)}]`
@@ -102,10 +216,14 @@ export const analyzeSource = (file, text) => {
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return calleeIdentity(node.expression)
     return `${ts.SyntaxKind[node.kind]}:${node.getText(source)}`
   }
-  const visit = (node, namedParent = '', anchorParent = '') => {
+  const visit = (node: ts.Node, namedParent = '', anchorParent = ''): void => {
     if (isJSDocNode(node)) return
-    const named = namedKinds.has(node.kind) && Boolean(node.name)
-    const name = named ? (node.name.text ?? node.name.getText(source)) : undefined
+    // namedKinds 里每种节点都有可选的 name；在这里取一次，不对每个 kind 单独收窄
+    const declarationName = (node as ts.NamedDeclaration).name
+    const named = namedKinds.has(node.kind) && Boolean(declarationName)
+    const name = named && declarationName
+      ? ('text' in declarationName ? declarationName.text : undefined) ?? declarationName.getText(source)
+      : undefined
     let label = ts.SyntaxKind[node.kind]
     if (named) label += `:${name}`
     else {
@@ -123,12 +241,12 @@ export const analyzeSource = (file, text) => {
     const ordinal = (occurrences.get(stem) ?? 0) + 1
     occurrences.set(stem, ordinal)
     const key = `${stem}#${ordinal}`
-    let commentOwner = node
+    let commentOwner: ts.Node = node
     if (ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent) && ts.isVariableStatement(node.parent.parent)) {
       commentOwner = node.parent.parent
     }
     const leading = (ts.getLeadingCommentRanges(text, commentOwner.pos) ?? [])
-      .map(range => commentByPosition.get(range.pos)).filter(Boolean)
+      .map(range => commentByPosition.get(range.pos)).filter((comment): comment is CommentInfo => Boolean(comment))
     const start = node.getStart(source)
     const owner = {
       file,
@@ -174,7 +292,7 @@ export const analyzeSource = (file, text) => {
   }
 }
 
-export const sameSyntax = (before, after, file = 'sample.ts') => {
+export const sameSyntax = (before: string, after: string, file = 'sample.ts'): boolean => {
   const left = analyzeSource(file, before)
   const right = analyzeSource(file, after)
   return left.parseErrors.length === 0 && right.parseErrors.length === 0 && left.syntax === right.syntax
@@ -182,20 +300,20 @@ export const sameSyntax = (before, after, file = 'sample.ts') => {
 
 /**
  * 映射只改变身份，不豁免注释；一个旧归属新增的标签不能补偿另一个归属的删除。
- * @param {Map<string, string>} before 比较基准的完整文件集合
- * @param {Map<string, string>} after 当前文件集合，包含未跟踪目标
- * @param {object} options 已核文件迁移、声明拆分与逐注释归位记录
- * @returns {object} 保持性、风格和实际配对覆盖结果
+ * @param before 比较基准的完整文件集合
+ * @param after 当前文件集合，包含未跟踪目标
+ * @param options 已核文件迁移、声明拆分与逐注释归位记录
+ * @returns 保持性、风格和实际配对覆盖结果
  */
-export const auditCommentPolicy = (before, after, options = {}) => {
+export const auditCommentPolicy = (before: Map<string, string>, after: Map<string, string>, options: AuditOptions = {}): AuditResult => {
   const left = new Map([...before].map(([file, text]) => [file, analyzeSource(file, text)]))
   const right = new Map([...after].map(([file, text]) => [file, analyzeSource(file, text)]))
-  const result = {
+  const result: AuditResult = {
     beforeFiles: before.size,
     afterFiles: after.size,
     changedFiles: [...new Set([...before.keys(), ...after.keys()])].filter(file => before.get(file) !== after.get(file)).sort(),
     historicalChangedFiles: [...before.keys()].filter(file => before.get(file) !== after.get(file)).sort(),
-    commentOnlyFiles: [...before.keys()].filter(file => after.has(file) && before.get(file) !== after.get(file) && left.get(file).syntax === right.get(file).syntax),
+    commentOnlyFiles: [...before.keys()].filter(file => after.has(file) && before.get(file) !== after.get(file) && left.get(file)?.syntax === right.get(file)?.syntax),
     pairs: [],
     losses: [],
     mappingErrors: [],
@@ -209,17 +327,17 @@ export const auditCommentPolicy = (before, after, options = {}) => {
     appliedCommentMoves: [],
     inactiveCommentMoves: []
   }
-  const aliases = new Map()
+  const aliases = new Map<string, string>()
   for (const move of options.fileMoves ?? []) {
     if (!move.from || !move.to || !move.reason?.trim() || aliases.has(move.from)) {
       result.mappingErrors.push(`文件迁移记录无效或重复：${JSON.stringify(move)}`)
     } else aliases.set(move.from, move.to)
   }
-  const canonicalFile = file => {
-    const visited = new Set()
+  const canonicalFile = (file: string): string => {
+    const visited = new Set<string>()
     while (aliases.has(file) && !visited.has(file)) {
       visited.add(file)
-      file = aliases.get(file)
+      file = aliases.get(file) ?? file
     }
     if (visited.has(file)) result.mappingErrors.push(`文件迁移形成循环：${file}`)
     return file
@@ -228,8 +346,8 @@ export const auditCommentPolicy = (before, after, options = {}) => {
   const newDeclarations = [...right.values()].flatMap(source => source.declarations)
   const newById = new Map(newDeclarations.map(owner => [identity(owner), owner]))
   const oldById = new Map(oldDeclarations.map(owner => [identity(owner), owner]))
-  const moves = []
-  const moveSources = new Set()
+  const moves: DeclarationMove[] = []
+  const moveSources = new Set<string>()
   for (const move of options.declarationMoves ?? []) {
     if (!move.from?.file || !move.from?.key || !move.to?.file || !move.to?.key || !move.reason?.trim()) {
       result.mappingErrors.push(`声明迁移记录缺少端点或理由：${JSON.stringify(move)}`)
@@ -254,8 +372,8 @@ export const auditCommentPolicy = (before, after, options = {}) => {
     moves.push(move)
     result.appliedDeclarationMoves.push(move)
   }
-  const used = new Set()
-  const addPair = (oldOwner, newOwner, reason) => {
+  const used = new Set<string>()
+  const addPair = (oldOwner: Owner, newOwner: Owner, reason: string): void => {
     if (used.has(identity(newOwner))) {
       result.mappingErrors.push(`两个旧声明指向同一目标：${identity(newOwner)}`)
       return
@@ -263,7 +381,7 @@ export const auditCommentPolicy = (before, after, options = {}) => {
     used.add(identity(newOwner))
     result.pairs.push({ before: oldOwner, after: newOwner, reason })
   }
-  const unmatched = []
+  const unmatched: Owner[] = []
   for (const owner of oldDeclarations) {
     const candidates = moves.filter(move => move.from?.key && canonicalFile(move.from.file) === canonicalFile(owner.file) &&
       (owner.key === move.from.key || owner.key.startsWith(move.from.key + '/')))
@@ -277,7 +395,7 @@ export const auditCommentPolicy = (before, after, options = {}) => {
     else unmatched.push(owner)
   }
   // 只对完整语法相等且两端唯一的声明自动认搬迁，不按注释文本找替身。
-  const candidatesByFingerprint = new Map()
+  const candidatesByFingerprint = new Map<string, Owner[]>()
   for (const owner of newDeclarations) {
     if (used.has(identity(owner))) continue
     const key = `${owner.key}\0${owner.fingerprint}`
@@ -285,7 +403,7 @@ export const auditCommentPolicy = (before, after, options = {}) => {
     candidates.push(owner)
     candidatesByFingerprint.set(key, candidates)
   }
-  const oldFingerprintCounts = new Map()
+  const oldFingerprintCounts = new Map<string, number>()
   for (const owner of unmatched) {
     const key = `${owner.key}\0${owner.fingerprint}`
     oldFingerprintCounts.set(key, (oldFingerprintCounts.get(key) ?? 0) + 1)
@@ -307,9 +425,9 @@ export const auditCommentPolicy = (before, after, options = {}) => {
       if (destination) result.pairs.push({ before: owner, after: destination, reason: '非命名标签归属' })
     }
   }
-  const transferred = new Map()
-  const requirements = new Map()
-  const requireComments = (oldOwner, newOwner, comments) => {
+  const transferred = new Map<string, boolean>()
+  const requirements = new Map<string, { target: Owner, sources: Owner[], singleLine: boolean, tags: TagCounts }>()
+  const requireComments = (oldOwner: Owner, newOwner: Owner, comments: CommentInfo[]): void => {
     if (!comments.length) return
     const key = identity(newOwner)
     const requirement = requirements.get(key) ?? { target: newOwner, sources: [], singleLine: false, tags: { param: 0, returns: 0, throws: 0 } }
@@ -360,7 +478,7 @@ export const auditCommentPolicy = (before, after, options = {}) => {
   }
   for (const requirement of requirements.values()) {
     const original = requirement.sources[0]
-    const loss = rule => ({
+    const loss = (rule: string): Loss => ({
       file: original.file,
       key: original.key,
       line: original.line,
@@ -376,13 +494,13 @@ export const auditCommentPolicy = (before, after, options = {}) => {
     }
   }
   const oldByNew = new Map(namedPairs.map(pair => [identity(pair.after), pair.before]))
-  const regularGroups = (owner, text) => {
-    const groups = []
+  const regularGroups = (owner: Owner | undefined, text: string | undefined): string[][] => {
+    const groups: CommentInfo[][] = []
     for (const comment of owner?.comments ?? []) {
       const group = groups.at(-1)
       const previousComment = group?.at(-1)
-      const gap = previousComment ? text.slice(previousComment.end, comment.pos) : ''
-      if (!comment.jsdoc && previousComment && gap.split(/\r\n|[\r\n]/).length <= 2) group.push(comment)
+      const gap = previousComment ? (text ?? '').slice(previousComment.end, comment.pos) : ''
+      if (group && !comment.jsdoc && previousComment && gap.split(/\r\n|[\r\n]/).length <= 2) group.push(comment)
       else groups.push(comment.jsdoc ? [] : [comment])
     }
     return groups.filter(group => group.reduce((sum, comment) => sum + comment.text.split(/\r\n|[\r\n]/).length, 0) > 1)
@@ -391,7 +509,7 @@ export const auditCommentPolicy = (before, after, options = {}) => {
   for (const owner of newDeclarations) {
     if (!owner.declarationStyle) continue
     const previousOwner = oldByNew.get(identity(owner))
-    const previousGroups = regularGroups(previousOwner, before.get(previousOwner?.file)).map(group => JSON.stringify(group))
+    const previousGroups = regularGroups(previousOwner, previousOwner && before.get(previousOwner.file)).map(group => JSON.stringify(group))
     for (const comments of regularGroups(owner, after.get(owner.file))) {
       const violation = { file: owner.file, key: owner.key, line: owner.line, comments }
       const index = previousGroups.indexOf(JSON.stringify(comments))
@@ -405,7 +523,7 @@ export const auditCommentPolicy = (before, after, options = {}) => {
   return result
 }
 
-export const historyCoverage = (result, history) => {
+export const historyCoverage = (result: AuditResult, history: HistorySource) => {
   const coverage = {
     requestedBase: history.requestedBase,
     baseCommit: history.baseCommit,

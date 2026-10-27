@@ -2,7 +2,7 @@
 
 // oxlint 的 no-restricted-imports 会访问 ImportExpression，ALIAS/EXTENSION/DESCENDANT 三条已顺带拦动态导入；这里补同目录无扩展名的 import('./x')，重复命中比漏报安全。
 
-// oxlint 1.89.0 只导出配置类型与 RuleTester，不导出规则上下文与 visitor 类型，下面几个接口按实测形状手写。
+// oxlint 1.90.0 只导出配置类型与 RuleTester，不导出规则上下文与 visitor 类型，下面几个接口按实测形状手写。
 
 interface StringLiteral { type: 'Literal', value: string }
 

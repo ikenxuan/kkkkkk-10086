@@ -72,7 +72,7 @@ jobs:
       # 准备发布文件与删 devDependencies 都不碰 dependencies / optionalDependencies / peerDependencies，查根目录这份与查推送那份结论相同
       - name: 🔒 检查要发的依赖都是 registry 版本
         if: ${{ steps.gate.outputs.pending != 'false' }}
-        run: node scripts/check-dependency-pins.mjs package.json
+        run: node scripts/check-dependency-pins.ts package.json
 
       - name: 📁 检查 files 清单都已生成
         if: ${{ steps.gate.outputs.pending != 'false' }}
@@ -180,7 +180,7 @@ jobs:
       # 硬模式不认任何放行名单，也不读环境变量；这一步红了就不推送。
       - name: 🔒 检查要发的依赖都是 registry 版本
         if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
-        run: node scripts/check-dependency-pins.mjs temp_lib_content/package.json
+        run: node scripts/check-dependency-pins.ts temp_lib_content/package.json
 
       # keep_files: true 是必需的，不是偷懒。
       #

@@ -203,7 +203,7 @@ test('发布 workflow 删完 devDependencies 后、推送前，对要发的那�
     // 检查之后不能再有步骤改写产物，否则查过的就不是推出去的那份
     assert.equal(steps.indexOf(check), steps.length - 2, `${label}: 依赖 pin 检查必须紧贴在推送前`)
     assert.ok(steps.indexOf(check) > pruneIndex, `${label}: 依赖 pin 检查必须排在删 devDependencies 之后`)
-    assert.equal(check.run, `node scripts/check-dependency-pins.mjs ${publishDir}/package.json`, `${label}: 查的必须是 publish_dir 里那份，且不带 --soft`)
+    assert.equal(check.run, `node scripts/check-dependency-pins.ts ${publishDir}/package.json`, `${label}: 查的必须是 publish_dir 里那份，且不带 --soft`)
     assert.equal(check['working-directory'], undefined, label)
     assert.equal(check.env, undefined, `${label}: 硬检查不许经环境变量改变行为`)
     assert.equal(check['continue-on-error'], undefined, `${label}: 硬检查失败必须挡住推送`)
@@ -269,7 +269,7 @@ test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files �
   assert.equal(checks[verify].env?.KKK_PUBLISH_BRANCH, releaseJob.steps.at(-1).with.publish_branch, 'gate 构建的必须是发布 job 要推的同一份产物')
   assertNoPublishVersion(checks[verify], 'release-gate')
   assert.equal(pins.length, 1, 'gate 里应当恰好有一个依赖 pin 检查步骤')
-  assert.equal(pins[0].run, 'node scripts/check-dependency-pins.mjs package.json', 'gate 的依赖 pin 检查必须是硬模式')
+  assert.equal(pins[0].run, 'node scripts/check-dependency-pins.ts package.json', 'gate 的依赖 pin 检查必须是硬模式')
   assert.equal(pins[0].env, undefined, '硬检查不许经环境变量改变行为')
 })
 
@@ -623,11 +623,11 @@ test('release configuration and package file contract are present', () => {
   assert.match(packageJson.scripts.build, /tsc-alias/)
   assert.ok(packageJson.devDependencies['tsc-alias'])
 
-  // vitest.config.ts 明确把 tests/contracts/**/*.test.mjs 排除掉交给 node --test，
+  // vitest.config.ts 明确把 tests/contracts/**/*.test.mjs 与 *.node.test.ts 排除掉交给 node --test，
   // 所以没有这个脚本的话，包括本文件在内的整批契约测试没有任何东西会运行。
   // 它现在是 `check` 的最后一步（tests/ 已经进仓库），排在 build 之后：
-  // react-template-dist.test.mjs 断言的是 lib/ 里的产物。
-  assert.equal(packageJson.scripts['test:dist'], 'node --test tests/contracts/*.test.mjs')
+  // react-template-dist.node.test.ts 断言的是 lib/ 里的产物。
+  assert.equal(packageJson.scripts['test:dist'], 'node --test tests/contracts/*.test.mjs tests/contracts/*.node.test.ts')
 })
 
 test('@kkk/richtext resolves to the react-free core on the src side and to the ktr barrel on the template side', () => {

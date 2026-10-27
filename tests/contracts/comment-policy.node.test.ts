@@ -5,23 +5,23 @@ import { extname } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { analyzeSource, auditCommentPolicy, historyCoverage, sameSyntax } from '../helpers/comment-ast.mjs'
-import { isExcluded, readWorkingSources } from '../helpers/source-files.mjs'
+import { analyzeSource, auditCommentPolicy, historyCoverage, sameSyntax, type AuditOptions, type AuditResult, type HistorySource } from '../helpers/comment-ast.ts'
+import { isExcluded, readWorkingSources } from '../helpers/source-files.ts'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const codeDirectories = new Set(['src', 'scripts', 'contracts', 'tests', 'ktr'])
 const codeExtensions = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
-const isCodeFile = file => !isExcluded(file) && codeExtensions.has(extname(file)) &&
+const isCodeFile = (file: string): boolean => !isExcluded(file) && codeExtensions.has(extname(file)) &&
   (!file.includes('/') || codeDirectories.has(file.split('/')[0]))
 
-const readHistorySources = requestedBase => {
-  let baseCommit
+const readHistorySources = (requestedBase: string): { sources: Map<string, string>, history: HistorySource } => {
+  let baseCommit: string
   try {
     baseCommit = execFileSync('git', ['-C', repositoryRoot, 'rev-parse', '--verify', '--end-of-options', `${requestedBase}^{commit}`], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
     }).trim()
   } catch {
-    return { sources: new Map(), history: { requestedBase, unavailableReason: '指定比较提交在本地不可读；不会 fetch/pull' } }
+    return { sources: new Map<string, string>(), history: { requestedBase, unavailableReason: '指定比较提交在本地不可读；不会 fetch/pull' } }
   }
   const paths = execFileSync('git', ['-C', repositoryRoot, 'ls-tree', '-r', '-z', '--name-only', baseCommit], { encoding: 'utf8' })
     .split('\0').filter(isCodeFile)
@@ -31,18 +31,18 @@ const readHistorySources = requestedBase => {
   return { sources, history: { requestedBase, baseCommit } }
 }
 
-const auditFixture = (before, after, options) => auditCommentPolicy(
+const auditFixture = (before: Record<string, string>, after: Record<string, string>, options?: AuditOptions): AuditResult => auditCommentPolicy(
   new Map(Object.entries(before)), new Map(Object.entries(after)), options
 )
 
-const assertCommentPolicy = result => {
+const assertCommentPolicy = (result: AuditResult): void => {
   assert.deepEqual(result.parseErrors, [], '源码必须可完整解析')
   assert.deepEqual(result.mappingErrors, [], '迁移或注释归属映射必须有明确端点和理由')
   assert.deepEqual(result.losses, [], '仍存在的归属不得丢失单行 JSDoc 或原标签')
   assert.deepEqual(result.styleViolations, [], '新写或改写的声明前非 JSDoc 注释只能占一行')
 }
 
-const syntaxCases = [
+const syntaxCases: [name: string, before: string, after: string, expected: boolean][] = [
   ['标识符变化', 'const a = 1', 'const b = 1', false],
   ['只改注释', '// why\nconst a = 1', '/* reason */\nconst a = 1', true],
   ['反引号注释', 'const a = 1', '// `code` 不得变成模板\nconst a = 1', true],

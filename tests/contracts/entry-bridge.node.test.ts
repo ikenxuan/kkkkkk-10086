@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const normalizeLineEndings = source => source.replace(/\r\n?/g, '\n')
+const normalizeLineEndings = (source: string): string => source.replace(/\r\n?/g, '\n')
 
 test('root entries are exact distribution bridges', async () => {
   assert.equal(

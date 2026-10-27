@@ -10,16 +10,16 @@ const packageJson = JSON.parse(readFileSync(join(repositoryRoot, 'package.json')
 
 // tsconfig 是 JSONC：tsc 允许注释，JSON.parse 不允许。这里剥掉整行 `//` 注释再解析
 // （本仓库的 tsconfig 只用这一种注释形式，不做块注释/行尾注释处理，避免误伤字符串里的 `//`）。
-const readJson = path => JSON.parse(
+const readJson = (path: string) => JSON.parse(
   readFileSync(path, 'utf8')
     .split('\n')
     .filter(line => !line.trim().startsWith('//'))
     .join('\n')
 )
 
-const scriptSteps = (name) => String(packageJson.scripts?.[name] || '')
+const scriptSteps = (name: string): string[] => String(packageJson.scripts?.[name] || '')
   .split('&&')
-  .map((step) => step.trim())
+  .map((step: string) => step.trim())
   .filter(Boolean)
 
 /**
@@ -27,15 +27,17 @@ const scriptSteps = (name) => String(packageJson.scripts?.[name] || '')
  * @param step 单条 `pnpm exec eslint|oxlint …` 命令
  * @returns 受检路径，按命令行里的顺序
  */
-const lintTargets = (step) => {
+const lintTargets = (step: string): string[] => {
   const tokens = step.split(/\s+/).slice(3)
-  const targets = []
+  const targets: string[] = []
   for (let index = 0; index < tokens.length; index++) {
-    if (tokens[index].startsWith('-')) {
-      if (tokens[index] === '-c') index++
+    const token = tokens[index] ?? ''
+    if (token.startsWith('-')) {
+      // 带值的选项连同值一起跳过，否则 eslint 的 `--flag <名>` 会把 flag 名当成受检路径
+      if (token === '-c' || token === '--flag') index++
       continue
     }
-    targets.push(tokens[index])
+    targets.push(token)
   }
   return targets
 }
@@ -47,16 +49,16 @@ test('default checks run the committed test tree', () => {
   assert.match(packageJson.scripts?.['typecheck:test'] ?? '', /\btsc\b/)
   assert.match(packageJson.scripts?.['typecheck:test'] ?? '', /-p tsconfig\.test\.json --noEmit$/)
   assert.equal(packageJson.scripts?.['test:baseline'], undefined)
-  // test:dist 单独存在的理由：vitest.config.ts 把 tests/contracts/**/*.test.mjs
-  // 排除给 node --test，没有这个脚本，整批 .mjs 契约测试（含本文件）没有任何
+  // test:dist 单独存在的理由：vitest.config.ts 把 tests/contracts/ 下的 *.test.mjs 与 *.node.test.ts
+  // 排除给 node --test，没有这个脚本，整批契约测试（含本文件）没有任何
   // 东西会运行——standalone 迁移那次就是这样让四个测试文件悄悄烂掉的。
-  assert.equal(packageJson.scripts?.['test:dist'], 'node --test tests/contracts/*.test.mjs')
+  assert.equal(packageJson.scripts?.['test:dist'], 'node --test tests/contracts/*.test.mjs tests/contracts/*.node.test.ts')
   // test 不带 --passWithNoTests：tests/ 已经进仓库，「一个测试都没找到」
   // 不再是 CI 的正常状态，而是解析或 glob 出了问题，必须让它红。
   assert.doesNotMatch(packageJson.scripts?.test ?? '', /--passWithNoTests/)
   // 这份清单是冻结基线，作用是让 check 链的增删必须显式改测试、不能悄悄漂移。
   // 改这里之前先确认新步骤真该进默认校验：CI 只跑 pnpm check，进了就是每次 PR 都跑。
-  // test 和 test:dist 必须排在 build 之后：react-template-dist.test.mjs 断言的是
+  // test 和 test:dist 必须排在 build 之后：react-template-dist.node.test.ts 断言的是
   // lib/react-template/ 里的产物，build 之前那些文件还不存在。
   assert.deepStrictEqual(scriptSteps('check'), [
     'pnpm lint',
@@ -162,6 +164,14 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
     /^pnpm exec eslint\s/,
     'fix 必须和 lint 用同一个 eslint'
   )
+  // eslint.config.ts 只许走 Node 原生类型擦除：不带 flag 时 eslint 会静默改用 jiti，而 jiti 只是别的包顺带装进来的
+  for (const name of ['lint', 'fix']) {
+    assert.match(
+      scriptSteps(name).find(step => step.startsWith('pnpm exec eslint ')) ?? '',
+      /\s--flag unstable_native_nodejs_ts_config\s/,
+      `${name} 的 eslint 必须带 --flag unstable_native_nodejs_ts_config`
+    )
+  }
   // 两条 lint 的受检路径必须逐字一致：给 eslint 加了目录却忘了 oxlint，那批文件会静默漏掉三条导入护栏
   assert.deepStrictEqual(
     lintTargets(scriptSteps('lint').find(step => step.includes(' eslint ')) ?? ''),
@@ -180,7 +190,7 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
     'typecheck 必须查 tsconfig.json 且 --noEmit'
   )
 
-  // 主版本必须钉在 10（升级前那 33 条已在 eslint.config.js 里解掉，见下面 neostandard 那条）。
+  // 主版本必须钉在 10（升级前那 33 条已在 eslint.config.ts 里解掉，见下面 neostandard 那条）。
   // 补丁位放开无碍，但不许放行 latest / * / 跨大版本范围。
   assert.match(
     packageJson.devDependencies?.eslint ?? '',
@@ -191,7 +201,7 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
   // neostandard 必须是不带范围符的精确版本：0.14.0-next.1 是唯一 peer 支持 eslint 10 的版本，
   // 而它是预发布 —— 带 ^ 会漂到上游随后推的任意 next 版本上。
   //
-  // 升 eslint 10 顺带解掉的两处（都在 eslint.config.js，别改回去）：
+  // 升 eslint 10 顺带解掉的两处（都在 eslint.config.ts，别改回去）：
   //   - 0.14 给每条 config 都写了显式 files 且都带 .ts 通配，原先「files 里没有 .ts 就算通用区块」
   //     的 legacyRuleEntries 过滤器因此全部脱靶、legacyRules 静默变空，js 测试文件不再被降级成
   //     warn（表现为多一条 no-new-func error）。改成按 config.name 点名 + 加载期自检。
@@ -222,7 +232,9 @@ test('test TypeScript project covers source, tests, and Vitest configuration', (
     // 仓库根的 karin.template.ts 没有别的 tsconfig 覆盖，编辑器打开它会报假错
     'karin.template.ts',
     // 这份配置承载导入护栏，不能游离于类型检查之外。
-    'oxlint.config.ts'
+    'oxlint.config.ts',
+    // eslint 配置靠原生类型擦除加载，类型错误只有这套 tsc 看得到
+    'eslint.config.ts'
   ])
   assert.deepStrictEqual(config.exclude, [
     'node_modules',
@@ -235,7 +247,7 @@ test('test TypeScript project covers source, tests, and Vitest configuration', (
  * @param path 相对仓库根的配置文件路径
  * @returns 名单里的平台目录名，保持源码里的顺序
  */
-const readPlatformBarrelList = (path) => {
+const readPlatformBarrelList = (path: string): (string | undefined)[] => {
   const declaration = readFileSync(join(repositoryRoot, path), 'utf8')
     .match(/const PLATFORMS_WITH_BARREL = \[([^\]]*)\]/)
   assert.ok(declaration, `${path}: 找不到 PLATFORMS_WITH_BARREL 声明`)
@@ -249,8 +261,8 @@ test('eslint 与 oxlint 各持一份的 PLATFORMS_WITH_BARREL 必须逐条一致
   // oxlint 侧没有 eslint 那样的加载期自检：漏改只会表现为少拦一个平台的 barrel，不会有任何东西报错
   assert.deepStrictEqual(
     readPlatformBarrelList('oxlint.config.ts'),
-    readPlatformBarrelList('eslint.config.js'),
-    'oxlint.config.ts 的 PLATFORMS_WITH_BARREL 与 eslint.config.js 那份脱节了，改一边就要改另一边'
+    readPlatformBarrelList('eslint.config.ts'),
+    'oxlint.config.ts 的 PLATFORMS_WITH_BARREL 与 eslint.config.ts 那份脱节了，改一边就要改另一边'
   )
 })
 

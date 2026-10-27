@@ -20,7 +20,7 @@ const builtRoot = join(repositoryRoot, 'lib')
 const sourceExtensions = new Set(['.ts', '.tsx'])
 const builtExtensions = new Set(['.js', '.mjs', '.cjs'])
 
-const collectFiles = (directory, extensions, found = []) => {
+const collectFiles = (directory: string, extensions: Set<string>, found: string[] = []): string[] => {
   if (!existsSync(directory)) return found
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const file = join(directory, entry.name)
@@ -31,12 +31,12 @@ const collectFiles = (directory, extensions, found = []) => {
 }
 
 /** 取一个文件里的全部模块说明符：静态 import/export 与 `import()` 分开收，动态的那批要单独判 */
-const readSpecifiers = (file, source) => {
+const readSpecifiers = (file: string, source: string) => {
   const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true)
-  const statics = []
-  const dynamics = []
-  const describe = node => `${relative(repositoryRoot, file).split(sep).join('/')}:${parsed.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
-  const visit = node => {
+  const statics: { specifier: string, typeOnly: boolean, location: string }[] = []
+  const dynamics: { specifier: string | null, location: string }[] = []
+  const describe = (node: ts.Node): string => `${relative(repositoryRoot, file).split(sep).join('/')}:${parsed.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
+  const visit = (node: ts.Node): void => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       const typeOnly = ts.isImportDeclaration(node) ? Boolean(node.importClause?.isTypeOnly) : node.isTypeOnly
       statics.push({ specifier: node.moduleSpecifier.text, typeOnly, location: describe(node) })
@@ -52,8 +52,8 @@ const readSpecifiers = (file, source) => {
   return { statics, dynamics }
 }
 
-const isRelative = specifier => typeof specifier === 'string' && specifier.startsWith('.')
-const hasExtension = specifier => /\.[A-Za-z0-9]+$/.test(specifier)
+const isRelative = (specifier: string | null): specifier is string => typeof specifier === 'string' && specifier.startsWith('.')
+const hasExtension = (specifier: string): boolean => /\.[A-Za-z0-9]+$/.test(specifier)
 
 const sourceFiles = collectFiles(sourceRoot, sourceExtensions)
 const sourceScan = sourceFiles.map(file => ({ file, ...readSpecifiers(file, readFileSync(file, 'utf8')) }))

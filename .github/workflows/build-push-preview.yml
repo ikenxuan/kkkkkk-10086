@@ -182,7 +182,7 @@ jobs:
       # 查的是推送前最后一版 package.json：URL / git / tarball pin 在 lockfile 里没有 integrity，预览包还会过期。
       # 硬模式不认任何放行名单，也不读环境变量；这一步红了就不推送。
       - name: 🔒 检查要发的依赖都是 registry 版本
-        run: node scripts/check-dependency-pins.mjs temp_lib_content/package.json
+        run: node scripts/check-dependency-pins.ts temp_lib_content/package.json
 
       - name: 📤 推送到 preview 分支
         uses: peaceiris/actions-gh-pages@v4

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 
+import type { Linter } from 'eslint'
 import globalsPackage from 'globals'
 import neostandard from 'neostandard'
 
@@ -19,7 +20,7 @@ const ignores = [
   'ktr/**'
 ]
 
-const globals = {
+const globals: Linter.Globals = {
   ...globalsPackage.node,
   Bot: 'readonly',
   redis: 'readonly',
@@ -61,12 +62,12 @@ const LEGACY_RULE_COUNT_FLOOR = 150
  * 2. 挑出来的规则总数不低于 LEGACY_RULE_COUNT_FLOOR（大块被掏空会被抓到；只有 2 条规则的小块
  *    掏空后总数仍过下限，由 lint-warning-baseline 契约逐块断言非空来守）。
  */
-const assertLegacyBlocksAreCurrent = (config, names, rules) => {
+const assertLegacyBlocksAreCurrent = (config: Linter.Config[], names: string[], rules: Linter.RulesRecord): void => {
   const present = new Set(config.map(entry => entry.name))
   const missing = names.filter(name => !present.has(name))
   if (missing.length > 0) {
     throw new Error(
-      'eslint.config.js: neostandard 里找不到这些区块名（上游改了区块划分？）：\n  ' +
+      'eslint.config.ts: neostandard 里找不到这些区块名（上游改了区块划分？）：\n  ' +
       missing.join('\n  ') + '\n' +
       '当前实际的区块名是：\n  ' +
       config.map(entry => entry.name ?? '(未命名)').join('\n  ') + '\n' +
@@ -77,18 +78,18 @@ const assertLegacyBlocksAreCurrent = (config, names, rules) => {
   const count = Object.keys(rules).length
   if (count < LEGACY_RULE_COUNT_FLOOR) {
     throw new Error(
-      `eslint.config.js: legacyRules 只挑中 ${count} 条规则，低于下限 ${LEGACY_RULE_COUNT_FLOOR}。\n` +
+      `eslint.config.ts: legacyRules 只挑中 ${count} 条规则，低于下限 ${LEGACY_RULE_COUNT_FLOOR}。\n` +
       '区块名还在但规则被搬走了，降级区块已经形同虚设。逐块核对 neostandard 的输出后再调下限。'
     )
   }
 }
 
-const legacyRuleEntries = standardConfig.filter(config => LEGACY_RULE_BLOCK_NAMES.includes(config.name))
+const legacyRuleEntries = standardConfig.filter(config => config.name !== undefined && LEGACY_RULE_BLOCK_NAMES.includes(config.name))
 const legacyPlugins = Object.assign(
   {},
   ...legacyRuleEntries.map(config => config.plugins ?? {})
 )
-const legacyRules = Object.fromEntries(
+const legacyRules: Linter.RulesRecord = Object.fromEntries(
   legacyRuleEntries
     .flatMap(config => Object.entries(config.rules ?? {}))
     .map(([name, setting]) => {
@@ -111,23 +112,26 @@ const stylisticIndentEntry = standardConfig
 
 if (stylisticIndentEntry === undefined) {
   throw new Error(
-    'eslint.config.js: neostandard 不再配置 @stylistic/indent，下面那条追加 ignoredNodes 的覆盖无从下手。\n' +
+    'eslint.config.ts: neostandard 不再配置 @stylistic/indent，下面那条追加 ignoredNodes 的覆盖无从下手。\n' +
     '先确认上游换成了什么规则，再决定这条豁免要不要跟着搬。'
   )
 }
+
+// neostandard 的类型只给到 RuleConfig 联合，元组形状要自己认；运行时照旧按下标取，不额外校验
+const [indentSeverity, indentSize, indentOptions] = stylisticIndentEntry as [Linter.RuleSeverity, number | 'tab', { ignoredNodes?: string[] }?]
 
 // 追加的选择器放开「带返回类型标注、函数体是表达式（不是 {}）的箭头函数」的体内缩进。
 // 这个构造上 @stylistic/indent 两版结论相反且互斥：2.11.0 按参数列表续行算要 4 空格，
 // 5.10.0 按箭头函数本体算要 2 空格。代码只能选一边，选哪边另一版都整片报错，
 // 所以两版都不管它。:not(BlockStatement) 是必要的限定 —— 少了它会把带返回类型的箭头函数
 // 整个 {} 体都放开，等于关掉本仓大半函数体内部的缩进检查；分歧只出在换行写的表达式体上。
-const stylisticIndentIgnoringArrowExpressionBody = [
-  stylisticIndentEntry[0],
-  stylisticIndentEntry[1],
+const stylisticIndentIgnoringArrowExpressionBody: Linter.RuleEntry = [
+  indentSeverity,
+  indentSize,
   {
-    ...stylisticIndentEntry[2],
+    ...indentOptions,
     ignoredNodes: [
-      ...(stylisticIndentEntry[2]?.ignoredNodes ?? []),
+      ...(indentOptions?.ignoredNodes ?? []),
       'ArrowFunctionExpression[returnType] > .body:not(BlockStatement)'
     ]
   }
@@ -177,16 +181,16 @@ const STRIP_TYPES_ENTRYPOINTS = [
  *
  * 检查不到的部分：入口 *传递导入* 的模块仍然靠手工维护，脚本里读不出来。
  */
-const assertStripTypesListIsCurrent = entrypoints => {
+const assertStripTypesListIsCurrent = (entrypoints: string[]): void => {
   const missing = entrypoints.filter(file => !existsSync(new URL(file, import.meta.url)))
   if (missing.length > 0) {
     throw new Error(
-      'eslint.config.js: STRIP_TYPES_ENTRYPOINTS 里的文件不存在（改名或删除了？）：\n  ' +
+      'eslint.config.ts: STRIP_TYPES_ENTRYPOINTS 里的文件不存在（改名或删除了？）：\n  ' +
       missing.join('\n  ')
     )
   }
 
-  const scripts = JSON.parse(readFileSync(new URL('package.json', import.meta.url), 'utf8')).scripts ?? {}
+  const scripts: Record<string, string> = JSON.parse(readFileSync(new URL('package.json', import.meta.url), 'utf8')).scripts ?? {}
   const declared = new Set(entrypoints)
   const unlisted = Object.entries(scripts)
     .filter(([, command]) => command.includes('--experimental-strip-types'))
@@ -195,7 +199,7 @@ const assertStripTypesListIsCurrent = entrypoints => {
 
   if (unlisted.length > 0) {
     throw new Error(
-      'eslint.config.js: 这些脚本用 --experimental-strip-types 直接跑 .ts，但入口没登记进 STRIP_TYPES_ENTRYPOINTS。\n' +
+      'eslint.config.ts: 这些脚本用 --experimental-strip-types 直接跑 .ts，但入口没登记进 STRIP_TYPES_ENTRYPOINTS。\n' +
       '别名规则会误伤它们（lint 过、tsc 过，运行时 ERR_MODULE_NOT_FOUND）：\n  ' +
       unlisted.join('\n  ')
     )
@@ -257,9 +261,9 @@ const PLATFORMS_WITH_BARREL = ['bilibili', 'douyin', 'kuaishou', 'xiaohongshu']
  * 不会被拦，于是新平台从第一天起就带着这条已经被清掉的写法。
  * 反方向（名单里的平台没了 barrel）会让正则空转，也一并抓出来。
  *
- * @param {string[]} names 名单里登记的平台目录名
+ * @param names 名单里登记的平台目录名
  */
-const assertPlatformBarrelListIsCurrent = names => {
+const assertPlatformBarrelListIsCurrent = (names: string[]): void => {
   const platformDir = new URL('src/module/platform/', import.meta.url)
   const actual = readdirSync(platformDir, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && existsSync(new URL(`${entry.name}/index.ts`, platformDir)))
@@ -269,7 +273,7 @@ const assertPlatformBarrelListIsCurrent = names => {
 
   if (actual.join(',') !== declared.join(',')) {
     throw new Error(
-      'eslint.config.js: PLATFORMS_WITH_BARREL 与磁盘脱节了。\n' +
+      'eslint.config.ts: PLATFORMS_WITH_BARREL 与磁盘脱节了。\n' +
       `名单：${declared.join(', ') || '(空)'}\n` +
       `实际有 index.ts 的平台目录：${actual.join(', ') || '(空)'}\n` +
       '按实际情况更新名单，并同步 oxlint.config.ts 里那份副本。'
@@ -290,19 +294,19 @@ const PLATFORM_BARREL_SELECTOR_PATTERN = PLATFORM_BARREL_PATTERN.replaceAll('/',
  * 只拦别名写法就够：跳出当前目录的相对导入（`../push/x`）已经被 ALIAS_MESSAGE 那条拦在前面，
  * 同目录的 `./x` 压根跨不了层。
  *
- * @param {string[]} layers 要拦的层名（parse / push / shared）
- * @returns {string} 匹配 "@/module/platform/<任意平台>/<这些层>/..." 的正则源码
+ * @param layers 要拦的层名（parse / push / shared）
+ * @returns 匹配 "@/module/platform/<任意平台>/<这些层>/..." 的正则源码
  */
-const platformLayerPattern = layers => `^@/module/platform/[^/]+/(${layers.join('|')})/`
+const platformLayerPattern = (layers: string[]): string => `^@/module/platform/[^/]+/(${layers.join('|')})/`
 
 /**
  * override 整条替换规则，每个源平台区块必须同时带上通用与平台护栏。
- * @param {string} platform 当前源平台
- * @param {string[]} layers 当前层禁止导入的层
- * @param {boolean} isRoot 是否为排除 index.ts 的根模块
- * @returns {object} 静态与动态导入的完整规则
+ * @param platform 当前源平台
+ * @param layers 当前层禁止导入的层
+ * @param isRoot 是否为排除 index.ts 的根模块
+ * @returns 静态与动态导入的完整规则
  */
-const platformImportRules = (platform, layers = [], isRoot = false) => {
+const platformImportRules = (platform: string, layers: string[] = [], isRoot = false): Linter.RulesRecord => {
   const platformPatterns = [
     { regex: PLATFORM_BARREL_PATTERN, message: PLATFORM_BARREL_MESSAGE },
     {
@@ -326,7 +330,7 @@ const platformImportRules = (platform, layers = [], isRoot = false) => {
 }
 
 // 不接入 eslint-plugin-oxlint：它的 all/style 预设会关掉 no-new-func，那条正是证明降级区块生效的 warning。
-export default [
+const config: Linter.Config[] = [
   ...neostandard({ ts: true, globals, ignores }),
   {
     files: ['**/*.{js,mjs,cjs,ts}'],
@@ -511,3 +515,5 @@ export default [
     }
   }
 ]
+
+export default config

@@ -2,7 +2,7 @@ import { defineConfig } from 'oxlint'
 
 // eslint 留着守那 9 条 warning 基线；Rust regex 不支持负向前瞻，扩展名规则必须枚举。
 
-// 共享消息与 eslint.config.js 逐字相同，避免两套 linter 给出相反提示。
+// 共享消息与 eslint.config.ts 逐字相同，避免两套 linter 给出相反提示。
 const ALIAS_MESSAGE = '不要使用跳出当前目录的相对导入（"./../x.js" 这种等价写法也算）。请使用以 src/ 为根的 "@/" 别名，例如 "@/module/utils/index"，不带扩展名。'
 
 const EXTENSION_MESSAGE = '同目录相对导入一律不带扩展名（"./x"），".js" 与 ".ts" 都不许写。扩展名由构建链末端的 tsc-alias resolveFullPaths（tsconfig.json 的 "tsc-alias" 段）在 lib/ 里补成 .js，`pnpm test:dist` 的契约测试守着这条链（resolveFullPaths 开关与 ./record 说明符）。'
@@ -20,7 +20,7 @@ const PLATFORM_CROSS_IMPORT_MESSAGE = '四个平台之间不许互相导入或�
 const PLATFORM_ROOT_IMPORT_MESSAGE = '平台根目录只有 index.ts 可以导入或转出本平台 parse/push/shared 的模块，type 与值同样受限；公共类型请放在根 types.ts。'
 
 /**
- * 与 eslint.config.js 的 PLATFORMS_WITH_BARREL 必须逐条一致，改一边就要改另一边。
+ * 与 eslint.config.ts 的 PLATFORMS_WITH_BARREL 必须逐条一致，改一边就要改另一边。
  * 那边有加载期自检（名单与磁盘上真有 index.ts 的平台目录逐条比对），这份副本运行时没有，
  * 漏改只会表现为 oxlint 侧少拦一个平台，由 migration-tooling 契约逐条比对两份名单抓出来。
  */
@@ -49,7 +49,7 @@ const SRC_IMPORT_PATTERNS = [
 ]
 
 /**
- * 与 eslint.config.js 的 STRIP_TYPES_ENTRYPOINTS 必须逐条一致，改一边就要改另一边。
+ * 与 eslint.config.ts 的 STRIP_TYPES_ENTRYPOINTS 必须逐条一致，改一边就要改另一边。
  * 那边有加载期自检（文件存在 + package.json 里的 --experimental-strip-types 脚本入口都已登记），
  * 这份副本运行时没有，漏改只会表现为 oxlint 侧门禁方向相反，由 oxlint-guards 契约逐条比对两份名单抓出来。
  */

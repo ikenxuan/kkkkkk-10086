@@ -5,9 +5,9 @@ import test from 'node:test'
 
 const source = fileURLToPath(new URL('../../src/runtime/puppeteer.ts', import.meta.url))
 
-// 这个函数会被 toString() 搬进子进程（vm.SourceTextModule 要 --experimental-vm-modules），不能引用外层变量
-async function verifyRendererCompatibility () {
-  const assert = (await import('node:assert/strict')).default
+// 这个函数会被 toString() 搬进子进程（vm.SourceTextModule 要 --experimental-vm-modules），不能引用外层变量；类型标注在本进程加载时已被擦成空白
+async function verifyRendererCompatibility (): Promise<void> {
+  const assert: typeof import('node:assert/strict') = (await import('node:assert/strict')).default
   const fs = await import('node:fs')
   const path = await import('node:path')
   const vm = await import('node:vm')
@@ -16,14 +16,14 @@ async function verifyRendererCompatibility () {
   // 替身宿主根故意不等于 cwd：两者相等时退回 relative(process.cwd(), …) 也照样绿
   const clientRoot = path.join(process.cwd(), 'kkk-client-root')
 
-  const loadWith = async host => {
-    const errors = []
-    const stubs = {
+  const loadWith = async (host: object): Promise<string[]> => {
+    const errors: string[] = []
+    const stubs: Record<string, Record<string, unknown>> = {
       'node:path': { isAbsolute: path.isAbsolute, relative: path.relative, sep: path.sep },
       '@/dir': { ClientPath: clientRoot },
       './import-host': { importHost: async () => ({ default: host }) },
-      '@/module/utils/primitives/logger': { kkkLogger: { error: (...args) => { errors.push(args.map(String).join(' ')) } } },
-      './screenshot-options': { convertScreenshotToPng: async value => value, ensureImageSegment: value => value, withPngScreenshot: value => value }
+      '@/module/utils/primitives/logger': { kkkLogger: { error: (...args: unknown[]) => { errors.push(args.map(String).join(' ')) } } },
+      './screenshot-options': { convertScreenshotToPng: async (value: unknown) => value, ensureImageSegment: (value: unknown) => value, withPngScreenshot: (value: unknown) => value }
     }
     const context = vm.createContext({ process })
     const module = new vm.SourceTextModule(code, { context })
@@ -40,21 +40,22 @@ async function verifyRendererCompatibility () {
 
   const makeRenderer = () => ({
     calls: 0,
-    dealTpl (name, data) {
+    dealTpl (name: string, data: { value?: number, __kkkStaticHtmlFile?: string }): unknown {
       this.calls++
       return `ordinary:${name}:${data.value}`
     }
   })
   // 宿主 lib/puppeteer/puppeteer.js 会给 getRenderer() 的返回值挂上这两个接口，替身照抄，免得截图接口检查报错混进断言
-  const withScreenshots = host => Object.assign(host, { screenshot: async () => false, screenshots: async () => false })
+  const withScreenshots = <Host extends object>(host: Host) => Object.assign(host, { screenshot: async () => false, screenshots: async () => false })
 
   const direct = withScreenshots(makeRenderer())
   const first = makeRenderer()
   const second = makeRenderer()
-  const unsupported = {}
-  const dispatcher = withScreenshots({ renderers: new Map([['first', first], ['second', second], ['unsupported', unsupported]]) })
+  const unsupported: { dealTpl?: unknown } = {}
+  const dispatcher = withScreenshots<{ renderers: Map<string, object>, dealTpl?: unknown }>({ renderers: new Map([['first', first], ['second', second], ['unsupported', unsupported]]) })
 
-  for (const [host, backends] of [[direct, [direct]], [dispatcher, [first, second]]]) {
+  const cases: [host: object, backends: ReturnType<typeof makeRenderer>[]][] = [[direct, [direct]], [dispatcher, [first, second]]]
+  for (const [host, backends] of cases) {
     assert.deepEqual(await loadWith(host), [], '至少装上一个后端时不该报 dealTpl 缺失')
     for (const renderer of backends) {
       const html = path.join(clientRoot, 'temp', 'html', 'standalone.html')

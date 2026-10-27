@@ -5,7 +5,7 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 const root = path.resolve(import.meta.dirname, '..', '..')
-const importBuilt = async relative => await import(pathToFileURL(path.join(root, relative)).href)
+const importBuilt = async <Module = Record<string, unknown>>(relative: string): Promise<Module> => await import(pathToFileURL(path.join(root, relative)).href)
 
 // 字体超过 ktr 的 assetsInlineLimit 必然被转成绝对 file://，这是上游既定设计。
 const FONT_URL_EXTENSIONS = ['.woff2', '.woff', '.otf', '.ttf']
@@ -36,7 +36,8 @@ test('the bundle exposes createTemplateRenderer as its only required entry point
 })
 
 test('构建后的渲染器只往一次性目录写一个 HTML：除字体外的资源全部内联，字体走绝对 file://', async () => {
-  const runtime = await importBuilt('lib/module/utils/react-template/registry.js')
+  // 类型取自源码：lib 产物就是它的构建结果，tsc 不看 lib
+  const runtime = await importBuilt<typeof import('@/module/utils/react-template/registry')>('lib/module/utils/react-template/registry.js')
   const rendered = await runtime.renderReactTemplate(
     'other/help',
     { title: 'DIST_CONTRACT', list: [], menu: [] },

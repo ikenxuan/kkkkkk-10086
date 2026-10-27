@@ -19,7 +19,36 @@ const SHIPPED_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencie
  * 软模式的临时放行：包名与 pin 逐字相同才放；依赖换掉后条目判为失效，软模式也跟着红，逼着把它删掉。
  * 硬模式不读这份名单。
  */
-export const SOFT_ALLOWLIST = []
+export const SOFT_ALLOWLIST: AllowlistEntry[] = []
+
+/** remote 是 URL / git / tarball / 托管仓库简写，local 是本地路径 */
+type SpecKind = 'registry' | 'remote' | 'local' | 'malformed'
+
+/** 软模式放行条目；字段逐字匹配，缺任何一项都判不合格 */
+interface AllowlistEntry {
+  name: string
+  spec: string
+  reason: string
+  since: string
+}
+
+/** 一处不能发给用户的写法；kind 除了 SpecKind 还有字段 / 名单本身出错的几类 */
+interface PinViolation {
+  field: string
+  // 不合格的放行条目原样回显它的 name，可能不是字符串
+  name: unknown
+  spec: unknown
+  kind: Exclude<SpecKind, 'registry'> | 'invalid-field' | 'invalid-allowlist' | 'stale-allowlist'
+  message: string
+}
+
+/** 被软模式名单放过的一条依赖 */
+interface AllowedPin {
+  field: string
+  name: string
+  spec: unknown
+  entry: AllowlistEntry
+}
 
 const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/
 // semver 版本、范围与 dist-tag 用得到的全部字符；出现 `:` `/` `#` `@` 就不是 registry 写法
@@ -27,20 +56,20 @@ const REGISTRY_RANGE = /^[\w.*+<>=~^| -]+$/
 // npm 把 `.`、`~/`、`/`、盘符开头都当本地路径，所以 `..` 这种也能落进上面字符集的写法要先在这里截住
 const LOCAL_SPEC = /^(?:(?:file|link|workspace|portal):|\.|~\/|\/|\\|[a-z]:)/i
 
-const KIND_MESSAGES = {
+const KIND_MESSAGES: Record<Exclude<SpecKind, 'registry'>, string> = {
   remote: 'URL / git / tarball / 托管仓库简写不经 registry：lockfile 里没有 integrity，预览包还会过期',
   local: '本地路径在用户机器上不存在',
   malformed: '写法认不出来，按非 registry 处理'
 }
 
-const isPlainObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
  * 判一条依赖写法是不是 registry 版本。只认 semver 版本 / 范围、dist-tag，以及指向它们的 `npm:` 别名。
- * @param {unknown} spec package.json 里的依赖值
- * @returns {'registry' | 'remote' | 'local' | 'malformed'} remote 是 URL / git / tarball / 托管仓库简写，local 是本地路径
+ * @param spec package.json 里的依赖值
+ * @returns remote 是 URL / git / tarball / 托管仓库简写，local 是本地路径
  */
-export const classifySpec = spec => {
+export const classifySpec = (spec: unknown): SpecKind => {
   if (typeof spec !== 'string' || spec === '' || spec !== spec.trim()) return 'malformed'
   if (spec.startsWith('npm:')) {
     const body = spec.slice('npm:'.length)
@@ -57,13 +86,13 @@ export const classifySpec = spec => {
 
 /**
  * 放行条目必须写全「包名 + 精确远端 pin + 理由 + 日期」，一个包只许一条；registry 与本地路径都不该靠放行过。
- * @param {unknown} entry 放行条目
- * @param {unknown[]} allowlist 整份放行名单，用来查重
- * @returns {string | undefined} 不合格的原因，合格时为 undefined
+ * @param entry 放行条目
+ * @param allowlist 整份放行名单，用来查重
+ * @returns 不合格的原因，合格时为 undefined
  */
-const allowlistProblem = (entry, allowlist) => {
+const allowlistProblem = (entry: unknown, allowlist: readonly unknown[]): string | undefined => {
   if (!isPlainObject(entry)) return '放行条目不是对象'
-  const blank = ['name', 'spec', 'reason'].find(key => typeof entry[key] !== 'string' || entry[key].trim() === '')
+  const blank = ['name', 'spec', 'reason'].find(key => typeof entry[key] !== 'string' || (entry[key] as string).trim() === '')
   if (blank) return `放行条目缺 ${blank}`
   if (typeof entry.since !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.since)) return '放行条目的 since 必须是 YYYY-MM-DD'
   if (classifySpec(entry.spec) !== 'remote') return '只能放行远端 pin：registry 写法本来就过，本地路径与认不出的写法不许放行'
@@ -72,27 +101,31 @@ const allowlistProblem = (entry, allowlist) => {
 
 /**
  * 找出 package.json 里不能发给用户的依赖写法。不传放行名单就是硬模式。
- * @param {unknown} manifest 解析后的 package.json
- * @param {unknown[]} [allowlist] 软模式的放行名单，条目逐字匹配包名与 pin
- * @returns {{ checked: number, allowed: object[], violations: { field: string, name: string, spec: unknown, kind: string, message: string }[] }} 查过的依赖条数、被放行的条目与违规项
+ * @param manifest 解析后的 package.json
+ * @param allowlist 软模式的放行名单，条目逐字匹配包名与 pin
+ * @returns 查过的依赖条数、被放行的条目与违规项
  */
-export const findPinViolations = (manifest, allowlist = []) => {
-  const violations = []
-  const allowed = []
+export const findPinViolations = (
+  manifest: unknown,
+  allowlist: readonly unknown[] = []
+): { checked: number, allowed: AllowedPin[], violations: PinViolation[] } => {
+  const violations: PinViolation[] = []
+  const allowed: AllowedPin[] = []
   let checked = 0
   if (!isPlainObject(manifest)) {
     violations.push({ field: '(root)', name: '', spec: manifest, kind: 'invalid-field', message: 'package.json 顶层不是对象' })
     return { checked, allowed, violations }
   }
 
-  const usable = []
+  const usable: AllowlistEntry[] = []
   for (const entry of allowlist) {
     const problem = allowlistProblem(entry, allowlist)
-    if (problem) violations.push({ field: 'allowlist', name: entry?.name ?? '', spec: entry?.spec, kind: 'invalid-allowlist', message: problem })
-    else usable.push(entry)
+    const fields: Record<string, unknown> = isPlainObject(entry) ? entry : {}
+    if (problem) violations.push({ field: 'allowlist', name: fields.name ?? '', spec: fields.spec, kind: 'invalid-allowlist', message: problem })
+    else usable.push(entry as AllowlistEntry)
   }
 
-  const matched = new Set()
+  const matched = new Set<AllowlistEntry>()
   for (const field of SHIPPED_FIELDS) {
     const dependencies = manifest[field]
     if (dependencies === undefined) continue
@@ -123,25 +156,25 @@ export const findPinViolations = (manifest, allowlist = []) => {
 }
 
 /**
- * 命令行入口：`node scripts/check-dependency-pins.mjs [--soft] [package.json 路径]`，路径默认是仓库根那份。
- * @param {string[]} args 命令行实参
- * @returns {number} 退出码：0 通过，1 有违规，2 参数不对或读不了文件
+ * 命令行入口：`node scripts/check-dependency-pins.ts [--soft] [package.json 路径]`，路径默认是仓库根那份。
+ * @param args 命令行实参
+ * @returns 退出码：0 通过，1 有违规，2 参数不对或读不了文件
  */
-const main = args => {
+const main = (args: string[]): number => {
   const unknown = args.filter(arg => arg.startsWith('-') && arg !== '--soft')
   const paths = args.filter(arg => !arg.startsWith('-'))
   if (unknown.length > 0 || paths.length > 1) {
-    console.error(`${TAG} 参数不对：${args.join(' ')}\n  用法：node scripts/check-dependency-pins.mjs [--soft] [package.json 路径]`)
+    console.error(`${TAG} 参数不对：${args.join(' ')}\n  用法：node scripts/check-dependency-pins.ts [--soft] [package.json 路径]`)
     return 2
   }
 
   const soft = args.includes('--soft')
   const manifestPath = paths.length > 0 ? resolve(paths[0]) : join(repositoryRoot, 'package.json')
-  let manifest
+  let manifest: unknown
   try {
     manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   } catch (error) {
-    console.error(`${TAG} 读不了 ${manifestPath}：${error.message}`)
+    console.error(`${TAG} 读不了 ${manifestPath}：${error instanceof Error ? error.message : String(error)}`)
     return 2
   }
 

@@ -12,16 +12,16 @@ const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const PROBE_PREFIX = 'kkk-preview-message-'
 const OWNER_MARKER = '.kkk-preview-message-owner'
 const ZERO_SHA = '0'.repeat(40)
-const toPosix = path => path.replaceAll('\\', '/')
+const toPosix = (path: string): string => path.replaceAll('\\', '/')
 // 直接跑 workflow 里那段 run，不复制实现：复制的话改了 yml 而测试还绿。
-const step = parse(readFileSync(join(repositoryRoot, '.github/workflows/build-push-preview.yml'), 'utf8'))
-  .jobs['build-and-push'].steps.find(item => item.id === 'message')
+const step: { run: string, env?: Record<string, string> } | undefined = parse(readFileSync(join(repositoryRoot, '.github/workflows/build-push-preview.yml'), 'utf8'))
+  .jobs['build-and-push'].steps.find((item: { id?: string }) => item.id === 'message')
 
 /**
  * 找能跑这段 step 的 bash：Windows 上 PATH 里的 bash 可能是 WSL 的，只认 Git for Windows 自带那份。
- * @returns {string | null} bash 可执行文件，找不到为 null
+ * @returns bash 可执行文件，找不到为 null
  */
-const findBash = () => {
+const findBash = (): string | null => {
   let candidate = 'bash'
   if (process.platform === 'win32') {
     const execPath = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout?.trim()
@@ -34,26 +34,26 @@ const findBash = () => {
 
 /**
  * 只删本次新建的探针：父目录、前缀、owner 标记三者都对上才动手；目录里有任何链接就拒删。
- * @param {string} root 探针目录
- * @param {string} owner 建目录时写进标记文件的随机值
+ * @param root 探针目录
+ * @param owner 建目录时写进标记文件的随机值
  */
-const removeProbe = (root, owner) => {
+const removeProbe = (root: string, owner: string): void => {
   assert.equal(realpathSync(dirname(root)), realpathSync(tmpdir()), `探针不在系统临时目录：${root}`)
   assert.ok(basename(root).startsWith(PROBE_PREFIX), `探针目录名不对：${root}`)
   assert.equal(readFileSync(join(root, OWNER_MARKER), 'utf8'), owner, `探针 owner 对不上，拒删：${root}`)
-  const links = readdirSync(root, { recursive: true }).filter(name => lstatSync(join(root, name)).isSymbolicLink())
+  const links = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(name => lstatSync(join(root, name)).isSymbolicLink())
   assert.deepEqual(links, [], `探针里出现了链接，拒删：${root}`)
   rmSync(root, { recursive: true })
 }
 
 /**
  * 按 runner 解析 $GITHUB_OUTPUT 的规则读回全部输出；格式非法直接失败，与 runner 让该步骤失败一致。
- * @param {string} text 输出文件全文
- * @returns {Map<string, string>} 输出名到值
+ * @param text 输出文件全文
+ * @returns 输出名到值
  */
-const readOutputs = text => {
+const readOutputs = (text: string): Map<string, string> => {
   const lines = text.split('\n')
-  const outputs = new Map()
+  const outputs = new Map<string, string>()
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]
     if (line === '') continue
@@ -93,28 +93,29 @@ test('preview 提交信息列出本次覆盖的全部 dev 提交，起点认源�
     GIT_COMMITTER_NAME: 'kkk',
     GIT_COMMITTER_EMAIL: 'kkk@example.invalid'
   }
-  const git = (...args) => {
+  const git = (...args: string[]): string => {
     const result = spawnSync('git', ['-C', work, ...args], { env, encoding: 'utf8' })
     assert.equal(result.status, 0, `git ${args.join(' ')} 失败：${result.stderr}`)
     return result.stdout.trim()
   }
   const messageFile = join(root, 'message.txt')
-  const commit = message => {
+  const commit = (message: string): string => {
     writeFileSync(messageFile, message)
     git('commit', '--allow-empty', '-q', '-F', messageFile)
     return git('rev-parse', 'HEAD')
   }
-  const setPreview = message => {
+  const setPreview = (message: string): void => {
     writeFileSync(messageFile, message)
     git('push', '-q', '--force', 'origin', `${git('commit-tree', 'HEAD^{tree}', '-F', messageFile)}:refs/heads/preview`)
   }
-  const short = sha => git('rev-parse', '--short', sha)
-  const run = before => {
+  const short = (sha: string): string => git('rev-parse', '--short', sha)
+  const run = (before: string): string => {
     const script = join(root, 'step.sh')
     const output = join(root, `output-${randomUUID()}`)
     writeFileSync(script, step.run)
     writeFileSync(output, '')
-    const result = spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail', toPosix(script)], {
+    // bash 为 null 时整个用例已被 skip，走不到这里
+    const result = spawnSync(bash!, ['--noprofile', '--norc', '-eo', 'pipefail', toPosix(script)], {
       cwd: work,
       encoding: 'utf8',
       env: { ...env, ...step.env, BEFORE_SHA: before, GITHUB_SHA: git('rev-parse', 'HEAD'), GITHUB_OUTPUT: toPosix(output) }
@@ -122,7 +123,8 @@ test('preview 提交信息列出本次覆盖的全部 dev 提交，起点认源�
     assert.equal(result.status, 0, `message 步骤失败：${result.stderr}`)
     const outputs = readOutputs(readFileSync(output, 'utf8'))
     assert.deepEqual([...outputs.keys()], ['message'], '$GITHUB_OUTPUT 只能有 message 一个输出')
-    return outputs.get('message')
+    // 上一条断言已钉死 message 是唯一输出
+    return outputs.get('message')!
   }
 
   try {

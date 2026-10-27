@@ -1,27 +1,27 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { SOFT_ALLOWLIST, classifySpec, findPinViolations } from '../../scripts/check-dependency-pins.mjs'
+import { SOFT_ALLOWLIST, classifySpec, findPinViolations } from '../../scripts/check-dependency-pins.ts'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
-const scriptPath = join(repositoryRoot, 'scripts/check-dependency-pins.mjs')
+const scriptPath = join(repositoryRoot, 'scripts/check-dependency-pins.ts')
 // 合成用的预览 pin 不取真实名单：AM1 删掉 amagi 那条之后，这批自测照样有东西可测
 const PREVIEW = { name: '@scope/preview', spec: 'https://pkg.pr.new/@scope/preview@abc1234', reason: '自测用的临时预览包', since: '2026-10-26' }
-const kinds = result => result.violations.map(item => [item.field, item.name, item.kind])
+const kinds = (result: ReturnType<typeof findPinViolations>): unknown[][] => result.violations.map(item => [item.field, item.name, item.kind])
 
 /**
  * 在系统临时目录里写一份 package.json 跑 CLI；不 fetch，只读这一个文件。
- * @param {import('node:test').TestContext} t 当前用例，用来登记清理
- * @param {unknown} manifest 写进去的 package.json 内容
- * @param {string[]} [flags] 放在路径前面的 CLI 实参
- * @returns {{ status: number | null, stdout: string, stderr: string }} 退出码与输出
+ * @param t 当前用例，用来登记清理
+ * @param manifest 写进去的 package.json 内容
+ * @param flags 放在路径前面的 CLI 实参
+ * @returns 退出码与输出
  */
-const runOnManifest = (t, manifest, flags = []) => {
+const runOnManifest = (t: TestContext, manifest: unknown, flags: string[] = []): SpawnSyncReturns<string> => {
   const root = mkdtempSync(join(tmpdir(), 'kkk-dependency-pins-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const path = join(root, 'package.json')
@@ -158,7 +158,7 @@ test('CLI 默认硬模式：名单上的条目照样拦、退出码非 0；只�
   }
 
   const unlisted = { dependencies: { 'unlisted-package': 'https://example.com/unlisted.tgz' } }
-  for (const flags of [[], ['--soft']]) {
+  for (const flags of [[], ['--soft']] as string[][]) {
     const result = runOnManifest(t, unlisted, flags)
     assert.equal(result.status, 1, `${flags.join(' ') || '硬模式'}：${result.stderr}`)
     assert.match(result.stderr, /unlisted-package/)

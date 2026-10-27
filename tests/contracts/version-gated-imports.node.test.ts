@@ -24,27 +24,27 @@ const typeRoots = join(repositoryRoot, 'node_modules', '@types')
 /**
  * 解析 `engines.node` 的下限。
  * 只认单个 `>=` 下限，缺的段补 0；别的写法直接抛错，不回落到某个默认值 —— 回落等于门禁静默换了判据。
- * @param {unknown} range `engines.node` 原文，如 `>=22.12.0`、`>=24`
- * @returns {number[]} `[major, minor, patch]`
- * @throws {Error} 不是单个 `>=` 下限时
+ * @param range `engines.node` 原文，如 `>=22.12.0`、`>=24`
+ * @returns `[major, minor, patch]`
+ * @throws 不是单个 `>=` 下限时
  */
-const parseEnginesFloor = range => {
+const parseEnginesFloor = (range: unknown): number[] => {
   const match = typeof range === 'string' ? /^\s*>=\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*$/.exec(range) : null
   if (!match) throw new Error(`engines.node 写法认不出：${JSON.stringify(range)}，门控表只认单个 >= 下限`)
   return match.slice(1, 4).map(part => Number(part ?? 0))
 }
 
-const compareVersions = (left, right) => left[0] - right[0] || left[1] - right[1] || left[2] - right[2]
+const compareVersions = (left: number[], right: number[]): number => left[0] - right[0] || left[1] - right[1] || left[2] - right[2]
 
 /**
  * 一个导出按下限算出的门控版本。
  * 回移植的导出有多条 `@since`（`v23.5.0, v22.15.0`），要取下限所在发布线上的那条：
  * 同主版本的优先；没有就取高于下限主版本里最小的；全都更老就取最大的。
- * @param {number[][]} versions 这个导出全部 `@since` 版本
- * @param {number[]} floor engines 下限
- * @returns {number[] | undefined} 严格高于下限时为那个版本，否则 undefined
+ * @param versions 这个导出全部 `@since` 版本
+ * @param floor engines 下限
+ * @returns 严格高于下限时为那个版本，否则 undefined
  */
-const gatedSince = (versions, floor) => {
+const gatedSince = (versions: number[][], floor: number[]): number[] | undefined => {
   const sorted = [...versions].sort(compareVersions)
   const effective = sorted.find(version => version[0] === floor[0]) ??
     sorted.find(version => version[0] > floor[0]) ??
@@ -52,20 +52,20 @@ const gatedSince = (versions, floor) => {
   return effective && compareVersions(effective, floor) > 0 ? effective : undefined
 }
 
-const normalizePath = file => file.replaceAll('\\', '/').toLowerCase()
+const normalizePath = (file: string): string => file.replaceAll('\\', '/').toLowerCase()
 
 /**
  * 用 TS checker 读出每个内置模块的值导出及其 `@since`。
  * 根文件是内存里的空文件：TS 没有根文件时连 `types` 都不加载。`node:x` 与 `x` 是同一份声明只算一次，
  * `node:test` 这类只有带前缀写法的模块照原名收。
- * @returns {{ exports: Map<string, Map<string, number[][]>>, specifiers: Set<string> }} 模块 → 导出名 → `@since` 版本；以及全部内置说明符
- * @throws {Error} `@types/node` 不在时：缺了就是门禁没在守，不能跳过
+ * @returns 模块 → 导出名 → `@since` 版本；以及全部内置说明符
+ * @throws `@types/node` 不在时：缺了就是门禁没在守，不能跳过
  */
-const readBuiltinSince = () => {
+const readBuiltinSince = (): { exports: Map<string, Map<string, number[][]>>, specifiers: Set<string> } => {
   if (!existsSync(join(typeRoots, 'node', 'package.json'))) throw new Error('缺 node_modules/@types/node，门控表求不出来')
-  const options = { types: ['node'], typeRoots: [typeRoots], noEmit: true, skipLibCheck: true, lib: ['lib.es2023.d.ts'] }
+  const options: ts.CompilerOptions = { types: ['node'], typeRoots: [typeRoots], noEmit: true, skipLibCheck: true, lib: ['lib.es2023.d.ts'] }
   const rootName = join(repositoryRoot, '__version_gated_imports__.ts')
-  const isRoot = file => normalizePath(file) === normalizePath(rootName)
+  const isRoot = (file: string): boolean => normalizePath(file) === normalizePath(rootName)
   const host = ts.createCompilerHost(options)
   const getSourceFile = host.getSourceFile.bind(host)
   const fileExists = host.fileExists.bind(host)
@@ -76,11 +76,11 @@ const readBuiltinSince = () => {
   const modules = new Map(checker.getAmbientModules()
     .filter(symbol => symbol.declarations?.some(declaration => /\/@types\/node\//.test(normalizePath(declaration.getSourceFile().fileName))))
     .map(symbol => [symbol.name.replace(/^"|"$/g, ''), symbol]))
-  const exports = new Map()
+  const exports = new Map<string, Map<string, number[][]>>()
   for (const [name, symbol] of modules) {
     const bare = name.replace(/^node:/, '')
     if (name !== bare && modules.has(bare)) continue
-    const byName = new Map()
+    const byName = new Map<string, number[][]>()
     for (const exported of checker.getExportsOfModule(symbol)) {
       const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported
       // 纯类型导出被 verbatimModuleSyntax 擦掉，不进链接
@@ -98,14 +98,14 @@ const readBuiltinSince = () => {
 
 /**
  * 按下限求门控表，键是源码里会出现的说明符（`zlib` 与 `node:zlib` 指向同一张表）。
- * @param {ReturnType<typeof readBuiltinSince>} since {@link readBuiltinSince} 的结果
- * @param {number[]} floor engines 下限
- * @returns {Map<string, Map<string, string>>} 说明符 → 导出名 → 首次出现的版本；只收严格高于下限的
+ * @param since {@link readBuiltinSince} 的结果
+ * @param floor engines 下限
+ * @returns 说明符 → 导出名 → 首次出现的版本；只收严格高于下限的
  */
-const gatedTable = (since, floor) => {
-  const byModule = new Map()
+const gatedTable = (since: ReturnType<typeof readBuiltinSince>, floor: number[]): Map<string, Map<string, string>> => {
+  const byModule = new Map<string, Map<string, string>>()
   for (const [name, byName] of since.exports) {
-    const gated = new Map()
+    const gated = new Map<string, string>()
     for (const [exportName, versions] of byName) {
       const version = gatedSince(versions, floor)
       if (version) gated.set(exportName, version.join('.'))
@@ -117,10 +117,10 @@ const gatedTable = (since, floor) => {
 }
 
 /** 门控表摊平成 `模块.导出@版本`，诊断与断言共用 */
-const flattenTable = table => [...new Set([...table].flatMap(([specifier, gated]) =>
+const flattenTable = (table: Map<string, Map<string, string>>): string[] => [...new Set([...table].flatMap(([specifier, gated]) =>
   [...gated].map(([name, version]) => `${specifier.replace(/^node:/, '')}.${name}@${version}`)))].sort()
 
-const collectSources = (directory, found = []) => {
+const collectSources = (directory: string, found: string[] = []): string[] => {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const file = join(directory, entry.name)
     if (entry.isDirectory()) collectSources(file, found)
@@ -131,21 +131,22 @@ const collectSources = (directory, found = []) => {
 
 /**
  * 扫出一份源码对内置模块的静态导入与转出，以及其中链接期就要校验的版本门控具名绑定。
- * @param {string} file 只用于语法种类和定位，不会加载模块
- * @param {string} text 源码原文
- * @param {Map<string, Map<string, string>>} table {@link gatedTable} 求出的门控表，它的键也决定哪些说明符算内置模块
- * @returns {{ imports: number, hits: string[] }} 内置模块静态导入/转出条数与命中描述
+ * @param file 只用于语法种类和定位，不会加载模块
+ * @param text 源码原文
+ * @param table {@link gatedTable} 求出的门控表，它的键也决定哪些说明符算内置模块
+ * @returns 内置模块静态导入/转出条数与命中描述
  */
-const scanSource = (file, text, table) => {
+const scanSource = (file: string, text: string, table: Map<string, Map<string, string>>): { imports: number, hits: string[] } => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-  const hits = []
+  const hits: string[] = []
   let imports = 0
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
     const specifier = statement.moduleSpecifier
     if (!specifier || !ts.isStringLiteral(specifier) || !table.has(specifier.text)) continue
     imports++
-    const gated = table.get(specifier.text)
+    // 上面刚判过 table.has
+    const gated = table.get(specifier.text)!
     const isImport = ts.isImportDeclaration(statement)
     // 整条 `import type` / `export type` 与行内 `type` 都会被 verbatimModuleSyntax 擦掉，不进链接
     if (isImport ? statement.importClause?.isTypeOnly : statement.isTypeOnly) continue
@@ -167,7 +168,7 @@ const sinceStarted = performance.now()
 const builtinSince = readBuiltinSince()
 const sinceCost = `${Math.round(performance.now() - sinceStarted)}ms，进程峰值 RSS ${Math.round(process.resourceUsage().maxRSS / 1024)}MB`
 
-const selfTestCases = [
+const selfTestCases: [name: string, text: string, hits: number, imports: number][] = [
   ['具名导入', "import { registerHooks } from 'node:module'", 1, 1],
   ['别名导入', "import { registerHooks as install } from 'node:module'", 1, 1],
   ['无前缀说明符', "import { registerHooks } from 'module'", 1, 1],
@@ -204,7 +205,7 @@ test('门禁自测：engines 下限只认单个 >=，缺的段补 0，认不出�
 })
 
 test('门禁自测：多条 @since 取下限所在发布线上的那条', () => {
-  const cases = [
+  const cases: [versions: string[], floor: string, gated: boolean][] = [
     [['22.15.0', '23.5.0'], '22.12.0', true],
     [['22.15.0', '23.5.0'], '24.0.0', false],
     [['22.19.0', '24.5.0'], '24.0.0', true],

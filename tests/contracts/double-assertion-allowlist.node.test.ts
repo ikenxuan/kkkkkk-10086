@@ -5,22 +5,23 @@ import test from 'node:test'
 
 import ts from 'typescript'
 
-import { isExcluded, readWorkingSources } from '../helpers/source-files.mjs'
+import { parseDiagnosticsOf } from '../helpers/comment-ast.ts'
+import { isExcluded, readWorkingSources } from '../helpers/source-files.ts'
 
 const sourceExtensions = new Set(['.ts', '.tsx', '.mts', '.cts'])
-const isSourceFile = file => file.startsWith('src/') && !isExcluded(file) && sourceExtensions.has(extname(file))
+const isSourceFile = (file: string): boolean => file.startsWith('src/') && !isExcluded(file) && sourceExtensions.has(extname(file))
 
-const auditDoubleAssertions = sources => {
-  const counts = {}
-  const occurrences = []
-  const parseErrors = []
+const auditDoubleAssertions = (sources: Map<string, string>) => {
+  const counts: Record<string, number> = {}
+  const occurrences: { file: string, line: number, column: number }[] = []
+  const parseErrors: string[] = []
   for (const [file, text] of sources) {
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-    for (const error of source.parseDiagnostics) {
+    for (const error of parseDiagnosticsOf(source)) {
       const { line, character } = source.getLineAndCharacterOfPosition(error.start ?? 0)
       parseErrors.push(`${file}:${line + 1}:${character + 1}: ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`)
     }
-    const visit = node => {
+    const visit = (node: ts.Node): void => {
       if (ts.isAsExpression(node)) {
         let inner = node.expression
         while (ts.isParenthesizedExpression(inner)) inner = inner.expression
@@ -41,9 +42,9 @@ const auditDoubleAssertions = sources => {
   return { counts, occurrences, parseErrors }
 }
 
-const assertDoubleAssertions = (result, entries) => {
+const assertDoubleAssertions = (result: ReturnType<typeof auditDoubleAssertions>, entries: { file: string, count: number, reason: string }[]): void => {
   assert.deepEqual(result.parseErrors, [], '源码必须可完整解析，不能把解析失败当零次双断言')
-  const expected = {}
+  const expected: Record<string, number> = {}
   for (const entry of entries) {
     assert.ok(typeof entry.file === 'string' && entry.file.startsWith('src/'), '存量表必须指向 src 文件')
     assert.ok(Number.isInteger(entry.count) && entry.count > 0, `存量表计数必须为正整数：${entry.file}`)
@@ -57,10 +58,10 @@ const assertDoubleAssertions = (result, entries) => {
   assert.deepEqual(differences, [], '双断言按文件完全相等：增加、减少和迁移都须显式更新存量表；同文件等量替换不在此表能力内')
 }
 
-const fixture = files => auditDoubleAssertions(new Map(Object.entries(files)))
+const fixture = (files: Record<string, string>) => auditDoubleAssertions(new Map(Object.entries(files)))
 const one = [{ file: 'src/a.ts', count: 1, reason: '历史存量' }]
 
-const countCases = [
+const countCases: [name: string, files: Record<string, string>, expected: Record<string, number>][] = [
   ['无双断言', { 'src/a.ts': 'const x = value as string' }, {}],
   ['既有双断言', { 'src/a.ts': 'const x = value as unknown as string' }, { 'src/a.ts': 1 }],
   ['括号包裹不能逃逸', { 'src/a.ts': 'const x = ((value as (unknown))) as string' }, { 'src/a.ts': 1 }],
@@ -95,7 +96,7 @@ test('双断言自测：既有表完全相等通过', () => {
   assert.doesNotThrow(() => assertDoubleAssertions(result, one))
 })
 
-const mismatchCases = [
+const mismatchCases: [name: string, files: Record<string, string>][] = [
   ['新文件', { 'src/a.ts': 'a as unknown as A', 'src/b.ts': 'b as unknown as B' }],
   ['同文件增加', { 'src/a.ts': 'a as unknown as A; b as unknown as B' }],
   ['同文件减少', { 'src/a.ts': 'const a = 1' }],

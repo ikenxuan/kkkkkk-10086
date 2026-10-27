@@ -28,7 +28,7 @@ const isIgnoredByGit = (path: string): boolean => spawnSync(
   { cwd: root }
 ).status === 0
 
-// 调用拼写按宿主根 .bin 有无同名副本分级（归 migration-tooling.test.mjs 管），这里只断言「哪一步在做什么」
+// 调用拼写按宿主根 .bin 有无同名副本分级（归 migration-tooling.node.test.ts 管），这里只断言「哪一步在做什么」
 const stepsOf = (script: string): string[] => script
   .split('&&')
   .map((step) => step.trim())

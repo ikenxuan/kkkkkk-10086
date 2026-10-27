@@ -4,10 +4,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { readWorkingSources } from '../helpers/source-files.mjs'
+import { readWorkingSources } from '../helpers/source-files.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const read = relative => fs.readFileSync(path.join(root, relative), 'utf8')
+const read = (relative: string): string => fs.readFileSync(path.join(root, relative), 'utf8')
 const packageJson = JSON.parse(read('package.json'))
 
 test('the plugin does not install art-template as a rendering dependency', () => {

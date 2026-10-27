@@ -12,34 +12,35 @@ import test from 'node:test'
 
 import ts from 'typescript'
 
-import { readWorkingSources } from '../helpers/source-files.mjs'
+import { parseDiagnosticsOf } from '../helpers/comment-ast.ts'
+import { readWorkingSources } from '../helpers/source-files.ts'
 
 const contractsDirectory = 'src/module/utils/template-contracts'
 const sourceExtensions = new Set(['.ts', '.tsx', '.mts', '.cts'])
-const isContractSource = file => sourceExtensions.has(extname(file))
+const isContractSource = (file: string): boolean => sourceExtensions.has(extname(file))
 
 /**
- * @param {string} specifier 模块说明符原文
- * @returns {boolean} 是不是不出本目录的相对路径
+ * @param specifier 模块说明符原文
+ * @returns 是不是不出本目录的相对路径
  */
-const isSameDirectory = specifier => specifier.startsWith('./') && !specifier.split('/').includes('..')
+const isSameDirectory = (specifier: string): boolean => specifier.startsWith('./') && !specifier.split('/').includes('..')
 
 /**
  * 找出一个文件里会在运行时求值别的模块的导入。
- * @param {string} file 文件名，只用于定位与按扩展名选语法
- * @param {string} text 源码正文
- * @returns {{ violations: { line: number, kind: string, specifier: string }[], parseErrors: string[] }} 违规项与解析错误
+ * @param file 文件名，只用于定位与按扩展名选语法
+ * @param text 源码正文
+ * @returns 违规项与解析错误
  */
-const auditTypeOnlyImports = (file, text) => {
+const auditTypeOnlyImports = (file: string, text: string): { violations: { line: number, kind: string, specifier: string }[], parseErrors: string[] } => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-  const parseErrors = source.parseDiagnostics.map(error => `${file}: ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`)
-  const violations = []
-  const report = (node, kind, specifierNode) => violations.push({
+  const parseErrors = parseDiagnosticsOf(source).map(error => `${file}: ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`)
+  const violations: { line: number, kind: string, specifier: string }[] = []
+  const report = (node: ts.Node, kind: string, specifierNode: ts.Node | undefined): number => violations.push({
     line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
     kind,
     specifier: specifierNode && ts.isStringLiteralLike(specifierNode) ? specifierNode.text : '<非字面量>'
   })
-  const visit = node => {
+  const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node)) {
       if (!node.importClause) report(node, '副作用 import', node.moduleSpecifier)
       else if (!node.importClause.isTypeOnly) report(node, '值 import', node.moduleSpecifier)
@@ -57,13 +58,13 @@ const auditTypeOnlyImports = (file, text) => {
   return { violations, parseErrors }
 }
 
-const kindsOf = text => {
+const kindsOf = (text: string): string[] => {
   const result = auditTypeOnlyImports('sample.ts', text)
   assert.deepEqual(result.parseErrors, [], '自测源码必须可完整解析')
   return result.violations.map(violation => violation.kind)
 }
 
-const selfTestCases = [
+const selfTestCases: [name: string, text: string, expected: string[]][] = [
   ['值 import', "import { join } from 'node:path'", ['值 import']],
   ['默认值 import', "import x from 'y'", ['值 import']],
   ['命名空间值 import', "import * as ns from 'y'", ['值 import']],
@@ -122,8 +123,8 @@ test('模板契约导入：本目录每个源码文件只有类型级依赖', t 
   t.diagnostic(`扫描 ${sources.size} 个文件：${JSON.stringify([...sources.keys()].sort())}`)
   assert.ok(sources.size > 0, `${contractsDirectory} 下一个源码文件都没扫到，路径写错会让门禁恒绿`)
   assert.ok(sources.has('src/module/utils/template-contracts/index.ts'), '模板侧引用的出口 index.ts 必须在扫描范围内')
-  const parseErrors = []
-  const violations = []
+  const parseErrors: string[] = []
+  const violations: string[] = []
   for (const [file, text] of sources) {
     const result = auditTypeOnlyImports(file, text)
     parseErrors.push(...result.parseErrors)

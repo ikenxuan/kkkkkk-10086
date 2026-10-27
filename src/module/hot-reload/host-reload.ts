@@ -7,7 +7,7 @@ import { kkkLogger } from '@/module/utils/primitives/logger'
  * 宿主 loader 单例的模块路径。
  *
  * 只能走相对路径 —— `@/` 到不了宿主树。写成常量再交给 `import()` 是为了绕开 eslint
- * 对 `src/**` 里 `../` 的禁令（`eslint.config.js:155-188`），同 `@/module/loader/host-loader-patch`
+ * 对 `src/**` 里 `../` 的禁令（`eslint.config.ts:155-188`），同 `@/module/loader/host-loader-patch`
  * 的既有写法。
  */
 const HOST_LOADER_MODULE = '../../../../../lib/plugins/loader.js'
