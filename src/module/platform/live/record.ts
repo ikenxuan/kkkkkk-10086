@@ -137,7 +137,7 @@ const resolveBilibiliSource = async (url: string, qn?: number): Promise<LiveSour
       url: pick.url,
       qualityName: pick.qualityName,
       suffix: BILIBILI_LIVE_SUFFIX[pick.format] ?? 'flv',
-      // 原样带上 fetchBilibiliLiveStream 实际用的那份 headers：B站拉流 CDN 校验 Referer，少了就是 403，在 ffmpeg 日志里长得像「地址失效」
+      // pick.headers 是 live-stream.ts 的 liveCdnHeaders 造的拉流 CDN 请求头（Cookie 空串，不是带 ck 的取流接口头）：B站拉流 CDN 校验 Referer，少了就是 403，在 ffmpeg 日志里长得像「地址失效」
       headers: pick.headers,
       name: sanitizeFilenameSegment(`B站直播_${roomId}`),
       title: ''

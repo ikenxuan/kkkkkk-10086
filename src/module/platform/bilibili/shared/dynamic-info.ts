@@ -30,7 +30,7 @@ const { DynamicType } = loadAmagiEnums()
  * @param input.frame - 头像框地址
  * @param input.userShortId - 用户短 ID
  * @param input.shareUrl - 分享链接
- * @param input.dynamicTYPE - 卡片右下角的动态类型文案
+ * @param input.dynamicTYPE - 动态类型文案；用到本函数的五个动态模板都不画它（右下角是二维码），只照上游契约保留，全 ktr 只有 DYNAMIC_TYPE_LIVE_RCMD 读它
  */
 export const buildDynamicAuthorFields = (input: {
   card: Partial<UserCard>
