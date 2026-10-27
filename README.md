@@ -93,7 +93,7 @@ pnpm install
 - 核心版本号相同时：正式版 > `rc` > `beta`。例如 `2.42.0` > `2.42.0-rc.6` > `2.42.0-beta.1`。
 - `rc` 后面的数字只增不减，新的正式版发布后从头计数。
 - `beta` 只在 GitHub Releases 里标为 Pre-release，不推送到任何安装分支。
-- `#kkk更新` 和更新提醒只与当前安装分支的远端比较。
+- `#kkk更新` 只更新当前安装的分支；更新提醒默认也只看它，可在锅巴「额外提醒的渠道」里另外订阅其他分支。
 
 ## 开发说明 🛠️
 
@@ -120,7 +120,7 @@ pnpm install
 pnpm --dir ./plugins/kkkkkk-10086 check
 ```
 
-`pnpm check` 会依次执行代码风格检查、源码类型检查、React 模板类型检查和完整构建。开发期间如需持续编译，可运行：
+`pnpm check` 会依次执行代码风格检查（oxlint + eslint）、源码 / 模板 / 渲染契约 / 测试四套类型检查、完整构建、运行时依赖审计，最后跑单元测试（vitest）和契约测试（node --test）。开发期间如需持续编译，可运行：
 
 ```bash
 pnpm --dir ./plugins/kkkkkk-10086 build:watch
