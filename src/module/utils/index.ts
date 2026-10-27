@@ -55,6 +55,7 @@ export type {
   VideoDownloadOptions
 } from '@/module/utils/primitives/types'
 export { Base } from '@/module/utils/host/Base'
-export { downloadFile, downloadVideo, isRemoteVideoTooLargeForUrlSend, readMessageId, uploadFile, wasMessageSent } from '@/module/utils/host/upload'
+export { downloadFile, downloadVideo, isRemoteVideoTooLargeForUrlSend, readMessageId, uploadFile } from '@/module/utils/host/upload'
+export { wasMessageSent } from '@/module/utils/primitives/send-result'
 // statBotId 住在 host/master-message.ts，这里显式转口是为了保持 `utils/index.js` 的导出面不变（约 20 个测试的 mock 工厂逐项列举导出，少一项就在 import 期直接炸）
 export { statBotId } from '@/module/utils/host/master-message'

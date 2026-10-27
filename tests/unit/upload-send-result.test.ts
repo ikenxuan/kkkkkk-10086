@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-// host/upload.ts 依赖 Base，渲染链会加载宿主配置；测试用替身隔离这条宿主边。
+// readMessageId 所在的 host/upload.ts 依赖 Base，渲染链会加载宿主配置，用替身隔离这条宿主边；wasMessageSent 在零宿主依赖的 primitives，用不着它们。
 vi.mock('../../src/runtime/config', () => ({
   default: { masterQQ: [] }
 }))
@@ -9,7 +9,8 @@ vi.mock('../../src/module/utils/render/Render', () => ({
   Render: vi.fn()
 }))
 
-import { readMessageId, wasMessageSent } from '../../src/module/utils/host/upload'
+import { readMessageId } from '../../src/module/utils/host/upload'
+import { wasMessageSent } from '../../src/module/utils/primitives/send-result'
 
 /**
  * 回归：视频被发了两遍。

@@ -84,17 +84,6 @@ vi.mock('../../src/module/platform/xiaohongshu/parse/live-photo', () => ({
 
 // comments.js 不打桩：桩掉 buildRenderComments 就验不到「置顶排在前面」；它只依赖 richtext 与类型，表情列表拿 { success: true } 时自然返回 []
 
-// 镜像 host/upload.ts 的 wasMessageSent：非对象不算发出，标量 message_id 看真假，数组非空算发出，带 error 且无发出记录算失败
-const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
-  if (typeof status !== 'object' || status === null) return false
-  const { message_id, data, error } = status as Record<string, unknown>
-  if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
-  if (Array.isArray(message_id) && message_id.length > 0) return true
-  if (Array.isArray(data) && data.length > 0) return true
-  if (Array.isArray(error) || (error !== undefined && error !== null)) return false
-  return true
-})
-
 vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
@@ -106,8 +95,7 @@ vi.mock('../../src/module/utils/host/Base', () => ({
 }))
 
 vi.mock('../../src/module/utils/host/upload', () => ({
-  downloadVideo: downloadVideoMock,
-  wasMessageSent: wasMessageSentStub
+  downloadVideo: downloadVideoMock
 }))
 
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
