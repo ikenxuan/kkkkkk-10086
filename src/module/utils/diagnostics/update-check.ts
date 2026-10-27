@@ -17,10 +17,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { DataPath, PluginPath } from '@/dir'
-import { getInstallState } from '@/module/tooling/release-channel'
+import { getInstallState, type ReleaseChannel, resolveChannel } from '@/module/tooling/release-channel'
 
+import { UPDATE_NOTIFY_CHANNELS } from '@/module/utils/config/app-config'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { isRecord } from '@/module/utils/primitives/record'
+import type { UpdateNotifyChannel } from '@/types/config'
 import Version from './Version'
 
 /** 本地 git 查询的超时，和 `release-channel.ts` 的 GIT_TIMEOUT_MS 取同一个量级 */
@@ -37,19 +39,24 @@ const FETCH_TIMEOUT_MS = 30_000
 
 const stateFile = (): string => path.join(DataPath, 'update-check', 'state.json')
 
+/** 每个渠道一把提醒锁，值是该渠道已经提醒过主人的版本号 */
+type UpdateLocks = Partial<Record<UpdateNotifyChannel, string>>
+
 /** 状态文件的落盘形状。字段全部可选：旧文件缺字段时只降级，不作废整份状态。 */
 interface UpdateStateFile {
-  /** 最后一次查到的远端 `package.json` 版本号 */
+  /** 最后一次查到的自家跟踪分支 `package.json` 版本号 */
   remoteVersion?: string
   /** 查的那一刻本地是哪个版本，只用于排查 */
   localVersion?: string
   /** 查询时刻（毫秒纪元） */
   checkedAt?: number
   /**
-   * 提醒锁：已经就这个远端版本提醒过主人。
-   * 和状态放同一份 JSON 而不是新建 sqlite 表 —— 它就是一个字符串，
+   * 各渠道的提醒锁：该渠道已经就这个版本提醒过主人。
+   * 和状态放同一份 JSON 而不是新建 sqlite 表 —— 它就是几个字符串，
    * 而 `db/` 那层是解析分支才动态 import 的重依赖。
    */
+  locks?: UpdateLocks
+  /** 旧版的单把锁，只读不写；{@link checkRemoteVersion} 把它迁到当前渠道 */
   lockedVersion?: string | null
 }
 
@@ -71,6 +78,14 @@ export interface UpdateState {
  */
 export type UpdateCheckStatus = 'update' | 'locked' | 'latest' | 'unknown'
 
+/** 额外订阅的渠道上比本地与自家远端都新的版本 */
+export interface CrossChannelUpdate {
+  channel: UpdateNotifyChannel
+  version: string
+  /** 锁的语义与自家渠道相同：`locked` 是这个版本已经提醒过 */
+  status: 'update' | 'locked'
+}
+
 /** {@link checkRemoteVersion} 的结论 */
 export interface UpdateCheckResult {
   status: UpdateCheckStatus
@@ -79,6 +94,44 @@ export interface UpdateCheckResult {
   remoteVersion: string | null
   /** `unknown` 的原因，供调用方打日志 */
   reason?: string
+  /** 自家那条线上落在 (local, remote] 的版本数，remote 自己保底算 1；`latest` / `unknown` 时为 0 */
+  lagVersionCount: number
+  /** 按 {@link UPDATE_NOTIFY_CHANNELS} 的顺序排列 */
+  crossChannel: CrossChannelUpdate[]
+  /** 有额外订阅、但 tag 查询失败时的原因 */
+  crossChannelError?: string
+}
+
+/** 发布渠道 → 订阅键：preview 产物盖 `-rc.N`，dev 的预发布号是 `-beta.N` */
+const OWN_KEY: Record<ReleaseChannel, UpdateNotifyChannel> = { Stable: 'stable', Preview: 'rc', Dev: 'beta' }
+
+/**
+ * 算 lag 时每条线认哪几组 tag。
+ *
+ * dev 线要并上 stable：dev 的 package.json 在 beta 与正式号之间交替，只数 beta 会漏掉中间发过的正式版。
+ */
+const LAG_LINE: Record<UpdateNotifyChannel, readonly UpdateNotifyChannel[]> = {
+  stable: ['stable'],
+  rc: ['rc'],
+  beta: ['beta', 'stable']
+}
+
+/** 只认 workflow 打出来的三种 tag：`vX.Y.Z`、`vX.Y.Z-rc.N`、`vX.Y.Z-beta.N`，canary 和残缺号一律丢弃 */
+const RELEASE_TAG = /^refs\/tags\/v(\d+\.\d+\.\d+(?:-(rc|beta)\.\d+)?)$/
+
+/**
+ * 把 `git ls-remote --tags --refs` 的输出按渠道分组。
+ *
+ * @param raw ls-remote 的 stdout，每行 `<sha>\t<ref>`
+ * @returns 三组版本号（不带 `v`），组内不排序
+ */
+const groupTags = (raw: string): Record<UpdateNotifyChannel, string[]> => {
+  const groups: Record<UpdateNotifyChannel, string[]> = { stable: [], rc: [], beta: [] }
+  for (const line of raw.split('\n')) {
+    const match = RELEASE_TAG.exec(line.slice(line.indexOf('\t') + 1).trim())
+    if (match?.[1]) groups[match[2] === 'rc' || match[2] === 'beta' ? match[2] : 'stable'].push(match[1])
+  }
+  return groups
 }
 
 /**
@@ -164,6 +217,17 @@ const compareIdentifier = (a: string, b: string): number => {
 
 let cachedState: UpdateStateFile | null | undefined
 
+/** 只收三个渠道键上的非空字符串；数组、数字值、未知键（如 `canary`）都丢掉，写回时自然消失 */
+const readLocks = (raw: unknown): UpdateLocks => {
+  const locks: UpdateLocks = {}
+  if (!isRecord(raw)) return locks
+  for (const channel of UPDATE_NOTIFY_CHANNELS) {
+    const value = raw[channel]
+    if (typeof value === 'string' && value) locks[channel] = value
+  }
+  return locks
+}
+
 /** 读状态文件。文件不存在、半截 JSON、权限问题一律归一成「没有状态」，不抛。 */
 const readStateFile = (): UpdateStateFile | null => {
   if (cachedState !== undefined) return cachedState
@@ -176,6 +240,7 @@ const readStateFile = (): UpdateStateFile | null => {
         remoteVersion: typeof raw.remoteVersion === 'string' ? raw.remoteVersion : undefined,
         localVersion: typeof raw.localVersion === 'string' ? raw.localVersion : undefined,
         checkedAt: typeof raw.checkedAt === 'number' && Number.isFinite(raw.checkedAt) ? raw.checkedAt : undefined,
+        locks: readLocks(raw.locks),
         lockedVersion: typeof raw.lockedVersion === 'string' ? raw.lockedVersion : null
       }
     }
@@ -257,22 +322,27 @@ let checking = false
  * 查远端版本并把结论写进状态文件。定时任务和 `#kkk检查更新` 都走它。
  *
  * 提醒锁语义照上游 `packages/core/src/apps/update.ts`：同一个远端版本只提醒一次，
- * 更新的远端版本会重新提醒，本地版本追上或超过锁定版本就解锁。
+ * 更新的远端版本会重新提醒，本地版本追上或超过锁定版本就解锁。每个渠道各一把锁。
  *
+ * 自家渠道比跟踪分支的 `package.json`，那就是 `#kkk更新` 实际会拉到的东西；
+ * 额外订阅的渠道比远端 tag，只有比本地和自家远端都新才算，自家分支能拿到的就不劝人换分支。
+ *
+ * @param subscribed 额外订阅的渠道；自家渠道总会检查，列进来也只算一次
  * @returns 这一轮的结论；`unknown` 的 reason 里带着测不出来的原因
  */
-export const checkRemoteVersion = async (): Promise<UpdateCheckResult> => {
+export const checkRemoteVersion = async (subscribed: readonly UpdateNotifyChannel[] = []): Promise<UpdateCheckResult> => {
   const localVersion = Version.version
   const unknown = (reason: string): UpdateCheckResult =>
-    ({ status: 'unknown', localVersion, remoteVersion: null, reason })
+    ({ status: 'unknown', localVersion, remoteVersion: null, reason, lagVersionCount: 0, crossChannel: [] })
 
   // 网络那一跳最长 FETCH_TIMEOUT_MS，定时任务撞上没跑完的一轮时不要再叠一次 fetch
   if (checking) return unknown('上一轮更新检测还没结束')
   checking = true
 
   try {
+    const install = getInstallState()
     // 压缩包安装时 git 探测回答的是宿主 Yunzai 仓库的状态，跟插件版本无关；判据借 getInstallState 的 source，它为 'metadata' 正是 release-channel 里没导出的 ownsGitRepo() 为 false
-    if (getInstallState().source !== 'git') return unknown('不是 git 安装，测不出远端版本')
+    if (install.source !== 'git') return unknown('不是 git 安装，测不出远端版本')
 
     const upstream = await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], GIT_TIMEOUT_MS)
     if (!upstream) return unknown('当前分支没有配 upstream，无从取远端版本')
@@ -292,37 +362,80 @@ export const checkRemoteVersion = async (): Promise<UpdateCheckResult> => {
     if (!remoteVersion) return unknown('远端 package.json 里没有 version')
 
     const hasUpdate = isSemverGreater(remoteVersion, localVersion)
-    let locked = readStateFile()?.lockedVersion ?? null
-    // 本地版本追上或超过锁定版本就解锁（上游的 db.del(UPDATE_LOCK_KEY)）
-    if (locked && !isSemverGreater(locked, localVersion)) locked = null
+    // 不用 getReleaseChannel()：它见本地改动就降成 Dev，而这里要的是跟踪的那条远端分支
+    const own = OWN_KEY[resolveChannel(install.branch)]
+    const extras = subscribed.filter(channel => channel !== own)
 
-    let status: UpdateCheckStatus
-    if (!hasUpdate) {
-      status = 'latest'
-    } else if (locked && !isSemverGreater(remoteVersion, locked)) {
-      status = 'locked'
-    } else {
-      status = 'update'
-      locked = remoteVersion
+    // 订阅为空且已是最新的默认用户不多发任何网络请求；ls-remote 只读远端 ref，不动对象库，上面禁浅克隆那条约束不受影响
+    const rawTags = extras.length > 0 || hasUpdate
+      ? await runGit(['ls-remote', '--tags', '--refs', remote], FETCH_TIMEOUT_MS)
+      : null
+    const tags = rawTags === null ? null : groupTags(rawTags)
+
+    const previous = readStateFile()
+    const locks: UpdateLocks = { ...previous?.locks }
+    // 旧锁只可能来自「preview 与 master 同号」的年代，归给当前渠道不会挡住任何真提醒
+    if (locks[own] === undefined && previous?.lockedVersion) locks[own] = previous.lockedVersion
+    for (const channel of UPDATE_NOTIFY_CHANNELS) {
+      const lockedVersion = locks[channel]
+      // 本地版本追上或超过锁定版本就解锁（上游的 db.del(UPDATE_LOCK_KEY)）
+      if (lockedVersion && !isSemverGreater(lockedVersion, localVersion)) delete locks[channel]
     }
 
-    writeStateFile({ remoteVersion, localVersion, checkedAt: Date.now(), lockedVersion: locked })
-    return { status, localVersion, remoteVersion }
+    const settle = (channel: UpdateNotifyChannel, version: string): 'update' | 'locked' => {
+      const lockedVersion = locks[channel]
+      if (lockedVersion && !isSemverGreater(version, lockedVersion)) return 'locked'
+      locks[channel] = version
+      return 'update'
+    }
+
+    const status: UpdateCheckStatus = hasUpdate ? settle(own, remoteVersion) : 'latest'
+
+    const crossChannel: CrossChannelUpdate[] = []
+    for (const channel of UPDATE_NOTIFY_CHANNELS) {
+      if (!tags || !extras.includes(channel)) continue
+      const newest = tags[channel].reduce<string | null>((max, version) => (max === null || isSemverGreater(version, max) ? version : max), null)
+      if (newest && isSemverGreater(newest, localVersion) && isSemverGreater(newest, remoteVersion)) {
+        crossChannel.push({ channel, version: newest, status: settle(channel, newest) })
+      }
+    }
+
+    const pool = new Set([remoteVersion, ...(tags ? LAG_LINE[own].flatMap(line => tags[line]) : [])])
+    const lagVersionCount = hasUpdate
+      ? [...pool].filter(version => isSemverGreater(version, localVersion) && !isSemverGreater(version, remoteVersion)).length
+      : 0
+
+    // 先写锁再交给调用方发消息（与上游一致）：渲染或发送失败时，下一轮不会重推同一个版本
+    writeStateFile({ remoteVersion, localVersion, checkedAt: Date.now(), locks })
+    return {
+      status,
+      localVersion,
+      remoteVersion,
+      lagVersionCount,
+      crossChannel,
+      ...(extras.length > 0 && tags === null ? { crossChannelError: 'git ls-remote 失败，网络或凭据问题' } : {})
+    }
   } finally {
     checking = false
   }
 }
 
 /**
- * 清掉提醒锁。更新装完之后调它，别让下一个版本的提醒被上一次的锁挡住。
+ * 清掉所有渠道的提醒锁。更新装完之后调它，别让下一个版本的提醒被上一次的锁挡住。
  *
  * 只动锁不动 remoteVersion：页脚的 hasUpdate 是现算的，更新完 `Version.version`
  * 立刻变新，提示自己就熄了。
  */
 export const clearUpdateLock = (): void => {
   const previous = readStateFile()
-  if (!previous?.lockedVersion) return
-  writeStateFile({ ...previous, lockedVersion: null })
+  if (!previous || (!previous.lockedVersion && !Object.keys(previous.locks ?? {}).length)) return
+  // 逐个列字段而不是展开 previous：展开会把旧的 lockedVersion 带回文件
+  writeStateFile({
+    remoteVersion: previous.remoteVersion,
+    localVersion: previous.localVersion,
+    checkedAt: previous.checkedAt,
+    locks: {}
+  })
 }
 
 /** 仅供测试：清掉状态缓存和「正在检查」标记 */

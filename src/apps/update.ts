@@ -3,11 +3,18 @@ import { execFileSync } from 'node:child_process'
 import { PluginPath } from '@/dir'
 import { getInstallState, getReleaseChannel, resolveChannel } from '@/module/tooling/release-channel'
 import { Config, Render } from '@/module/utils/index'
+import { getUpdateNotifyChannels } from '@/module/utils/config/app-config'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { checkRemoteVersion, getUpdateState, type UpdateCheckResult } from '@/module/utils/diagnostics/update-check'
+import {
+  checkRemoteVersion,
+  type CrossChannelUpdate,
+  getUpdateState,
+  type UpdateCheckResult
+} from '@/module/utils/diagnostics/update-check'
 import Version from '@/module/utils/diagnostics/Version'
 // 宿主导出的类名是小写的 update，这里改名以便与本文件的 update 方法区分
 import { update as HostUpdate } from '@/runtime/update'
+import type { UpdateNotifyChannel } from '@/types/config'
 import type { CommandEvent } from '@/types/message'
 import type { PluginTask } from 'trss-yunzai'
 
@@ -29,6 +36,13 @@ const REMOTE_RANGE = 'HEAD..@{upstream}'
 
 /** 更新检测的定时间隔：每 6 小时（秒 分 时 日 月 星期） */
 const CHECK_CRON = '0 0 */6 * * *'
+
+/** 渠道的展示名与安装分支；标签照抄上游 `apps/update.ts` 的 UPDATE_CHANNEL_LABELS */
+const CHANNEL_TEXT: Record<UpdateNotifyChannel, { label: string, branch: string }> = {
+  stable: { label: '正式版', branch: 'master' },
+  rc: { label: '预览版', branch: 'preview' },
+  beta: { label: '测试版', branch: 'dev' }
+}
 
 /**
  * 读插件目录的 git 提交。
@@ -129,6 +143,7 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
     Tip: true,
     localVersion: result.localVersion,
     remoteVersion,
+    lagVersionCount: result.lagVersionCount,
     // 不用 getReleaseChannel()：它见本地改动就降成 Dev，而「更新频道」说的是要拉的那条远端分支
     channel: resolveChannel(getInstallState().branch)
   })
@@ -139,6 +154,32 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
 
   // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉（实测现场记在 `utils/host/master-message.ts:88-102`）
   return [text, ...img]
+}
+
+/**
+ * 「其他分支有新版本」的文字提醒，与 {@link buildUpdateNotice} 分开发。
+ *
+ * 不出卡片：卡片文案写死了「发送 #kkk更新」，而 `#kkk更新` 只拉当前安装的分支，跨渠道的版本靠它拿不到。
+ * 切换命令与 README「切换已安装的分支」逐字相同，只换分支名 —— 聊天里点不开 README 的锚点。
+ *
+ * @param localVersion 当前安装的版本
+ * @param updates 要列出的跨渠道版本，由调用方按场景过滤好，至少一条
+ * @returns 整条文案
+ */
+const buildCrossChannelNotice = (localVersion: string, updates: CrossChannelUpdate[]): string => {
+  const target = CHANNEL_TEXT[updates[0]?.channel ?? 'stable'].branch
+  return [
+    `其他分支有新版本（当前安装 ${getInstallState().branch ?? '未知分支'}：${localVersion}）`,
+    ...updates.map(({ channel, version }) => channel === 'beta'
+      ? `· ${CHANNEL_TEXT.beta.label}（dev 源码分支，需自行构建）：${version}`
+      : `· ${CHANNEL_TEXT[channel].label}（${CHANNEL_TEXT[channel].branch}）：${version}`),
+    '#kkk更新 只会更新当前安装的分支。要换分支，在插件目录执行：',
+    `git remote set-branches --add origin ${target}`,
+    `git fetch --depth=1 origin ${target}`,
+    `git checkout -B ${target} origin/${target}`,
+    ...(updates.length > 1 ? ['换成其他分支同理，把三处分支名替换掉即可。'] : []),
+    '然后在 Yunzai 根目录执行 pnpm install 并重启。详见 README「切换已安装的分支」'
+  ].join('\n')
 }
 
 /**
@@ -252,13 +293,15 @@ export class kkkUpdate extends plugin<'message'> {
    */
   private async checkUpdateTask (): Promise<void> {
     try {
-      const result = await checkRemoteVersion()
-      if (result.status !== 'update') {
+      const result = await checkRemoteVersion(getUpdateNotifyChannels(Config.app))
+      const crossUpdates = result.crossChannel.filter(item => item.status === 'update')
+      if (result.status === 'update') {
+        await sendToMaster(await buildUpdateNotice(result))
+      } else {
         // locked 是「这个版本已经提醒过」，latest / unknown 更没什么可说的：定时任务路径上多发一条就是给主人刷屏，网络不通尤其会天天撞上。
         kkkLogger.debug(`[更新检测] 本轮结论 ${result.status}${result.reason ? `：${result.reason}` : ''}`)
-        return
       }
-      await sendToMaster(await buildUpdateNotice(result))
+      if (crossUpdates.length) await sendToMaster([buildCrossChannelNotice(result.localVersion, crossUpdates)])
     } catch (error: unknown) {
       kkkLogger.error('[更新检测] 定时检测出错', error)
     }
@@ -268,17 +311,18 @@ export class kkkUpdate extends plugin<'message'> {
   async checkUpdate (e: CommandEvent): Promise<boolean> {
     if (!e.isMaster) return false
 
-    const result = await checkRemoteVersion()
+    const result = await checkRemoteVersion(getUpdateNotifyChannels(Config.app))
     // locked 只表示「定时任务已经提醒过这个版本」，主人主动问的时候那跟他无关，所以和 update 一样出卡片
     if (result.status === 'update' || result.status === 'locked') {
       await e.reply!(await buildUpdateNotice(result))
-      return true
-    }
-    if (result.status === 'latest') {
+    } else if (result.status === 'latest') {
       await e.reply!(`当前已是最新版本 ${result.localVersion}`)
-      return true
+    } else {
+      await e.reply!(`检查更新失败：${result.reason ?? '未知原因'}`)
     }
-    await e.reply!(`检查更新失败：${result.reason ?? '未知原因'}`)
+    // 跨渠道的 locked 也列出来，理由同上
+    if (result.crossChannel.length) await e.reply!(buildCrossChannelNotice(result.localVersion, result.crossChannel))
+    if (result.crossChannelError) await e.reply!(`其他渠道的版本查询失败（${result.crossChannelError}）`)
     return true
   }
 
@@ -287,7 +331,7 @@ export class kkkUpdate extends plugin<'message'> {
    *
    * 这里不调 `clearUpdateLock()`：`up.update()` 是异步且不返回结果的（下面那行没有 await，
    * 宿主也不给结论），装成功没成功判断不出来。而提醒锁本来就不会挡住新版本 ——
-   * `checkRemoteVersion` 在本地版本追上锁定版本时会自己解锁（`update-check.ts:299`）。
+   * `checkRemoteVersion` 在本地版本追上锁定版本时会自己解锁（`update-check.ts` 的解锁规则，每个渠道各一把锁）。
    * 反过来在这里盲清锁，只会让更新失败的用户每 6 小时再收一次同一条提醒。
    */
   update (e: CommandEvent): boolean {

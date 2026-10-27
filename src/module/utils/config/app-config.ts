@@ -1,7 +1,7 @@
-import type { AppConfig } from '@/types/config'
+import type { AppConfig, UpdateNotifyChannel } from '@/types/config'
 
 /**
- * `app.yaml` 里那几个新旧同义键的读取规则。
+ * `app.yaml` 里不能裸读的那几个键（新旧同义键、手写的数组）的读取规则。
  *
  * 单独一个文件、不进 `utils/index` 的桶：`apps/*.ts` 的单测普遍用
  * `vi.mock('utils/index.js')` 把整个桶换成手写字面量，往桶里加导出会让
@@ -27,3 +27,22 @@ export const isVideoToolEnabled = (app: AppConfig | undefined): boolean =>
  */
 export const isDefaultTool = (app: AppConfig | undefined): boolean =>
   getConfigValue(app?.defaulttool, app?.videoTool) !== false
+
+/** 可订阅的更新渠道，顺序就是提醒文案里的排列顺序 */
+export const UPDATE_NOTIFY_CHANNELS = ['stable', 'rc', 'beta'] as const satisfies readonly UpdateNotifyChannel[]
+
+/**
+ * 额外订阅了哪些渠道的更新提醒。
+ *
+ * 不能直接读 `app.UpdateNotifyChannels`：用户 yaml 是手写的，只写了键没写值时是 `null`，
+ * 浅合并（`Config.ts` 的 `{ ...默认, ...用户 }`）会拿它盖掉默认的 `[]`；写错的值也照样进来。
+ * 所以这里只认三个合法值、大小写不放宽，去重后按 {@link UPDATE_NOTIFY_CHANNELS} 的顺序输出。
+ *
+ * @param app `Config.app`
+ * @returns 归一后的订阅列表；没配、配错时为空数组
+ */
+export const getUpdateNotifyChannels = (app: AppConfig | undefined): UpdateNotifyChannel[] => {
+  const raw: unknown = app?.UpdateNotifyChannels
+  if (!Array.isArray(raw)) return []
+  return UPDATE_NOTIFY_CHANNELS.filter(channel => raw.includes(channel))
+}

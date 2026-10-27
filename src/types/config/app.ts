@@ -4,12 +4,17 @@ export interface AmbientCoverConfig {
   overlayMiddleOpacity?: number
 }
 
+/** 更新提醒的渠道：stable 对应 master，rc 对应 preview，beta 对应 dev 源码 */
+export type UpdateNotifyChannel = 'stable' | 'rc' | 'beta'
+
 export interface AppConfig {
   videotool?: boolean
   videoTool?: boolean
   defaulttool?: boolean
   removeCache?: boolean
   updateCheck?: boolean
+  /** 额外订阅的更新渠道，当前安装的渠道不必列出 */
+  UpdateNotifyChannels?: UpdateNotifyChannel[]
   priority?: number
   sendforwardmsg?: boolean
   /** 主题：0 按时间自动切换，1 浅色，2 深色，3 智能场景（根据封面） */

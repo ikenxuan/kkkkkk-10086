@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CommandEvent } from '../../src/types/message'
@@ -38,8 +41,13 @@ vi.mock('../../src/module/utils/index', () => ({
   Render: doubles.render
 }))
 
+// 结论里 lagVersionCount / crossChannel 是必填的：各用例只摆自己关心的字段，其余在这里补默认值
 vi.mock('../../src/module/utils/diagnostics/update-check', () => ({
-  checkRemoteVersion: doubles.checkRemoteVersion,
+  checkRemoteVersion: async (...args: unknown[]) => ({
+    lagVersionCount: 0,
+    crossChannel: [],
+    ...await doubles.checkRemoteVersion(...args)
+  }),
   getUpdateState: doubles.getUpdateState
 }))
 
@@ -109,7 +117,7 @@ const sendMasterMsg = vi.fn(async (_segments: unknown) => undefined)
 
 beforeEach(() => {
   vi.clearAllMocks()
-  config.app = { updateCheck: true }
+  config.app = { updateCheck: true, UpdateNotifyChannels: [] }
   globalWithHost.Bot = { sendMasterMsg }
   doubles.execFileSync.mockReturnValue(gitLog('abc1234||2026-01-02 03:04:05||feat: 新东西'))
   doubles.render.mockResolvedValue([{ type: 'image', file: 'base64://x' }])
@@ -486,5 +494,170 @@ describe('#kkk更新帮助', () => {
     const checkedAt = String((params.remote as Record<string, unknown>).checkedAt)
     expect(checkedAt).toMatch(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)
     expect(checkedAt).toContain('2026')
+  })
+})
+
+describe('跨渠道提醒（定时任务）', () => {
+  const runTask = async (): Promise<void> => {
+    const fnc = tasksOf(new KkkUpdate())[0]?.fnc
+    expect(typeof fnc).toBe('function')
+    await (fnc as () => Promise<void>)()
+  }
+
+  /** 第 n 次 sendMasterMsg 的首段文案 */
+  const sentText = (n: number): string => String((sendMasterMsg.mock.calls[n]?.[0] as unknown[] | undefined)?.[0])
+
+  /** 今天的自家提醒文案，一字不差 */
+  const OWN_NOTICE = ['检测到 kkkkkk-10086 有新版本', '当前版本：2.41.0', '最新版本：2.42.0', '发送 #kkk更新 即可更新'].join('\n')
+
+  it('自家 latest、跨渠道一条 update：只发跨渠道那条，附三条切换命令', async () => {
+    doubles.getInstallState.mockReturnValue({ branch: 'preview', dirty: false, ahead: 0, source: 'git' })
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: '2.41.0',
+      crossChannel: [{ channel: 'stable', version: '2.42.0', status: 'update' }]
+    })
+
+    await runTask()
+
+    expect(sendMasterMsg).toHaveBeenCalledTimes(1)
+    const text = sentText(0)
+    expect(text).toContain('当前安装 preview：2.41.0')
+    expect(text).toContain('正式版（master）：2.42.0')
+    expect(text).toContain('git remote set-branches --add origin master')
+    expect(text).toContain('git fetch --depth=1 origin master')
+    expect(text).toContain('git checkout -B master origin/master')
+    // 自家那条 debug 日志照打
+    expect(doubles.loggerDebug).toHaveBeenCalled()
+  })
+
+  it('自家 update、跨渠道 update：发两条，第一条与只有自家时逐字相同', async () => {
+    doubles.render.mockResolvedValue(false)
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'update',
+      localVersion: '2.41.0',
+      remoteVersion: '2.42.0',
+      crossChannel: [{ channel: 'rc', version: '2.42.1-rc.3', status: 'update' }]
+    })
+
+    await runTask()
+
+    expect(sendMasterMsg).toHaveBeenCalledTimes(2)
+    expect(sendMasterMsg.mock.calls[0]?.[0]).toEqual([OWN_NOTICE])
+    expect(sentText(1)).toContain('预览版（preview）：2.42.1-rc.3')
+  })
+
+  it('跨渠道只有 locked 时一条都不发', async () => {
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: '2.41.0',
+      crossChannel: [{ channel: 'stable', version: '2.42.0', status: 'locked' }]
+    })
+
+    await runTask()
+
+    expect(sendMasterMsg).not.toHaveBeenCalled()
+  })
+
+  it('定时任务按归一后的订阅列表查，大小写不对、重复的都丢掉', async () => {
+    config.app = { updateCheck: true, UpdateNotifyChannels: ['rc', 'rc', 'Stable'] }
+    doubles.checkRemoteVersion.mockResolvedValue({ status: 'latest', localVersion: '2.41.0', remoteVersion: '2.41.0' })
+
+    await runTask()
+
+    expect(doubles.checkRemoteVersion).toHaveBeenCalledWith(['rc'])
+  })
+
+  it('提醒卡带上 checkRemoteVersion 算好的 lagVersionCount', async () => {
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'update', localVersion: '2.41.0', remoteVersion: '2.42.0', lagVersionCount: 3
+    })
+
+    await runTask()
+
+    const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(params.lagVersionCount).toBe(3)
+  })
+})
+
+describe('跨渠道提醒（#kkk检查更新）', () => {
+  const event = (): { e: CommandEvent, reply: ReturnType<typeof vi.fn> } => {
+    const reply = vi.fn(async (_message: unknown) => undefined)
+    return { e: { isMaster: true, msg: '#kkk检查更新', reply } as unknown as CommandEvent, reply }
+  }
+
+  it('自家 latest、跨渠道 locked：两次回复，第一次原文不动', async () => {
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: '2.41.0',
+      crossChannel: [{ channel: 'stable', version: '2.42.0', status: 'locked' }]
+    })
+    const { e, reply } = event()
+
+    expect(await new KkkUpdate().checkUpdate(e)).toBe(true)
+
+    expect(reply).toHaveBeenCalledTimes(2)
+    expect(reply.mock.calls[0]?.[0]).toBe('当前已是最新版本 2.41.0')
+    expect(String(reply.mock.calls[1]?.[0])).toContain('正式版（master）：2.42.0')
+  })
+
+  it('订阅非空但 ls-remote 失败时追加一句', async () => {
+    config.app = { updateCheck: true, UpdateNotifyChannels: ['rc'] }
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: '2.41.0',
+      crossChannelError: 'git ls-remote 失败，网络或凭据问题'
+    })
+    const { e, reply } = event()
+
+    await new KkkUpdate().checkUpdate(e)
+
+    expect(doubles.checkRemoteVersion).toHaveBeenCalledWith(['rc'])
+    expect(reply).toHaveBeenCalledTimes(2)
+    expect(reply.mock.calls[1]?.[0]).toBe('其他渠道的版本查询失败（git ls-remote 失败，网络或凭据问题）')
+  })
+
+  it('多渠道按序列出，beta 标成需自行构建，切换命令只写第一个分支', async () => {
+    doubles.getInstallState.mockReturnValue({ branch: null, dirty: null, ahead: null, source: 'git' })
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: '2.41.0',
+      crossChannel: [
+        { channel: 'rc', version: '2.42.1-rc.3', status: 'update' },
+        { channel: 'beta', version: '2.43.0-beta.1', status: 'update' }
+      ]
+    })
+    const { e, reply } = event()
+
+    await new KkkUpdate().checkUpdate(e)
+
+    const lines = String(reply.mock.calls[1]?.[0]).split('\n')
+    expect(lines[0]).toBe('其他分支有新版本（当前安装 未知分支：2.41.0）')
+    expect(lines[1]).toBe('· 预览版（preview）：2.42.1-rc.3')
+    expect(lines[2]).toBe('· 测试版（dev 源码分支，需自行构建）：2.43.0-beta.1')
+    expect(lines).toContain('git checkout -B preview origin/preview')
+    expect(lines.some(line => line.startsWith('换成其他分支同理'))).toBe(true)
+  })
+
+  it('切换命令与 README「切换已安装的分支」逐字相同（分支名换回 master）', async () => {
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: '2.41.0',
+      crossChannel: [{ channel: 'stable', version: '2.42.0', status: 'update' }]
+    })
+    const { e, reply } = event()
+
+    await new KkkUpdate().checkUpdate(e)
+
+    const readme = readFileSync(fileURLToPath(new URL('../../README.md', import.meta.url)), 'utf8')
+    const commands = String(reply.mock.calls[1]?.[0]).split('\n').filter(line => line.startsWith('git '))
+    expect(commands).toHaveLength(3)
+    for (const command of commands) expect(readme, command).toContain(command)
   })
 })

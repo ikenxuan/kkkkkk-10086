@@ -36,7 +36,11 @@ const releaseChannelMock = vi.hoisted(() => ({
   getInstallState: vi.fn()
 }))
 
-vi.mock('../../src/module/tooling/release-channel', () => releaseChannelMock)
+// resolveChannel 用真的：自家渠道键（master→stable、preview→rc、dev→beta）就是从它推出来的
+vi.mock('../../src/module/tooling/release-channel', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/module/tooling/release-channel')>(),
+  getInstallState: releaseChannelMock.getInstallState
+}))
 
 // Version.version 真去读 package.json（还有宿主根那份），这里按用例需要摆本地版本号
 const versionMock = vi.hoisted(() => ({ value: '2.41.0' }))
@@ -85,12 +89,14 @@ const readState = (): Record<string, unknown> =>
  * 按 git 参数摆好每条命令的结果。
  *
  * `null` 表示那条命令失败（execFile 回调收到 error），被测代码据此降级。
- * 匹配只看参数首词加特征：`fetch` / `rev-parse` / `show` 三条就够。
+ * 匹配只看参数首词加特征：`fetch` / `rev-parse` / `show` / `ls-remote` 四条就够。
+ * `lsRemote` 不传时那条命令也按失败处理，跨渠道发现为空、lag 退回保底值。
  */
 const stubGit = (responses: {
   upstream?: string | null
   fetch?: string | null
   show?: string | null
+  lsRemote?: string | null
 }): void => {
   childProcessMock.execFile.mockImplementation((
     _file: string,
@@ -102,6 +108,7 @@ const stubGit = (responses: {
       if (args[0] === 'rev-parse') return responses.upstream
       if (args[0] === 'fetch') return responses.fetch
       if (args[0] === 'show') return responses.show
+      if (args[0] === 'ls-remote') return responses.lsRemote
       return null
     }
     const value = pick()
@@ -115,6 +122,17 @@ const stubGit = (responses: {
 
 /** 远端 package.json 的最小形状 */
 const remotePkg = (version: string): string => JSON.stringify({ name: 'kkkkkk-10086', version })
+
+/** `git ls-remote --tags --refs` 的输出形状：`<sha>\t<ref>`，传入的是 ref 全名 */
+const lsRemote = (...refs: string[]): string => refs.map((ref, i) => `${String(i).padStart(40, '0')}\t${ref}`).join('\n')
+
+/** 按版本号造 `refs/tags/v<版本>` 的 ls-remote 输出 */
+const tagList = (...versions: string[]): string => lsRemote(...versions.map(version => `refs/tags/v${version}`))
+
+/** 每个跟踪分支对应的安装状态；渠道只看 branch */
+const installOn = (branch: string): void => {
+  releaseChannelMock.getInstallState.mockReturnValue({ branch, dirty: false, ahead: 0, source: 'git' })
+}
 
 beforeAll(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), 'kkk-update-check-'))
@@ -167,6 +185,20 @@ describe('isSemverGreater', () => {
   it('空串一律返回 false，别把「读不到版本」当成有更新', () => {
     expect(isSemverGreater('', '2.41.0')).toBe(false)
     expect(isSemverGreater('2.42.0', '')).toBe(false)
+  })
+
+  it('同核心号下 rc 大于 beta：字母标识符按 ASCII 比，与后面的数字无关', () => {
+    expect(isSemverGreater('2.42.0-rc.3', '2.42.0-beta.7')).toBe(true)
+    expect(isSemverGreater('2.42.0-beta.7', '2.42.0-rc.3')).toBe(false)
+    expect(isSemverGreater('2.42.0-rc.10', '2.42.0-rc.9')).toBe(true)
+    expect(isSemverGreater('2.42.0', '2.42.0-rc.6')).toBe(true)
+    // 核心号先比：下一版的 beta.0 也大于上一版的任何 rc
+    expect(isSemverGreater('2.42.0-beta.0', '2.41.1-rc.16')).toBe(true)
+  })
+
+  it('同一个预发布号不算更新', () => {
+    expect(isSemverGreater('2.42.0-rc.6', '2.42.0-rc.6')).toBe(false)
+    expect(isSemverGreater('2.42.0-beta.1', '2.42.0-beta.1')).toBe(false)
   })
 })
 
@@ -231,12 +263,16 @@ describe('checkRemoteVersion', () => {
 
     const result = await checkRemoteVersion()
 
-    expect(result).toEqual({ status: 'update', localVersion: '2.41.0', remoteVersion: '2.42.0' })
+    // ls-remote 没摆（按失败处理）：跨渠道为空、lag 只剩远端自己那 1 个；订阅为空所以不报 crossChannelError
+    expect(result).toEqual({
+      status: 'update', localVersion: '2.41.0', remoteVersion: '2.42.0', lagVersionCount: 1, crossChannel: []
+    })
     expect(readState()).toMatchObject({
       remoteVersion: '2.42.0',
       localVersion: '2.41.0',
-      lockedVersion: '2.42.0'
+      locks: { stable: '2.42.0' }
     })
+    expect(readState()).not.toHaveProperty('lockedVersion')
     expect(getUpdateState().hasUpdate).toBe(true)
   })
 
@@ -257,7 +293,8 @@ describe('checkRemoteVersion', () => {
   it('远端与本地相等或更旧时报 latest，不上锁', async () => {
     stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.41.0') })
     expect((await checkRemoteVersion()).status).toBe('latest')
-    expect(readState().lockedVersion).toBe(null)
+    expect(readState().locks).toEqual({})
+    expect(readState()).not.toHaveProperty('lockedVersion')
 
     resetUpdateStateCache()
     stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.40.0') })
@@ -282,37 +319,51 @@ describe('checkRemoteVersion', () => {
 
     stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.43.0') })
     expect((await checkRemoteVersion()).status).toBe('update')
-    expect(readState().lockedVersion).toBe('2.43.0')
+    expect(readState().locks).toEqual({ stable: '2.43.0' })
   })
 
   it('本地追上锁定版本后解锁', async () => {
     stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0') })
     expect((await checkRemoteVersion()).status).toBe('update')
-    expect(readState().lockedVersion).toBe('2.42.0')
+    expect(readState().locks).toEqual({ stable: '2.42.0' })
 
     // 用户更新到 2.42.0 之后，同一个远端版本不再算「有更新」，锁一并清掉
     versionMock.value = '2.42.0'
     expect((await checkRemoteVersion()).status).toBe('latest')
-    expect(readState().lockedVersion).toBe(null)
+    expect(readState().locks).toEqual({})
     expect(getUpdateState().hasUpdate).toBe(false)
   })
 
   it('解锁后同一个远端版本能再次提醒', async () => {
     // 锁停在 2.42.0，而用户已经在 2.42.0 上：这时远端再冒出 2.43.0 必须能提醒
-    writeState({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 1, lockedVersion: '2.42.0' })
+    writeState({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 1, locks: { stable: '2.42.0' } })
     versionMock.value = '2.42.0'
     stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.43.0') })
 
     expect((await checkRemoteVersion()).status).toBe('update')
-    expect(readState().lockedVersion).toBe('2.43.0')
+    expect(readState().locks).toEqual({ stable: '2.43.0' })
   })
 
   it('clearUpdateLock 把锁清掉但不动 remoteVersion', () => {
-    writeState({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 7, lockedVersion: '2.42.0' })
+    writeState({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 7, locks: { stable: '2.42.0' } })
 
     clearUpdateLock()
 
-    expect(readState()).toMatchObject({ remoteVersion: '2.42.0', checkedAt: 7, lockedVersion: null })
+    expect(readState()).toMatchObject({ remoteVersion: '2.42.0', checkedAt: 7, locks: {} })
+  })
+
+  it('clearUpdateLock 清空所有渠道的锁，旧的 lockedVersion 不写回', () => {
+    writeState({
+      remoteVersion: '2.42.0',
+      localVersion: '2.41.0',
+      checkedAt: 7,
+      locks: { stable: '2.42.0', rc: '2.42.1-rc.3' },
+      lockedVersion: '2.42.0'
+    })
+
+    clearUpdateLock()
+
+    expect(readState()).toEqual({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 7, locks: {} })
   })
 
   it('压缩包安装（不是 git 仓库）时报 unknown，一个 git 进程都不起', async () => {
@@ -371,17 +422,19 @@ describe('checkRemoteVersion', () => {
     expect((await checkRemoteVersion()).status).toBe('unknown')
   })
 
-  it('git 调用都带超时：fetch 走网络给得宽，本地查询保持 2s', async () => {
-    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0') })
+  it('git 调用都带超时：fetch / ls-remote 走网络给得宽，本地查询保持 2s', async () => {
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0'), lsRemote: tagList('2.42.0') })
 
     await checkRemoteVersion()
 
+    const commands = childProcessMock.execFile.mock.calls.map(call => (call[1] as string[])[0])
+    expect(commands).toContain('ls-remote')
     for (const call of childProcessMock.execFile.mock.calls) {
       const args = call[1] as string[]
       const options = call[2] as { timeout?: number, cwd?: string }
       // 没有超时的 git（index.lock 争用、钩子、网络盘）就是把定时任务永久挂住
       expect(options.timeout).toBeGreaterThan(0)
-      expect(options.timeout).toBe(args[0] === 'fetch' ? 30_000 : 2000)
+      expect(options.timeout).toBe(args[0] === 'fetch' || args[0] === 'ls-remote' ? 30_000 : 2000)
       expect(options.cwd).toBe(dirMock.PluginPath)
     }
   })
@@ -396,6 +449,7 @@ describe('checkRemoteVersion', () => {
     ) => {
       if (args[0] === 'rev-parse') { callback(null, 'origin/master', ''); return }
       if (args[0] === 'show') { callback(null, remotePkg('2.42.0'), ''); return }
+      if (args[0] === 'ls-remote') { callback(null, '', ''); return }
       // fetch 卡住，直到用例放行
       releaseFetch = () => { callback(null, '', '') }
     })
@@ -412,5 +466,204 @@ describe('checkRemoteVersion', () => {
 
     const fetchCalls = childProcessMock.execFile.mock.calls.filter(call => (call[1] as string[])[0] === 'fetch')
     expect(fetchCalls).toHaveLength(1)
+  })
+})
+
+describe('checkRemoteVersion 的分渠道锁', () => {
+  it('旧文件的 lockedVersion 迁到当前渠道，写回后旧字段消失', async () => {
+    writeState({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 1, lockedVersion: '2.42.0' })
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0') })
+
+    expect((await checkRemoteVersion()).status).toBe('locked')
+
+    expect(readState().locks).toEqual({ stable: '2.42.0' })
+    expect(readState()).not.toHaveProperty('lockedVersion')
+  })
+
+  it('preview 用户的旧锁（≤ 2.41.0）第一轮就解锁，不挡 rc 的提醒', async () => {
+    writeState({ remoteVersion: '2.41.0', localVersion: '2.41.0', checkedAt: 1, lockedVersion: '2.41.0' })
+    installOn('preview')
+    versionMock.value = '2.41.1-rc.16'
+    stubGit({ upstream: 'origin/preview', fetch: '', show: remotePkg('2.41.1-rc.17') })
+
+    expect((await checkRemoteVersion()).status).toBe('update')
+
+    expect(readState().locks).toEqual({ rc: '2.41.1-rc.17' })
+  })
+
+  it.each([
+    ['数组', []],
+    ['字符串', 'x'],
+    ['值是数字', { rc: 1 }],
+    ['未知键', { canary: '9.9.9' }]
+  ])('locks 坏成%s时不抛，按无锁处理，写回后坏值消失', async (_name, locks) => {
+    writeState({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 1, locks })
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0') })
+
+    expect((await checkRemoteVersion()).status).toBe('update')
+
+    expect(readState().locks).toEqual({ stable: '2.42.0' })
+  })
+})
+
+describe('checkRemoteVersion 的跨渠道发现', () => {
+  it('订阅了 rc 的 master 用户：rc 出新 tag 提醒一次，第二轮同版本 locked', async () => {
+    versionMock.value = '2.42.0'
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0'), lsRemote: tagList('2.42.0', '2.42.1-rc.3') })
+
+    const first = await checkRemoteVersion(['rc'])
+    expect(first.status).toBe('latest')
+    expect(first.crossChannel).toEqual([{ channel: 'rc', version: '2.42.1-rc.3', status: 'update' }])
+    expect(first.crossChannelError).toBeUndefined()
+    expect(readState().locks).toEqual({ rc: '2.42.1-rc.3' })
+
+    const second = await checkRemoteVersion(['rc'])
+    expect(second.crossChannel).toEqual([{ channel: 'rc', version: '2.42.1-rc.3', status: 'locked' }])
+  })
+
+  it('rc 再出更大的 tag 时重新提醒', async () => {
+    versionMock.value = '2.42.0'
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0'), lsRemote: tagList('2.42.1-rc.3') })
+    await checkRemoteVersion(['rc'])
+
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0'), lsRemote: tagList('2.42.1-rc.3', '2.42.1-rc.4') })
+    expect((await checkRemoteVersion(['rc'])).crossChannel).toEqual([{ channel: 'rc', version: '2.42.1-rc.4', status: 'update' }])
+  })
+
+  it('自家远端已经不小于那个版本时不劝人换分支', async () => {
+    // preview 远端 2.42.1-rc.1 已经大于正式版 2.42.0，#kkk更新 就能拿到同样的东西
+    installOn('preview')
+    versionMock.value = '2.42.0-rc.6'
+    stubGit({ upstream: 'origin/preview', fetch: '', show: remotePkg('2.42.1-rc.1'), lsRemote: tagList('2.41.0', '2.42.0', '2.42.1-rc.1') })
+
+    const result = await checkRemoteVersion(['stable'])
+
+    expect(result.status).toBe('update')
+    expect(result.crossChannel).toEqual([])
+  })
+
+  it('只订了自家渠道且已是最新时，一次 ls-remote 都不起', async () => {
+    installOn('preview')
+    versionMock.value = '2.42.1-rc.3'
+    stubGit({ upstream: 'origin/preview', fetch: '', show: remotePkg('2.42.1-rc.3'), lsRemote: tagList('2.42.1-rc.4') })
+
+    const result = await checkRemoteVersion(['rc'])
+
+    expect(result).toMatchObject({ status: 'latest', crossChannel: [] })
+    expect(childProcessMock.execFile.mock.calls.map(call => (call[1] as string[])[0])).not.toContain('ls-remote')
+  })
+
+  it('ls-remote 失败：自家结论照常；有订阅才报 crossChannelError', async () => {
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0'), lsRemote: null })
+
+    const subscribed = await checkRemoteVersion(['rc'])
+    expect(subscribed).toMatchObject({ status: 'update', remoteVersion: '2.42.0', crossChannel: [], lagVersionCount: 1 })
+    expect(subscribed.crossChannelError).toContain('ls-remote')
+
+    resetUpdateStateCache()
+    fs.rmSync(join(tempRoot, 'update-check'), { recursive: true, force: true })
+    const unsubscribed = await checkRemoteVersion([])
+    expect(unsubscribed.status).toBe('update')
+    expect(unsubscribed).not.toHaveProperty('crossChannelError')
+  })
+
+  it('订阅为空且已是最新：默认用户每轮不多发任何网络请求', async () => {
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.41.0'), lsRemote: tagList('2.42.0') })
+
+    const result = await checkRemoteVersion()
+
+    expect(result).toMatchObject({ status: 'latest', lagVersionCount: 0, crossChannel: [] })
+    expect(childProcessMock.execFile.mock.calls.map(call => (call[1] as string[])[0])).not.toContain('ls-remote')
+  })
+
+  it('ls-remote 只读 upstream 拆出来的那个远端，带 --refs', async () => {
+    stubGit({ upstream: 'gitee/master', fetch: '', show: remotePkg('2.41.0'), lsRemote: '' })
+
+    await checkRemoteVersion(['rc'])
+
+    const call = childProcessMock.execFile.mock.calls.find(item => (item[1] as string[])[0] === 'ls-remote')
+    expect(call?.[1]).toEqual(['ls-remote', '--tags', '--refs', 'gitee'])
+  })
+
+  it('多个订阅按 stable → rc → beta 排，与传入顺序无关', async () => {
+    installOn('dev')
+    stubGit({ upstream: 'origin/dev', fetch: '', show: remotePkg('2.42.0-beta.0'), lsRemote: tagList('2.42.0', '2.42.1-rc.3', '2.42.0-beta.0') })
+
+    const result = await checkRemoteVersion(['rc', 'stable', 'beta'])
+
+    expect(result.crossChannel.map(item => [item.channel, item.version])).toEqual([['stable', '2.42.0'], ['rc', '2.42.1-rc.3']])
+  })
+})
+
+describe('checkRemoteVersion 的 tag 分组', () => {
+  it('只认 vX.Y.Z / vX.Y.Z-rc.N / vX.Y.Z-beta.N，其余一律丢弃', async () => {
+    // 装在 dev 上：stable 才算额外订阅，混进 stable 组的杂 tag 才会被查出来
+    installOn('dev')
+    versionMock.value = '2.42.0'
+    stubGit({
+      upstream: 'origin/dev',
+      fetch: '',
+      show: remotePkg('2.42.0'),
+      lsRemote: lsRemote(
+        'refs/tags/v2.42.0',
+        'refs/tags/v2.42.1-rc.3^{}',
+        'refs/tags/v2.42.1-canary.1',
+        'refs/tags/v2.43',
+        'refs/tags/2.43.0',
+        'refs/tags/vfoo',
+        'refs/heads/v2.43.0'
+      )
+    })
+
+    const result = await checkRemoteVersion(['stable', 'rc', 'beta'])
+
+    // canary 混进来时（正则放宽成 [a-z]+）它会落进 stable 组，把 2.42.1-canary.1 当正式版提醒
+    expect(result.crossChannel).toEqual([])
+  })
+
+  it('tag 带 component 前缀时三组都匹配不上，跨渠道静默、lag 退回 1', async () => {
+    // 钉死 REL-1 的 tag 形状（include-component-in-tag 为 false）：workflow 改了命名这里先红
+    stubGit({
+      upstream: 'origin/master',
+      fetch: '',
+      show: remotePkg('2.43.0'),
+      lsRemote: lsRemote('refs/tags/kkkkkk-10086-v2.42.0', 'refs/tags/kkkkkk-10086-v2.42.1-rc.3')
+    })
+
+    const result = await checkRemoteVersion(['rc'])
+
+    expect(result).toMatchObject({ status: 'update', lagVersionCount: 1, crossChannel: [] })
+  })
+})
+
+describe('checkRemoteVersion 的 lagVersionCount', () => {
+  const TAGS = ['2.41.0', '2.41.1-rc.15', '2.41.1-rc.16', '2.42.0-beta.0', '2.42.0-beta.1', '2.42.0-rc.3', '2.42.0', '1.10.0']
+  const UPSTREAM: Record<string, string> = { master: 'origin/master', preview: 'origin/preview', dev: 'origin/dev' }
+
+  // tags 为 null 表示 ls-remote 失败
+  it.each([
+    ['master', '2.41.0', '2.42.0', 1, TAGS],
+    ['master', '1.10.0', '2.42.0', 2, TAGS],
+    ['preview', '2.41.1-rc.15', '2.42.0-rc.3', 2, TAGS],
+    ['dev', '2.41.0', '2.42.0-beta.1', 2, TAGS],
+    ['master', '2.41.0', '2.42.0', 1, null],
+    ['preview', '2.41.1-rc.15', '2.43.0-rc.1', 3, TAGS],
+    ['dev', '2.41.0', '2.43.0-beta.0', 4, TAGS]
+  ] as Array<[string, string, string, number, string[] | null]>)('%s 线 %s → %s 得 %i', async (branch, local, remote, expected, tags) => {
+    installOn(branch)
+    versionMock.value = local
+    stubGit({ upstream: UPSTREAM[branch] ?? null, fetch: '', show: remotePkg(remote), lsRemote: tags ? tagList(...tags) : null })
+
+    const result = await checkRemoteVersion()
+
+    expect(result.status).toBe('update')
+    expect(result.lagVersionCount).toBe(expected)
+  })
+
+  it('自家 latest 时为 0，tag 再多也不数', async () => {
+    versionMock.value = '2.42.0'
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0'), lsRemote: tagList(...TAGS) })
+
+    expect((await checkRemoteVersion(['rc'])).lagVersionCount).toBe(0)
   })
 })

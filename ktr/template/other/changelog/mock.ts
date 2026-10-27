@@ -2,8 +2,8 @@
  * 「更新日志」(`other/changelog`) 的开发面板 mock。
  *
  * markdown 照抄 src/apps/update.ts 的 commitsToMarkdown 输出：按 `%F` 日期分组成 `# yyyy-MM-dd`，
- * 每条提交是 `* \`<%h 短哈希>\` <subject>`。生产两处调用都不传 lagVersionCount / buildTime / share_url，
- * 这里同样不填，免得面板渲染出线上永远见不到的二维码和页脚。
+ * 每条提交是 `* \`<%h 短哈希>\` <subject>`。生产两处调用都不传 buildTime / share_url，这里同样不填，
+ * 免得面板渲染出线上永远见不到的二维码和页脚；lagVersionCount 只有更新提醒卡传（`checkRemoteVersion` 算好）。
  */
 import type { ChangelogData } from './components/types'
 
@@ -28,7 +28,7 @@ export const otherChangelogBasic: ChangelogData = {
 
 export const otherChangelogUpdateTip: ChangelogData = {
   ...otherChangelogBasic,
-  // 定时检查更新的提醒卡：走 Tip 分支，lagVersionCount 不传，模板兜底成「共落后 0 个版本」
+  // 定时检查更新的提醒卡：走 Tip 分支；生产由 checkRemoteVersion 算好 lagVersionCount 传入，这里故意不传，覆盖模板的 `?? 0` 兜底
   Tip: true,
   localVersion: '2.39.3',
   remoteVersion: '2.40.0'

@@ -26,6 +26,11 @@ export const basic: GuobaSchema[] = [
   sw('app.EmojiReply', '表情回应', '适配器或平台不支持时可关闭'),
   sw('app.removeCache', '删除视频缓存', '自动删除下载到本地的视频缓存。保存目录云崽下的temp/kkkkkk-10086/kkkdownload，若要关闭请随时留意硬盘容量'),
   sw('app.updateCheck', '自动检查更新', '每 6 小时检查一次插件更新，发现新版本时私聊主人推送更新日志。同一个版本只提醒一次，修改后重启生效'),
+  select('app.UpdateNotifyChannels', '额外提醒的渠道', [
+    option('正式版（master）', 'stable'),
+    option('预览版（preview）', 'rc'),
+    option('测试版（dev 源码，需自行构建）', 'beta')
+  ], '当前安装的分支总会检查，这里选的是另外还要提醒的渠道。留空只提醒当前分支；需「自动检查更新」开启', true),
   sw('app.sendforwardmsg', '发送合并转发消息', '发送合并转发消息，可能多用于抖音解析'),
   sw('app.fakeForward', '伪造合并转发消息', '开启后使用触发者身份展示转发'),
   select('app.errorLogSendTo', '错误日志接收者', [
