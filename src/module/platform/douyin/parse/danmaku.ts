@@ -79,7 +79,7 @@ export interface DouyinDanmakuOptions {
   removeSource?: boolean
   videoCodec?: DouyinVideoCodec
   danmakuFontSize?: DouyinDanmakuFontSize
-  /** ASS / HTML / PNG 中间产物的目录，缺省为 `DEFAULT_DANMAKU_TEMP_DIR`；自定义时也要在 cwd 之下，否则弹幕条截图会被宿主拦截判越界 */
+  /** ASS / HTML / PNG 中间产物的目录，缺省为 `DEFAULT_DANMAKU_TEMP_DIR`；自定义时也要在宿主根（ClientPath）之下，否则 runtime/puppeteer.ts 的 dealTpl 替身判越界返回 false，弹幕条截图随之被放弃 */
   tempDir?: string
   /** 调用方持有的列表，同一轮解析里的其它工作共用 */
   emojiList?: readonly DouyinEmojiInfo[]
