@@ -5,9 +5,10 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
+import { configDefaults } from 'vitest/config'
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const testExtensions = new Set(['.ts', '.tsx', '.js', '.mjs', '.mts', '.cts'])
+const testExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.mjsx', '.mts', '.mtsx', '.cjs', '.cjsx', '.cts', '.ctsx'])
 const normalizePath = file => resolve(file).replaceAll('\\', '/')
 
 const unwrapExpression = node => {
@@ -37,9 +38,13 @@ const auditMockPaths = (sources, root, fileSystem) => {
     noResolve: true,
     noEmit: true
   }
-  const sourceFiles = new Map([...sources].map(([file, text]) => [
-    normalizePath(file), ts.createSourceFile(file, text, options.target, true)
-  ]))
+  // TS 不认 .mjsx/.ctsx 这类 vitest 照收的扩展名，根文件会被 createProgram 静默丢掉、调用数记 0；借名进程序，位置与解析仍用原名。
+  const originalNames = new Map()
+  const sourceFiles = new Map([...sources].map(([file, text]) => {
+    const programName = /\.[cm][jt]sx$/.test(file) ? `${file}.${file.endsWith('jsx') ? 'jsx' : 'tsx'}` : file
+    originalNames.set(normalizePath(programName), file)
+    return [normalizePath(programName), ts.createSourceFile(programName, text, options.target, true)]
+  }))
   // 只绑定传入测试的作用域，不加载被 mock 的模块或宿主配置。
   const program = ts.createProgram([...sourceFiles.keys()], options, {
     getSourceFile: file => sourceFiles.get(normalizePath(file)),
@@ -96,10 +101,11 @@ const auditMockPaths = (sources, root, fileSystem) => {
     }
   }
   const result = { calls: [], checked: [], missing: [], skipped: [], dynamic: [], parseErrors: [] }
-  for (const sourceFile of sourceFiles.values()) {
+  for (const [programName, sourceFile] of sourceFiles) {
+    const fileName = originalNames.get(programName)
     const location = position => {
       const { line, character } = sourceFile.getLineAndCharacterOfPosition(position)
-      return `${normalizePath(sourceFile.fileName)}:${line + 1}:${character + 1}`
+      return `${normalizePath(fileName)}:${line + 1}:${character + 1}`
     }
     for (const error of sourceFile.parseDiagnostics) {
       result.parseErrors.push(`${location(error.start ?? 0)}: ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`)
@@ -110,7 +116,7 @@ const auditMockPaths = (sources, root, fileSystem) => {
         const value = argument && ts.isCallExpression(argument) && argument.expression.kind === ts.SyntaxKind.ImportKeyword
           ? unwrapExpression(argument.arguments[0])
           : argument
-        const call = { file: sourceFile.fileName, location: location(node.getStart(sourceFile)), callee: node.expression.getText(sourceFile) }
+        const call = { file: fileName, location: location(node.getStart(sourceFile)), callee: node.expression.getText(sourceFile) }
         result.calls.push(call)
         if (!value || !ts.isStringLiteralLike(value)) {
           call.expression = argument?.getText(sourceFile) ?? '<缺少参数>'
@@ -126,7 +132,7 @@ const auditMockPaths = (sources, root, fileSystem) => {
             // 拼错的包名（axois）同样长得像外部包，只放行 node_modules 里真有清单的；子路径只验包本身。
             const segments = call.specifier.split(/[?#]/)[0].split('/')
             call.packageName = segments.slice(0, call.specifier.startsWith('@') ? 2 : 1).join('/')
-            call.target = findPackageManifest(sourceFile.fileName, call.packageName)
+            call.target = findPackageManifest(fileName, call.packageName)
             if (!call.target) result.missing.push(call)
           }
           if (reason) result.skipped.push({ ...call, reason })
@@ -135,7 +141,7 @@ const auditMockPaths = (sources, root, fileSystem) => {
             let target = path
             if (path.startsWith('@/')) target = join(root, 'src', path.slice(2))
             else if (path === '@kkk/richtext') target = join(root, 'src', 'richtext', 'index.ts')
-            call.target = ts.resolveModuleName(target, sourceFile.fileName, options, resolutionHost).resolvedModule?.resolvedFileName
+            call.target = ts.resolveModuleName(target, fileName, options, resolutionHost).resolvedModule?.resolvedFileName
             result.checked.push(call)
             if (!call.target) result.missing.push(call)
           }
@@ -167,6 +173,26 @@ const auditFixture = (source, files = { 'src/existing.ts': '' }, extension = '.t
     fileExists: file => targets.has(normalizePath(file)),
     readFile: file => targets.get(normalizePath(file))
   })
+}
+/**
+ * 把 include glob 末段的扩展名语法（`?(a|b)`、`[ab]`、`{a,b}`、字面字符）展开成扩展名列表。
+ * @param {string} glob vitest include 项，如 `**\/*.{test,spec}.?(c|m)[jt]s?(x)`
+ * @returns {string[]} 带前导点的扩展名
+ * @throws {Error} 遇到未支持的语法（嵌套、区间、取反）时抛出：少算一种扩展名会让门禁静默漏扫
+ */
+const globExtensions = glob => {
+  const expand = tail => {
+    if (!tail) return ['']
+    const group = /^([?@])\(([\w|]*)\)|^\[(\w*)\]|^\{([\w,]*)\}/.exec(tail)
+    let options = [tail[0]]
+    if (group?.[3] !== undefined) options = [...group[3]]
+    else if (group?.[4] !== undefined) options = group[4].split(',')
+    else if (group) options = [...group[2].split('|'), ...(group[1] === '?' ? [''] : [])]
+    else if (!/^\w/.test(tail)) throw new Error(`include glob 含未支持的扩展名语法：${tail}`)
+    const rest = expand(tail.slice(group?.[0].length ?? 1))
+    return options.flatMap(option => rest.map(suffix => option + suffix))
+  }
+  return expand(glob.slice(glob.lastIndexOf('.') + 1)).map(extension => `.${extension}`)
 }
 /** 真实磁盘适配器；statSync 跟随 pnpm 符号链接，包清单解析到 .pnpm 里的实体。 */
 const realFileSystem = {
@@ -272,6 +298,22 @@ test('路径门禁自测：点号相对目录不能被当作外部包跳过', ()
   assert.equal(result.skipped.length, 0)
   assertMockPaths(result)
   assert.deepEqual(auditFixture(source, {}).missing.map(call => call.specifier), ['.', '..'])
+})
+
+test('路径门禁自测：绝对路径按本地目标检查，不能被当作外部包跳过', () => {
+  const existing = normalizePath(join(fixtureRoot, 'src', 'existing.ts'))
+  const missing = normalizePath(join(fixtureRoot, 'src', 'existinh.ts'))
+  const result = auditFixture([
+    "import { vi } from 'vitest'",
+    `vi.mock(${JSON.stringify(existing)})`,
+    `vi.mock(${JSON.stringify(missing)})`
+  ].join('\n'))
+  assert.equal(result.calls.length, 2)
+  assert.equal(result.checked.length, 2)
+  assert.equal(result.skipped.length, 0)
+  assert.equal(normalizePath(result.checked[0].target), existing)
+  assert.deepEqual(result.missing.map(call => call.specifier), [missing])
+  assert.throws(() => assertMockPaths(result), /找不到本地目标/)
 })
 
 test('路径门禁自测：外部包、node: 与虚拟模块分别计数而不查本地目标', () => {
@@ -389,7 +431,18 @@ test('路径门禁自测：TS 包装表达式和模板插值中的真实调用�
   assertMockPaths(result)
 })
 
-test('路径门禁自测：六种测试扩展名与含 NUL 的 UTF-8 源码均能解析', () => {
+test('路径门禁自测：扫描的扩展名覆盖 vitest 默认 include 的每一种', () => {
+  // 期望取自 vitest 而不是 testExtensions 本身，否则常量漏一种扩展名永远对得上。
+  const expected = [...new Set(configDefaults.include.flatMap(globExtensions))]
+  assert.ok(expected.includes('.ts') && expected.includes('.mjs'), `include 解析结果异常：${expected.join(' ')}`)
+  assert.deepEqual(expected.filter(extension => !testExtensions.has(extension)), [], `include：${configDefaults.include.join(' ')}`)
+  assert.deepEqual(globExtensions('**/*.{test,spec}.?(c|m)[jt]s?(x)'), [
+    '.cjsx', '.cjs', '.ctsx', '.cts', '.mjsx', '.mjs', '.mtsx', '.mts', '.jsx', '.js', '.tsx', '.ts'
+  ])
+  assert.throws(() => globExtensions('**/*.test.[!j]s'), /未支持的扩展名语法/)
+})
+
+test('路径门禁自测：全部测试扩展名与含 NUL 的 UTF-8 源码均能解析', () => {
   for (const extension of testExtensions) {
     const source = `import { vi } from 'vitest'\nconst value = '${String.fromCharCode(0)}'\nvi.mock('../src/existing')`
     const result = auditFixture(source, undefined, extension)
