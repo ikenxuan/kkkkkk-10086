@@ -83,6 +83,96 @@ const indexAfter = (haystack: string, token: string, skip: number) => {
   return at
 }
 
+/**
+ * 判断 mock 里的字符串是不是「要显示的文本」，只有它们才查有没有画出来。
+ *
+ * 排除的都是画不画都无从判断、或模板必然改写过形状的值：不含空白的纯 ASCII 串（枚举键、richtext 节点类型、
+ * 平台键、id、URL、版本号）；多行源串（markdown、ANSI、按分隔符拆开的名单，模板会改写形状）；
+ * handlerError 的 `[时间][级别] 正文` 日志行（时间、级别、正文分格画）；URL、颜色函数、纯数字；单个字符。
+ *
+ * @param value mock 里的一个字符串值
+ * @returns 是要显示的文本时为 true
+ */
+const isDisplayText = (value: string) => {
+  const s = value.trim()
+  return s.length >= 2 &&
+    !/^[\x21-\x7e]+$/.test(s) &&
+    !s.includes('\n') &&
+    !/^\[\d{2}:\d{2}:\d{2}\.\d{3}\]\[[A-Z]+\]/.test(s) &&
+    !/^(?:[a-z][a-z\d+.-]*:|\/\/|\.{0,2}\/)/i.test(s) &&
+    !/^(?:rgba?|hsla?)\(/i.test(s) &&
+    !/^[\d\s.,:+\-%/]+$/.test(s)
+}
+
+const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+
+/**
+ * 取渲染结果里肉眼可见的文本：去掉 style/script 与标签、解码实体、删光空白。
+ *
+ * 空白直接删光而不是折叠成一个空格：React 在相邻文本节点间插 `<!-- -->`、块级元素之间没有空白，
+ * 折叠法会让「标签切开的一句话」两边对不上。
+ *
+ * @param html prerender 出的 HTML
+ * @returns 无空白的可见文本
+ */
+const visibleTextOf = (html: string) => html
+  .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, '')
+  .replace(/<[^>]*>/g, '')
+  .replace(/&(?:#x([\da-f]+)|#(\d+)|([a-z]+));/gi, (raw, hex: string | undefined, dec: string | undefined, name: string | undefined) =>
+    hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : entities[name ?? ''] ?? raw)
+  .replace(/\s+/g, '')
+
+/**
+ * 找出 mock 里像是要显示、却没出现在渲染文本里的字符串。
+ *
+ * @param data 一条 mock 的数据
+ * @param html 这条 mock 的渲染结果
+ * @param exempt 已登记理由、允许不出现的字符串
+ * @returns 未画出来的字符串（去重、保持 mock 里的先后顺序）
+ */
+const unrenderedStrings = (data: unknown, html: string, exempt: ReadonlySet<string> = new Set()) => {
+  const text = visibleTextOf(html)
+  return [...new Set(collectStrings(data))]
+    .filter((s) => isDisplayText(s) && !exempt.has(s) && countOf(text, s.replace(/\s+/g, '')) === 0)
+}
+
+const dynamicTypeNotDrawn = '上游 db1a3fc2 同名模板也不画 dynamicTYPE（只有 LIVE_RCMD 画），契约与 core 照上游保留'
+
+/** 已归因、允许不出现的字符串；每条写清模板为什么不画它，模板改了就该回来删 */
+const textExemptions: Record<string, Array<{ strings: string[], reason: string }>> = {
+  'bilibili/bangumi': [
+    { strings: ['912.3万追番', '9876追番'], reason: 'Stat.follow_text 在全 ktr 零引用' },
+    { strings: ['限免'], reason: '徽标优先画 badge_info.text（「限时免费」），badge 只在它缺席时兜底' }
+  ],
+  'bilibili/comment': [{ strings: ['动态分享链接'], reason: 'shareurl 在全 ktr 零引用' }],
+  'bilibili/dynamic/DYNAMIC_TYPE_ARTICLE': [
+    { strings: ['科技', '数码'], reason: 'categories 在全 ktr 零引用' },
+    { strings: ['机柜第一版，后来重新理了线'], reason: 'mockCover 产出 SVG data URI，richtext 的 sanitizeImageSource 只放行 http(s) 与 base64 位图，整个 image 节点连 caption 一起不画' },
+    { strings: ['专栏动态解析'], reason: dynamicTypeNotDrawn }
+  ],
+  'bilibili/dynamic/DYNAMIC_TYPE_AV': [{ strings: ['视频动态'], reason: dynamicTypeNotDrawn }],
+  'bilibili/dynamic/DYNAMIC_TYPE_DRAW': [{ strings: ['图文动态'], reason: dynamicTypeNotDrawn }],
+  'bilibili/dynamic/DYNAMIC_TYPE_FORWARD': [{ strings: ['转发动态解析'], reason: dynamicTypeNotDrawn }],
+  'bilibili/dynamic/DYNAMIC_TYPE_WORD': [{ strings: ['纯文动态'], reason: dynamicTypeNotDrawn }],
+  'douyin/dynamic': [{ strings: ['抖音作品推送'], reason: dynamicTypeNotDrawn }],
+  'douyin/image-work': [
+    { strings: ['作者'], reason: '共创列表按 nickname 滤掉与 username 同名的订阅者本人，那一项的 role_title 不画' },
+    { strings: ['图文作品'], reason: dynamicTypeNotDrawn }
+  ],
+  'douyin/live': [{ strings: ['直播动态推送'], reason: dynamicTypeNotDrawn }],
+  'douyin/video-work': [
+    { strings: ['作者'], reason: '共创列表按 nickname 滤掉与 username 同名的订阅者本人，那一项的 role_title 与 subscriber_role 都不画' },
+    { strings: ['策划'], reason: '共创列表只画前 8 人，mock 故意放到第 10 项来露出「剩余 N 个」' }
+  ],
+  'douyin/user_profile': [{ strings: ['周杰伦'], reason: '作品卡片只画 music.title，不画 music.author' }],
+  'douyin/comment': [{ strings: ['猫咪洗澡教程', '布偶猫怕水怎么办', '宠物吹水机推荐'], reason: 'suggestWrod 每次渲染用 Math.random 随机选一个，其余必然缺席，亮暗两次也可能选中不同的词' }],
+  'other/handlerError': [{ strings: ['业务码', '错误分类', '错误描述', '可重试', '200 OK'], reason: '在途 mock：handlerError 的 mock 与诊断块是别人正在改的写集，落定后重量再定' }],
+  'other/runtime': [{
+    strings: ['3天 7小时 12分钟', '5小时 41分钟', '5小时 39分钟', '60秒', '412.68 MB', '186.24 MB'],
+    reason: '上游 runtime.tsx 自首版 782cf58d 起就不画这六项，契约与 collectRuntimeReport 照上游保留'
+  }]
+}
+
 const importModule = async (file: string): Promise<Record<string, unknown>> => await import(pathToFileURL(file).href)
 
 const mockFileOf = (route: string) => join(templateRoot, route, 'mock.ts')
@@ -95,6 +185,31 @@ const isComponent = (value: unknown): value is ComponentType<{ data: unknown, ct
 describe('ktr 模板 mock 冒烟渲染', () => {
   it('扫到了模板路由', () => {
     expect(routes.length).toBeGreaterThan(0)
+  })
+
+  it('文本可达性判定：画了的不报、没画的报出、各条筛选与豁免各自生效', async () => {
+    // 除 shown/hidden/exempted 外每个字段只命中一条筛选规则，删掉任一条规则，丢字段那一例就会多报出对应字段
+    const data = {
+      shown: '画出来 & <的> 标题',
+      hidden: '没画出来',
+      exempted: '豁免的串',
+      asciiToken: 'lineBreak',
+      multiLine: '第一行\n第二行',
+      logLine: '[22:23:41.880][ERRO] [抖音] 一条日志',
+      urlWithCjk: 'https://例子.测试/路径 带空格',
+      color: 'rgba(0, 0, 0, .5)',
+      number: '1 024',
+      single: '字'
+    }
+    const Card = ({ drop }: { drop: boolean }) => createElement('div', null,
+      createElement('style', null, '.x::after{content:"没画出来"}'),
+      createElement('h1', null, '画出来 ', createElement('b', null, '& <的>'), ' 标题'),
+      drop ? null : createElement('p', null, data.hidden))
+    const render = async (drop: boolean) => await new Response((await prerender(createElement(Card, { drop }))).prelude).text()
+
+    expect(unrenderedStrings(data, await render(false), new Set(['豁免的串']))).toEqual([])
+    expect(unrenderedStrings(data, await render(true), new Set(['豁免的串']))).toEqual(['没画出来'])
+    expect(unrenderedStrings(data, await render(true))).toEqual(['没画出来', '豁免的串'])
   })
 
   for (const route of routes) {
@@ -111,6 +226,7 @@ describe('ktr 模板 mock 冒烟渲染', () => {
       expect(definition, `${route}/index.tsx 没有 default 导出`).toBeTypeOf('object')
       const component: unknown = (definition as { component?: unknown }).component
       if (!isComponent(component)) throw new Error(`${route}/index.tsx 的 default 导出缺 component`)
+      const exempt = new Set((textExemptions[route] ?? []).flatMap((entry) => entry.strings))
 
       for (const name of names) {
         const mockText = collectStrings(mocks[name]).join('\n')
@@ -120,6 +236,8 @@ describe('ktr 模板 mock 冒烟渲染', () => {
           const { prelude } = await prerender(createElement(component, { data: mocks[name], ctx }))
           const html = await new Response(prelude).text()
           expect(html.length, `${label} 渲染为空`).toBeGreaterThan(0)
+          // 删掉一条视觉分支时，上面几道检查全绿，只有「数据没画出来」能把它钉红；DOM 天天在对齐上游，不拿整页快照
+          expect(unrenderedStrings(mocks[name], html, exempt), `${label} 有 mock 文本没画出来（确属不画就登记进 textExemptions 并写理由）`).toEqual([])
           // 占位图与二维码是 base64 data URI，随机字节里会碰巧拼出 NaN，先剔掉再查
           const text = html.replace(/data:[^"')\s]+/g, 'data:')
           for (const token of forbidden) {
