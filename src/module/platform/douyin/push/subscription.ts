@@ -141,9 +141,14 @@ export const checkremark = async (amagi: AmagiFetchers): Promise<boolean> => {
 
   const remarks = new Map<string, string>()
   for (const sec_uid of pending) {
-    const userinfo = await amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
-    const remark = userinfo.data.user.nickname
-    if (remark) remarks.set(sec_uid, remark)
+    // 逐条兜住：任一条取资料抛错或 data.user 缺失都会让整个 checkremark 抛出，push 外层 try 就把整轮推送一起跳过，而且每轮都会重演
+    try {
+      const userinfo = await amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
+      const remark = userinfo.data.user.nickname
+      if (remark) remarks.set(sec_uid, remark)
+    } catch (error) {
+      kkkLogger.warn(`获取 ${sec_uid} 的昵称以补全备注失败，本轮跳过这一条: ${error}`)
+    }
   }
   if (remarks.size === 0) return false
 
