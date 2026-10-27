@@ -60,9 +60,9 @@ const stubs = vi.hoisted(() => ({
     getHeaders = spies.getHeaders
     getData = spies.getData
   },
-  // 镜像 host/upload.ts 的 wasMessageSent：非对象不算；标量 message_id 看真假；message_id / data 数组非空算发出；带 error 算失败
+  // 镜像 primitives/send-result.ts 的 wasMessageSent：非普通对象（含数组）不算；标量 message_id 看真假；message_id / data 数组非空算发出；带 error 算失败
   wasMessageSent: (status: unknown): boolean => {
-    if (typeof status !== 'object' || status === null) return false
+    if (typeof status !== 'object' || status === null || Array.isArray(status)) return false
     const { message_id, data, error } = status as Record<string, unknown>
     if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
     if (Array.isArray(message_id) && message_id.length > 0) return true
