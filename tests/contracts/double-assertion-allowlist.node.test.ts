@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { extname } from 'node:path'
 import test from 'node:test'
 
 import ts from 'typescript'
 
 import { parseDiagnosticsOf } from '../helpers/comment-ast.ts'
-import { isExcluded, readWorkingSources } from '../helpers/source-files.ts'
-
-const sourceExtensions = new Set(['.ts', '.tsx', '.mts', '.cts'])
-const isSourceFile = (file: string): boolean => file.startsWith('src/') && !isExcluded(file) && sourceExtensions.has(extname(file))
+import { isSourceFile, readWorkingSources } from '../helpers/source-files.ts'
 
 const auditDoubleAssertions = (sources: Map<string, string>) => {
   const counts: Record<string, number> = {}
@@ -132,9 +128,10 @@ test('双断言自测：表项必须唯一、正整数并说明历史存量', ()
   ]) assert.throws(() => assertDoubleAssertions(result, entries), { code: 'ERR_ASSERTION' })
 })
 
+// isSourceFile 由本门禁与 temp-path-join 共用，扩展名逐个写成字面量：取 helper 里的集合当期望等于自己对自己
 test('双断言自测：源码文件范围不含产物、依赖或运行数据', () => {
-  for (const file of ['src/a.ts', 'src/new-untracked/a.tsx']) assert.equal(isSourceFile(file), true, file)
-  for (const file of ['src/lib/a.ts', 'src/node_modules/a.ts', 'src/data/a.ts', 'src/config/config/a.ts', 'lib/a.ts', 'tests/a.ts']) {
+  for (const file of ['src/a.ts', 'src/new-untracked/a.tsx', 'src/a.mts', 'src/a.cts']) assert.equal(isSourceFile(file), true, file)
+  for (const file of ['src/lib/a.ts', 'src/node_modules/a.ts', 'src/data/a.ts', 'src/config/config/a.ts', 'lib/a.ts', 'tests/a.ts', 'src/a.js', 'src/a.json']) {
     assert.equal(isSourceFile(file), false, file)
   }
 })

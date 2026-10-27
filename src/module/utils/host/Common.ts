@@ -15,7 +15,7 @@ import { isRecord } from '@/module/utils/primitives/record'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 interface VideoPreview {
-  /** 对外寻址用的随机令牌：预览页、视频流、SSE 都只认它，磁盘文件名 `tmp_<毫秒>.mp4` 一猜就中 */
+  /** 对外寻址用的随机令牌：预览页、视频流、SSE 都只认它；磁盘文件名可被枚举或泄露（作品标题、日志），不作寻址句柄 */
   token: string
   filename: string
   filePath: string
@@ -334,6 +334,8 @@ class Tools {
       kkkLogger.mark(`缓存文件: ${normalizedPath} 删除成功！`)
       return true
     } catch (error: unknown) {
+      // 同一文件常有两个删除方（直播预览录完即删、uploadFile 10 分钟后再删一次），文件已不在就是目的已达成，不该记成 error 混进错误卡日志
+      if (isRecord(error) && error.code === 'ENOENT') return true
       kkkLogger.error(`缓存文件: ${normalizedPath} 删除失败！`, error)
       return false
     }

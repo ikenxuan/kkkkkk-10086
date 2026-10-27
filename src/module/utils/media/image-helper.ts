@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import axios, { type AxiosRequestConfig } from 'axios'
@@ -28,7 +29,7 @@ const buildImageFilePath = (imageUrl: string, title: string, index?: number): st
   const ext = getExtension(imageUrl)
   const suffix = index === undefined ? '' : `_${index}`
   const basename = Config.app.removeCache
-    ? `tmp_${Date.now()}${suffix}`
+    ? `tmp_${Date.now()}_${randomUUID()}${suffix}`
     : `${sanitizeFilename(title)}${suffix}`
   return path.join(Common.tempDri.images, `${basename}${ext}`)
 }

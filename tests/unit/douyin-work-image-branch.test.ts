@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * 抖音图文作品的三条支线互不牵连。
@@ -152,6 +152,7 @@ vi.mock('@karinjs/md-html', () => ({
 }))
 
 import { DouYin } from '../../src/module/platform/douyin/parse/douyin'
+import { buildDouyinWorkImageMessages } from '../../src/module/platform/douyin/shared/work-images'
 
 /**
  * 适配器汇报发送成功的形状（见 tests/unit/upload-send-result.test.ts）。
@@ -636,5 +637,40 @@ describe('背景音乐支线覆盖图集、合辑与文章', () => {
       'douyin/comment',
       expect.objectContaining({ share_url: 'https://www.douyin.com/note/work-img' })
     )
+  })
+})
+
+/*
+  BGM 不经 downloadVideo，集中处的随机后缀管不到它。同毫秒撞名时后到的一方会接着别人的字节续写，
+  先结束的一方还会在清理时删掉对方正在合成的 BGM。图集、合辑、推送三条入口都走这一处。
+*/
+describe('实况图 BGM 的临时文件名', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const buildWithBgm = () => buildDouyinWorkImageMessages([], {
+    staticRule: { urlOrder: [0], skipWhenMissing: true, title: 'img' },
+    liveFallbackRule: { urlOrder: [0], skipWhenMissing: true, title: 'img' },
+    headers: {},
+    imageHeaders: {},
+    mergeMode: 'independent',
+    bgmMusic: { play_url: { uri: 'https://example.com/bgm.mp3' } }
+  })
+
+  it('同一毫秒两次调用拿到两个不同的 BGM 路径，扩展名仍在末尾', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    mocks.downloadFile.mockImplementation(async (_url: string, options: { title: string }) => ({ filepath: `tmp/${options.title}`, totalBytes: 1 }))
+
+    const first = await buildWithBgm()
+    const second = await buildWithBgm()
+
+    const titles = mocks.downloadFile.mock.calls.map(call => (call[1] as { title: string }).title)
+    expect(titles).toHaveLength(2)
+    for (const title of titles) expect(title).toMatch(/^Douyin_tmp_A_1700000000000_.+\.mp3$/)
+    expect(titles[0]).not.toBe(titles[1])
+    const bgmPaths = mocks.buildLivePhotoMessagesBatch.mock.calls.map(call => (call[1] as { bgmPath?: string }).bgmPath)
+    expect(bgmPaths).toEqual([`tmp/${titles[0]}`, `tmp/${titles[1]}`])
+    expect([...first.tempFiles, ...second.tempFiles].map(file => file.filepath)).toEqual(bgmPaths)
   })
 })

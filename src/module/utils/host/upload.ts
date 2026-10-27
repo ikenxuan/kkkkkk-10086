@@ -1,4 +1,6 @@
 import fs from 'fs'
+import { randomUUID } from 'node:crypto'
+import { join, parse } from 'node:path'
 import type { AxiosResponse } from 'axios'
 import type { FileInfo } from '@/types/platform'
 import {
@@ -145,7 +147,7 @@ export const uploadFile = async (
     const compressedPath = await mergeFile('压缩视频', {
       path: file.filepath,
       targetBitrate,
-      resultPath: `${Common.tempDri.video}tmp_${Date.now()}.mp4`
+      resultPath: join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
     })
     file.filepath = String(compressedPath)
 
@@ -360,9 +362,11 @@ export const downloadVideo = async (
     return true
   }
 
+  // 调用方的时间戳只到毫秒，两条下载同一毫秒开始就撞名，后到的那条会被 download-pipeline 当成断点续传、接着别人的字节写；后缀插在扩展名前，调用方给的 .mp4 仍在末尾
+  const tempName = parse(downloadOpt.title.timestampTitle || 'temp')
   // 下载文件。备用地址要一路带下去 —— 这里是绝大多数视频下载的入口，漏了它就等于只有 downloadMergedStream 那一条路享受到换地址重试
   let res = await downloadFile(downloadOpt.video_url, {
-    title: Config.app.removeCache ? (downloadOpt.title.timestampTitle || 'temp') : processFilename(downloadOpt.title.originTitle || 'video', 50),
+    title: Config.app.removeCache ? `${tempName.name}_${randomUUID()}${tempName.ext}` : processFilename(downloadOpt.title.originTitle || 'video', 50),
     headers: downloadOpt.headers || baseHeaders,
     isLiveStream: downloadOpt.isLiveStream,
     liveStreamMaxSize: downloadOpt.liveStreamMaxSize,
@@ -395,7 +399,7 @@ export const downloadFile = async (
   const { filepath, totalBytes } = await new Networks({
     url: videoUrl,
     headers: opt.headers ?? baseHeaders,
-    filepath: Common.tempDri.video + opt.title,
+    filepath: join(Common.tempDri.video, opt.title),
     timeout: 30000
   }).downloadStream((downloadedBytes, totalBytes, isLiveStream) => {
     const elapsed = Math.max(0.1, (Date.now() - startTime) / 1000)

@@ -19,6 +19,8 @@ import { getBilibiliDB } from '@/module/db/index'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
 import { makeGroupForwardMsg, PUSH_HANDLED_WITHOUT_SEND, runPushBatch, sendToGroup } from '@/module/platform/common/push-send'
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import type { AmagiResponse, BiliUserProfile, BilibiliArticleContent, BilibiliArticleInfo, BilibiliLiveCard, BilibiliPushEntry, BilibiliPushEvent, BilibiliPushTarget, BilibiliVideoInfo, RenderResult, WillBePushList } from '@/module/platform/bilibili/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
@@ -546,10 +548,10 @@ const parseDynamicMedia = async (
             await mergeFile('二合一（视频 + 音频）', {
               path: mp4File.filepath,
               path2: mp3File.filepath,
-              resultPath: Common.tempDri.video + `Bil_Result_${infoData.data.data.bvid}.mp4`,
+              resultPath: join(Common.tempDri.video, `Bil_Result_${infoData.data.data.bvid}.mp4`),
               callback: async (success, resultPath) => {
                 if (success) {
-                  const filePath = Common.tempDri.video + `tmp_${Date.now()}.mp4`
+                  const filePath = join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
                   fs.renameSync(resultPath, filePath)
                   kkkLogger.mark(`视频文件重命名完成: ${resultPath.split('/').pop()} -> ${filePath.split('/').pop()}`)
                   kkkLogger.mark('正在尝试删除缓存文件')

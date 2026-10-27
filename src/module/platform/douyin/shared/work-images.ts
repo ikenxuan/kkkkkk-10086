@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { downloadFile, processImageUrl } from '@/module/utils/index'
 import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage, type LivePhotoMergeMode } from '@/module/platform/common/live-photo'
 import type { LivePhotoBatchItem } from '@/module/platform/common/types'
@@ -85,7 +86,7 @@ export const buildDouyinWorkImageMessages = async (
   const musicUrl = options.bgmMusic ? getDouyinMusicUrl(options.bgmMusic) : ''
   const bgm = musicUrl
     ? await downloadFile(musicUrl, {
-      title: `Douyin_tmp_A_${Date.now()}.mp3`,
+      title: `Douyin_tmp_A_${Date.now()}_${randomUUID()}.mp3`,
       headers: options.headers
     })
     : null

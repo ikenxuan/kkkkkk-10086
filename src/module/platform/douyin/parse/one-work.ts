@@ -15,6 +15,8 @@ import { renderWorkImage } from './render'
 import { isDouyinArticle, isDouyinVideo } from '@/module/platform/douyin/work-type'
 import { buildDouyinPlayUrl, collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
 import fs from 'fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { at, firstUrl } from '@/module/utils/primitives/record'
 import type { CommentsPayload, DanmakuList, DanmakuResponse, DouyinAweme, DouyinConstructorData, DouyinRuntimeEvent, DouyinUser, DouyinVideo, DyVideo, EmojiResponse, NullableWorkResponse, UserInfoResponse, WorkResponse } from '@/module/platform/douyin/types'
 import type { ParseWorkType } from '@/types/database'
@@ -226,8 +228,8 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
             bgmMusic: hasLiveImage ? VideoData.data.aweme_detail.music : undefined,
             onStaticImage: !hasLiveImage && Config.app.removeCache === false
               ? async (url, index) => {
-                Common.mkdir(`${Common.tempDri.images}${title}`)
-                const path = `${Common.tempDri.images}${title}/${index + 1}.png`
+                Common.mkdir(join(Common.tempDri.images, title))
+                const path = join(Common.tempDri.images, title, `${index + 1}.png`)
                 await new Networks({ url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
               }
               : undefined
@@ -317,8 +319,8 @@ const buildWorkBgmTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() =
       if (!ctx.isVideo && Config.app.removeCache === false && music_url !== undefined) {
         try {
           // 只有图集分支会顺手建这个目录，文章作品走不到它，直接写文件是 ENOENT
-          await Common.mkdir(`${Common.tempDri.images}${title}`)
-          const path = Common.tempDri.images + `${title}/BGM.mp3`
+          await Common.mkdir(join(Common.tempDri.images, title))
+          const path = join(Common.tempDri.images, title, 'BGM.mp3')
           await new Networks({ url: music_url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
         } catch (error) {
           kkkLogger.error(error)
@@ -520,7 +522,7 @@ const buildVideoTask = (
         let resultPath: string | undefined
         try {
           const videoFile = await downloadFile(ctx.g_video_url, {
-            title: `Douyin_V_tmp_${Date.now()}.mp4`,
+            title: `Douyin_V_tmp_${Date.now()}_${randomUUID()}.mp4`,
             headers: {
               ...baseHeaders,
               Referer: 'https://www.douyin.com'
@@ -531,7 +533,7 @@ const buildVideoTask = (
           })
           downloadedVideoPath = videoFile.filepath
           if (downloadedVideoPath) {
-            resultPath = Common.tempDri.video + `Douyin_Danmaku_${Date.now()}.mp4`
+            resultPath = join(Common.tempDri.video, `Douyin_Danmaku_${Date.now()}_${randomUUID()}.mp4`)
             const emojiList = await ctx.getEmojiList()
             const burnSucceeded = await burnDouyinDanmaku(downloadedVideoPath, danmakuList, resultPath, {
               danmakuArea: Config.douyin.danmakuArea,

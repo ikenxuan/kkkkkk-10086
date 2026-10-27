@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { Common, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
 import { recordLiveStream } from '@/module/utils/media/ffmpeg'
 import { fromMilliseconds, reportMedia } from '@/module/utils/statistics/media-metrics'
@@ -235,7 +237,7 @@ const runJob = async (job: PreviewJob): Promise<void> => {
 
   const { source } = resolved
   await Common.mkdir(Common.tempDri.video)
-  const outputPath = `${Common.tempDri.video}${sanitizeFilenameSegment(`预览_${source.name}`)}_${Date.now()}.${source.suffix}`
+  const outputPath = join(Common.tempDri.video, `${sanitizeFilenameSegment(`预览_${source.name}`)}_${Date.now()}_${randomUUID()}.${source.suffix}`)
 
   const result = await recordLiveStream({
     url: source.url,

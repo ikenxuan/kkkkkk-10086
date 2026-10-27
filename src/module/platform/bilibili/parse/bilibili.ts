@@ -17,6 +17,8 @@ import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/uti
 import { isSoftFailure, softFetch, SOFT_ERROR_CODES } from '@/module/utils/amagi/soft-error'
 import { fromSeconds, reportMedia } from '@/module/utils/statistics/media-metrics'
 import fs from 'fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { BaseEvent } from '@/module/utils/primitives/types'
 import { at } from '@/module/utils/primitives/record'
 import { buildBangumiPayload } from './bangumi'
@@ -556,7 +558,7 @@ export class Bilibili extends Base {
     await mergeFile('二合一（视频 + 音频）', {
       path: videoFilePath,
       path2: audioFilePath,
-      resultPath: Common.tempDri.video + `Bil_Result_${suffix}.mp4`,
+      resultPath: join(Common.tempDri.video, `Bil_Result_${suffix}.mp4`),
       callback: async (success: boolean, resultPath: string) => {
         if (!success) {
           await Common.removeFile(videoFilePath, true)
@@ -566,7 +568,7 @@ export class Bilibili extends Base {
 
         let sourcePath = resultPath
         if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
-          const burnPath = Common.tempDri.video + `Bil_Danmaku_${Date.now()}.mp4`
+          const burnPath = join(Common.tempDri.video, `Bil_Danmaku_${Date.now()}_${randomUUID()}.mp4`)
           const ok = await burnDanmaku('bilibili', resultPath, danmakuList, burnPath, {
             danmakuArea: Config.bilibili.danmakuArea,
             danmakuFontSize: Config.bilibili.danmakuFontSize,
@@ -578,7 +580,7 @@ export class Bilibili extends Base {
           }
         }
 
-        const filePath = Common.tempDri.video + `${Config.app.removeCache ? 'tmp_' + Date.now() : this.downloadfilename}.mp4`
+        const filePath = join(Common.tempDri.video, `${Config.app.removeCache ? `tmp_${Date.now()}_${randomUUID()}` : this.downloadfilename}.mp4`)
         fs.renameSync(sourcePath, filePath)
         kkkLogger.mark(`视频文件重命名完成: ${resultPath.split('/').pop()} -> ${filePath.split('/').pop()}`)
         kkkLogger.mark('正在尝试删除缓存文件')
@@ -617,14 +619,14 @@ export class Bilibili extends Base {
     const probeCdn = Config.bilibili.bilibiliCdnProbe === true
     if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
       const videoFile = await downloadFile(videoUrl, {
-        title: `Bil_V_tmp_${Date.now()}.mp4`,
+        title: `Bil_V_tmp_${Date.now()}_${randomUUID()}.mp4`,
         headers: this.mediaHeaders,
         candidates: videoCandidates,
         resource,
         probeCdn
       })
       if (videoFile.filepath) {
-        const resultPath = Common.tempDri.video + `Bil_Danmaku_${Date.now()}.mp4`
+        const resultPath = join(Common.tempDri.video, `Bil_Danmaku_${Date.now()}_${randomUUID()}.mp4`)
         const ok = await burnDanmaku('bilibili', videoFile.filepath, danmakuList, resultPath, {
           danmakuArea: Config.bilibili.danmakuArea,
           danmakuFontSize: Config.bilibili.danmakuFontSize,
@@ -687,7 +689,8 @@ export class Bilibili extends Base {
           audioCandidates,
           resourceKey: videoId ? `bili:${videoId}` : undefined,
           danmakuList,
-          tag: String(videoId ?? Date.now())
+          // 有 videoId 时名字必须确定，跨调用续传靠它；退化成时间戳时同毫秒的两条解析会写进同一个文件
+          tag: String(videoId ?? `${Date.now()}_${randomUUID()}`)
         })
       }
 
@@ -737,7 +740,7 @@ export class Bilibili extends Base {
           audioCandidates: dashAudioCandidates,
           resourceKey: videoId ? `bili:${videoId}` : undefined,
           danmakuList,
-          tag: String(videoId ?? Date.now())
+          tag: String(videoId ?? `${Date.now()}_${randomUUID()}`)
         })
       }
 

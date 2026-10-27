@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { Common, Config, baseHeaders, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
 import { recordLiveStream } from '@/module/utils/media/ffmpeg'
 import { fromMilliseconds, reportMedia } from '@/module/utils/statistics/media-metrics'
@@ -197,7 +199,7 @@ export const recordLiveRoom = async (
 
   // 目录正常在 `src/index.ts` 启动时就建好了，这里再兜一次：缺目录时 ffmpeg 只报一句 ENOENT，和「ffmpeg 没装」在日志上分不开
   await Common.mkdir(Common.tempDri.video)
-  const outputPath = `${Common.tempDri.video}${source.name}_${Date.now()}.${source.suffix}`
+  const outputPath = join(Common.tempDri.video, `${source.name}_${Date.now()}_${randomUUID()}.${source.suffix}`)
 
   const seconds = Math.round(maxDurationMs / 1000)
   await e.reply!(

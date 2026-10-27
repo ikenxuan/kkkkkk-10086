@@ -1,3 +1,4 @@
+import { basename, dirname, normalize } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { getBilibiliID } from '../../src/module/platform/bilibili/getid'
@@ -253,9 +254,25 @@ describe('recordLiveRoom 抖音取流', () => {
     await recordLiveRoom(createEvent(), 'douyin', DOUYIN_URL)
 
     const outputPath = String(lastRecordOptions().outputPath)
-    expect(outputPath.startsWith('/tmp/kkk/video/抖音直播_主播 甲_26139686_')).toBe(true)
-    // 清洗过后 tempDri 之下不能再多出斜杠，否则 ffmpeg 报的是一句 ENOENT
-    expect(outputPath.slice('/tmp/kkk/video/'.length)).not.toContain('/')
+    // 清洗过后 tempDri 之下不能再多出一层目录，否则 ffmpeg 报的是一句 ENOENT；按 dirname 判而不是查斜杠，Windows 上 join 会把 / 换成 \，查斜杠恒真
+    expect(dirname(outputPath)).toBe(normalize('/tmp/kkk/video'))
+    expect(basename(outputPath).startsWith('抖音直播_主播 甲_26139686_')).toBe(true)
+  })
+
+  it('同一毫秒开始的两场录制落到两个文件：同名会让后一场接着前一场的字节写', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      await recordLiveRoom(createEvent(), 'douyin', DOUYIN_URL)
+      const first = String(lastRecordOptions().outputPath)
+      await recordLiveRoom(createEvent(), 'douyin', DOUYIN_URL)
+      const second = String(lastRecordOptions().outputPath)
+
+      expect(second).not.toBe(first)
+      expect(dirname(second)).toBe(dirname(first))
+      expect(basename(second)).toMatch(/\.flv$/)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('配置的档位只改变尝试顺序，命中时用它', async () => {

@@ -6,6 +6,7 @@ import querystring from 'querystring'
 import crypto from 'crypto'
 import fs from 'fs'
 import os from 'os'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { importHost } from '@/runtime/import-host'
 
@@ -138,6 +139,18 @@ export function stripFileScheme (file: string, isWin = IS_WIN): string {
   return isWin && /^\/[A-Za-z]:/.test(local) ? local.slice(1) : local
 }
 
+/**
+ * 不用 `startsWith(tmpDir)`：`os.tmpdir()` 原样返回环境变量，`C:/Temp`、`/tmp//kkk`、`./tmp` 这类没规范化的值
+ * 与 `join` 的产物对不上前缀，判假就漏删；`C:/TempOther/x` 这种同前缀的兄弟目录又会被误认进来。
+ * @param filePath 待判断的路径
+ * @param tmpDir 临时目录，缺省取系统临时目录
+ * @returns 路径落在临时目录之内（不含目录本身）时为 true
+ */
+export function isInsideTmpDir (filePath: string, tmpDir = TMP_DIR): boolean {
+  const rel = relative(tmpDir, filePath)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
 const md5 = (data: crypto.BinaryLike): Buffer => crypto.createHash('md5').update(data).digest()
 const uuid = (): `${string}-${string}-${string}-${string}-${string}` => crypto.randomUUID()
 
@@ -226,8 +239,8 @@ async function UploadRecord (
   let cleanupFile = false
   try {
     filePath = await prepareAudioFile(record_url)
-    // 拿到路径就立刻标记要清理，别等到流程末尾：「没有 sendUni」「转换失败」「拿不到 buffer」三条 return 都在末尾之前，标记晚了 finally 判假、每次都往系统临时目录留一个文件，而非 ICQQ 适配器走的正是第一条、不是异常路径。startsWith(TMP_DIR) 这个判据必须一起带上：prepareAudioFile 对已是本地文件的入参会原样返回，那种情况下删的就是用户自己的文件
-    cleanupFile = filePath.startsWith(TMP_DIR)
+    // 拿到路径就立刻标记要清理，别等到流程末尾：「没有 sendUni」「转换失败」「拿不到 buffer」三条 return 都在末尾之前，标记晚了 finally 判假、每次都往系统临时目录留一个文件，而非 ICQQ 适配器走的正是第一条、不是异常路径。isInsideTmpDir 这个判据必须一起带上：只删落在系统临时目录里的副本，路径一旦指向用户自己的本地文件就不能删
+    cleanupFile = isInsideTmpDir(filePath)
 
     if (!bot?.sendUni) {
       const silkBuffer = await audioTrans(filePath)
@@ -336,7 +349,7 @@ async function UploadRecord (
  * @returns 返回本地文件路径
  */
 async function prepareAudioFile (file: RecordSource): Promise<string> {
-  let filePath = `${TMP_DIR}/${uuid()}`
+  let filePath = join(TMP_DIR, uuid())
 
   try {
     if (Buffer.isBuffer(file) || (typeof file === 'string' && file.startsWith('base64://'))) {
@@ -518,7 +531,7 @@ async function audioTrans (file: string): Promise<Buffer | false> {
       }
     }
 
-    const tmpfile = `${TMP_DIR}/${uuid()}.pcm`
+    const tmpfile = join(TMP_DIR, `${uuid()}.pcm`)
 
     try {
       const result = await ffmpeg(['-y', '-i', file, '-f', 's16le', '-ar', '24000', '-ac', '1', tmpfile])
@@ -545,7 +558,7 @@ async function audioTrans (file: string): Promise<Buffer | false> {
  * @returns 返回转码后的AMR音频数据
  */
 async function audioTransFallback (file: string): Promise<Buffer | false> {
-  const tmpfile = `${TMP_DIR}/${uuid()}`
+  const tmpfile = join(TMP_DIR, uuid())
 
   try {
     const result = await ffmpeg(['-y', '-i', file, '-ac', '1', '-ar', '8000', '-f', 'amr', tmpfile])

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 interface FakeVideoStream {
@@ -611,6 +611,64 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('无法下载视频,请配置CooKie后重试'))
     expect(downloadVideo).not.toHaveBeenCalled()
     expect(mergeFile).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 合流的临时文件名：有 bvid 时必须确定，跨调用续传靠它；videopriority 开着时 getvideo 拿不到 infoData，
+ * videoId 恒缺、退化成时间戳，同毫秒的两条解析会写进同一个 Bil_V_ / Bil_A_，后到的一方接着别人的字节续写。
+ */
+describe('getvideo 合流的临时文件名', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const dashOnly = {
+    data: {
+      data: {
+        durl: [],
+        dash: {
+          video: [{ id: 80, base_url: 'https://example.com/v.m4s', backup_url: [] }],
+          audio: [{ id: 30280, base_url: 'https://example.com/a.m4s', backup_url: [] }]
+        }
+      }
+    }
+  }
+
+  /** 跑一次 dash 合流，返回视频、音频两次 downloadFile 的文件名；已登录与未登录两条路各有一处 tag */
+  const mergeTitles = async (islogin: boolean, infoData?: unknown): Promise<string[]> => {
+    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
+    vi.mocked(downloadFile).mockClear()
+    vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
+    vi.mocked(mergeFile).mockResolvedValue(undefined as never)
+    const instance = new Bilibili({ reply: vi.fn() } as never, { type: 'one_video' })
+    instance.islogin = islogin
+    instance.downloadfilename = 'test-video'
+    await instance.getvideo({ infoData, playUrlData: dashOnly } as never)
+    return vi.mocked(downloadFile).mock.calls.map(call => (call[1] as { title: string }).title)
+  }
+
+  it.each([['未登录', false], ['已登录', true]] as const)('%s分支 videoId 缺失时同一毫秒两次合流写进不同的临时文件', async (_branch, islogin) => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+
+    const first = await mergeTitles(islogin)
+    const second = await mergeTitles(islogin)
+
+    expect(first).toEqual([
+      expect.stringMatching(/^Bil_V_1700000000000_[\w-]+\.mp4$/),
+      expect.stringMatching(/^Bil_A_1700000000000_[\w-]+\.mp3$/)
+    ])
+    // 同一次合流的视频与音频共用一个后缀，去掉 `Bil_X_` 与扩展名后逐字相同
+    expect(first[0]?.slice(6, -4)).toBe(first[1]?.slice(6, -4))
+    expect(second[0]).not.toBe(first[0])
+    expect(second[1]).not.toBe(first[1])
+  })
+
+  it.each([['未登录', false], ['已登录', true]] as const)('%s分支有 bvid 时仍是确定的 Bil_V_<bvid>，不加随机后缀', async (_branch, islogin) => {
+    expect(await mergeTitles(islogin, { data: { bvid: 'BV1same' } })).toEqual(['Bil_V_BV1same.mp4', 'Bil_A_BV1same.mp3'])
   })
 })
 

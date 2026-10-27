@@ -9,6 +9,7 @@
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 import type { AmagiFetchers } from '../../src/module/utils/primitives/types'
@@ -476,7 +477,7 @@ describe('B站视频动态的二次解析', () => {
     expect(mocks.mergeFile).toHaveBeenCalledExactlyOnceWith('二合一（视频 + 音频）', {
       path: `${videoTempDir}Bil_V_${STAGE2_BVID}.mp4`,
       path2: `${videoTempDir}Bil_A_${STAGE2_BVID}.mp3`,
-      resultPath: `${videoTempDir}Bil_Result_${STAGE2_BVID}.mp4`,
+      resultPath: join(videoTempRoot, `Bil_Result_${STAGE2_BVID}.mp4`),
       callback: expect.any(Function)
     })
     // 默认的 mergeFile 替身不回调，上传只在回调里发生
@@ -608,7 +609,7 @@ describe('B站视频动态的二次解析', () => {
 
     expect(mocks.uploadFile).toHaveBeenCalledExactlyOnceWith(
       {},
-      { filepath: expect.stringContaining(`${videoTempDir}tmp_`), totalBytes: 1, originTitle: '视频简介' },
+      { filepath: expect.stringContaining(join(videoTempRoot, 'tmp_')), totalBytes: 1, originTitle: '视频简介' },
       '',
       { useGroupFile: true, active: true, activeOption: { group_id: 'group-1', uin: 'bot-1' } }
     )
@@ -628,7 +629,7 @@ describe('B站视频动态的二次解析', () => {
 
     expect(mocks.uploadFile).toHaveBeenCalledExactlyOnceWith(
       {},
-      { filepath: expect.stringContaining(`${videoTempDir}tmp_`), totalBytes: 1 },
+      { filepath: expect.stringContaining(join(videoTempRoot, 'tmp_')), totalBytes: 1 },
       '',
       { active: true, activeOption: { group_id: 'group-1', uin: 'bot-1' } }
     )

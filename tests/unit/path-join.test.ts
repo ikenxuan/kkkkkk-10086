@@ -1,14 +1,16 @@
 import fs from 'node:fs'
 import os from 'node:os'
+import { dirname, join, parse } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * 两处跨平台路径处理的护栏，用例不依赖 CI 跑在哪个系统上：
+ * 三处跨平台路径处理的护栏，用例不依赖 CI 跑在哪个系统上：
  *
  * - `stripFileScheme` 显式传 `isWin`，Windows 与 POSIX 两种输入在任一系统上都覆盖；
- * - `Common.removeFile` 必须拿原始路径 unlink：Linux 上 `\` 是合法文件名字符，替换后删的是另一个文件。
+ * - `Common.removeFile` 必须拿原始路径 unlink：Linux 上 `\` 是合法文件名字符，替换后删的是另一个文件；
+ * - `isInsideTmpDir` 每组输入在两种系统上结论相同，所以期望值是写死的布尔。
  *
- * 期望值写成字面量而不是 `join` 构造：被测函数只做前缀/斜杠的字符串处理，不经过 `path`，
+ * 前两处的期望值写成字面量而不是 `join` 构造：被测函数只做前缀/斜杠的字符串处理，不经过 `path`，
  * 用 `join` 反而会在 Windows 上把期望值的分隔符改掉。
  */
 
@@ -33,8 +35,15 @@ vi.mock('../../src/module/utils/Network/index', () => ({
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginName: 'path-join-test' }
 }))
+// 语音收尾那组用例让 audioTrans 在「已是 SILK」处直接返回，走不到 ffmpeg，也不另落 .pcm 临时文件
+vi.mock('silk-wasm', () => ({
+  isSilk: () => true,
+  isWav: () => false,
+  encode: vi.fn(),
+  getWavFileInfo: vi.fn()
+}))
 
-const { stripFileScheme } = await import('../../src/module/utils/media/UploadRecord')
+const { isInsideTmpDir, stripFileScheme } = await import('../../src/module/utils/media/UploadRecord')
 const { default: Common } = await import('../../src/module/utils/host/Common')
 
 describe('stripFileScheme (Windows)', () => {
@@ -110,12 +119,71 @@ describe('Common.removeFile', () => {
   })
 
   it('unlink 失败时返回 false，错误日志同样展示归一化路径', async () => {
-    const failure = Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    const failure = Object.assign(new Error('EACCES'), { code: 'EACCES' })
     const unlink = vi.spyOn(fs.promises, 'unlink').mockRejectedValue(failure)
 
     await expect(Common.removeFile(rawPath, true)).resolves.toBe(false)
 
     expect(unlink).toHaveBeenCalledExactlyOnceWith(rawPath)
     expect(loggerMock.error).toHaveBeenCalledExactlyOnceWith(`缓存文件: ${shownPath} 删除失败！`, failure)
+  })
+
+  // 直播预览录完即删、uploadFile 的 10 分钟定时器再删一次，第二次必然 ENOENT；记成 error 会混进错误卡的日志采集
+  it('文件已经不在时算删除成功，不打 error 日志', async () => {
+    const gone = Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    const unlink = vi.spyOn(fs.promises, 'unlink').mockRejectedValue(gone)
+
+    await expect(Common.removeFile(rawPath, true)).resolves.toBe(true)
+
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(rawPath)
+    expect(loggerMock.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('isInsideTmpDir', () => {
+  const cases: [name: string, tmpDir: string, filePath: string, inside: boolean][] = [
+    ['正斜杠的 C:/Temp 与 join 的产物', 'C:/Temp', join('C:/Temp', 'u-1'), true],
+    ['没规范化的 /tmp//kkk', '/tmp//kkk', join('/tmp//kkk', 'u-1'), true],
+    ['相对路径 ./tmp', './tmp', join('./tmp', 'u-1'), true],
+    ['以 .. 开头的文件名仍在目录内', 'C:/Temp', join('C:/Temp', '..mp3'), true],
+    ['临时目录是根目录', parse(process.cwd()).root, join(parse(process.cwd()).root, 'u-1'), true],
+    ['同前缀的兄弟目录', 'C:/Temp', 'C:/TempOther/x', false],
+    ['目录本身', 'C:/Temp', 'C:/Temp', false],
+    ['.. 逃出目录', 'C:/Temp', 'C:/Temp/../x', false],
+    ['别的盘或别的根', 'C:/Temp', 'E:/music/a.mp3', false]
+  ]
+
+  it.each(cases)('%s', (_name, tmpDir, filePath, inside) => {
+    expect(isInsideTmpDir(filePath, tmpDir)).toBe(inside)
+  })
+})
+
+/**
+ * 收尾判据真的用在了 UploadRecord 上：`TMP_DIR` 是模块求值时定死的常量，每组都要先换掉 `os.tmpdir()` 再重新导入。
+ * `C:/Temp` 只在 Windows 上会被 `join` 改写分隔符，`./tmp` 在两种系统上都会被 `join` 规范掉，所以这一组在任一 CI 上都守得住。
+ */
+describe('UploadRecord 收尾删临时文件', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it.each(['C:/Temp', './tmp'])('TMP_DIR 为 %s 时删掉自己落盘的那份副本', async tmpDir => {
+    vi.spyOn(os, 'tmpdir').mockReturnValue(tmpDir)
+    vi.resetModules()
+    const { default: UploadRecord } = await import('../../src/module/utils/media/UploadRecord')
+    vi.stubGlobal('segment', { record: (file: unknown) => ({ type: 'record', file }) })
+    const written: string[] = []
+    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async file => { written.push(String(file)) })
+    vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from('#!SILK_V3'))
+    vi.spyOn(fs, 'existsSync').mockReturnValue(true)
+    const unlink = vi.spyOn(fs, 'unlink').mockImplementation((() => {}) as never)
+
+    await UploadRecord({ bot: {} } as never, Buffer.from('audio'))
+
+    expect(written).toHaveLength(1)
+    expect(dirname(written[0] ?? '')).toBe(join(tmpDir, '.'))
+    expect(unlink).toHaveBeenCalledOnce()
+    expect(unlink.mock.calls[0]?.[0]).toBe(written[0])
   })
 })
