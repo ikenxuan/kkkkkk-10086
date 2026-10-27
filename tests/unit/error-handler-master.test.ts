@@ -33,11 +33,14 @@ const appConfigMock = vi.hoisted(() => ({
 
 vi.mock('../../src/runtime/config', () => ({ default: cfgMock }))
 vi.mock('../../src/module/utils/config/Config', () => ({ default: appConfigMock }))
+// handler 经 ErrorHandler/render 引 Render，那条链会顶层 await 宿主 lib/puppeteer；用例断言的卡片内容也是这里给的 'card'
+vi.mock('../../src/module/utils/ErrorHandler/render', () => ({ renderErrorReport: vi.fn(async () => 'card') }))
 
-const { hasErrorReportTarget, sendErrorToAllMasters, sendErrorToMaster } = await import('../../src/module/utils/ErrorHandler/sender')
+const { hasErrorReportTarget, sendErrorToAllMasters, sendErrorToMaster, sendErrorToTrigger, sendErrorToTriggerAsFallback } = await import('../../src/module/utils/ErrorHandler/sender')
+const { wrapWithErrorHandler } = await import('../../src/module/utils/ErrorHandler/handler')
 
 /** 造一个带 self_id 的最小事件；`ctx.event` 只需要被 getBotId 认出来 */
-const ctxWith = (selfId?: string, reply?: () => Promise<void>) => ({
+const ctxWith = (selfId?: string, reply?: (message: unknown) => Promise<unknown>) => ({
   error: new Error('boom'),
   options: {},
   logs: [],
@@ -147,10 +150,13 @@ describe('master 与 allMasters 的投递', () => {
   /** 记录每个 Bot 各发了哪些人，用来钉「这张卡是从哪个 Bot 出去的」 */
   let delivered: string[] = []
   let deliveredBy: Record<string, string[]> = {}
+  /** 按收件人给 sendMsg 的返回值；没登记的走 OneBot 正常回执 */
+  let sendResultFor: Record<string, unknown> = {}
 
   beforeEach(() => {
     delivered = []
     deliveredBy = {}
+    sendResultFor = {}
     cfgMock.master = { [BOT_REGISTERED]: [MASTER_ID, MASTER_ID_2] }
     globalThis.Bot = Object.fromEntries(
       [BOT_REGISTERED, BOT_REGISTERED_2].map(botId => [
@@ -160,11 +166,49 @@ describe('master 与 allMasters 的投递', () => {
             sendMsg: async () => {
               delivered.push(userId)
               ;(deliveredBy[botId] ??= []).push(userId)
+              return userId in sendResultFor ? sendResultFor[userId] : { message_id: 1 }
             }
           })
         }
       ])
     ) as unknown as typeof Bot
+  })
+
+  describe('sendMsg 的返回值决定算不算送达', () => {
+    it('宿主把异常吞成 { error } 时 master 不算送达', async () => {
+      sendResultFor[MASTER_ID] = { error: [new Error('x')] }
+      expect(await sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(false)
+      expect(delivered).toEqual([MASTER_ID])
+    })
+
+    it('QQBot 四次重试都失败（message_id/data 空、error 非空）时 master 不算送达', async () => {
+      sendResultFor[MASTER_ID] = { message_id: [], data: [], error: [new Error('11255')] }
+      expect(await sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(false)
+    })
+
+    it('空消息返回 false 时 master 不算送达', async () => {
+      sendResultFor[MASTER_ID] = false
+      expect(await sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(false)
+    })
+
+    it('正常回执时 master 算送达', async () => {
+      sendResultFor[MASTER_ID] = { message_id: 'abc' }
+      expect(await sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(true)
+    })
+
+    it('allMasters 全部被吞成 { error } 时整体不算送达，handler 才会兜底退回触发者', async () => {
+      appConfigMock.app.errorLogSendTo = ['allMasters']
+      sendResultFor[MASTER_ID] = { error: [new Error('x')] }
+      sendResultFor[MASTER_ID_2] = { error: [new Error('y')] }
+      expect(await sendErrorToAllMasters(ctxWith(BOT_REGISTERED), 'card')).toBe(false)
+      expect(delivered).toEqual([MASTER_ID, MASTER_ID_2])
+    })
+
+    it('allMasters 只要有一个真送达就算送达', async () => {
+      appConfigMock.app.errorLogSendTo = ['allMasters']
+      sendResultFor[MASTER_ID] = { error: [new Error('x')] }
+      expect(await sendErrorToAllMasters(ctxWith(BOT_REGISTERED), 'card')).toBe(true)
+    })
   })
 
   it('两项都勾时第一个主人只收到一张卡', async () => {
@@ -202,5 +246,67 @@ describe('master 与 allMasters 的投递', () => {
     expect(await sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(true)
     expect(deliveredBy[BOT_REGISTERED]).toEqual([MASTER_ID])
     expect(deliveredBy[BOT_REGISTERED_2]).toBeUndefined()
+  })
+})
+
+describe('触发者那一路也按 e.reply 的返回值判送达', () => {
+  beforeEach(() => {
+    appConfigMock.app.errorLogSendTo = ['trigger']
+  })
+
+  it('e.reply 返回 { error } 时 trigger 与兜底出口都不算送达', async () => {
+    const ctx = ctxWith(BOT_UNREGISTERED, async () => ({ error: [new Error('x')] }))
+    expect(await sendErrorToTrigger(ctx, 'card')).toBe(false)
+    // 配了 trigger 时兜底根本不发，这里要换成它真会去 reply 的配置，才量得到它对返回值的判断
+    appConfigMock.app.errorLogSendTo = ['master']
+    expect(await sendErrorToTriggerAsFallback(ctx, 'card')).toBe(false)
+  })
+
+  it('e.reply 正常回执时 trigger 算送达', async () => {
+    expect(await sendErrorToTrigger(ctxWith(BOT_UNREGISTERED, async () => ({ message_id: 1 })), 'card')).toBe(true)
+  })
+
+  it('配了 trigger 而卡片被吞成 { error } 时，handler 不再兜底重发同一张卡，直接补发「处理失败」文字', async () => {
+    // 图片发不出（例如图床上传失败）而纯文字发得出，是这条路径在真机上的样子
+    const reply = vi.fn(async (message: unknown) =>
+      typeof message === 'string' ? { message_id: 1 } : { error: [new Error('图床上传失败')] })
+    const wrapped = wrapWithErrorHandler(() => { throw new Error('boom') }, { businessName: '测试解析', emojiReaction: false })
+
+    await wrapped({ self_id: BOT_UNREGISTERED, reply } as never)
+
+    expect(reply.mock.calls.map(([message]) => message)).toEqual([['card'], '处理失败：boom'])
+  })
+
+  it('只配 master 而这个 Bot 主人表为空时，兜底仍把卡片退回触发者，且不补文字', async () => {
+    // BOT_UNREGISTERED 不在 cfg.master 里，getMasterList 返回空表 —— 真机上 QQBot 的常态
+    appConfigMock.app.errorLogSendTo = ['master']
+    const reply = vi.fn(async (_message: unknown) => ({ message_id: 1 }))
+    const wrapped = wrapWithErrorHandler(() => { throw new Error('boom') }, { businessName: '测试解析', emojiReaction: false })
+
+    await wrapped({ self_id: BOT_UNREGISTERED, reply } as never)
+
+    expect(reply.mock.calls.map(([message]) => message)).toEqual([['card']])
+  })
+
+  it('只配 master 而主人真收到卡时，不走兜底，触发者只收到「处理失败」文字', async () => {
+    appConfigMock.app.errorLogSendTo = ['master']
+    const sendMsg = vi.fn(async (_message: unknown) => ({ message_id: 1 }))
+    globalThis.Bot = { [BOT_REGISTERED]: { pickFriend: () => ({ sendMsg }) } } as unknown as typeof Bot
+    const reply = vi.fn(async (_message: unknown) => ({ message_id: 1 }))
+    const wrapped = wrapWithErrorHandler(() => { throw new Error('boom') }, { businessName: '测试解析', emojiReaction: false })
+
+    await wrapped({ self_id: BOT_REGISTERED, reply } as never)
+
+    expect(sendMsg.mock.calls.map(([message]) => message)).toEqual([['card']])
+    expect(reply.mock.calls.map(([message]) => message)).toEqual(['处理失败：boom'])
+  })
+
+  it('卡片真送达时不再补发文字', async () => {
+    const reply = vi.fn(async (_message: unknown) => ({ message_id: 1 }))
+    const wrapped = wrapWithErrorHandler(() => { throw new Error('boom') }, { businessName: '测试解析', emojiReaction: false })
+
+    await wrapped({ self_id: BOT_UNREGISTERED, reply } as never)
+
+    expect(reply.mock.calls.map(([message]) => message)).toEqual([['card']])
   })
 })

@@ -19,7 +19,7 @@ vi.mock('../../src/module/utils/ErrorHandler/sender', () => ({
   sendErrorToTrigger: sendErrorToTriggerMock,
   sendErrorToMaster: sendErrorToMasterMock,
   sendErrorToAllMasters: sendErrorToAllMastersMock,
-  // 三个正式出口都没落地时，handler 会把卡片退回给触发者
+  // 三个正式出口都没落地时 handler 调兜底出口；真实实现发不发卡取决于 errorLogSendTo 是否含 trigger（含则已试过，不再重发）
   sendErrorToTriggerAsFallback: sendErrorToTriggerAsFallbackMock,
   // handler 现在先问「有没有人收得到」再决定要不要渲染错误卡片；
   // 本用例关心的是失败只处理一次并原样抛出，所以恒定有收件人。

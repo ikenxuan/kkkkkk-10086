@@ -4,6 +4,7 @@ import cfg from '@/runtime/config'
 import Config from '@/module/utils/config/Config'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { statBotId } from '@/module/utils/host/master-message'
+import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import type { ErrorHandlerContext } from './types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -68,8 +69,8 @@ const sendPrivate = async (botId: MessageId, userId: string, message: unknown): 
   const friend = bot?.pickFriend?.(userId)
   if (!friend?.sendMsg) return false
 
-  await friend.sendMsg(message as Parameters<typeof friend.sendMsg>[0])
-  return true
+  // 宿主把发送异常吞成 `{ error: [err] }` 返回而不是抛出，只看「没抛」会把 QQBot 私聊失败算成已送达，兜底就不会触发
+  return wasMessageSent(await friend.sendMsg(message as Parameters<typeof friend.sendMsg>[0]))
 }
 
 /**
@@ -98,8 +99,8 @@ export const hasErrorReportTarget = (ctx: ErrorHandlerContext): boolean => {
 const replyToTrigger = async (ctx: ErrorHandlerContext, message: unknown): Promise<boolean> => {
   if (!ctx.event?.reply) return false
   try {
-    await ctx.event.reply(message)
-    return true
+    // 与 sendPrivate 同理：e.reply 失败也是返回 { error } 而不是抛出
+    return wasMessageSent(await ctx.event.reply(message))
   } catch (error: unknown) {
     kkkLogger.error(`[ErrorHandler] 发送错误消息给触发者失败: ${getErrorMessage(error)}`)
     return false
@@ -117,16 +118,17 @@ export const sendErrorToTrigger = async (ctx: ErrorHandlerContext, message: unkn
 }
 
 /**
- * 兜底出口：一个收件人都没落地时把卡片退回给触发者。
+ * 兜底出口：一个收件人都没落地时，把卡片退回给**还没试过**的触发者。
  *
- * 不看 `errorLogSendTo` —— 那份配置表达的是「谁**应该**收到」，而这里处理的是
- * 「谁都没收到」。真机上这条会常态生效：QQBot 的 self_id 不在宿主主人表里，
+ * 前置条件与 `sendErrorToTrigger` 互补：`errorLogSendTo` 里有 `trigger` 时，正式出口已经向他发过一次，
+ * 再发同一张卡基本救不回来（QQBot 适配器单次发送内部已试满四轮），只会多一次图床上传和一条失败日志，
+ * 所以直接让 handler 补「处理失败」文字。没配 `trigger` 时这条会常态生效：QQBot 的 self_id 不在宿主主人表里，
  * `getMasterList` 返回空表。私聊群聊一视同仁，堆栈里的绝对路径由 scrubStackPaths 压掉。
  */
-export const sendErrorToTriggerAsFallback = async (
-  ctx: ErrorHandlerContext,
-  message: unknown
-): Promise<boolean> => await replyToTrigger(ctx, message)
+export const sendErrorToTriggerAsFallback = async (ctx: ErrorHandlerContext, message: unknown): Promise<boolean> => {
+  if (Config.app.errorLogSendTo?.includes('trigger')) return false
+  return await replyToTrigger(ctx, message)
+}
 
 export const sendErrorToMaster = async (ctx: ErrorHandlerContext, message: unknown): Promise<boolean> => {
   if (!Config.app.errorLogSendTo?.includes('master')) return false

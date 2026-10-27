@@ -48,9 +48,9 @@ export const handleBusinessError = async (
     const masterGotCard = await sendErrorToMaster(ctx, message)
     const allMastersGotCard = await sendErrorToAllMasters(ctx, message)
 
-    // 一个收件人都没落地时把卡片退回触发者：默认 errorLogSendTo 只有 master，而主人表按 Bot 取（QQBot 常常没在宿主 other.yaml 里登记），否则这张渲好的卡谁也收不到
-    if (!triggerGotCard && !masterGotCard && !allMastersGotCard) {
-      triggerGotCard = await sendErrorToTriggerAsFallback(ctx, message)
+    // 主人都没收到时交给兜底出口：默认 errorLogSendTo 只有 master，而主人表按 Bot 取（QQBot 常常没在宿主 other.yaml 里登记）；已向触发者试过的不再重发，由 sendErrorToTriggerAsFallback 自己判
+    if (!masterGotCard && !allMastersGotCard) {
+      triggerGotCard ||= await sendErrorToTriggerAsFallback(ctx, message)
     }
   } else {
     kkkLogger.debug('[ErrorHandler] 没有可投递的收件人，跳过错误卡片渲染')
