@@ -82,22 +82,6 @@ const stubs = vi.hoisted(() => ({
   version: { BotName: 'TRSS-Yunzai', BotVersion: 'test-bot', version: 'test-plugin', pluginName: 'kkkkkk-10086', pluginPath: '' }
 }))
 
-// Base.ts 用原生 require 取 amagi，而 vitest worker 带 `--conditions development`，会解析到未发布的 src/index.ts 直接抛；只替 Base.ts 这一处，其余调用方（如 helpers/amagi-enums）照走真实 createRequire
-vi.mock('node:module', async (importOriginal) => {
-  const actual = await importOriginal<{ createRequire: (from: string | URL) => NodeJS.Require }>()
-  return {
-    ...actual,
-    createRequire: (from: string | URL): NodeJS.Require => {
-      const real = actual.createRequire(from)
-      if (!String(from).replace(/\\/g, '/').endsWith('/utils/host/Base.ts')) return real
-      return Object.assign(
-        (id: string): unknown => (id === '@ikenxuan/amagi' ? { bilibiliErrorCodeMap: {} } : real(id)),
-        { resolve: real.resolve, cache: real.cache, main: real.main, extensions: real.extensions }
-      ) as NodeJS.Require
-    }
-  }
-})
-
 // baseHeaders 必须是真实模块里那一个对象：Base.ts 从这里取，barrel 也从这里转出
 vi.mock('../../src/module/utils/Network/index', async () => ({
   Networks: stubs.Networks,

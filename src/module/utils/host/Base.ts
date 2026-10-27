@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import type { AxiosRequestConfig } from 'axios'
 import { bilibiliFetcher, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { AmagiError, readAmagiFailureCode } from '@/module/utils/amagi/soft-error'
@@ -14,34 +13,8 @@ import { getBuildMetadata, formatBuildTime } from '@/module/tooling/build-metada
 import type { MessageEvent } from '@/types/message'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { isRecord } from '@/module/utils/primitives/record'
-import type { AmagiDependencies, AmagiFetchers, AmagiModule, ApiErrorRecord, BaseEvent } from '@/module/utils/primitives/types'
+import type { AmagiDependencies, AmagiFetchers, ApiErrorRecord, BaseEvent } from '@/module/utils/primitives/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-
-const require = createRequire(import.meta.url)
-let defaultAmagiModule: AmagiModule | undefined
-
-const getDefaultAmagiModule = (): AmagiModule => {
-  defaultAmagiModule ||= require('@ikenxuan/amagi') as AmagiModule
-  return defaultAmagiModule
-}
-
-const getAmagiDependencies = (
-  overrides: Partial<AmagiDependencies>
-): AmagiDependencies => {
-  if (overrides.bilibiliErrorCodeMap) {
-    return {
-      bilibiliErrorCodeMap: overrides.bilibiliErrorCodeMap,
-      bilibiliFetcher: overrides.bilibiliFetcher ?? bilibiliFetcher,
-      douyinFetcher: overrides.douyinFetcher ?? douyinFetcher
-    }
-  }
-  return {
-    ...getDefaultAmagiModule(),
-    bilibiliFetcher,
-    douyinFetcher,
-    ...overrides
-  }
-}
 
 /**
  * amagi 的业务错误只带结构化字段，没有 JS 调用栈。
@@ -169,6 +142,17 @@ const toApiErrorRecord = (error: AmagiError): ApiErrorRecord => ({
 })
 
 /**
+ * B站公共错误码：推送路径只有这些码才给主人出卡，网络抖动与接口专属码不刷卡。
+ * 冻结自 amagi 6.6.0 的 `bilibiliErrorCodeMap` 键（v7 已删表、并进 `bilibiliJudge`，只特判 -412/-101/-404）。
+ */
+const BILIBILI_GLOBAL_ERROR_CODES: ReadonlySet<number> = new Set([
+  -1, -2, -3, -4, -101, -102, -103, -104, -105, -106, -107, -108, -110, -111, -112, -113, -114, -115,
+  -304, -307, -352, -400, -401, -403, -404, -405, -409, -412, -500, -503, -504, -509,
+  -616, -617, -625, -626, -628, -629, -632, -643, -650, -652, -658, -662, -688, -689, -701, -799, -8888,
+  100000, 100003
+])
+
+/**
  * `amagiClient` 只负责把失败信封抛成 {@link AmagiError}，卡片留在这里 —— 因为渲染要用
  * 每实例的 `self.e`（发给谁）和 `self.pushContext`（印不印群号），两者都进不了模块级单例。
  *
@@ -180,8 +164,7 @@ const wrapFetcherWithErrorCard = <T extends object> (
   fetcher: T,
   platform: 'bilibili' | 'douyin',
   self: { e: BaseEvent | undefined, pushContext: { groupWithBot: string[] } | undefined },
-  fallbackEvent: BaseEvent | undefined,
-  bilibiliErrorCodeMap: Record<number, unknown>
+  fallbackEvent: BaseEvent | undefined
 ): T =>
     new Proxy(fetcher, {
       get: (target, prop) => {
@@ -203,8 +186,8 @@ const wrapFetcherWithErrorCard = <T extends object> (
             // 只剩定时推送那条路：推送循环把单条订阅的失败都吞在自己那层，卡片只能在这里出，sendMasterMessage 是它唯一的投递口
             if (platform === 'bilibili') {
               const code = readAmagiFailureCode(error)
-              // 不在 amagi 登记表里的码不值得给主人推一张卡
-              if (code === undefined || !(code in bilibiliErrorCodeMap)) throw error
+              // 只有 B站公共错误码才值得给主人推一张卡：网络抖动和接口专属码不刷卡
+              if (code === undefined || !BILIBILI_GLOBAL_ERROR_CODES.has(code)) throw error
             }
 
             const img = await buildApiErrorImage(platform, String(prop), toApiErrorRecord(error), event, self.pushContext)
@@ -294,18 +277,15 @@ export class Base {
   constructor (e?: BaseEvent, overrides: Partial<AmagiDependencies> = {}) {
     this.e = e
     this.headers = { ...baseHeaders }
-    const {
-      bilibiliErrorCodeMap,
-      bilibiliFetcher: bilibili,
-      douyinFetcher: douyin
-    } = getAmagiDependencies(overrides)
+    const bilibili = overrides.bilibiliFetcher ?? bilibiliFetcher
+    const douyin = overrides.douyinFetcher ?? douyinFetcher
 
     // 捕获实例本身：错误卡包装的 Proxy handler 里 `this` 不是 Base 实例；只读构造参数 `e` 又会漏掉「子类构造后重新赋值 this.e」的情况（见 this.e 的注释），所以错误上报时以 self.e 为准、退回构造参数
     const self = this
 
     this.amagi = {
-      bilibili: wrapFetcherWithErrorCard(bilibili, 'bilibili', self, e, bilibiliErrorCodeMap),
-      douyin: wrapFetcherWithErrorCard(douyin, 'douyin', self, e, bilibiliErrorCodeMap)
+      bilibili: wrapFetcherWithErrorCard(bilibili, 'bilibili', self, e),
+      douyin: wrapFetcherWithErrorCard(douyin, 'douyin', self, e)
     }
   }
 

@@ -86,10 +86,6 @@ const globalWithHost = globalThis as unknown as {
 
 const originalBot = globalWithHost.Bot
 
-const amagiDependencies = {
-  bilibiliErrorCodeMap: {}
-}
-
 /**
  * 一个「任何方法都抛同一个 error」的 fetcher 替身。
  *
@@ -191,7 +187,7 @@ const installBots = (bots: Record<string, unknown>): void => {
  * 驱动一次「抖音接口返回非 200」，返回 `Render()` 收到的卡片数据。
  *
  * 走抖音而不是 B站 只是因为它的触发条件更短（任何 AmagiError 都出卡片，
- * 不用配 bilibiliErrorCodeMap）；两条分支传给 buildApiErrorImage 的第 5 个参数
+ * 不用过 B站公共码表）；两条分支传给 buildApiErrorImage 的第 5 个参数
  * 是同一个 `self.pushContext`。
  */
 const errorCard = async (options: {
@@ -202,7 +198,6 @@ const errorCard = async (options: {
   installBots(options.bots ?? {})
 
   const base = new Base(options.event as never, {
-    ...amagiDependencies,
     douyinFetcher: failingFetcher<AmagiFetchers['douyin']>('douyin', 500, '抖音接口炸了')
   })
   base.pushContext = options.pushContext
@@ -236,8 +231,6 @@ const bilibiliErrorCard = async (
   installBots(bots)
 
   const base = new Base(undefined, {
-    ...amagiDependencies,
-    bilibiliErrorCodeMap: { [-352]: true },
     bilibiliFetcher: failingFetcher<AmagiFetchers['bilibili']>('bilibili', -352, 'B站接口炸了')
   })
   base.pushContext = pushContext
@@ -344,7 +337,6 @@ describe('push error card target rows', () => {
     // toFailureEnvelope 的合成分支照传 result.meta，残缺信封到这里时 meta 是 undefined，平台名只剩调用方知道
     installBots({})
     const base = new Base(undefined, {
-      ...amagiDependencies,
       douyinFetcher: throwingFetcher<AmagiFetchers['douyin']>(new AmagiError({
         success: false,
         error: { kind: 'unknown', code: 'UNKNOWN_ERROR', message: '请求失败', retryable: false, platform: { code: 500 } },
@@ -384,7 +376,6 @@ describe('push error card target rows', () => {
     installBots({})
 
     const base = new Base(undefined, {
-      ...amagiDependencies,
       douyinFetcher: failingFetcher<AmagiFetchers['douyin']>('douyin', 500, '抖音接口炸了')
     })
     base.pushContext = { groupWithBot: ['114514:2854196310', '1919810:2854196310'] }
@@ -447,6 +438,52 @@ describe('push error card adapter info', () => {
   })
 })
 
+describe('推送路径只有 B站公共码出卡、其余原样抛', () => {
+  // 事件为空才走公共码判据；原样抛用 toBe 判同一性：判据一旦抛出别的错（如 TypeError）这里就红
+  const drive = async (error: AmagiError): Promise<number> => {
+    installBots({})
+    const base = new Base(undefined, { bilibiliFetcher: throwingFetcher<AmagiFetchers['bilibili']>(error) })
+    base.pushContext = { groupWithBot: ['114514:2854196310'] }
+    await expect(base.amagi.bilibili.fetchUserDynamicList({ host_mid: 1 })).rejects.toBe(error)
+    return renderMock.mock.calls.length
+  }
+
+  // 100000 是表里的正数码，钉住「正数码一律算专属」这种想当然的简化
+  it.each([[-352], [-412], [-101], [-500], [100000]])('公共码 %i 出一张卡', async code => {
+    expect(await drive(amagiError('bilibili', code, '公共码'))).toBe(1)
+  })
+
+  // 冻结自 amagi 6.6.0 `bilibiliErrorCodeMap` 的 51 个键，独立写一份不从 Base 取：判据删改任一个码这里才会红
+  const V6_BILIBILI_ERROR_CODES = [
+    -1, -2, -3, -4, -101, -102, -103, -104, -105, -106, -107, -108, -110, -111, -112, -113, -114, -115,
+    -304, -307, -352, -400, -401, -403, -404, -405, -409, -412, -500, -503, -504, -509,
+    -616, -617, -625, -626, -628, -629, -632, -643, -650, -652, -658, -662, -688, -689, -701, -799, -8888,
+    100000, 100003
+  ]
+
+  it.each(V6_BILIBILI_ERROR_CODES)('v6 码表的 %i 出一张卡', async code => {
+    expect(await drive(amagiError('bilibili', code, '公共码'))).toBe(1)
+  })
+
+  // 只是「表外数字」的代表，用例不依赖它们的平台含义
+  it.each([[53013], [62002]])('接口专属码 %i 不出卡、原样抛', async code => {
+    expect(await drive(amagiError('bilibili', code, '专属码'))).toBe(0)
+  })
+
+  it.each([
+    ['传输层失败（无平台码、无 HTTP，code=0）', { kind: 'network', code: 'NETWORK_ERROR' }, undefined],
+    ['只有 HTTP 状态（502 网关页）', { kind: 'unavailable', code: 'PLATFORM_UNAVAILABLE' }, 502]
+  ] as const)('%s 不出卡、原样抛', async (_name, cls, status) => {
+    const error = new AmagiError({
+      success: false,
+      error: { ...cls, message: '断了', retryable: true, ...(status === undefined ? {} : { http: { status } }) },
+      message: '断了',
+      meta: { platform: 'bilibili', endpoint: 'bilibili.userDynamicList', requestId: 'r', attempts: 1, durationMs: 1 }
+    })
+    expect(await drive(error)).toBe(0)
+  })
+})
+
 /**
  * 有事件时 Base 必须**原样抛**、一个字都不发。
  *
@@ -459,8 +496,6 @@ const eventPathGate = async (error: unknown): Promise<{ rendered: number, replie
   installBots({})
   const reply = vi.fn(async () => undefined)
   const base = new Base({ group_id: 114514, user_id: 1919810, bot: napCatBot(), reply } as never, {
-    ...amagiDependencies,
-    bilibiliErrorCodeMap: { [-352]: true, [-412]: true },
     bilibiliFetcher: throwingFetcher<AmagiFetchers['bilibili']>(error)
   })
 
@@ -477,8 +512,8 @@ describe('有事件时一律原样抛、不出卡', () => {
     ['-352 不带 voucher', amagiError('bilibili', -352, '风控', { ttl: 1 }, { kind: 'risk', code: 'RISK_CONTROL' })],
     // -412 是 IP 级限流，没有 voucher 也没有验证码可过，riskControl 不认它
     ['-412 IP 风控', amagiError('bilibili', -412, '请求被拦截 (客户端 ip 被服务端风控)', { ttl: 1 }, { kind: 'rate_limit', code: 'RATE_LIMITED' })],
-    // 在登记表里但不是风控类的码，同样不再由 Base 出卡
-    ['登记表外的码', amagiError('bilibili', -500, '服务器错误')]
+    // 在 B站公共码表里但不是风控类的码，同样不再由 Base 出卡
+    ['非风控的公共码', amagiError('bilibili', -500, '服务器错误')]
   ])('%s', async (_name, error) => {
     expect(await eventPathGate(error)).toEqual({ rendered: 0, replied: 0 })
   })
@@ -492,7 +527,6 @@ describe('有事件时连抖音那条也不出卡', () => {
     installBots({ 2854196310: llOneBot() })
     const reply = vi.fn(async () => undefined)
     const base = new Base({ group_id: 114514, user_id: 1919810, bot: napCatBot(), reply } as never, {
-      ...amagiDependencies,
       douyinFetcher: failingFetcher<AmagiFetchers['douyin']>('douyin', 500, '抖音接口炸了')
     })
     base.pushContext = { groupWithBot: ['999999:2854196310'] }

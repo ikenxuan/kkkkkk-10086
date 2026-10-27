@@ -383,7 +383,7 @@ describe('Bilibili one_video media tasks', () => {
     })
 
     /*
-      12061 / 12002 不在 amagi 的 bilibiliErrorCodeMap 里，所以 Base 的错误卡包装不会拦成错误卡，
+      解析路径带着事件，Base 的错误卡包装只会原样抛、不出卡（替身这里直接返回失败 Result，连抛都没有），
       失败 Result 会一路交到业务层；而 bilibiliComments 对它只能给出空数组。
       改动前的表现是「评论图静默不出」——用户分不清是 UP 关了评论区还是解析坏了。
     */

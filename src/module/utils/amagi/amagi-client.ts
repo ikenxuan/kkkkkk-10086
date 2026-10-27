@@ -460,8 +460,8 @@ const currentClient = (): CachedClient => {
 /**
  * 把一个平台的 fetcher 包成「每次属性访问现取」的代理。
  *
- * 必须每次现取、不能一次性解引用：`Base.ts` 的 `getAmagiDependencies` 把这四个导出**复制进**
- * 依赖对象，配置变了去重绑一个 `let` 够不着那份拷贝，调用点会一直打在旧实例上。
+ * 必须每次现取、不能一次性解引用：`Base` 的构造函数把 `bilibiliFetcher` 与 `douyinFetcher` 的引用**复制进**
+ * 实例，配置变了去重绑一个 `let` 够不着那份拷贝，调用点会一直打在旧实例上。
  * 顺带也保住了惰性 —— 首次属性访问才 require amagi，否则任何引它的测试都会拖上整份 dist。
  * @param platform 平台名
  * @returns 透传到当前实例对应 fetcher 的代理

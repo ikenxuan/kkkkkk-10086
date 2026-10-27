@@ -94,12 +94,6 @@ import {
 } from '../../src/module/utils/host/upload'
 import type { AmagiFetchers, BaseEvent, MessageTarget } from '../../src/module/utils/primitives/types'
 
-// 给了 bilibiliErrorCodeMap，getAmagiDependencies 才走短路分支、
-// 不去 require('@ikenxuan/amagi')；两个 fetcher 由上面的模块替身兜底。
-const amagiDependencies = {
-  bilibiliErrorCodeMap: {}
-}
-
 /**
  * 私聊联系人替身。
  *
@@ -169,7 +163,7 @@ afterEach(() => {
 
 describe('Base compatibility', () => {
   it('falls back to ICQQ when a scheduled task has no event', () => {
-    expect(new Base(undefined, amagiDependencies).botadapter).toBe('ICQQ')
+    expect(new Base(undefined).botadapter).toBe('ICQQ')
   })
 
   it('uses the event reply even when no contact target is attached', async () => {
@@ -209,13 +203,7 @@ describe('Base compatibility', () => {
   })
 
   it('keeps handling string-valued Bilibili error codes', async () => {
-    // 字符串码必须按线上的方式进来：wrapAmagiClient 把失败信封抛成 AmagiError，
-    // 而 AmagiError.code 声明是 number —— 直接 new 一个就得给 code 加 cast，
-    // 那就把「运行期真的会收到字符串」这个前提盖掉了。
-    // 归一化在 readAmagiFailureCode 里，Base 拿它的结果去查 bilibiliErrorCodeMap。
-    //
-    // 无事件驱动：有事件时 Base 一律原样抛、不出卡（卡片只有 ErrorHandler 一个出口），
-    // 那条登记表判断如今只剩推送路径在用，所以要走推送路径才验得到。
+    // 字符串码要经 wrapAmagiClient 抛成 AmagiError 才像线上：直接 new 得给 number 型的 code 加 cast，就盖掉了「运行期真会收到字符串」这个前提
     const stub = {
       fetchVideoInfo: async () => ({
         success: false,
@@ -225,13 +213,12 @@ describe('Base compatibility', () => {
       // satisfies 而不是 as：方法名照 AmagiFetchers['bilibili'] 校验，上游改名时这里会红
     } satisfies Partial<Record<keyof AmagiFetchers['bilibili'], unknown>>
     const base = new Base(undefined, {
-      ...amagiDependencies,
-      bilibiliErrorCodeMap: { [-400]: true },
       bilibiliFetcher: wrapAmagiClient(stub) as unknown as AmagiFetchers['bilibili']
     })
 
+    // 无事件才走推送路径的码表判断（有事件时 Base 一律原样抛、不出卡）：readAmagiFailureCode 把 '-400' 归一后查 B站公共码表，-400 在表内
     await expect(base.amagi.bilibili.fetchVideoInfo({ bvid: 'BV1' })).rejects.toThrow('unexpected')
-    // 过了登记表这道闸才会去渲卡片；字符串码没归一化的话这里是 0 次
+    // 过了公共码表这道闸才会去渲卡片；字符串码没归一化的话这里是 0 次
     expect(vi.mocked(Render)).toHaveBeenCalledTimes(1)
   })
 

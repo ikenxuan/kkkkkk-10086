@@ -10,11 +10,7 @@ import type { FileTitle } from '@/types/platform'
 import type { MessageEvent } from '@/types/message'
 import type { AxiosRequestConfig } from 'axios'
 
-export interface AmagiModule {
-  bilibiliErrorCodeMap: Record<number, unknown>
-}
-
-export interface AmagiDependencies extends AmagiModule {
+export interface AmagiDependencies {
   bilibiliFetcher: SuccessBilibiliFetcher
   douyinFetcher: SuccessDouyinFetcher
 }

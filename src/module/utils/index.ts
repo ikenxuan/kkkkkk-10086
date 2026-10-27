@@ -45,7 +45,6 @@ export type {
 export type {
   AmagiDependencies,
   AmagiFetchers,
-  AmagiModule,
   ApiErrorRecord,
   BaseEvent,
   DownloadFileOptions,
