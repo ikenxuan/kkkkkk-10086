@@ -2,9 +2,9 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
 /**
- * 真包的 amagi 枚举表，给 `vi.mock('.../amagiClient.js')` 的工厂补 `loadAmagiEnums`。
+ * 真包的 amagi 枚举表，给 `vi.mock('.../utils/amagi/amagi-client')` 的工厂补 `loadAmagiEnums`。
  *
- * 这些用例挡掉 `amagiClient` 是为了不让 fetcher 发真请求，但 `bilibili.ts` 与
+ * 这些用例挡掉 `amagi-client` 是为了不让 fetcher 发真请求，但 `bilibili.ts` 与
  * `push.ts` 在模块作用域就把枚举解构出来了（`const { DynamicType } = loadAmagiEnums()`），
  * 工厂缺这一项直接是 `No "loadAmagiEnums" export is defined`。
  *

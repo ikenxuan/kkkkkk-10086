@@ -16,9 +16,21 @@
 | xiaohongshu | `0659c2be` | 2026-09-20 | 2.43.1 | `3be55569` | 调用形态已对齐，同上。评论形状（`0659c2be`）已核实无需移植：本仓在边界用 `pickPictureUrl` 同时吃下两种 `pictures` 形状，amagi 的类型改名也没引进来。免 CK 的 Cookie 硬闸已否决，理由见「刻意不跟上游的地方」第 7 条 |
 | 渲染 / 模板 | `ac96199` `e498c5f` | 2026-09-03 | 2.42.4 | 本次 | 隐水印整套删除、页脚版本信息强制常显；登录二维码中心嵌触发者头像。2026-10-14 清账另确认已对齐：`4f62fdea`（字体改走 npm 包）、`e0f9212e`（两个统计模板重写）、`ee224747`（LivePhotoTip）、`0e8f4798`（emoji）、`fc27e29c`（changelog 版式）、`a232c689`（`rawBody`） |
 | 工具 / 错误处理 | `a232c689` | 2026-10-05 | 2.44.0 | — | v7 分层错误、调用栈高亮（`6b7a9555`）、`rawBody` 均已对齐，本仓的 `rawBody` 还额外过了脱敏链。**请求轨迹刻意不移植** —— trace 里每条 URL 都带签名参数，而错误卡片要发回群里；信封里的结构化字段走 `ErrorHandler/diagnostics.ts` 的 `collectApiDiagnostics` 已经够用 |
-| 帮助 / 命令 | `2ed7335d` | 2026-10-07 | 2.44.1 | 本次 | `#kkk更新帮助` 与 `other/updateHelp` 面板已移植成简化版：只展示 `tooling/release-channel.ts` 已有的数据（分支、通道、本地版本）加上 `utils/update-check.ts` 落盘的远端版本，**不查 npm dist-tag**（用户 2026-10-15 拍板）。另有**明确不跟一条**：`7ac86556`（上游移除 `#kkk设置推送机器人`，本仓没有 Web 面板可替代，跟着删是净减功能） |
+| 帮助 / 命令 | `2ed7335d` | 2026-10-07 | 2.44.1 | 本次 | `#kkk更新帮助` 与 `other/updateHelp` 面板已移植成简化版：只展示 `tooling/release-channel.ts` 已有的数据（分支、通道、本地版本）加上 `utils/diagnostics/update-check.ts` 落盘的远端版本，**不查 npm dist-tag**（用户 2026-10-15 拍板）。另有**明确不跟一条**：`7ac86556`（上游移除 `#kkk设置推送机器人`，本仓没有 Web 面板可替代，跟着删是净减功能） |
 
-上游基准：分支 `main`，**上游 HEAD** 是 `e093d056`（2026-10-18，v2.45.1 之后）。各平台对齐点按上表逐行记，不记全局 sha —— 把「本仓对齐到哪」和「上游 HEAD 是什么」写成一句会误导，这里曾经就是那样写的，而两者之间差了 112 条提交。
+上游基准：分支 `main`，**上游 HEAD** 是 `43958528`（2026-10-27，v2.45.2-beta.3）。各平台对齐点按上表逐行记，不记全局 sha —— 把「本仓对齐到哪」和「上游 HEAD 是什么」写成一句会误导，这里曾经就是那样写的，而两者之间差了 112 条提交。
+
+### 清账：`e093d056..43958528` 共 12 条（2026-10-28）
+
+条数取 `compare/e093d056...43958528` 的 `total_commits`（ahead 12 / behind 0）。7 条功能性提交里 `6ee68faa` 不跟，其余 6 条都已拍板要跟，**都还没移植**。
+
+| 提交 | 内容 | 处置 |
+|---|---|---|
+| `0fc91a22` `122684b2` `e6932058` | 抖音合集 / 短剧解析；番剧分页、QQBot 按钮选集、合集封面；合集与短剧的回复标题 | 用户 2026-10-27 拍板三块全跟，未移植。按钮选集走宿主 `setContext` 加插件自持的 token 表，不加 rule |
+| `1c64ace1` | B站下载避开被代理屏蔽的 PCDN 直链 | 已排期（上游五批，在重构队列之后），未移植。上游的 PCDN 域名认 `(mcdn\|pcdn).bilivideo.(cn\|com)`，本仓 `bilibili/shared/cdn.ts` 的 `PCDN_HOST` 只认 `mcdn.bilivideo.cn`，缺 `mcdn.bilivideo.com`（`pcdn` 开头的两个已由 `PCDN_KEYWORD_HOST` 覆盖） |
+| `e2975a32` `090152d9` | 抖音推送二维码改用 amagi 签发的 `v.douyin.com` 短链，后者把它扩到解析路径（作品详情图与评论图），签发失败都回退原链接 | 同上，两条一起做，未移植。`090152d9` 还把 `@ikenxuan/qrcode` 钉到 1.8.1 |
+| `6ee68faa` | 设置推送时改用游客接口转 `sec_uid` | **不跟**：本仓 `douyin/push/resolve-user.ts` 已是它的超集 |
+| `f7656b43` `db1a3fc2` `f5d85bd2` `43958528` `6175b0c4` | beta.0 到 beta.3 发版，加上发版脚本优化 | 发版噪声 |
 
 ### 清账：`6f55f750..e093d056` 共 11 条（2026-10-22）
 
@@ -56,7 +68,7 @@
 | `ac96199` 移除 `@ikenxuan/watermark`，图片强制展示底部版本信息 | **已移植**，见下 |
 | `e498c5f` 登录二维码加触发者头像 | **已移植**，见下 |
 | `f9932f8` B站 opus 站内图文链接节点 + 图标 | **已移植**，见下 |
-| `ee8bc51` 二维码链接拼接错误 | **无需移植**。它修的 `https://c/aweme/v1/play/` 截断域名本仓从来没有过：`videoQuality.ts` 的 `buildDouyinPlayUrl` 早就改用 `URLSearchParams` 且域名恒为 `aweme.snssdk.com`（那处注释里记了当初为什么改）。另一半是上游自己的 `@template/` 路径别名修正，与本仓无关 |
+| `ee8bc51` 二维码链接拼接错误 | **无需移植**。它修的 `https://c/aweme/v1/play/` 截断域名本仓从来没有过：`douyin/shared/video-quality.ts` 的 `buildDouyinPlayUrl` 早就改用 `URLSearchParams` 且域名恒为 `aweme.snssdk.com`（那处注释里记了当初为什么改）。另一半是上游自己的 `@template/` 路径别名修正，与本仓无关 |
 | `cae3f7a` release 2.42.4 | 只动 `.release-please-manifest.json` / `CHANGELOG.md` / `package.json` |
 
 ### 隐水印移除（`ac96199` → 本次）
@@ -68,15 +80,15 @@
 - 删 `ctx.watermarkTextBitSize` 与页脚的 `Restore ID`
 - `Render()` 现在一律注入 `ctx.version`，成图**原样返回**
 
-`Watermark.ts` 里那三样和水印无关的东西（`ImageMessage` / `readImageBytes` / `replaceImageBytes`）搬进新的叶子模块 `src/module/utils/imagePayload.ts` —— 分片（`imageSlicer`）、抖音扫码登录落盘、live photo 提示图三处都要读写消息段里的图片字节，和水印不是一回事。
+`Watermark.ts` 里那三样和水印无关的东西（`ImageMessage` / `readImageBytes` / `replaceImageBytes`）搬进新的叶子模块 `src/module/utils/render/image-payload.ts` —— 分片（`render/image-slicer.ts`）、抖音扫码登录落盘、live photo 提示图三处都要读写消息段里的图片字节，和水印不是一回事。
 
-**顺带确认了一件事**：成图那圈透明圆角现在没有任何再编码环节了。截图侧本来就是 `imgType: 'png'` + `omitBackground: true` + `multiPage: false`（宿主见到 multiPage 为真会把编码覆盖成 jpeg，见 `imageSlicer.ts` 开头），分片走自己的 sharp。这一点本仓**领先上游**：上游仍在用宿主的 multiPage。
+**顺带确认了一件事**：成图那圈透明圆角现在没有任何再编码环节了。截图侧本来就是 `imgType: 'png'` + `omitBackground: true` + `multiPage: false`（宿主见到 multiPage 为真会把编码覆盖成 jpeg，见 `render/image-slicer.ts` 开头），分片走自己的 sharp。这一点本仓**领先上游**：上游仍在用宿主的 multiPage。
 
 ### 登录二维码头像（`e498c5f` → 本次）
 
 三个二维码模板（`bilibili/qrcodeImg`、`douyin/qrcodeImg`、`other/qrlogin`）从 `generateQRCode` 换成已有的 `QRCodeWithAvatar` 组件，契约加可选字段 `avatarUrl`。
 
-**一处刻意不照抄**：上游 `resolveTriggerAvatarUrl` 走 `e.bot.getAvatarUrl(userId)`（karin 的适配器统一接口，是个 async RPC）。本仓没有这个接口，改成同步的 `src/module/utils/avatar.ts`：按纯数字 QQ 号拼 `q1.qlogo.cn`，openid 一律返回 undefined 让二维码退化成普通二维码。判据与 `pushList.ts` 的 `groupAvatarUrl`、`userRanking.ts` 的 `userAvatarUrl` 一致（后者已改为复用同一个 helper），取号次序与 `ErrorHandler/render.ts` 的 `resolveUserId` 一致（`user_id` 优先、退回 `sender.user_id`，只认 snake_case）。不发 RPC 的取舍同 `userRanking.ts` 里那条注释：塞一个必然 404 的地址会让模板侧 `loadQRCodeAvatar` 等 5 秒超时。
+**一处刻意不照抄**：上游 `resolveTriggerAvatarUrl` 走 `e.bot.getAvatarUrl(userId)`（karin 的适配器统一接口，是个 async RPC）。本仓没有这个接口，改成同步的 `src/module/utils/primitives/avatar.ts`：按纯数字 QQ 号拼 `q1.qlogo.cn`，openid 一律返回 undefined 让二维码退化成普通二维码。判据与 `common/push-list.ts` 的 `groupAvatarUrl`、`statistics/user-ranking.ts` 的 `userAvatarUrl` 一致（后者已改为复用同一个 helper），取号次序与 `ErrorHandler/render.ts` 的 `resolveUserId` 一致（`user_id` 优先、退回 `sender.user_id`，只认 snake_case）。不发 RPC 的取舍同 `statistics/user-ranking.ts` 里那条注释：塞一个必然 404 的地址会让模板侧 `loadQRCodeAvatar` 等 5 秒超时。
 
 形参类型是 `Pick<MessageEvent, 'user_id' | 'sender'>`，从本仓对宿主事件的镜像上取，不自己编形状；两个 login 的窄事件接口都 `extends` 它。**没有**读 `sender` 上的头像字段 —— `@types/trss-yunzai` 的 `GroupMessage.sender` / `PrivateMessage.sender` 逐字段声明过，里面没有这一项。
 
@@ -84,7 +96,7 @@
 
 `node_type: 4` 是 opus 正文里的高亮链接（官方页面的 `opus-text-rich-hl`）。此前解析器只认 `node_type === 1`、其余 `return []`，那段正文在卡片上凭空消失。
 
-新增 `opusLink` 节点贯穿四层：`richtext/types.ts` 的类型与渲染选项、`richtext/parse` 的 `createOpusLinkNode` 与纯文本提取、`ktr/richtext/react` 的 `OpusLinkIcon` 与渲染分支、`dynamicText.ts` 的解析与合并转发文本。缺跳转地址时退化成普通文本节点。
+新增 `opusLink` 节点贯穿四层：`richtext/types.ts` 的类型与渲染选项、`richtext/parse` 的 `createOpusLinkNode` 与纯文本提取、`ktr/richtext/react` 的 `OpusLinkIcon` 与渲染分支、`bilibili/shared/dynamic-text.ts` 的解析与合并转发文本。缺跳转地址时退化成普通文本节点。
 
 ### 抖音扫码登录（`3cf285ae` → 本仓 `6d348d8c`）
 
@@ -92,18 +104,18 @@
 
 升级前逐条验过爆炸半径：抖音 fetcher 19→23 个方法，新增的正是那四个 passport 方法，**零删除零改名**；其余三平台方法数不变；四平台内置 Chrome 主版本两版完全一致，所以 UA 守卫那四个阈值不用动。
 
-**两处刻意不照抄上游**：
+**两处刻意不照抄上游**（下面两条都已成为历史：`05d0905b` 起抖音扫码登录改走 v7 会话引擎 `client.douyin.login.qrcode().watch()`，四个 passport 方法与 `isSmsCodeVerifyWay` 在本仓都没有调用点了）：
 
 1. 四个 passport 方法走本仓包过的 `douyinFetcher`，不是上游那样直接引模块级裸函数。本仓的 fetcher 取自 `createClient()` 实例再过 `wrapAmagiClient` 一层（见「amagi 本体版本」一节）。照抄的后果是失败从「抛 `AmagiError`」退化成「返回 `success: false`」，不显式检查就静默拿到 undefined。
-2. `isSmsCodeVerifyWay` 经 `amagiClient` 惰性转口。直接 `import { isSmsCodeVerifyWay } from '@ikenxuan/amagi'` 会让整个测试文件在 **Vite 解析阶段**就 `packageEntryFailure`（amagi 的 exports map 里 `development` 条件指向未发布的 `src/index.ts`），`vi.mock` 根本来不及生效——实测「Tests no tests」。
+2. `isSmsCodeVerifyWay` 经 `amagiClient`（现 `utils/amagi/amagi-client.ts`）惰性转口，这层转口已在 `42c414f7` 删除。v7 不再从公共出口导出它，「普通账号 / 辅助验证」两种短信方式由会话引擎自己挑选，`douyin/login.ts` 只处理它挑不出短信方式的情况。以下是当时的理由：直接 `import { isSmsCodeVerifyWay } from '@ikenxuan/amagi'` 会让整个测试文件在 **Vite 解析阶段**就 `packageEntryFailure`（amagi 的 exports map 里 `development` 条件指向未发布的 `src/index.ts`），`vi.mock` 根本来不及生效——实测「Tests no tests」。
 
 **顺带删掉四个死依赖**：`puppeteer` 与 `fingerprint-injector` 随本次移植失效；`sequelize` 源码里从未出现过；`simple-git` 在 `f54ed6d8` 删 art-template 时连代码一起删了、`package.json` 漏跟。
 
 ## 刻意不跟上游的地方
 
-下一轮同步**不要**把这些当成「落后」再改回去。
+下一轮同步**不要**把这些当成「落后」再改回去。分叉不止 §1 一处，§2 到 §9 各记一类（§7 是清账后确认不跟的上游提交）。
 
-### 1. UA 守卫（四平台共用，唯一一处刻意分叉）
+### 1. UA 守卫（四平台共用）
 
 上游 `amagiClient.ts` 是直接透传：`headers: { 'User-Agent': amagi['User-Agent'] }`。
 
@@ -134,10 +146,10 @@
 
 为云崽宿主或发布版 amagi 而加，**不要照上游删**：
 
-- bilibili：`article` `cdn` `dynamicText` `live-stream` `richtext-message` `types`
-- douyin：`listCard` `live` `live-room` `pushPreview` `render`
-- xiaohongshu：`link` `livePhoto`
-- utils：`imagePayload`（消息段图片字节读写，隐水印删除后留下的那部分）、`avatar`（触发者头像，替上游那个 async 的 `e.bot.getAvatarUrl`）
+- bilibili：`parse/article` `shared/cdn` `shared/dynamic-text` `parse/live-stream` `shared/richtext-message` `types`
+- douyin：`push/list-card` `shared/live` `parse/live-room` `push/push-preview` `parse/render`
+- xiaohongshu：`parse/link` `parse/live-photo`
+- utils：`render/image-payload`（消息段图片字节读写，隐水印删除后留下的那部分）、`primitives/avatar`（触发者头像，替上游那个 async 的 `e.bot.getAvatarUrl`）
 
 `platform/bilibili/amagi-runtime` 曾在这张清单上，**已删除**：它存在的理由是那份手写的枚举兜底副本要能被契约测试单独 import，而副本本身跟上游一样不该有 —— 没有任何编译期约束，上游改名后它会安静地把对应类型的动态从推送里抹掉。现在枚举统一由 `utils/amagi/amagi-client.ts` 的 `loadAmagiEnums()` 取，require 失败就抛（amagi 在 `dependencies` 里，装不上就是坏安装），`bilibili.ts` 里那份重复的 loader 也一并合掉。
 
@@ -211,12 +223,12 @@ v7 下 cookie 由 `createClient({ cookies, request })` 实例自带，调用点�
 
 ## `-352` voucher：已做与未决
 
-**已做**（`2669ab0d`）：提取口合并成 `platform/bilibili/riskVoucher.ts` 一处，候选路径扩到 8 条。
+**已做**（`2669ab0d`）：提取口合并成 `platform/bilibili/risk-voucher.ts` 一处，候选路径扩到 8 条。
 
-合并前 `Base.ts` 的闸门只认 2 条、`riskControl` 的策略认 4 条，口径不一致：voucher 落在闸门不认的路径上时，用户先收一张「接口失败」卡、再被要求扫码。
+合并前 `Base.ts` 的闸门只认 2 条、`bilibili/risk-control.ts` 的策略认 4 条，口径不一致：voucher 落在闸门不认的路径上时，用户先收一张「接口失败」卡、再被要求扫码。
 
-**已做**（`145d6bf8`）：取不到 voucher 时把信封的**键名**落进日志，见 `utils/amagi/amagi-client.ts` 的 `logRiskControlShape`。只记键名不记值（里面可能有 cookie 指纹）。放在 amagi 客户端而不是 `riskControl`：后者的 `match` 要求 voucher 非空，没有 voucher 的 -352 根本进不到它的 handle，日志写在里面等于永不执行。
+**已做**（`145d6bf8`）：取不到 voucher 时把信封的**键名**落进日志，见 `utils/amagi/amagi-client.ts` 的 `logRiskControlShape`。只记键名不记值（里面可能有 cookie 指纹）。放在 amagi 客户端而不是 `bilibili/risk-control.ts`：后者的 `match` 要求 voucher 非空，没有 voucher 的 -352 根本进不到它的 handle，日志写在里面等于永不执行。
 
 **未决**：真实 -352 响应体究竟把 voucher 放在哪，**仍未确证**。-352 不能按需复现，所以 8 条路径是刻意撒网而不是对某一条的判断；实测拿到的 -352 信封只有 `{code, message, ttl}`，连 `data` 都不存在。下一次真撞上时，靠上面那条日志读键名收口。
 
-另需注意：推送路径的 `-352` **永远**到不了 `riskControl`——定时任务没有事件对象，而 `Base.ts` 和 `riskControl` 两道闸门都要求 `Boolean(event)`。那条路上二维码没有收件人，不是缺陷而是路径性质。修 voucher 只对解析路径有效。
+另需注意：推送路径的 `-352` **永远**到不了 `bilibili/risk-control.ts` 的策略——定时任务没有事件对象，而 `Base.ts` 和那个策略两道闸门都要求 `Boolean(event)`。那条路上二维码没有收件人，不是缺陷而是路径性质。修 voucher 只对解析路径有效。
