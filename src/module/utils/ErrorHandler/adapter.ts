@@ -268,7 +268,8 @@ export const getAdapterLogoPath = (adapterInfo: Pick<ErrorAdapterInfo, 'name' | 
 /**
  * 发送分支用的适配器键：转发、按钮、引用解析都按它分，与只给错误卡片看的 `getAdapterInfo` 是两套口径。
  *
- * 做成只读 `e.bot` 的纯函数而不是只留 Base 的 getter：Common 与 upload 也要判适配器，经 Base 判会让它们在求值期认识 Base 背后那串宿主模块。
+ * 做成独立函数而不是只留 Base 的 getter：Common 与 upload 也要判适配器，经 Base 判会让它们在求值期认识 Base 背后那串宿主模块。
+ * 宿主口径经 `Version.BotName` 读全局 `Bot`，不只看 `e.bot`：没有全局 `Bot` 又没 mock Version 时一律按 Miao-Yunzai 判。
  * @param e 消息事件；没有事件（推送、测试里的轻量实例）时为 undefined
  * @returns 适配器键，如 'ICQQ'、'LagrangeCore'、'Lagrange.OneBot'、'QQBot'、'OneBotv11'、'KOOKBot'；都认不出时回落 'ICQQ'
  */

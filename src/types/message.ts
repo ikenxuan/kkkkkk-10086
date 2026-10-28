@@ -73,7 +73,7 @@ export type BotVersionInfo = Client['version']
  */
 export type MessageBot = Partial<Omit<Client, 'adapter' | 'config'>> & {
   /**
-   * Miao-Yunzai 的适配器是字符串（`Base.ts` 的 `botadapter` 里那三行按字符串比），
+   * Miao-Yunzai 的适配器是字符串（`ErrorHandler/adapter.ts` 的 `resolveBotAdapter` 里那三行按字符串比），
    * TRSS-Yunzai 的每个适配器则写 `adapter: this`（宿主 plugins/adapter/OneBotv11.js、
    * Satori.js、Milky.js、ComWeChat.js、GSUIDCore.js、OPQBot.js、stdin.js 实测，
    * 全宿主没有一处把它赋成字符串）。包只声明了后者。

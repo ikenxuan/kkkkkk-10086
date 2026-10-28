@@ -81,7 +81,6 @@ vi.mock('../../src/module/utils/host/Common', () => ({
 }))
 
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
 
 vi.mock('../../src/module/utils/media/ffmpeg', () => ({
   ffmpeg: vi.fn(),

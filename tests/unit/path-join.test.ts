@@ -41,7 +41,7 @@ vi.mock('silk-wasm', () => ({
 }))
 
 const { isInsideTmpDir, stripFileScheme } = await import('../../src/module/utils/media/UploadRecord')
-// 故意不 mock Base：Common 一旦在求值期碰到 Base，就会带进 amagi-client 与 runtime/config 顶层 await 这批宿主求值，收集期直接失败
+// 故意不 mock Base：Common 一旦在求值期碰到 Base，收集期先死在 amagi-client 顶层的 kkkLogger.child（logger 替身没有 child），补上 child 还有 runtime/config 的顶层 await
 const { default: Common } = await import('../../src/module/utils/host/Common')
 
 describe('stripFileScheme (Windows)', () => {

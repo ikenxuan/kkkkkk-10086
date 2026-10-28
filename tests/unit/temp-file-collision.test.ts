@@ -51,10 +51,6 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/host/Base', () => ({
-  Base: class { botadapter = 'ICQQ' }
-}))
-
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { BotName: 'TRSS-Yunzai', pluginName: 'kkk' }
 }))
