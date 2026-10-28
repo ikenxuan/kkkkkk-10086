@@ -1,7 +1,7 @@
 import { readString } from '@/module/utils/primitives/record'
 
 /**
- * B站风控（-352）voucher 的唯一提取口：`bilibili/riskControl.ts`（策略链）和 `utils/ErrorHandler/diagnostics.ts`（错误卡片建议）必须对同一个失败对象给出同一个答案。
+ * B站风控（-352）voucher 的唯一提取口：`bilibili/risk-control.ts`（策略链）和 `utils/ErrorHandler/diagnostics.ts`（错误卡片建议）必须对同一个失败对象给出同一个答案。
  * 做成零依赖叶子模块而不是让 diagnostics import riskControl：后者会把策略链、qrcode 和 `registerErrorStrategy` 副作用一起拉进来，而 diagnostics 正是被策略链调用的一方，会成环。
  */
 
@@ -13,9 +13,9 @@ import { readString } from '@/module/utils/primitives/record'
  * v7 的结构化错误契约只有 `kind` / `code` / `message` / `retryable` / `platform` / `http` / `issues` /
  * `raw` / `challenge` / `cause`，压根没有 `data`、`error`、`v_voucher` 这三个键。
  *
- * v7 给的正解是 `error.challenge`（`RiskChallenge`，`session` 就是验证会话票据），而且按包里的 d.ts
- * 它**不受 `debug` 管**，judge 判成 `risk` 就填。换到这条路上是独立的一笔改动（要连 `riskControl.ts`
- * 的二维码流程一起对），这里只记事实不动代码。
+ * 不读 `error.challenge`：它只在 judge 判成 `risk` 且平台挂了 challenge 钩子时才填，B站两条都不满足 ——
+ * `PLATFORM_RUNTIME.bilibili` 只有 `signers` 和 `judge`，`bilibiliJudge` 也只把 `-412` 判成 `risk`，
+ * `-352` 落在 `unknown`（7.0.0-beta.10 的 dist）。所以 B站的 `error.challenge` 恒为空，`error.raw` 是唯一来源。
  */
 const VOUCHER_PATHS: readonly string[][] = [
   ['data', 'data', 'v_voucher'],
