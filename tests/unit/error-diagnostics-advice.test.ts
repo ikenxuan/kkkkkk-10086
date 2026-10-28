@@ -4,7 +4,8 @@ vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: 'E:/Yunzai/plugins/kkkkkk-10086' }
 }))
 
-const { collectApiDiagnostics } = await import('../../src/module/utils/ErrorHandler/diagnostics')
+const { collectAmagiDetail, collectApiDiagnostics } = await import('../../src/module/utils/ErrorHandler/diagnostics')
+const { AmagiError } = await import('../../src/module/utils/amagi/soft-error')
 
 /** 取出卡片上那一行「建议」，没有这一行时返回空串 */
 const adviceOf = (platform: string, error: unknown): string =>
@@ -96,5 +97,76 @@ describe('collectApiDiagnostics 的「建议」一行', () => {
     expect(value('业务码')).toBe('-352')
     expect(value('请求类型')).toBe('userCard')
     expect(value('接口地址')).toContain('api.bilibili.com/x/web-interface/card')
+  })
+})
+
+/** 假票据，只用来断言它没有被印到卡片上 */
+const VERIFY_SESSION = 'fake-verify-uuid-0000'
+
+/**
+ * 小红书撞 461 / 471 时 amagi dist 给出的形状：响应体是 `{code: 0, success: true, data: {}, msg: ''}` 的空壳，
+ * fromVerdict 把 `code: 0` 抽进 platform.code、空 msg 让 message 落到「需要完成验证码」的兜底句，验证页地址只在 challenge 上。
+ * @param status HTTP 状态
+ * @returns 真的 `AmagiError` 实例
+ */
+const xiaohongshuCaptcha = (status: 461 | 471) => new AmagiError({
+  success: false,
+  error: {
+    kind: 'risk',
+    code: 'CAPTCHA_REQUIRED',
+    message: '需要完成验证码',
+    retryable: false,
+    platform: { code: 0 },
+    http: { status },
+    challenge: {
+      url: `https://www.xiaohongshu.com/website-login/captcha?verifyUuid=${VERIFY_SESSION}&verifyType=301`,
+      session: VERIFY_SESSION,
+      type: '301',
+      result: status
+    }
+  },
+  message: '需要完成验证码',
+  meta: { platform: 'xiaohongshu', endpoint: 'xiaohongshu.noteComments', requestId: 'req-xhs', attempts: 1, durationMs: 12 }
+})
+
+describe('小红书 461 / 471 的「建议」', () => {
+  /** 两处出口（amagi 块、诊断行）各自给的建议，必须同源 */
+  const bothAdvice = (platform: string, error: unknown) => ({
+    amagi: collectAmagiDetail(error, platform)?.advice,
+    row: adviceOf(platform, error)
+  })
+
+  // 业务码是 0 才是这条的要害：按业务码判 461 永远命不中，判据只能是 HTTP 状态
+  it('461 给「马上重试没用」的建议，与「可重试：否」一致', () => {
+    const error = xiaohongshuCaptcha(461)
+    const rows = collectApiDiagnostics('xiaohongshu', undefined, error)
+    const value = (label: string): string => rows.find(item => item.label === label)?.value ?? ''
+
+    expect(value('业务码')).toBe('0')
+    expect(value('可重试')).toBe('否')
+    expect(value('建议')).toContain('马上重试没用')
+    expect(value('建议')).toContain('隔几分钟再试')
+    expect(bothAdvice('xiaohongshu', error)).toEqual({ amagi: value('建议'), row: value('建议') })
+  })
+
+  it('471 给同一句建议', () => {
+    expect(bothAdvice('xiaohongshu', xiaohongshuCaptcha(471))).toEqual(bothAdvice('xiaohongshu', xiaohongshuCaptcha(461)))
+    expect(adviceOf('xiaohongshu', xiaohongshuCaptcha(471))).toContain('马上重试没用')
+  })
+
+  // 卡片直接回到群里，验证页地址带着会话票据
+  it('诊断行与 amagi 块都不印 challenge 里的验证页地址', () => {
+    const error = xiaohongshuCaptcha(461)
+    const printed = JSON.stringify([collectApiDiagnostics('xiaohongshu', undefined, error), collectAmagiDetail(error, 'xiaohongshu')])
+
+    expect(printed).not.toContain(VERIFY_SESSION)
+    expect(printed).not.toContain('website-login/captcha')
+  })
+
+  // amagi 块的平台名先认信封 meta，所以信封也得换成 B站
+  it('别的平台撞上同一个 HTTP 状态不借这句', () => {
+    const bilibili = new AmagiError({ ...xiaohongshuCaptcha(461).envelope, meta: { platform: 'bilibili' } })
+
+    expect(bothAdvice('bilibili', bilibili)).toEqual({ amagi: undefined, row: '' })
   })
 })

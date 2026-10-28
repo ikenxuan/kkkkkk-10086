@@ -116,8 +116,9 @@ const resolveFailureAdvice = (
   error: unknown
 ): string => {
   const numeric = Number(code)
+  const httpStatus = isRecord(inner.http) ? inner.http.status : undefined
   // HTML 拦截页没有平台码，HTTP 412 是唯一信号；要求无平台码，是为了不盖住装在 412 里回来的 -352 的 voucher 分支
-  const blockedPage = platform === 'bilibili' && isRecord(inner.http) && inner.http.status === 412 && !isRecord(inner.platform)
+  const blockedPage = platform === 'bilibili' && httpStatus === 412 && !isRecord(inner.platform)
   if (THROTTLED_CODES[platform]?.includes(numeric) || blockedPage) {
     return '当前出口 IP 被服务端风控，没有验证码可过，等一会儿再试；反复触发就得换出口或配代理'
   }
@@ -128,6 +129,10 @@ const resolveFailureAdvice = (
   // 不能拿「平台没给码」当判据：toFailureEnvelope 会把顶层 code 透传进 platform.code，抖音那个占位的 500 正落在这个位置上，于是两个条件互斥、这一句永远发不出去
   if (platform === 'douyin' && numeric === 500 && (inner.kind === undefined || inner.kind === 'unknown')) {
     return '接口没有返回可用原因，通常是接口侧临时拒答，稍后再试'
+  }
+  // 461 / 471 是 redcaptcha 的 antiSpider / antiSpam，响应体照样是 `code: 0`，只能按 HTTP 状态认；`error.challenge` 里的验证页地址带会话票据，不往卡片上印
+  if (platform === 'xiaohongshu' && (httpStatus === 461 || httpStatus === 471)) {
+    return '小红书拦下了这次请求，马上重试没用：多半是请求过频或分享链接的令牌失效，少数才是人机验证。隔几分钟再试，持续出现再换出口或 Cookie'
   }
   return ''
 }
