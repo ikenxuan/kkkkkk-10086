@@ -7,6 +7,7 @@
  * 在 `buildMenuForRole` 里被有意摘掉，走渲染那条路验不到它，漏写就会把主人
  * 专属命令泄进普通成员的帮助页。两个要求只能靠搬出 `apps/` 同时满足。
  */
+import { getConfigValue } from '@/module/utils/config/app-config'
 import { Config } from '@/module/utils/index'
 /** 帮助条目的可见角色 */
 export type HelpRole = 'member' | 'master'
@@ -55,9 +56,9 @@ const pushRole = (name: HelpPlatform): HelpRole[] => {
 /** 已开启解析的平台名，拼进「自动识别分享链接」那条的描述里 */
 const enabledPlatforms = (): string => {
   const names: string[] = []
-  if (ConfigSafe('douyin')?.switch ?? ConfigSafe('douyin')?.douyintool) names.push('抖音')
-  if (ConfigSafe('bilibili')?.switch ?? ConfigSafe('bilibili')?.bilibilitool) names.push('哔哩哔哩')
-  if (ConfigSafe('kuaishou')?.switch ?? ConfigSafe('kuaishou')?.kuaishoutool) names.push('快手')
+  if (getConfigValue(ConfigSafe('douyin')?.switch, ConfigSafe('douyin')?.douyintool)) names.push('抖音')
+  if (getConfigValue(ConfigSafe('bilibili')?.switch, ConfigSafe('bilibili')?.bilibilitool)) names.push('哔哩哔哩')
+  if (getConfigValue(ConfigSafe('kuaishou')?.switch, ConfigSafe('kuaishou')?.kuaishoutool)) names.push('快手')
   if (ConfigSafe('xiaohongshu')?.switch) names.push('小红书')
   return names.length > 0 ? `支持「${names.join('」「')}」` : '暂无可用平台'
 }

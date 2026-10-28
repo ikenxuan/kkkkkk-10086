@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PluginPath } from '../../src/dir'
 import type { CommandEvent } from '../../src/types/message'
@@ -11,7 +11,7 @@ import type { CommandEvent } from '../../src/types/message'
  * 起因：`#kkk录直播` 上线时忘了加进帮助卡，而当时帮助卡内容零覆盖，九步 `pnpm check`
  * 里没有一道闸会红 —— 命令能用但用户翻不到它。
  *
- * 所以这里钉三件事，都是 review 肉眼容易漏的：
+ * 所以这里钉四件事，都是 review 肉眼容易漏的：
  *
  * - **字段齐全**。`HelpItem` 的 `icon` 与 `roles` 在类型上是可选的（模板契约允许
  *   缺 icon，`filterItems` 也容忍缺 roles），于是漏写不会有任何类型错误。漏 `icon`
@@ -23,8 +23,10 @@ import type { CommandEvent } from '../../src/types/message'
  *   用户看到的帮助卡是整屏问号圈，九步 `pnpm check` 一道都没红。
  * - **录直播在卡里**。它是上面那次遗漏的回归测试，所以断言按标题子串找条目，
  *   而不是钉整条文案 —— 文案本来就该能改。
+ * - **列出的平台与 `tools.ts` 同一读法**。新键 `switch` 没写才退到旧键 `*tool`，显式
+ *   false 不退；两边读法一分叉，帮助卡列出的平台就和实际解析的对不上。
  *
- * 不断言 description 的具体内容（平台名、时长上限）：那些值跟着
+ * 不断言录直播 description 的具体内容（平台名、时长上限）：那些值跟着
  * `common/liveRecord.ts` 的常量走，钉在这里等于把「改配置要同步改两处」变成
  * 「改配置要同步改三处」。
  */
@@ -202,5 +204,43 @@ describe('帮助卡菜单数据', () => {
     for (const title of masterOnly) {
       expect(titles, `${title} 是主人专属，不该出现在成员视图里`).not.toContain(title)
     }
+  })
+})
+
+/** 「自动识别分享链接」那条的描述；条目不在就当场失败，免得 not.toContain 对着空串假绿 */
+const autoParseDescription = (): string => {
+  const found = everyItem().find(({ item }) => item.title.includes('自动识别分享链接'))
+  expect(found, '帮助卡里必须有「自动识别分享链接」那条').toBeDefined()
+  return found?.item.description ?? ''
+}
+
+describe('帮助卡列出的平台与 tools 同一读法', () => {
+  // 用例只整节替换顶层平台配置、不改嵌套对象，浅拷贝足够还原
+  const original = { ...config }
+
+  afterEach(() => {
+    Object.assign(config, original)
+  })
+
+  it('新键 switch 没写时退到旧键 *tool', () => {
+    Object.assign(config, {
+      douyin: { douyintool: true },
+      bilibili: { bilibilitool: true },
+      kuaishou: { kuaishoutool: true }
+    })
+
+    const description = autoParseDescription()
+    for (const name of ['抖音', '哔哩哔哩', '快手']) expect(description, name).toContain(name)
+  })
+
+  it('switch 显式写 false 时不看旧键', () => {
+    Object.assign(config, {
+      douyin: { switch: false, douyintool: true },
+      bilibili: { switch: false, bilibilitool: true },
+      kuaishou: { switch: false, kuaishoutool: true }
+    })
+
+    const description = autoParseDescription()
+    for (const name of ['抖音', '哔哩哔哩', '快手']) expect(description, name).not.toContain(name)
   })
 })
