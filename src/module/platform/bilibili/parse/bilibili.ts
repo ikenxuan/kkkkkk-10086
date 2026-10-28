@@ -506,7 +506,7 @@ export class Bilibili extends Base {
    * @param videoUrl dash 的视频流地址（无音轨）
    * @param audioUrl dash 的音频流地址
    * @param danmakuList 需要烧进画面的弹幕；空数组表示不烧
-   * @param tag 临时文件名里的区分段，取 bvid / season_id 这类；缺省用时间戳
+   * @param tag 临时文件名里的区分段，取 bvid / season_id 这类；缺省或空串时用 `<ms>_<uuid>`
    * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
    * @param audioCandidates 音频流的备用地址
    * @returns 合成后的视频是否确实发出去了（uploadFile 的返回值）
@@ -523,7 +523,7 @@ export class Bilibili extends Base {
     const suffix = tag || `${Date.now()}_${randomUUID()}`
     // 这两个流地址自带鉴权参数，再带 Cookie 反而会被判风控
     const streamHeaders = { Referer: this.headers?.Referer, Cookie: '' }
-    // 资源键带上流类型：视频和音频的候选地址不能混；键由调用方给，tag 会退化成时间戳
+    // 资源键带上流类型：视频和音频的候选地址不能混；键由调用方给，tag 会退化成 `<ms>_<uuid>`
     const resourceBase = resourceKey ?? ''
     // 音频流也测速：它曾被单独掐到 0.07MB/s（视频流同时还有 10MB/s），而两条流是并发下的，跳过测速并不能蹭到视频那次的缓存
     const probeCdn = Config.bilibili.bilibiliCdnProbe === true

@@ -13,9 +13,9 @@ import { readString } from '@/module/utils/primitives/record'
  * v7 的结构化错误契约只有 `kind` / `code` / `message` / `retryable` / `platform` / `http` / `issues` /
  * `raw` / `challenge` / `cause`，压根没有 `data`、`error`、`v_voucher` 这三个键。
  *
- * 不读 `error.challenge`：它只在 judge 判成 `risk` 且平台挂了 challenge 钩子时才填，B站两条都不满足 ——
- * `PLATFORM_RUNTIME.bilibili` 只有 `signers` 和 `judge`，`bilibiliJudge` 也只把 `-412` 判成 `risk`，
- * `-352` 落在 `unknown`（7.0.0-beta.10 的 dist）。所以 B站的 `error.challenge` 恒为空，`error.raw` 是唯一来源。
+ * 不读 `error.challenge`：它只在 judge 判成 `risk` 且平台挂了 challenge 钩子时才填，-352 两条都不满足 ——
+ * `PLATFORM_RUNTIME.bilibili` 只有 `signers` 和 `judge`，`bilibiliJudge` 把 `-352` 判成 `unknown`
+ * （7.0.0-beta.10 的 dist）。单是没有钩子就让 B站的 `error.challenge` 恒为空，`error.raw` 是唯一来源。
  */
 const VOUCHER_PATHS: readonly string[][] = [
   ['data', 'data', 'v_voucher'],
