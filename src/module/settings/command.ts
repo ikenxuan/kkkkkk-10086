@@ -70,6 +70,9 @@ const SWITCH_WORDS: ReadonlyMap<string, boolean> = new Map([['开启', true], ['
  */
 const NUMBER_VALUE_REGEX = /^(-?\d+)\s*([^\s\d]*)$/
 
+/** 比 {@link NUMBER_VALUE_REGEX} 多收小数，只用来认出 `1.5G` 这种「数字 + 别的单位」，不参与取值 */
+const UNIT_SUFFIX_REGEX = /^-?\d+(?:\.\d+)?\s*([^\s\d.]+)$/
+
 /**
  * 候选项的归一化比较键：去掉空白并转小写。
  *
@@ -142,11 +145,17 @@ export const parseSettingCommand = (message: string): SettingCommand | undefined
 
   if (item.kind === 'number') {
     // 中文输入法常给出全角 `％` 与全角数字，NFKC 把它们折回半角；只动数值项，开关与单选照旧逐字比
-    const parsed = NUMBER_VALUE_REGEX.exec(raw.normalize('NFKC'))
+    const normalized = raw.normalize('NFKC')
+    const parsed = NUMBER_VALUE_REGEX.exec(normalized)
     const suffix = parsed?.[2] ?? ''
     const unitOk = suffix === '' || suffix.toLowerCase() === item.unit?.toLowerCase()
     const value = parsed && unitOk ? Number(parsed[1]) : Number.NaN
     if (!Number.isInteger(value)) {
+      // 大小类常有人按 GB 填：`2GB` 的 2 本身就是整数，回「要填整数」答非所问，所以单独点明单位
+      const foreignUnit = UNIT_SUFFIX_REGEX.exec(normalized)?.[1]
+      if (item.unit === 'MB' && foreignUnit !== undefined && foreignUnit.toLowerCase() !== 'mb') {
+        return { status: 'invalid', item, hint: `「${item.name}」单位是 MB，只填数字` }
+      }
       return { status: 'invalid', item, hint: `「${item.name}」要填整数，范围 ${rangeText(item)}` }
     }
     if ((item.min !== undefined && value < item.min) || (item.max !== undefined && value > item.max)) {
