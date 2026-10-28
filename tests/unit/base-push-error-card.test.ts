@@ -241,7 +241,17 @@ const bilibiliErrorCard = async (
   return renderMock.mock.calls[0][1] as ErrorCardPayload
 }
 
+const HOUR = 60 * 60 * 1000
+
+/** 只往前走的假时钟：冷却表是模块级的，每例前跨过 1 小时，别的用例出过的卡才不会把这一例吞掉 */
+let clock = Date.UTC(2030, 0, 1)
+const advanceClock = (ms: number): void => {
+  clock += ms
+  vi.setSystemTime(clock)
+}
+
 beforeEach(() => {
+  advanceClock(2 * HOUR)
   renderMock.mockReset()
   renderMock.mockResolvedValue(['image'])
   globalWithHost.logger = {
@@ -253,6 +263,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   globalWithHost.Bot = originalBot
 })
 
@@ -507,11 +518,11 @@ const eventPathGate = async (error: unknown): Promise<{ rendered: number, replie
 describe('有事件时一律原样抛、不出卡', () => {
   it.each([
     // -352 带 voucher：riskControl 策略要拿它去走验证码流程。v7 下 `error.raw` 只有 debug 模式才有，这是 voucher 唯一还可能出现的位置
-    ['-352 带 voucher', amagiError('bilibili', -352, '风控', { data: { v_voucher: 'v' } }, { kind: 'risk', code: 'RISK_CONTROL' })],
-    // -352 不带 voucher 才是实测常态（信封只有 {code, message, ttl}）
-    ['-352 不带 voucher', amagiError('bilibili', -352, '风控', { ttl: 1 }, { kind: 'risk', code: 'RISK_CONTROL' })],
-    // -412 是 IP 级限流，没有 voucher 也没有验证码可过，riskControl 不认它
-    ['-412 IP 风控', amagiError('bilibili', -412, '请求被拦截 (客户端 ip 被服务端风控)', { ttl: 1 }, { kind: 'rate_limit', code: 'RATE_LIMITED' })],
+    ['-352 带 voucher', amagiError('bilibili', -352, '风控', { data: { v_voucher: 'v' } }, { kind: 'unknown', code: 'PLATFORM_ERROR' })],
+    // -352 不带 voucher 才是实测常态（信封只有 {code, message, ttl}）；beta.10 的 bilibiliJudge 不特判它，落 unknown/PLATFORM_ERROR
+    ['-352 不带 voucher', amagiError('bilibili', -352, '风控', { ttl: 1 }, { kind: 'unknown', code: 'PLATFORM_ERROR' })],
+    // -412 是 IP 级限流，没有 voucher 也没有验证码可过，riskControl 不认它；beta.10 只把它判成 risk/RISK_CONTROL
+    ['-412 IP 风控', amagiError('bilibili', -412, '请求被拦截 (客户端 ip 被服务端风控)', { ttl: 1 }, { kind: 'risk', code: 'RISK_CONTROL' })],
     // 在 B站公共码表里但不是风控类的码，同样不再由 Base 出卡
     ['非风控的公共码', amagiError('bilibili', -500, '服务器错误')]
   ])('%s', async (_name, error) => {
@@ -535,5 +546,158 @@ describe('有事件时连抖音那条也不出卡', () => {
 
     expect(renderMock).not.toHaveBeenCalled()
     expect(reply).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 定时推送的出卡去重：B站风控类按「平台×码」，其余按「订阅×码」，冷却 1 小时、按第一张卡起算。
+ *
+ * 计数看 `Bot.sendMasterMsg`（主人真正收到几条）。每次失败都断言原样抛：去重只拦出卡，
+ * 推送循环靠这个 throw 跳过当前订阅。
+ */
+describe('推送错误卡片去重', () => {
+  const GROUP = ['114514:2854196310']
+  const OTHER_GROUP = ['1919810:2854196310']
+
+  const delivered = (): number =>
+    (globalWithHost.Bot as { sendMasterMsg: ReturnType<typeof vi.fn> }).sendMasterMsg.mock.calls.length
+
+  interface Subscription {
+    groupWithBot?: string[]
+    requestConfig?: { timeout: number, headers: { Cookie: string } }
+  }
+
+  const douyinFails = async (code: number, sec_uid: string, sub: Subscription = {}): Promise<void> => {
+    const error = amagiError('douyin', code, '抖音推送失败')
+    const base = new Base(undefined, { douyinFetcher: throwingFetcher<AmagiFetchers['douyin']>(error) })
+    base.pushContext = sub.groupWithBot ? { groupWithBot: sub.groupWithBot } : undefined
+    await expect(base.amagi.douyin.fetchUserProfile({ sec_uid }, sub.requestConfig)).rejects.toBe(error)
+  }
+
+  const bilibiliFails = async (code: number, host_mid: number, groupWithBot: string[]): Promise<void> => {
+    const error = amagiError('bilibili', code, 'B站推送失败')
+    const base = new Base(undefined, { bilibiliFetcher: throwingFetcher<AmagiFetchers['bilibili']>(error) })
+    base.pushContext = { groupWithBot }
+    await expect(base.amagi.bilibili.fetchUserDynamicList({ host_mid })).rejects.toBe(error)
+  }
+
+  beforeEach(() => {
+    installBots({})
+  })
+
+  it('同一订阅同一个码一小时内只出一张卡', async () => {
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+
+    expect(delivered()).toBe(1)
+    // 冷却命中时连渲染都跳过，不是渲完了不发
+    expect(renderMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('冷却按第一张卡起算，满一小时再出一张', async () => {
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+    advanceClock(HOUR - 1)
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+    expect(delivered()).toBe(1)
+
+    // 被吞的那次不续期：距第一张整 1 小时就该再出
+    advanceClock(1)
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+    expect(delivered()).toBe(2)
+  })
+
+  it('不同码、不同订阅互不吞', async () => {
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+    await douyinFails(400, 'a', { groupWithBot: GROUP })
+    await douyinFails(500, 'a', { groupWithBot: OTHER_GROUP })
+
+    expect(delivered()).toBe(3)
+  })
+
+  it('同一组群下两个博主报同一个码，各出一张', async () => {
+    // pushContext 只有群号，键里没有 args[0] 的身份字段时，B 坏了会被 A 的冷却吞掉一小时
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+    await douyinFails(500, 'b', { groupWithBot: GROUP })
+
+    expect(delivered()).toBe(2)
+  })
+
+  it('群的排列顺序不影响订阅键，也不改写调用方的数组', async () => {
+    const config = ['2:20', '1:10']
+    await douyinFails(500, 'a', { groupWithBot: config })
+    await douyinFails(500, 'a', { groupWithBot: ['1:10', '2:20'] })
+
+    expect(delivered()).toBe(1)
+    // 这个数组就是用户配置里的 group_id，卡片上的群行按它原样排
+    expect(config).toEqual(['2:20', '1:10'])
+  })
+
+  it('第二个参数（请求配置）不进订阅键', async () => {
+    // Cookie 值是占位串；换了请求配置仍是同一个订阅，Cookie 也就不会出现在键里
+    await douyinFails(500, 'a', { groupWithBot: GROUP, requestConfig: { timeout: 1, headers: { Cookie: 'fake-1' } } })
+    await douyinFails(500, 'a', { groupWithBot: GROUP, requestConfig: { timeout: 2, headers: { Cookie: 'fake-2' } } })
+
+    expect(delivered()).toBe(1)
+  })
+
+  // 期望码表手写一份不从 diagnostics 取：判据删掉任一个码这里才会红
+  it.each([[-352], [-412], [-509], [-799]])('B站风控码 %i 跨订阅只出一张（平台×码）', async code => {
+    await bilibiliFails(code, 1, GROUP)
+    await bilibiliFails(code, 2, OTHER_GROUP)
+
+    expect(delivered()).toBe(1)
+  })
+
+  // -101 在 api-cache 的那张风控表里，但不在出卡判据的表里：两张表是两条路，不混用
+  it.each([[-500], [-101]])('B站普通公共码 %i 按订阅各出一张', async code => {
+    await bilibiliFails(code, 1, GROUP)
+    await bilibiliFails(code, 2, OTHER_GROUP)
+
+    expect(delivered()).toBe(2)
+  })
+
+  it('抖音没有风控码表，-352 也按订阅各出一张', async () => {
+    await douyinFails(-352, 'a', { groupWithBot: GROUP })
+    await douyinFails(-352, 'b', { groupWithBot: OTHER_GROUP })
+
+    expect(delivered()).toBe(2)
+  })
+
+  it('没有 pushContext、也取不到业务码时照样去重', async () => {
+    // NaN 让 readAmagiFailureCode 返回 undefined；两段都落占位，不能因为 undefined 就绕过冷却
+    await douyinFails(Number.NaN, 'a')
+    await douyinFails(Number.NaN, 'a')
+
+    expect(delivered()).toBe(1)
+  })
+
+  it('投递抛错不记冷却，下一次照常出卡', async () => {
+    const sendMasterMsg = (globalWithHost.Bot as { sendMasterMsg: ReturnType<typeof vi.fn> }).sendMasterMsg
+    sendMasterMsg.mockRejectedValueOnce(new Error('适配器断线'))
+    const base = new Base(undefined, {
+      douyinFetcher: failingFetcher<AmagiFetchers['douyin']>('douyin', 500, '抖音推送失败')
+    })
+    base.pushContext = { groupWithBot: GROUP }
+
+    // 投递口自己的异常盖过原错误上抛，推送循环照样跳过这条订阅
+    await expect(base.amagi.douyin.fetchUserProfile({ sec_uid: 'a' })).rejects.toThrow('适配器断线')
+    await douyinFails(500, 'a', { groupWithBot: GROUP })
+
+    expect(sendMasterMsg).toHaveBeenCalledTimes(2)
+  })
+
+  it('并发的同键失败只出一张卡', async () => {
+    // 专栏推送用 Promise.all 同时取 info 与 content，同一个 id、同一份 pushContext；冷却等出卡完才记的话两张都会发
+    const error = amagiError('bilibili', -500, '专栏取数失败')
+    const base = new Base(undefined, { bilibiliFetcher: throwingFetcher<AmagiFetchers['bilibili']>(error) })
+    base.pushContext = { groupWithBot: GROUP }
+
+    const results = await Promise.allSettled([
+      base.amagi.bilibili.fetchArticleInfo({ id: '1' }),
+      base.amagi.bilibili.fetchArticleContent({ id: '1' })
+    ])
+
+    expect(results).toEqual([{ status: 'rejected', reason: error }, { status: 'rejected', reason: error }])
+    expect(delivered()).toBe(1)
   })
 })

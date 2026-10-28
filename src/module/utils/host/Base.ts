@@ -7,7 +7,7 @@ import { Render } from '@/module/utils/render/Render'
 import Version from '@/module/utils/diagnostics/Version'
 import { getAdapterInfo, resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
 import { getActiveLogEntries } from '@/module/utils/ErrorHandler/log-context'
-import { collectAmagiDetail, collectApiDiagnostics, collectRawBody, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
+import { collectAmagiDetail, collectApiDiagnostics, collectRawBody, isEgressRiskCode, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
 import { buildContextLogEntries, buildEventContextLogEntries } from '@/module/utils/ErrorHandler/render'
 import { getBuildMetadata, formatBuildTime } from '@/module/tooling/build-metadata'
 import type { MessageEvent } from '@/types/message'
@@ -152,6 +152,40 @@ const BILIBILI_GLOBAL_ERROR_CODES: ReadonlySet<number> = new Set([
   100000, 100003
 ])
 
+/** 同一个去重键一小时内只出一张推送错误卡：推送每轮都会重撞同一个坏订阅 */
+const PUSH_ERROR_CARD_COOLDOWN_MS = 60 * 60 * 1000
+
+/** 去重键 → 出卡时戳。只存内存：重启与热重载换代都清零，没有定时器或句柄，不用登记 disposer */
+const pushErrorCardSentAt = new Map<string, number>()
+
+/**
+ * 推送错误卡片的去重键。
+ *
+ * 出口级风控码按「平台×码」：同一出口下所有订阅一起中招，按订阅分会一轮刷 N 张。其余按「订阅×码」，
+ * 订阅身份取 `args[0]` 的原始类型字段（`sec_uid` / `host_mid` / `id` 这类）：`groupWithBot` 只有群号，
+ * 多个博主推同一组群很常见。`args[1]` 是带 Cookie 的请求配置，绝不进键。
+ * @param platform 平台名
+ * @param code 业务码；取不到时落占位，不能因此绕过去重
+ * @param pushContext 当前订阅的 `群号:机器人账号`
+ * @param params fetcher 的第一个参数
+ * @returns 去重键
+ */
+const pushErrorCardKey = (
+  platform: 'bilibili' | 'douyin',
+  code: number | undefined,
+  pushContext: { groupWithBot: string[] } | undefined,
+  params: unknown
+): string => {
+  if (code !== undefined && isEgressRiskCode(platform, code)) return `风控:${platform}:${code}`
+  const groups = pushContext?.groupWithBot.toSorted().join(',') || '-'
+  const identity = Object.entries(isRecord(params) ? params : {})
+    .filter(([, value]) => typeof value === 'string' || typeof value === 'number')
+    .map(([name, value]) => `${name}=${String(value)}`)
+    .toSorted()
+    .join('&') || '-'
+  return `订阅:${platform}:${groups}:${identity}:${code ?? '-'}`
+}
+
 /**
  * `amagiClient` 只负责把失败信封抛成 {@link AmagiError}，卡片留在这里 —— 因为渲染要用
  * 每实例的 `self.e`（发给谁）和 `self.pushContext`（印不印群号），两者都进不了模块级单例。
@@ -184,14 +218,26 @@ const wrapFetcherWithErrorCard = <T extends object> (
             if (Object.keys(event ?? {}).length !== 0) throw error
 
             // 只剩定时推送那条路：推送循环把单条订阅的失败都吞在自己那层，卡片只能在这里出，sendMasterMessage 是它唯一的投递口
+            const code = readAmagiFailureCode(error)
             if (platform === 'bilibili') {
-              const code = readAmagiFailureCode(error)
               // 只有 B站公共错误码才值得给主人推一张卡：网络抖动和接口专属码不刷卡
               if (code === undefined || !BILIBILI_GLOBAL_ERROR_CODES.has(code)) throw error
             }
 
-            const img = await buildApiErrorImage(platform, String(prop), toApiErrorRecord(error), event, self.pushContext)
-            await sendMasterMessage(platform, img)
+            const key = pushErrorCardKey(platform, code, self.pushContext, args[0])
+            const sentAt = pushErrorCardSentAt.get(key)
+            const now = Date.now()
+            if (sentAt !== undefined && now - sentAt < PUSH_ERROR_CARD_COOLDOWN_MS) throw error
+            // 先占位再 await：专栏推送用 Promise.all 并发取数，同键的两个失败都会在出卡完成前走到这里
+            pushErrorCardSentAt.set(key, now)
+            try {
+              const img = await buildApiErrorImage(platform, String(prop), toApiErrorRecord(error), event, self.pushContext)
+              await sendMasterMessage(platform, img)
+            } catch (cardError: unknown) {
+              // 卡没发出去就不占冷却，下一次照常出
+              pushErrorCardSentAt.delete(key)
+              throw cardError
+            }
             throw error
           }
         }
