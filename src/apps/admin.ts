@@ -136,15 +136,11 @@ export class kkkAdmin extends plugin<'message'> {
    * 主键写成功后同义旧键逐个都写，有没写进去的就如实回一句、不出图，免得回执上印着没存全的值。
    * 截图失败时 Render 返回 false、宿主不发空消息，这时退回一句纯文本，配置已经落盘不能没有回执。
    * @param e 触发命令的事件
-   * @returns 命令已处理时为 true；项名没对上时为 false，交还宿主
+   * @returns 命令已处理时为 true；整条命令不归这条规则时为 false，交还宿主
    */
   async ConfigSetting (e: CommandEvent): Promise<boolean> {
     const command = parseSettingCommand(e.msg)
     if (!command) return false
-    if (command.status === 'unknown') {
-      await e.reply!('配置项不存在')
-      return false
-    }
     if (command.status === 'invalid') {
       await e.reply!(command.hint)
       return true

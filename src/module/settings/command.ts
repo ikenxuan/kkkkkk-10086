@@ -30,13 +30,7 @@ interface InvalidSetting {
   hint: string
 }
 
-/** 项名都没对上 */
-interface UnknownSetting {
-  status: 'unknown'
-  name: string
-}
-
-export type SettingCommand = ParsedSetting | InvalidSetting | UnknownSetting
+export type SettingCommand = ParsedSetting | InvalidSetting
 
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -134,8 +128,9 @@ export const parseSettingCommand = (message: string): SettingCommand | undefined
   // 小写 b 也放行（用户常敲 `b站`）：靠正则的 i 标志与 findSettingItem 的小写比较
   const name = (matched[1] ?? '').trim()
   const raw = (matched[2] ?? '').trim()
+  // 正则的项名分支与 findSettingItem 取自同一份 matchNames，命中了就一定找得到；这一行只为收窄类型
   const item = findSettingItem(name)
-  if (!item) return { status: 'unknown', name }
+  if (!item) return undefined
 
   if (item.kind === 'switch') {
     const value = SWITCH_WORDS.get(raw)

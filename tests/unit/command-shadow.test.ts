@@ -122,11 +122,8 @@ const hasNoLink = (text: string): boolean => extractSupportedLinks(text, ALL_PLA
  * 只建模由消息内容决定的分支，网络失败之类的运行时分支不在遮挡讨论范围内。
  */
 const HANDS_OFF: Record<string, (msg: string, sender: Sender) => boolean> = {
-  // admin.ts ConfigSetting：没解析出命令，或项名没对上（先回「配置项不存在」再交出去）
-  'admin.ConfigSetting': msg => {
-    const command = parseSettingCommand(msg)
-    return command === undefined || command.status === 'unknown'
-  },
+  // admin.ts ConfigSetting：没解析出命令就交出去
+  'admin.ConfigSetting': msg => parseSettingCommand(msg) === undefined,
   // tools.ts 四个平台入口都是 dispatchLinks(e, e.msg)，一条链接都抽不出就 false
   'tools.douyin': hasNoLink,
   'tools.bilibili': hasNoLink,
