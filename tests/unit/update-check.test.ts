@@ -51,8 +51,7 @@ vi.mock('../../src/module/utils/diagnostics/Version', () => ({
     pluginName: 'kkkkkk-10086',
     pluginPath: 'C:/yunzai/plugins/kkkkkk-10086',
     BotName: 'TRSS-Yunzai',
-    BotVersion: '3.1.3',
-    clientPath: 'C:/yunzai'
+    BotVersion: '3.1.3'
   }
 }))
 

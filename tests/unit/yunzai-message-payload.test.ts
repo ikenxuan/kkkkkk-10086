@@ -15,7 +15,7 @@ vi.mock('../../src/module/utils/Network/index', () => ({
   }
 }))
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
-  default: { clientPath: process.cwd(), pluginName: 'kkkkkk-10086' }
+  default: { pluginName: 'kkkkkk-10086' }
 }))
 
 const { default: Common } = await import('../../src/module/utils/host/Common')

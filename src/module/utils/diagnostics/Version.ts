@@ -16,7 +16,6 @@ const getBotName = (): 'Miao-Yunzai' | 'TRSS-Yunzai' =>
   typeof Bot !== 'undefined' && Array.isArray(Bot.uin) ? 'TRSS-Yunzai' : 'Miao-Yunzai'
 
 const BotVersion = hostPackageJson.version
-const clientPath = ClientPath
 
 export default {
   get version (): string {
@@ -27,8 +26,7 @@ export default {
   get BotName (): 'Miao-Yunzai' | 'TRSS-Yunzai' {
     return getBotName()
   },
-  BotVersion,
-  clientPath
+  BotVersion
 }
 
 function readPackageMetadata (file: string): PackageMetadata {
