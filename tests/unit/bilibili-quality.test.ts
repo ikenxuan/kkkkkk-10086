@@ -651,11 +651,17 @@ describe('getvideo 合流的临时文件名', () => {
     return vi.mocked(downloadFile).mock.calls.map(call => (call[1] as { title: string }).title)
   }
 
-  it.each([['未登录', false], ['已登录', true]] as const)('%s分支 videoId 缺失时同一毫秒两次合流写进不同的临时文件', async (_branch, islogin) => {
+  it.each([
+    ['未登录', 'videoId 缺失', false, undefined],
+    ['已登录', 'videoId 缺失', true, undefined],
+    // 空串过得了 getvideo 的 `??`，tag 是空串，走的是 downloadMergedStream 里 `||` 那道兜底
+    ['未登录', 'bvid 为空串', false, { data: { bvid: '' } }],
+    ['已登录', 'bvid 为空串', true, { data: { bvid: '' } }]
+  ] as const)('%s分支 %s时同一毫秒两次合流写进不同的临时文件', async (_branch, _case, islogin, infoData) => {
     vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
 
-    const first = await mergeTitles(islogin)
-    const second = await mergeTitles(islogin)
+    const first = await mergeTitles(islogin, infoData)
+    const second = await mergeTitles(islogin, infoData)
 
     expect(first).toEqual([
       expect.stringMatching(/^Bil_V_1700000000000_[\w-]+\.mp4$/),

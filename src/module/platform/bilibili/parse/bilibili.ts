@@ -520,7 +520,7 @@ export class Bilibili extends Base {
     audioCandidates?: readonly string[]
     resourceKey?: string
   }): Promise<boolean> {
-    const suffix = tag || String(Date.now())
+    const suffix = tag || `${Date.now()}_${randomUUID()}`
     // 这两个流地址自带鉴权参数，再带 Cookie 反而会被判风控
     const streamHeaders = { Referer: this.headers?.Referer, Cookie: '' }
     // 资源键带上流类型：视频和音频的候选地址不能混；键由调用方给，tag 会退化成时间戳
