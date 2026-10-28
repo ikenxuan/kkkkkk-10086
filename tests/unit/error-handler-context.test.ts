@@ -6,10 +6,17 @@ import {
 } from '../../src/module/utils/ErrorHandler/log-context'
 import {
   getAdapterInfo,
-  getAdapterLogoPath
+  getAdapterLogoPath,
+  resolveBotAdapter
 } from '../../src/module/utils/ErrorHandler/adapter'
 import { kkkLogger } from '../../src/module/utils/primitives/logger'
 import { formatBuildTime } from '../../src/module/tooling/build-metadata'
+
+const versionState = vi.hoisted(() => ({ BotName: 'TRSS-Yunzai' as 'Miao-Yunzai' | 'TRSS-Yunzai' }))
+// 真 Version 按 Bot.uin 判宿主，这里要两种宿主各跑一遍
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { get BotName () { return versionState.BotName } }
+}))
 
 // globalThis.logger 在全局声明里是必填的 Logger，所以只能先转成 unknown 再转成
 // 带可选 logger 的形状，否则塞部分实现的 mock 会报 TS2740。
@@ -281,5 +288,50 @@ describe('adapter metadata', () => {
 describe('build metadata', () => {
   it('formats ISO build timestamps for the error report', () => {
     expect(formatBuildTime('2026-08-19T06:30:00.000Z')).toMatch(/^2026年08月19日 /)
+  })
+})
+
+describe('resolveBotAdapter', () => {
+  afterEach(() => {
+    versionState.BotName = 'TRSS-Yunzai'
+  })
+
+  it('TRSS-Yunzai 按适配器对象的 name 分', () => {
+    versionState.BotName = 'TRSS-Yunzai'
+    expect(resolveBotAdapter({ bot: { adapter: { id: 'QQ', name: 'ICQQ' } } })).toBe('ICQQ')
+    expect(resolveBotAdapter({ bot: { adapter: { id: 'QQ', name: 'QQBot' } } })).toBe('QQBot')
+    expect(resolveBotAdapter({ bot: { adapter: { id: 'QQ', name: 'Lagrange' } } })).toBe('LagrangeCore')
+    expect(resolveBotAdapter({ bot: { adapter: { id: 'KOOK', name: 'KOOKBot' } } })).toBe('KOOKBot')
+  })
+
+  it('TRSS-Yunzai 的 OneBotv11 再按协议端 app_name 分出 Lagrange.OneBot', () => {
+    versionState.BotName = 'TRSS-Yunzai'
+    const oneBot = (appName: string) => ({
+      bot: { adapter: { id: 'QQ', name: 'OneBotv11' }, version: { id: 'QQ', name: 'OneBotv11', app_name: appName } }
+    })
+    expect(resolveBotAdapter(oneBot('Lagrange.OneBot'))).toBe('Lagrange.OneBot')
+    expect(resolveBotAdapter(oneBot('NapCat.Onebot'))).toBe('OneBotv11')
+  })
+
+  it('TRSS-Yunzai 认不出的适配器与没有事件都回落 ICQQ', () => {
+    versionState.BotName = 'TRSS-Yunzai'
+    expect(resolveBotAdapter({ bot: { adapter: { id: 'WeChat', name: 'ComWeChat' } } })).toBe('ICQQ')
+    expect(resolveBotAdapter(undefined)).toBe('ICQQ')
+  })
+
+  it('Miao-Yunzai 先看 online_status，离线再按字符串适配器分', () => {
+    versionState.BotName = 'Miao-Yunzai'
+    expect(resolveBotAdapter({ bot: { online_status: 11 } })).toBe('ICQQ')
+    expect(resolveBotAdapter({ bot: { online_status: 0, adapter: 'LagrangeCore' } })).toBe('LagrangeCore')
+    expect(resolveBotAdapter({ bot: { online_status: 0, adapter: 'QQBot' } })).toBe('QQBot')
+    expect(resolveBotAdapter({ bot: { online_status: 0, adapter: 'OneBotv11' } })).toBe('OneBotv11')
+    expect(resolveBotAdapter({ bot: { online_status: 0, adapter: 'Unknown' } })).toBe('ICQQ')
+  })
+
+  it('Miao-Yunzai 不走 Lagrange.OneBot 那条 TRSS 专用分支', () => {
+    versionState.BotName = 'Miao-Yunzai'
+    expect(resolveBotAdapter({
+      bot: { adapter: { id: 'QQ', name: 'OneBotv11' }, version: { id: 'QQ', name: 'OneBotv11', app_name: 'Lagrange.OneBot' } }
+    })).toBe('ICQQ')
   })
 })

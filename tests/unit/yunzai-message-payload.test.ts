@@ -5,7 +5,6 @@ const networkCtor = vi.hoisted(() => vi.fn())
 
 vi.stubGlobal('logger', { debug: vi.fn(), warn: vi.fn() })
 vi.mock('@ikenxuan/qrcode', () => ({ scan: vi.fn(async (image: Buffer) => image.toString()) }))
-vi.mock('../../src/module/utils/host/Base', () => ({ Base: class Base {} }))
 vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { removeCache: false, Theme: 0 } }
 }))

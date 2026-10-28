@@ -22,9 +22,6 @@ vi.mock('../../src/dir', async importOriginal => ({
   TempPath: state.tempPath
 }))
 
-vi.mock('../../src/module/utils/host/Base', () => ({
-  Base: { getBotAdapterName: () => '' }
-}))
 vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { Theme: 0, removeCache: false } }
 }))
@@ -35,6 +32,7 @@ vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginName: 'preview-test' }
 }))
 
+// 故意不 mock Base：Common 一旦在求值期碰到 Base，就会带进 amagi-client 与 runtime/config 顶层 await 这批宿主求值，收集期直接失败
 const { default: Common } = await import('../../src/module/utils/host/Common')
 
 const writeVideo = (name: string): string => {

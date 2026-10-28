@@ -8,7 +8,6 @@ import { Networks, baseHeaders } from '@/module/utils/Network/index'
 import Common from '@/module/utils/host/Common'
 import Config from '@/module/utils/config/Config'
 import { getDownloadBudgetLimit } from '@/module/utils/Network/DownloadBudget'
-import { Render } from '@/module/utils/render/Render'
 import { ffmpeg, loopVideoWithTransition } from '@/module/utils/media/ffmpeg'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { isRecord } from '@/module/utils/primitives/record'
@@ -82,6 +81,8 @@ const livePhotoTipText = '保存原图：点击「查看原图」后保存到相
 
 export const buildLivePhotoTipMessage = async (): Promise<ImageMessage[] | false | string> => {
   try {
+    // 静态引 Render 会把 puppeteer 与 runtime/config 的顶层 await 带进本模块的求值链
+    const { Render } = await import('@/module/utils/render/Render')
     // 不传 payload：这张图是纯静态的，文案写死在组件 JSX 里（见 components/types.ts）。
     return await Render('other/live-photo-tip')
   } catch (error: unknown) {

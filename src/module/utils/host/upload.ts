@@ -17,11 +17,11 @@ import { isRecord } from '@/module/utils/primitives/record'
 import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import type { BaseEvent, DownloadFileOptions, MessageTarget, UploadFileDependencies, UploadFileOptions, VideoDownloadOptions } from '@/module/utils/primitives/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { Base } from './Base'
+import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
 import Common from './Common'
 
 const defaultUploadFileDependencies: UploadFileDependencies = {
-  resolveBotAdapter: event => new Base(event).botadapter
+  resolveBotAdapter
 }
 
 const toMessageTarget = (value: unknown): MessageTarget | undefined => isRecord(value) ? value as MessageTarget : undefined
@@ -331,7 +331,7 @@ export const downloadVideo = async (
     return false
   }
 
-  const botAdapter = new Base(e).botadapter
+  const botAdapter = resolveBotAdapter(e)
 
   /**
    * 远程 URL 直发的准入判断。体积由函数开头那次 `getHeaders()` 顺带探到，

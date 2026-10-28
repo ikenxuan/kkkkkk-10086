@@ -21,6 +21,8 @@ const configMock = vi.hoisted(() => ({
 }))
 
 const renderMock = vi.hoisted(() => vi.fn())
+/** Render 替身模块被求值的次数：vitest 首次有人 import 它时才跑 factory，计数就是「Render 何时被加载」 */
+const renderModuleLoads = vi.hoisted(() => ({ count: 0 }))
 const loopVideoWithTransitionMock = vi.hoisted(() => vi.fn())
 const ffmpegMock = vi.hoisted(() => vi.fn())
 
@@ -63,9 +65,10 @@ vi.mock('../../src/module/utils/config/Config', () => ({
   default: configMock
 }))
 
-vi.mock('../../src/module/utils/render/Render', () => ({
-  Render: renderMock
-}))
+vi.mock('../../src/module/utils/render/Render', () => {
+  renderModuleLoads.count++
+  return { Render: renderMock }
+})
 
 vi.mock('../../src/module/utils/media/ffmpeg', () => ({
   ffmpeg: ffmpegMock,
@@ -85,6 +88,8 @@ globalThis.segment = {
 } as unknown as typeof segment
 
 const { buildLivePhotoMessages, buildLivePhotoTipMessage } = await import('../../src/module/platform/common/live-photo')
+// import 完立刻取：后面的提示图用例会触发动态 import，计数随之变 1
+const renderLoadsAtImport = renderModuleLoads.count
 
 const staticUrl = 'https://example.com/static.jpg'
 const liveVideoUrl = 'https://example.com/live-video.mp4'
@@ -263,6 +268,15 @@ describe('buildLivePhotoMessages generation modes', () => {
 })
 
 describe('buildLivePhotoTipMessage', () => {
+  // 求值期加载 Render 会连带 puppeteer 与 runtime/config 的顶层 await，不 mock 这条链的测试整文件收集失败
+  it('loads Render only when the tip image is needed, not at module evaluation', async () => {
+    expect(renderLoadsAtImport).toBe(0)
+    renderMock.mockResolvedValue(['rendered-tip'])
+
+    await buildLivePhotoTipMessage()
+    expect(renderModuleLoads.count).toBe(1)
+  })
+
   it('returns the rendered tip image when rendering succeeds', async () => {
     renderMock.mockResolvedValue(['rendered-tip'])
 

@@ -3,7 +3,6 @@ import fs from 'node:fs'
 import path, { join, sep } from 'node:path'
 import { scan } from '@ikenxuan/qrcode'
 import type { HostMessageSegments, MessageContent, MessageElement, MessageEvent, MessageMedia, MessageSegment } from '@/types/message'
-import { Base } from './Base'
 import { TempPath } from '@/dir'
 import { resolveUseDarkTheme } from '@/module/utils/render/theme-decision'
 import Config from '@/module/utils/config/Config'
@@ -13,6 +12,7 @@ import Version from '@/module/utils/diagnostics/Version'
 import { SUPPORTED_PLATFORM_REGISTRY, buildPlatformRoutePattern } from '@/module/platform/supported-links'
 import { isRecord } from '@/module/utils/primitives/record'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
 
 interface VideoPreview {
   /** 对外寻址用的随机令牌：预览页、视频流、SSE 都只认它；磁盘文件名可被枚举或泄露（作品标题、日志），不作寻址句柄 */
@@ -235,7 +235,7 @@ class Tools {
 
   async getReplyMessage (event: MessageEvent): Promise<string> {
     const legacyEvent = event as MessageEvent & Record<string, unknown>
-    const botAdapter = new Base(legacyEvent).botadapter
+    const botAdapter = resolveBotAdapter(event)
     const messages = normalizeMessageSegments(event.message)
     const currentMessageText = await this.extractMessageText(messages, '当前消息')
     if (currentMessageText && supportedLinkPatterns.some(pattern => pattern.test(currentMessageText))) return currentMessageText

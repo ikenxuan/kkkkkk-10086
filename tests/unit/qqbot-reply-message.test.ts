@@ -19,10 +19,9 @@ vi.stubGlobal('logger', {
 vi.mock('@ikenxuan/qrcode', () => ({
   scan: vi.fn(async () => 'https://v.douyin.com/qr-code-link/')
 }))
-vi.mock('../../src/module/utils/host/Base', () => ({
-  Base: class Base {
-    get botadapter (): string { return 'QQBot' }
-  }
+// 适配器怎么判另有用例（error-handler-context），这里只要它答 QQBot
+vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({
+  resolveBotAdapter: () => 'QQBot'
 }))
 vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { removeCache: false, Theme: 0 } }

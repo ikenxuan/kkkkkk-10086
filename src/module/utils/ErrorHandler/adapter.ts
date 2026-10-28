@@ -1,4 +1,5 @@
 import type { BotAdapterInfo, MessageEvent } from '@/types/message'
+import Version from '@/module/utils/diagnostics/Version'
 import type { ErrorAdapterInfo } from './types'
 
 type AdapterRecord = Record<string, unknown>
@@ -262,6 +263,46 @@ export const getAdapterInfo = (event?: MessageEvent): ErrorAdapterInfo | undefin
 export const getAdapterLogoPath = (adapterInfo: Pick<ErrorAdapterInfo, 'name' | 'version'> & Partial<ErrorAdapterInfo>): string | undefined => {
   const values = Object.values(adapterInfo).map(asText).filter(Boolean).join(' ')
   return ADAPTER_LOGO_RULES.find(rule => rule.pattern.test(values))?.path
+}
+
+/**
+ * 发送分支用的适配器键：转发、按钮、引用解析都按它分，与只给错误卡片看的 `getAdapterInfo` 是两套口径。
+ *
+ * 做成只读 `e.bot` 的纯函数而不是只留 Base 的 getter：Common 与 upload 也要判适配器，经 Base 判会让它们在求值期认识 Base 背后那串宿主模块。
+ * @param e 消息事件；没有事件（推送、测试里的轻量实例）时为 undefined
+ * @returns 适配器键，如 'ICQQ'、'LagrangeCore'、'Lagrange.OneBot'、'QQBot'、'OneBotv11'、'KOOKBot'；都认不出时回落 'ICQQ'
+ */
+export const resolveBotAdapter = (e: Pick<MessageEvent, 'bot'> | undefined): string => {
+  const adapter = e?.bot?.adapter
+  const adapterName = typeof adapter === 'object' ? adapter.name : undefined
+  const adapters = {
+    'Miao-Yunzai': {
+      ICQQ: () => e?.bot?.online_status !== 0,
+      LagrangeCore: () => e?.bot?.adapter === 'LagrangeCore',
+      QQBot: () => e?.bot?.adapter === 'QQBot',
+      OneBotv11: () => e?.bot?.adapter === 'OneBotv11'
+    },
+    'TRSS-Yunzai': {
+      ICQQ: () => adapterName === 'ICQQ',
+      QQBot: () => adapterName === 'QQBot',
+      OneBotv11: () => adapterName === 'OneBotv11',
+      LagrangeCore: () => adapterName === 'Lagrange',
+      KOOKBot: () => adapterName === 'KOOKBot'
+    }
+  }
+
+  if (Version.BotName === 'TRSS-Yunzai' && adapterName === 'OneBotv11') {
+    return e?.bot?.version?.app_name === 'Lagrange.OneBot' ? 'Lagrange.OneBot' : 'OneBotv11'
+  }
+
+  const botAdapters = adapters[Version.BotName] || adapters['Miao-Yunzai']
+  for (const [adapterName, checkFn] of Object.entries(botAdapters)) {
+    if (checkFn()) {
+      return adapterName
+    }
+  }
+
+  return 'ICQQ'
 }
 
 export type { BotAdapterInfo }

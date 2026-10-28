@@ -5,7 +5,7 @@ import { baseHeaders } from '@/module/utils/Network/index'
 import { sendMasterMessage } from './master-message'
 import { Render } from '@/module/utils/render/Render'
 import Version from '@/module/utils/diagnostics/Version'
-import { getAdapterInfo } from '@/module/utils/ErrorHandler/adapter'
+import { getAdapterInfo, resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
 import { getActiveLogEntries } from '@/module/utils/ErrorHandler/log-context'
 import { collectAmagiDetail, collectApiDiagnostics, collectRawBody, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
 import { buildContextLogEntries, buildEventContextLogEntries } from '@/module/utils/ErrorHandler/render'
@@ -293,36 +293,7 @@ export class Base {
    * @returns 返回适配器名称，如 'ICQQ', 'LagrangeCore', 'QQBot', 'OneBotv11' 等
    */
   get botadapter (): string {
-    const adapter = this.e?.bot?.adapter
-    const adapterName = typeof adapter === 'object' ? adapter.name : undefined
-    const adapters = {
-      'Miao-Yunzai': {
-        ICQQ: () => this.e?.bot?.online_status !== 0,
-        LagrangeCore: () => this.e?.bot?.adapter === 'LagrangeCore',
-        QQBot: () => this.e?.bot?.adapter === 'QQBot',
-        OneBotv11: () => this.e?.bot?.adapter === 'OneBotv11'
-      },
-      'TRSS-Yunzai': {
-        ICQQ: () => adapterName === 'ICQQ',
-        QQBot: () => adapterName === 'QQBot',
-        OneBotv11: () => adapterName === 'OneBotv11',
-        LagrangeCore: () => adapterName === 'Lagrange',
-        KOOKBot: () => adapterName === 'KOOKBot'
-      }
-    }
-
-    if (Version.BotName === 'TRSS-Yunzai' && adapterName === 'OneBotv11') {
-      return this.e?.bot?.version?.app_name === 'Lagrange.OneBot' ? 'Lagrange.OneBot' : 'OneBotv11'
-    }
-
-    const botAdapters = adapters[Version.BotName] || adapters['Miao-Yunzai']
-    for (const [adapterName, checkFn] of Object.entries(botAdapters)) {
-      if (checkFn()) {
-        return adapterName
-      }
-    }
-
-    return 'ICQQ'
+    return resolveBotAdapter(this.e)
   }
 
   /**
