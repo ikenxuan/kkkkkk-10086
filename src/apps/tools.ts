@@ -371,9 +371,13 @@ export class kkkTools extends plugin<'message'> {
   }
 
   /**
-   * 处理直接发送的平台二维码图片
+   * 扫被引用消息里的平台二维码图并派发链接。
+   *
+   * 用法：引用那张图、不带别的文字；或者发图时带上 `#解析`，那条走 prefix。直接发纯图到不了这里：
+   * 宿主 dealEvent 把图片段放进 `e.img`、不拼进 `e.msg`，本条正则永远不命中。
+   * 带 `#解析` 时图要排在字前面：extractMessageText 遇到第一段非空文字就返回，字在前时图轮不到扫码。
    * @param e 事件对象
-   * @returns 认出链接并派发时 true；不是引用消息时 false，交还宿主继续派发
+   * @returns 认出链接并派发时 true；引用里取不到新内容或没有支持的链接时 false，交还宿主继续派发
    */
   async imageQrCode (e: CommandEvent): Promise<boolean> {
     const originalMsg = e.msg || ''

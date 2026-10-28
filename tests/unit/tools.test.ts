@@ -7,6 +7,7 @@ import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bi
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
 import type { GetKuaishouID } from '../../src/module/platform/kuaishou/getid'
 import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
+import type HostCommon from '../../src/module/utils/host/Common'
 
 const getKuaishouIDMock = vi.hoisted(() => vi.fn<typeof GetKuaishouID>())
 const getKuaishouDataMock = vi.hoisted(() => vi.fn())
@@ -21,6 +22,9 @@ const xiaohongshuResourcesMock = vi.hoisted(() => vi.fn())
 const recordParseMock = vi.hoisted(() => vi.fn())
 const recordMediaMetricsMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
+const getReplyMessageMock = vi.hoisted(() => vi.fn<typeof HostCommon.getReplyMessage>())
+const qrScanMock = vi.hoisted(() => vi.fn<(imageData: Uint8Array) => Promise<string | null>>())
+const imageFetchMock = vi.hoisted(() => vi.fn<() => Promise<Buffer>>())
 
 /**
  * 四个平台解析器实例暴露给统计埋点的 `workType`。
@@ -57,7 +61,7 @@ vi.mock('../../src/module/platform/live/record', () => ({
 
 vi.mock('../../src/module/utils/index', () => ({
   Config: config,
-  Common: { getReplyMessage: vi.fn() },
+  Common: { getReplyMessage: getReplyMessageMock },
   UploadRecord: vi.fn(),
   wrapWithErrorHandler: (fn: () => unknown) => async () => await fn(),
   downloadVideo: downloadVideoMock,
@@ -67,6 +71,12 @@ vi.mock('../../src/module/utils/index', () => ({
 // 链接识别（supported-links）直接引 Config 模块，不走上面那个 barrel 替身；
 // 不挡住它就会去读宿主的真实配置，平台开关一关本文件的用例全体失联。
 vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+
+// 只有「#解析」带图那组用的真 Common 会走到这两个：它直接引这两处，不经上面的 barrel 替身
+vi.mock('@ikenxuan/qrcode', () => ({ scan: qrScanMock }))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  Networks: vi.fn(function () { return { getData: imageFetchMock } })
+}))
 
 vi.mock('../../src/module/db/index', () => ({
   getStatisticsDB: getStatisticsDBMock
@@ -119,6 +129,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { kkkTools: ToolsApp } = await import('../../src/apps/tools')
+const { default: hostCommon } = await import('../../src/module/utils/host/Common')
 const parserConstructors = {
   douyin: (await import('../../src/module/platform/douyin/index')).DouYin,
   bilibili: (await import('../../src/module/platform/bilibili/index')).Bilibili,
@@ -691,5 +702,41 @@ describe('kkkTools 解析统计埋点', () => {
     await new ToolsApp()._kuaishou(event)
 
     expect(recordParseMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 纯图消息到不了 imageQrCode：宿主 dealEvent 把图片段放进 `e.img`、不拼进 `e.msg`。
+ * 想扫自己刚发的图，就得带上 `#解析` 走 prefix，二维码由真的 getReplyMessage 从当前消息里扫出来。
+ */
+describe('kkkTools「#解析」带图', () => {
+  const QR_LINK = 'https://www.bilibili.com/video/BV1xx411c7mD'
+  const IMAGE_URL = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=qr-image'
+  const IMAGE_BYTES = Buffer.from('qr-image-bytes')
+  // 照 OneBotv11 适配器 parseMsg 摊平后的形状：data 已经铺到段上，file 是协议端给的文件名而不是本机路径
+  const imageSegment = { type: 'image', file: 'C0FFEE0123456789.jpg', url: IMAGE_URL }
+
+  beforeEach(() => {
+    getReplyMessageMock.mockImplementation(async event => await hostCommon.getReplyMessage(event))
+    imageFetchMock.mockResolvedValue(IMAGE_BYTES)
+    qrScanMock.mockResolvedValue(QR_LINK)
+  })
+
+  afterEach(() => {
+    getReplyMessageMock.mockReset()
+    imageFetchMock.mockReset()
+    qrScanMock.mockReset()
+  })
+
+  // 只钉图在前：extractMessageText 命中第一段非空文字就返回，字在前时图片段轮不到扫码
+  it('图在前：扫出二维码里的链接并交给对应平台解析', async () => {
+    const event = { ...createEvent('user-qr'), msg: '#解析', message: [imageSegment, { type: 'text', text: '#解析' }] }
+
+    await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+    expect(qrScanMock).toHaveBeenCalledExactlyOnceWith(IMAGE_BYTES)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(QR_LINK)
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+    expect(event.reply).not.toHaveBeenCalled()
   })
 })
