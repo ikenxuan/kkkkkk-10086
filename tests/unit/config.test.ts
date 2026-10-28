@@ -427,6 +427,35 @@ describe('Cfg', () => {
     expect(bilibiliDbMocks.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith([])
   })
 
+  // 把文件删空是清空推送列表的直觉写法：YAML 解析成 null，当成 {} 去对账会删光两个平台的订阅
+  it.each([
+    { label: '空文件', content: '' },
+    { label: '只剩注释', content: '# 抖音推送列表\n# douyin: []\n' }
+  ])('pushlist.yaml 是$label：置解析失败、不同步订阅，改好后照常对账', async ({ content }) => {
+    const root = await createPushlistRoot()
+    const file = join(root, 'config', 'config', 'pushlist.yaml')
+    await writeFile(file, content)
+    const cfg = createCfg(root)
+
+    await cfg.syncConfigToDatabase()
+
+    expect(cfg.pushlistParseFailed()).toBe(true)
+    expect(getDegradedConfigSnapshot()).toEqual([
+      { file: 'pushlist.yaml', directory: 'config', reason: 'YAML root must be a non-array record' }
+    ])
+    expect(dbGetters.getDouyinDB).not.toHaveBeenCalled()
+    expect(dbGetters.getBilibiliDB).not.toHaveBeenCalled()
+
+    await cfg.closeWatchers()
+    await writeFile(file, YAML.stringify(isolationPushlist))
+    delete cfg.config['config.pushlist']
+    await cfg.syncConfigToDatabase()
+
+    expect(cfg.pushlistParseFailed()).toBe(false)
+    expect(dbMocks.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith(isolationPushlist.douyin)
+    expect(bilibiliDbMocks.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith(isolationPushlist.bilibili)
+  })
+
   it('All 将 getter 初始化失败直接抛出，不当成空数据库', async () => {
     const root = await createPushlistRoot()
     const cfg = createCfg(root)
