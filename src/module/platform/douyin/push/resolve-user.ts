@@ -3,10 +3,13 @@
  *
  * 不用 `searchContent`：它要签名（会被按概率拦），而且是模糊匹配 —— `ensureConfigFields`
  * 精确匹配失败后会退回 `users[0]`，可能把订阅挂到同名的另一个人身上且不报错。
+ *
+ * 推送侧读 `fetchUserProfile` 信封的形状守卫也放在这里，和 `readUserInfo` 共用 `isRecord`。
  */
 
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { isRecord } from '@/module/utils/primitives/record'
+import type { DouyinProfileResponse } from '@/module/platform/douyin/types'
 
 export interface ResolvedDouyinUser {
   sec_uid: string
@@ -29,6 +32,10 @@ const readUserInfo = (response: unknown): Record<string, unknown> | undefined =>
     undefined
   return isRecord(user) ? user : undefined
 }
+
+/** `wrapAmagiClient` 只拦非成功信封，缺 `data.user` 的成功信封照样过来，用断言的话会在后面某个字段上才崩 */
+export const isDouyinProfileResponse = (response: unknown): response is DouyinProfileResponse =>
+  isRecord(response) && isRecord(response.data) && isRecord(response.data.user)
 
 /** @returns 解析不出来时返回 `null`，由调用方决定要不要退回搜索 */
 export const resolveDouyinUserByShortId = async (

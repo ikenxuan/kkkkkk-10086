@@ -19,8 +19,11 @@ const loggerMock = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.f
 vi.mock('../../src/module/utils/index', () => ({ Config: config }))
 vi.mock('../../src/module/db/index', () => ({ getDouyinDB: vi.fn() }))
 vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: loggerMock }))
-// 真 amagi 在 vitest 下解析到不存在的 src/，取数全部由用例里的替身提供
-vi.mock('../../src/module/platform/douyin/push/resolve-user', () => ({ resolveDouyinUserByShortId: vi.fn() }))
+// 真 amagi 在 vitest 下解析到不存在的 src/，取数全部由用例里的替身提供；形状守卫留真身，替身漏了它，checkremark 每条都会被 catch 吞成「本轮跳过」
+vi.mock('../../src/module/platform/douyin/push/resolve-user', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/module/platform/douyin/push/resolve-user')>(),
+  resolveDouyinUserByShortId: vi.fn()
+}))
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({ buildAmagiRequestConfig: vi.fn(() => ({})) }))
 
 const { checkremark } = await import('../../src/module/platform/douyin/push/subscription')
@@ -57,6 +60,7 @@ describe('checkremark', () => {
     expect(loggerMock.warn).toHaveBeenCalledTimes(2)
     expect(String(loggerMock.warn.mock.calls[0]?.[0])).toContain('sec_throw')
     expect(String(loggerMock.warn.mock.calls[1]?.[0])).toContain('sec_no_user')
+    expect(String(loggerMock.warn.mock.calls[1]?.[0])).toContain('获取用户信息失败')
     expect(config.update).toHaveBeenCalledTimes(1)
     expect(config.disk).toEqual([item('sec_ok', '甲'), item('sec_throw'), item('sec_no_user')])
   })

@@ -6,10 +6,11 @@ import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { withDownloadBucket } from '@/module/utils/Network/DownloadBudget'
 import { buildPushListGroupInfo, matchesGroup } from '@/module/platform/common/push-list'
 import { getDouyinLiveVideoUrl } from '@/module/platform/douyin/work-type'
-import type { DouyinProfileResponse, DouyinPushEvent, DouyinSearchResponse, WillBePushList } from '@/module/platform/douyin/types'
+import type { DouyinPushEvent, DouyinSearchResponse, WillBePushList } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { checkremark, DEFAULT_DOUYIN_PUSH_TYPES, ensureConfigFields, normalizePushTypes, syncConfigToDatabase } from './subscription'
 import { fetchDouyinPushList } from './fetch'
+import { isDouyinProfileResponse } from './resolve-user'
 import { runDouyinPush } from './deliver'
 
 export type { DouyinPushType } from '@/types/database'
@@ -119,9 +120,9 @@ export class DouYinpush extends Base {
     const groupId = String(event.group_id)
     const botId = String(event.self_id)
 
-    const UserInfoData = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
+    const UserInfoData: unknown = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig())
 
-    if (!UserInfoData?.data?.user) {
+    if (!isDouyinProfileResponse(UserInfoData)) {
       throw new Error('获取用户信息失败')
     }
 
@@ -211,7 +212,11 @@ export class DouYinpush extends Base {
 
     for (const subscription of subscriptions) {
       const sec_uid = subscription.sec_uid
-      const userInfo = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
+      const userInfo: unknown = await this.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig())
+      if (!isDouyinProfileResponse(userInfo)) {
+        kkkLogger.warn(`获取用户信息失败（${sec_uid}），推送列表跳过这一条`)
+        continue
+      }
       const configItem = Config.pushlist.douyin?.find(item => item.sec_uid === sec_uid)
 
       renderOpt.push({
@@ -228,6 +233,7 @@ export class DouYinpush extends Base {
         pushTypes: normalizePushTypes(configItem?.pushTypes)
       })
     }
+    if (renderOpt.length === 0) throw new Error('获取用户信息失败')
     const img = await Render('douyin/userlist', {
       groupInfo: buildPushListGroupInfo(event),
       renderOpt

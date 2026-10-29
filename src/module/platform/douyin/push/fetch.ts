@@ -8,6 +8,7 @@ import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import type { PushDouyinAweme as DouyinAweme, DouyinListResponse, DouyinLiveInfo, DouyinProfileResponse, DouyinPushItem, DouyinRoomData, PushTarget, WillBePushList } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { DOUYIN_PUSH_TYPE_LABELS, normalizePushTypes } from './subscription'
+import { isDouyinProfileResponse } from './resolve-user'
 
 /** 推送拉取从 `DouYinpush` 实例借走的能力，只传这几样，免得 push.ts 与本模块互相 import */
 export interface DouyinPushFetchIo {
@@ -39,7 +40,7 @@ export const fetchDouyinPushList = async (userList: DouyinPushConfigItem[], io: 
         kkkLogger.debug(`开始获取用户：${item.remark}（${sec_uid}）的抖音内容，推送类型：${pushTypes.join(', ')}`)
         // 接口挂掉时错误卡片是从 amagi 的 Proxy 里出的，那里够不到 item，先把订阅的 `群号:机器人账号` 记到实例上，卡片才能显示目标群号和推送用的适配器
         io.setPushContext({ groupWithBot: item.group_id })
-        const userinfo = await io.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
+        const userinfo: unknown = await io.amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig())
 
         const targets = item.group_id.map(groupWithBot => {
           const [groupId = '', botId = ''] = groupWithBot.split(':')
@@ -47,6 +48,7 @@ export const fetchDouyinPushList = async (userList: DouyinPushConfigItem[], io: 
         }).filter(target => target.groupId && target.botId)
 
         if (targets.length === 0) continue
+        if (!isDouyinProfileResponse(userinfo)) throw new Error('获取用户信息失败')
 
         // 账号注销后主页接口照样有响应，但作品/直播列表恒空，再往下走等于每轮推送都白打一遍接口、白吃一次风控额度
         if (userinfo.data.user.special_state_info?.special_state === 1 && userinfo.data.user.user_deleted === true) {
@@ -233,7 +235,7 @@ const getValidTargets = async (
  * @param aweme 作品数据
  * @param fallbackUserInfo 回退用户数据
  * @param amagi 从 `DouYinpush` 实例借走的取数器
- * @returns
+ * @returns 作者主页数据；拿不到（抛错或成功信封里缺 `data.user`）时回退订阅者主页
  */
 const getAuthorUserInfo = async (
   aweme: DouyinAweme,
@@ -243,7 +245,9 @@ const getAuthorUserInfo = async (
   try {
     const authorSecUid = aweme.author?.sec_uid
     if (!authorSecUid) return fallbackUserInfo
-    return await amagi.douyin.fetchUserProfile({ sec_uid: authorSecUid }, buildAmagiRequestConfig()) as DouyinProfileResponse
+    const authorUserInfo: unknown = await amagi.douyin.fetchUserProfile({ sec_uid: authorSecUid }, buildAmagiRequestConfig())
+    if (!isDouyinProfileResponse(authorUserInfo)) throw new Error('获取用户信息失败')
+    return authorUserInfo
   } catch (error) {
     kkkLogger.warn(`获取作品作者用户信息失败: ${error}`)
     return fallbackUserInfo

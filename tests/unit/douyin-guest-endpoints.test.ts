@@ -32,7 +32,7 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
 
 import { syncDouyinEmojiResource } from '../../src/module/platform/douyin/parse/emoji-res'
 import { fetchDouyinMusicPlayUrl, fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/parse/music-info'
-import { resolveDouyinUserByShortId } from '../../src/module/platform/douyin/push/resolve-user'
+import { isDouyinProfileResponse, resolveDouyinUserByShortId } from '../../src/module/platform/douyin/push/resolve-user'
 
 /** `wrapAmagiClient` 把失败信封抛成 AmagiError；这里只需要「会抛」这一点 */
 class FakeAmagiError extends Error {}
@@ -69,6 +69,24 @@ describe('抖音号 → sec_uid 走 fetchGuestUserInfo', () => {
   it('号不存在（status_code 5 → AmagiError）是干净的失败信号，吞掉给 null', async () => {
     mocks.fetchGuestUserInfo.mockRejectedValue(new FakeAmagiError('参数不合法'))
     await expect(resolveDouyinUserByShortId('nope')).resolves.toBeNull()
+  })
+})
+
+// 成功信封缺 data.user 时 wrapAmagiClient 不拦，推送侧五个调用点全靠这一个守卫分流
+describe('isDouyinProfileResponse', () => {
+  it('data.user 是对象才算主页信封', () => {
+    expect(isDouyinProfileResponse({ data: { user: { nickname: '甲' } } })).toBe(true)
+  })
+
+  it.each([
+    ['data 里缺 user', { data: {} }],
+    ['user 不在 data 下', { user: {} }],
+    ['user 是数组', { data: { user: [] } }],
+    ['data 是 null', { data: null }],
+    ['整个信封是 null', null],
+    ['整个信封是字符串', 'x']
+  ])('%s → false', (_label, response) => {
+    expect(isDouyinProfileResponse(response)).toBe(false)
   })
 })
 

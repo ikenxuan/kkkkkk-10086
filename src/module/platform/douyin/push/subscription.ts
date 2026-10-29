@@ -3,9 +3,9 @@ import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
-import { resolveDouyinUserByShortId } from './resolve-user'
+import { isDouyinProfileResponse, resolveDouyinUserByShortId } from './resolve-user'
 import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
-import type { DouyinProfileResponse, DouyinSearchResponse, DouyinSearchUser } from '@/module/platform/douyin/types'
+import type { DouyinSearchResponse, DouyinSearchUser } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export const DEFAULT_DOUYIN_PUSH_TYPES: DouyinPushType[] = ['post', 'live']
@@ -143,7 +143,8 @@ export const checkremark = async (amagi: AmagiFetchers): Promise<boolean> => {
   for (const sec_uid of pending) {
     // 逐条兜住：任一条取资料抛错或 data.user 缺失都会让整个 checkremark 抛出，push 外层 try 就把整轮推送一起跳过，而且每轮都会重演
     try {
-      const userinfo = await amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig()) as DouyinProfileResponse
+      const userinfo: unknown = await amagi.douyin.fetchUserProfile({ sec_uid }, buildAmagiRequestConfig())
+      if (!isDouyinProfileResponse(userinfo)) throw new Error('获取用户信息失败')
       const remark = userinfo.data.user.nickname
       if (remark) remarks.set(sec_uid, remark)
     } catch (error) {

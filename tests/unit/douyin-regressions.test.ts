@@ -15,9 +15,12 @@ const configMock = vi.hoisted(() => {
     douyin,
     cookies: { douyin: '' },
     upload: { filelimit: 100 },
-    getConfig: vi.fn(() => douyin)
+    getConfig: vi.fn(() => douyin),
+    pushlist: { douyin: [] as unknown[] },
+    pushlistParseFailed: vi.fn(() => false)
   }
 })
+const getGroupSubscriptionsMock = vi.hoisted(() => vi.fn())
 
 const douyinDataMock = vi.hoisted(() => vi.fn())
 const renderMock = vi.hoisted(() => vi.fn())
@@ -139,7 +142,11 @@ vi.mock('../../src/module/db/index', () => ({
     addAwemeCache: addAwemeCacheMock,
     shouldFilter: shouldFilterMock,
     getLiveStatus: vi.fn(),
-    updateLiveStatus: vi.fn()
+    updateLiveStatus: vi.fn(),
+    hasHistory: vi.fn(async () => false),
+    isAwemePushed: vi.fn(async () => false),
+    getGroupSubscriptions: getGroupSubscriptionsMock,
+    syncConfigSubscriptions: vi.fn()
   })
 }))
 vi.mock('../../src/module/platform/douyin/getid', () => ({
@@ -1181,5 +1188,113 @@ describe('抖音推送跳过已注销账号', () => {
     expect(douyinDataMock).toHaveBeenCalledWith('fetchUserVideoList', expect.objectContaining({
       sec_uid: 'sec-deleted'
     }))
+  })
+})
+
+// wrapAmagiClient 只拦非成功信封，`{ data: {} }` 这种成功但缺 user 的主页照样会到推送拉取这一层
+describe('抖音推送拉取读不到主页 user', () => {
+  const subscriberProfile = {
+    data: { user: { nickname: '订阅者', avatar_larger: { uri: 'subscriber-avatar' } } }
+  }
+  const favoriteList = { data: { aweme_list: [{ aweme_id: 'fav-1', create_time: 1, author: { sec_uid: 'sec-author', nickname: '作者' } }] } }
+  const userList = [{
+    sec_uid: 'sec-subscriber',
+    remark: '订阅者',
+    group_id: ['group-1:bot-1'],
+    pushTypes: ['favorite'],
+    switch: true
+  }] as never
+
+  beforeEach(() => {
+    vi.mocked(logger.warn).mockClear()
+    guardedDouyinDataMock.mockResolvedValue(favoriteList)
+  })
+
+  it('作者主页缺 user 时退回订阅者主页，这条作品照常列入推送', async () => {
+    douyinDataMock.mockImplementation(async (_method: string, options: { sec_uid: string }) => {
+      return options.sec_uid === 'sec-author' ? { data: {} } : subscriberProfile
+    })
+
+    const result = await new DouYinpush({ group_id: 'group-1' }).getDynamicList(userList)
+
+    expect(douyinDataMock).toHaveBeenCalledWith('fetchUserProfile', { sec_uid: 'sec-author' })
+    expect(Object.keys(result)).toEqual(['favorite_fav-1'])
+    expect(result['favorite_fav-1']?.Detail_Data.user_info).toBe(subscriberProfile)
+    expect(result['favorite_fav-1']?.avatar_img.endsWith('/subscriber-avatar')).toBe(true)
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('获取作品作者用户信息失败'))
+  })
+
+  it('订阅者主页缺 user 时整条订阅本轮跳过，原因写明取不到用户信息', async () => {
+    douyinDataMock.mockResolvedValue({ data: {} })
+
+    const result = await new DouYinpush({ group_id: 'group-1' }).getDynamicList(userList)
+
+    expect(result).toEqual({})
+    expect(guardedDouyinDataMock).not.toHaveBeenCalled()
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('本轮跳过：获取用户信息失败'))
+  })
+})
+
+// 推送列表图一张卡对应一个订阅，读不到 user 的那条只跳过它自己
+describe('抖音推送列表读不到主页 user', () => {
+  const profile = (nickname: string) => ({
+    data: {
+      user: {
+        nickname,
+        unique_id: `${nickname}-id`,
+        avatar_larger: { url_list: [`https://douyin.test/${nickname}.jpg`] },
+        follower_count: 1,
+        total_favorited: 2,
+        following_count: 3
+      }
+    }
+  })
+  const subscriptions = [{ sec_uid: 'sec-a' }, { sec_uid: 'sec-b' }, { sec_uid: 'sec-c' }]
+  const reply = vi.fn()
+  const pusher = () => new DouYinpush({ group_id: 'group-1', group_name: '测试群', reply })
+
+  beforeEach(() => {
+    vi.mocked(logger.warn).mockClear()
+    reply.mockReset()
+    getGroupSubscriptionsMock.mockReset()
+    getGroupSubscriptionsMock.mockResolvedValue(subscriptions)
+    renderMock.mockResolvedValue(['userlist'])
+  })
+
+  it('三个订阅里第二个缺 user：只跳过它，其余两张卡照出', async () => {
+    douyinDataMock.mockImplementation(async (_method: string, options: { sec_uid: string }) => {
+      if (options.sec_uid === 'sec-a') return profile('甲')
+      if (options.sec_uid === 'sec-b') return { data: {} }
+      return profile('丙')
+    })
+
+    await pusher().renderPushList()
+
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    expect(renderMock).toHaveBeenCalledWith('douyin/userlist', expect.objectContaining({
+      renderOpt: [
+        expect.objectContaining({ username: '甲' }),
+        expect.objectContaining({ username: '丙' })
+      ]
+    }))
+    expect(reply).toHaveBeenCalledWith(['userlist'])
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/获取用户信息失败.*sec-b/))
+  })
+
+  it('全部缺 user：整体失败，不出空列表图', async () => {
+    douyinDataMock.mockResolvedValue({ data: {} })
+
+    await expect(pusher().renderPushList()).rejects.toThrow(/^获取用户信息失败$/)
+    expect(renderMock).not.toHaveBeenCalled()
+  })
+
+  it('取数本身抛错（网络、风控）不算读不到 user，仍整体失败', async () => {
+    douyinDataMock.mockImplementation(async (_method: string, options: { sec_uid: string }) => {
+      if (options.sec_uid === 'sec-b') throw new Error('网络超时')
+      return profile(options.sec_uid)
+    })
+
+    await expect(pusher().renderPushList()).rejects.toThrow('网络超时')
+    expect(renderMock).not.toHaveBeenCalled()
   })
 })
