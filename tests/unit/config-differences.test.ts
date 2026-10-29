@@ -40,6 +40,7 @@ describe('v2.42 default configuration differences', () => {
     const config = await readDefaultConfig('app')
 
     expect(typedConfig.Theme).toBe(3)
+    expect(config.Theme).toBe(3)
     expect(typedConfig.ambientCover).toEqual({
       coverOpacity: 0.7,
       overlayEdgeOpacity: 0.9,
