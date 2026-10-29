@@ -598,6 +598,43 @@ describe('Douyin one_work media tasks', () => {
     expect(mocks.loggerError.mock.calls.filter(([message]) => String(message).includes('视频下载、弹幕烧录与发送任务失败'))).toHaveLength(1)
   })
 
+  // 构建中途抛错时 buildDouyinWorkImageMessages 没有返回值，半截 BGM 只能靠写入前登记进 sink 的那条路径删
+  it('图集 BGM 下载中途抛错：写入前登记的 BGM 路径照样被删掉', async () => {
+    const { isDouyinVideo } = await import('../../src/module/platform/douyin/work-type')
+    vi.mocked(isDouyinVideo).mockReturnValueOnce(false)
+    mocks.config.douyin.sendContent = ['image']
+    mocks.config.getConfig.mockReturnValue({ sendContent: mocks.config.douyin.sendContent })
+    // 图集支线只认旧键 douyinTip（hasDouyinContent('image') 没传新键）
+    mocks.config.douyin.douyinTip = ['image']
+    mocks.parseWork.mockResolvedValueOnce({
+      data: {
+        aweme_detail: {
+          ...workResponse.data.aweme_detail,
+          is_slides: false,
+          images: [{ clip_type: 4, url_list: ['https://example.com/live.jpg'] }],
+          music: { play_url: { uri: 'https://example.com/bgm.mp3' } }
+        }
+      }
+    })
+    mocks.downloadFile.mockRejectedValueOnce(new Error('bgm download interrupted'))
+
+    try {
+      const parser = new DouYin(
+        { reply: vi.fn().mockResolvedValue(sentOk()) },
+        { type: 'one_work', aweme_id: 'work-1', is_mp4: false },
+        {}
+      )
+      await parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: false }).catch(() => undefined)
+
+      expect(mocks.downloadFile).toHaveBeenCalledWith('https://example.com/bgm.mp3', expect.anything())
+      expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith(expect.stringMatching(/Douyin_tmp_A_\d+_.+\.mp3$/), true)
+    } finally {
+      // clearAllMocks 不清排队的 once 实现，没被消费的那条会漏进下一个用例
+      mocks.downloadFile.mockReset()
+      mocks.config.douyin.douyinTip = []
+    }
+  })
+
   // 替身照真实 downloadFile 的形状：被取消就抛 signal.reason
   it('视频支线超时：被取消的烧弹幕下载不再打「将发送原视频」，失败只由守卫记一条', async () => {
     mocks.downloadFile.mockImplementation(async (_url: string, options: { signal?: AbortSignal }) => {

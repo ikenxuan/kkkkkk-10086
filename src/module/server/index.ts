@@ -18,6 +18,7 @@ import { getLocalIP } from './address'
 import { sendNotFound } from './response'
 import { renderVideoPreviewPage } from './video-preview'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
 
 interface VideoPreview {
   token: string
@@ -74,6 +75,30 @@ const getToken = (req: Request): string => {
   return (Array.isArray(raw) ? raw[0] : raw) ?? ''
 }
 
+/**
+ * 把视频文件流给响应，读盘出错时收尾。
+ *
+ * 不用 `stream.pipeline`：它在源出错时直接销毁响应，还没发头的那种错就没法回 404 了。
+ * 不挂 error 监听的话，读盘错误会变成宿主的 uncaughtException，响应一直挂到客户端超时。
+ * @param res 响应；200 分支的头在第一块数据写出前都还能改
+ * @param stream 视频文件的读流
+ */
+const pipeVideo = (res: Response, stream: fs.ReadStream): void => {
+  stream.once('error', error => {
+    kkkLogger.warn(`[视频预览] 读取视频文件失败: ${getErrorMessage(error)}`)
+    if (res.headersSent) {
+      res.destroy()
+      return
+    }
+    res.removeHeader('Content-Type')
+    res.removeHeader('Content-Length')
+    sendNotFound(res, '视频文件不存在或文件名非法')
+  })
+  // 客户端中途断开时 pipe 不会销毁源，fd 要等 GC 才放
+  res.once('close', () => stream.destroy())
+  stream.pipe(res)
+}
+
 const createStreamVideo = (dependencies: VideoPreviewDependencies) => (
   req: Request,
   res: Response
@@ -84,14 +109,21 @@ const createStreamVideo = (dependencies: VideoPreviewDependencies) => (
     return
   }
 
-  const stat = fs.statSync(videoPath)
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(videoPath)
+  } catch {
+    // 令牌还在、文件已被 removeCache 的定时器删掉是正常时序，按不存在处理
+    sendNotFound(res, '视频文件不存在或文件名非法')
+    return
+  }
   const range = req.headers.range
   res.setHeader('Accept-Ranges', 'bytes')
   res.setHeader('Content-Type', 'video/mp4')
 
   if (!range) {
     res.setHeader('Content-Length', stat.size)
-    fs.createReadStream(videoPath).pipe(res)
+    pipeVideo(res, fs.createReadStream(videoPath))
     return
   }
 
@@ -109,7 +141,7 @@ const createStreamVideo = (dependencies: VideoPreviewDependencies) => (
     'Content-Type': 'video/mp4',
     'Accept-Ranges': 'bytes'
   })
-  fs.createReadStream(videoPath, { start, end }).pipe(res)
+  pipeVideo(res, fs.createReadStream(videoPath, { start, end }))
 }
 
 const createRenderVideoPage = (dependencies: VideoPreviewDependencies) => (

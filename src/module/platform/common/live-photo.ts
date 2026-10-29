@@ -257,10 +257,10 @@ const readOrConvertToJpeg = async (imagePath: string): Promise<Buffer> => {
   if (isJpegBuffer(sourceBuffer)) return sourceBuffer
 
   const tempJpegPath = path.join(Common.tempDri.images, `motion_${getTimestampName()}.jpg`)
-  const result = await ffmpeg(['-y', '-i', imagePath, '-frames:v', '1', '-q:v', '2', tempJpegPath])
-  if (!result?.status) throw new Error(`图片转换 JPEG 失败: ${imagePath}`)
-
+  // ffmpeg 失败或被杀时可能已写了半个文件，所以它也得在 try 里
   try {
+    const result = await ffmpeg(['-y', '-i', imagePath, '-frames:v', '1', '-q:v', '2', tempJpegPath])
+    if (!result?.status) throw new Error(`图片转换 JPEG 失败: ${imagePath}`)
     return fs.readFileSync(tempJpegPath)
   } finally {
     fs.rmSync(tempJpegPath, { force: true })
@@ -353,15 +353,17 @@ const downloadLivePhotoSources = async (
   const index = item.index || 0
   const staticPath = path.join(Common.tempDri.images, `${platform}_static_${name}_${index}.jpg`)
   const liveVideoPath = path.join(Common.tempDri.video, `${platform}_live_src_${name}_${index}.mp4`)
-  const tempFiles: FileInfo[] = []
+  // 写入前先登记：下载中途失败会留下写了一半的文件，只收成功的那份会漏掉它
+  const tempFiles: FileInfo[] = [
+    { filepath: staticPath, totalBytes: 0 },
+    { filepath: liveVideoPath, totalBytes: 0 }
+  ]
 
-  // 两个下载互不依赖，并发跑；用 allSettled 而不是 all：半边失败时另一边可能已落盘，必须收进 tempFiles，否则临时文件泄漏
+  // 两个下载互不依赖，并发跑；用 allSettled 而不是 all：两个写入都结束了才返回，否则调用方清理时另一半还在写
   const [staticResult, videoResult] = await Promise.allSettled([
     downloadToFile(item.staticUrl, staticPath, headers),
     downloadToFile(item.liveVideoUrl, liveVideoPath, headers)
   ])
-  if (staticResult.status === 'fulfilled') tempFiles.push(staticResult.value)
-  if (videoResult.status === 'fulfilled') tempFiles.push(videoResult.value)
 
   // 两个分支分开写而不是三元：TS 只在各自的 if 里才把 PromiseSettledResult 收窄成 rejected，合成三元的话 else 侧读不到 .reason
   if (staticResult.status === 'rejected') {
@@ -399,6 +401,8 @@ const composeLivePhoto = async (
 
   try {
     if (plan.video) {
+      // 写入前先登记：超时 abort 杀掉 ffmpeg 时写了一半的循环视频也得删
+      tempFiles.push({ filepath: download.loopPath, totalBytes: 0 })
       const loopResult = await loopVideo(download.liveVideo.filepath, download.loopPath, {
         staticImagePath: download.staticFile.filepath,
         bgmPath: shared.bgmPath,
@@ -408,7 +412,6 @@ const composeLivePhoto = async (
         signal: shared.signal
       })
       if (loopResult.success) {
-        tempFiles.push({ filepath: download.loopPath, totalBytes: 0 })
         const videoPath = Config.upload.videoSendMode === 'base64'
           ? `base64://${fs.readFileSync(download.loopPath).toString('base64')}`
           : `file://${download.loopPath}`
@@ -418,13 +421,13 @@ const composeLivePhoto = async (
     }
 
     if (plan.livePhoto) {
+      tempFiles.push({ filepath: download.motionPath, totalBytes: 0 })
       const built = await buildGoogleMotionPhoto({
         imagePath: download.staticFile.filepath,
         videoPath: download.liveVideo.filepath,
         outputPath: download.motionPath
       })
       if (built) {
-        tempFiles.push({ filepath: download.motionPath, totalBytes: 0 })
         const imagePath = Config.upload.imageSendMode === 'base64'
           ? `base64://${fs.readFileSync(download.motionPath).toString('base64')}`
           : `file://${download.motionPath}`

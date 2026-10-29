@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -26,6 +26,10 @@ const downloads = vi.hoisted(() => ({
   started: [] as string[],
   /** 命中的 url 直接抛错 */
   fail: new Set<string>(),
+  /** 命中的 url 先写半截字节再抛错，像连接中途断开 */
+  partial: new Set<string>(),
+  /** 命中的 url 落盘的是非 JPEG 字节，逼实况图走 ffmpeg 转码 */
+  nonJpeg: new Set<string>(),
   /** 返回前先 await 这个钩子，用来编排完成顺序或把下载卡住 */
   before: null as null | ((url: string) => Promise<void> | void)
 }))
@@ -41,8 +45,12 @@ const loop = vi.hoisted(() => ({
   /** 是否让每次调用都产出一个新的 context（模拟 continuous 模式的链） */
   chainContext: false,
   /** 每次转码开始时的钩子，用来在批次中途 abort */
-  onCall: null as null | ((index: number) => void)
+  onCall: null as null | ((index: number) => void),
+  /** 为 true 时先写半截产物再抛错，像超时 abort 杀掉了 ffmpeg */
+  failWritingPartial: false
 }))
+
+const ffmpegMock = vi.hoisted(() => vi.fn())
 
 vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
@@ -59,7 +67,14 @@ vi.mock('../../src/module/utils/Network/index', () => ({
       downloads.started.push(this.url)
       if (downloads.before) await downloads.before(this.url)
       if (downloads.fail.has(this.url)) throw new Error(`下载失败: ${this.url}`)
-      const payload = this.url.includes('/live-') ? mp4Fixture : jpegFixture
+      if (downloads.partial.has(this.url)) {
+        mkdirSync(dirname(this.filepath), { recursive: true })
+        writeFileSync(this.filepath, 'half')
+        throw new Error(`下载中断: ${this.url}`)
+      }
+      const payload = downloads.nonJpeg.has(this.url)
+        ? Buffer.from('not-a-jpeg')
+        : this.url.includes('/live-') ? mp4Fixture : jpegFixture
       mkdirSync(dirname(this.filepath), { recursive: true })
       writeFileSync(this.filepath, payload)
       return { filepath: this.filepath, totalBytes: payload.length }
@@ -83,8 +98,12 @@ vi.mock('../../src/module/utils/host/Common', () => ({
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 
 vi.mock('../../src/module/utils/media/ffmpeg', () => ({
-  ffmpeg: vi.fn(),
-  loopVideoWithTransition: async (options: { inputPath: string, context?: unknown, signal?: unknown }) => {
+  ffmpeg: ffmpegMock,
+  loopVideoWithTransition: async (options: { inputPath: string, outputPath: string, context?: unknown, signal?: unknown }) => {
+    if (loop.failWritingPartial) {
+      writeFileSync(options.outputPath, 'half')
+      throw new Error('The operation was aborted')
+    }
     loop.inputs.push(options.inputPath)
     loop.contexts.push(options.context)
     loop.signals.push(options.signal)
@@ -159,7 +178,11 @@ beforeEach(() => {
   configMock.cookies = {}
   downloads.started = []
   downloads.fail = new Set()
+  downloads.partial = new Set()
+  downloads.nonJpeg = new Set()
   downloads.before = null
+  ffmpegMock.mockReset()
+  loop.failWritingPartial = false
   loop.inputs = []
   loop.contexts = []
   loop.signals = []
@@ -286,8 +309,8 @@ describe('buildLivePhotoMessagesBatch 单张失败', () => {
     const paths = batch.tempFiles.map(file => file.filepath)
     // 视频下载失败，但静态图已经落盘了，必须被收进 tempFiles，否则临时文件泄漏
     expect(paths.some(filepath => /test_static_.*_1\.jpg$/.test(filepath))).toBe(true)
-    // 成功的三张各 4 个文件（静态图 + 源视频 + 循环视频 + 实况图），失败的那张 1 个
-    expect(paths).toHaveLength(13)
+    // 成功的三张各 4 个文件（静态图 + 源视频 + 循环视频 + 实况图）；失败的那张 2 个，两个下载路径写入前就登记了
+    expect(paths).toHaveLength(14)
     // 同一个文件不能被收两次，否则调用方会删两遍
     expect(new Set(paths).size).toBe(paths.length)
   })
@@ -302,7 +325,45 @@ describe('buildLivePhotoMessagesBatch 单张失败', () => {
 
     expect(batch.results.every(result => result.messages.length === 0)).toBe(true)
     expect(batch.generatedLivePhoto).toBe(false)
-    expect(batch.tempFiles).toHaveLength(3)
+    // 每张的静态图与源视频路径都在写入前登记，失败的那半也在
+    expect(batch.tempFiles).toHaveLength(6)
+  })
+
+  it('下载写了一半才失败时，半截文件也在 tempFiles 里', async () => {
+    downloads.partial = new Set([liveVideoUrl(0)])
+
+    const batch = await buildLivePhotoMessagesBatch(liveItems(1), { platform: 'test', windowSize: 1 })
+
+    const halfWritten = batch.tempFiles.map(file => file.filepath).find(filepath => /test_live_src_.*_0\.mp4$/.test(filepath))
+    expect(halfWritten).toBeDefined()
+    expect(existsSync(halfWritten!)).toBe(true)
+  })
+
+  it('循环视频写到一半被 abort 时，半截产物也在 tempFiles 里', async () => {
+    loop.failWritingPartial = true
+
+    const batch = await buildLivePhotoMessagesBatch(liveItems(1), { platform: 'test', windowSize: 1 })
+
+    expect(batch.results[0]?.messages).toEqual([])
+    const halfWritten = batch.tempFiles.map(file => file.filepath).find(filepath => /test_live_loop_.*_0\.mp4$/.test(filepath))
+    expect(halfWritten).toBeDefined()
+    expect(existsSync(halfWritten!)).toBe(true)
+  })
+
+  it('静态图转 JPEG 失败时，ffmpeg 写下的中间文件当场删掉', async () => {
+    configMock.app = { livePhotoMode: 'livephoto_only', livePhotoSystem: 'google' }
+    downloads.nonJpeg = new Set([staticUrl(0)])
+    ffmpegMock.mockImplementation(async (args: string[]) => {
+      writeFileSync(args[args.length - 1] ?? '', 'half')
+      return { status: false }
+    })
+
+    const batch = await buildLivePhotoMessagesBatch(liveItems(1), { platform: 'test', windowSize: 1 })
+
+    expect(batch.results[0]?.messages).toEqual([])
+    expect(ffmpegMock).toHaveBeenCalledTimes(1)
+    const images = join(workspace, 'images')
+    expect(readdirSync(images).filter(name => name.startsWith('motion_'))).toEqual([])
   })
 })
 

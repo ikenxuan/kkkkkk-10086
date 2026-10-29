@@ -129,142 +129,148 @@ export const uploadFile = async (
   options?: UploadFileOptions,
   dependencies: UploadFileDependencies = defaultUploadFileDependencies
 ): Promise<boolean> => {
-  let newFileSize = file.totalBytes
-  const isActiveMessage = options?.active && options?.activeOption
+  // 压缩会把 file.filepath 换成产物；源与产物都只由下面的 finally 定时删，早返回和压缩途中抛错也走它
+  const sourcePath = file.filepath
+  try {
+    let newFileSize = file.totalBytes
+    const isActiveMessage = options?.active && options?.activeOption
 
-  if (Config.upload?.compress && file.totalBytes > (Config.upload.compresstrigger || 100)) {
-    const { mergeFile } = await import('@/module/utils/media/ffmpeg')
-    const duration = await mergeFile('获取指定视频文件时长', { path: file.filepath, resultPath: '' })
-    kkkLogger.warn(logger.yellow(`视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩...`))
+    if (Config.upload?.compress && file.totalBytes > (Config.upload.compresstrigger || 100)) {
+      const { mergeFile } = await import('@/module/utils/media/ffmpeg')
+      const duration = await mergeFile('获取指定视频文件时长', { path: file.filepath, resultPath: '' })
+      kkkLogger.warn(logger.yellow(`视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩...`))
 
-    const compressMsg = `视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩至${Config.upload.compressvalue} MB...`
-    const msg1 = isActiveMessage && options?.activeOption
-      ? await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(compressMsg)
-      : await e.reply!(compressMsg)
+      const compressMsg = `视频大小 (${file.totalBytes} MB) 触发压缩条件，正在压缩至${Config.upload.compressvalue} MB...`
+      const msg1 = isActiveMessage && options?.activeOption
+        ? await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(compressMsg)
+        : await e.reply!(compressMsg)
 
-    const startTime = Date.now()
-    const targetBitrate = Common.calculateBitrate(Config.upload.compresstrigger || 80, Number(duration)) * 0.75
-    const compressedPath = await mergeFile('压缩视频', {
-      path: file.filepath,
-      targetBitrate,
-      resultPath: join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
-    })
-    file.filepath = String(compressedPath)
+      const startTime = Date.now()
+      const targetBitrate = Common.calculateBitrate(Config.upload.compresstrigger || 80, Number(duration)) * 0.75
+      const compressedPath = await mergeFile('压缩视频', {
+        path: file.filepath,
+        targetBitrate,
+        resultPath: join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
+      })
+      file.filepath = String(compressedPath)
 
-    newFileSize = await Common.getVideoFileSize(file.filepath)
-    const compressTime = ((Date.now() - startTime) / 1000).toFixed(1)
+      newFileSize = await Common.getVideoFileSize(file.filepath)
+      const compressTime = ((Date.now() - startTime) / 1000).toFixed(1)
 
-    kkkLogger.debug(`压缩完成: ${file.totalBytes.toFixed(1)}MB → ${newFileSize.toFixed(1)}MB`)
+      kkkLogger.debug(`压缩完成: ${file.totalBytes.toFixed(1)}MB → ${newFileSize.toFixed(1)}MB`)
 
-    // ICQQ 的 segment 没有 reply 工厂，所以直接构造标准引用元素；这条通知只是附带提示，发不出去也不能拦住后面的视频上传
+      // ICQQ 的 segment 没有 reply 工厂，所以直接构造标准引用元素；这条通知只是附带提示，发不出去也不能拦住后面的视频上传
+      try {
+        const messageId = readMessageId(msg1)
+        const resultMsg = [
+          `压缩完成: ${newFileSize.toFixed(1)}MB，耗时: ${compressTime}秒`,
+          // 宿主类型只声明了字符串 id；这里的断言不做转换，OneBot 的数字 id 原样进引用元素，String() 包一层反而对不上
+          ...(messageId !== undefined ? [{ type: 'reply' as const, id: messageId as string }] : [])
+        ]
+        if (isActiveMessage && options?.activeOption) {
+          await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(resultMsg)
+        } else {
+          await e.reply!(resultMsg)
+        }
+      } catch (error) {
+        kkkLogger.warn(`压缩完成通知发送失败，继续上传视频: ${getErrorMessage(error)}`)
+      }
+    }
+
+    const botAdapter = dependencies.resolveBotAdapter(e)
+
+    if (Version.BotName === 'TRSS-Yunzai' && botAdapter === 'LagrangeCore') {
+      kkkLogger.warn('TRSS-Yunzai & Lagrange插件暂不支持上传视频，请使用ws链接Lagrange.Onebot')
+      return false
+    }
+
+    /**
+     * 确定上传方式：调用方的「必须走群文件」优先，其次才是用户配置的偏好。
+     *
+     * 为什么要尊重调用方传值：那个 true 表达的是**事实**而不是偏好 ——「这个体积塞不进消息段」。
+     * 目前只剩 bilibili/push/deliver.ts 一处在传，那是「体积已越过 groupfilevalue 分流线」的分支。
+     * 消息段发不出去时，另一个选择不是「发在聊天里」，而是「发不出去」，所以必须尊重。
+     * 「我压根不想收这么大的文件」有 `usefilelimit` / `filelimit` 专门表达，不该由这里代劳。
+     *
+     * 为什么是 `||` 而不是 `??`：
+     *   `??` 只在 null / undefined 时回落，可 downloadVideo **总是**传一个算好的布尔值，
+     *   小文件那次传的就是 false。用 `??` 会让这个 false 连用户配置一起吃掉：
+     *   usegroupfile=true、groupfilevalue=50 时，60MB 的视频（60 < 102，适配器说「不必须」）
+     *   会被判成 false 而走消息段，用户设的 50MB 分流线就此失效。
+     *   传入的 false 语义是「不强制」，不是「禁止」，所以两个判据取或：
+     *   必要性成立、或者用户偏好成立，就走群文件。
+     *   显式写 `=== true` 是为了让 undefined 和 false 走同一条路，不依赖真值转换。
+     *
+     * 结果不要写回 `options.useGroupFile`：仓库里没有任何地方在 uploadFile 返回后读这个字段
+     * （调用点传的都是临时字面量对象），写回只会悄悄改写调用方的入参。
+     */
+    const requiredByCaller = options?.useGroupFile === true
+    const preferredByConfig = Boolean(Config.upload?.usegroupfile) && newFileSize > (Config.upload?.groupfilevalue || 100)
+    const useGroupFile = requiredByCaller || preferredByConfig
+
+    let File
+    const useBase64Video = Config.upload.videoSendMode === 'base64' || Config.upload.sendbase64
+    if (useBase64Video && !useGroupFile) {
+      File = `base64://${fs.readFileSync(file.filepath).toString('base64')}`
+      kkkLogger.mark('已开启base64转换...')
+    } else {
+      File = useGroupFile ? file.filepath : `file://${file.filepath}`
+    }
+    const preview = Common.registerVideoPreview(file.filepath, Boolean(Config.app.removeCache))
+    // 预览按随机令牌寻址，不在这里印出来就没人拿得到入口
+    if (Config.app.APIServer) kkkLogger.mark(`临时预览地址：/kkk/ssr/video/${preview.token}`)
+
     try {
-      const messageId = readMessageId(msg1)
-      const resultMsg = [
-        `压缩完成: ${newFileSize.toFixed(1)}MB，耗时: ${compressTime}秒`,
-        // 宿主类型只声明了字符串 id；这里的断言不做转换，OneBot 的数字 id 原样进引用元素，String() 包一层反而对不上
-        ...(messageId !== undefined ? [{ type: 'reply' as const, id: messageId as string }] : [])
-      ]
-      if (isActiveMessage && options?.activeOption) {
-        await Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)?.sendMsg(resultMsg)
+      const msgType = isActiveMessage ? '主动' : '被动'
+      const uploadType = useGroupFile ? '群文件' : '消息'
+      kkkLogger.mark(`${msgType}消息: ${newFileSize.toFixed(1)}MB 通过${uploadType}上传`)
+
+      const target = isActiveMessage && options?.activeOption?.uin
+        ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
+        : toMessageTarget(e.isGroup ? e.group : e.friend)
+
+      if (useGroupFile) {
+        /**
+         * 发之前先确认群文件接口真的存在。
+         *
+         * 三条分支都不能写成可选链（`await target!.fs?.upload?.(File)`）：接口缺失时整句被
+         * 静默吞掉，紧接着照样 `return true` —— 文件没发出去，却向上报成功。
+         * ICQQ 的私聊必然踩中：icqq 里只有 Group 挂着群文件系统（lib/group.d.ts 的
+         * `readonly fs: Gfs`），Friend 上压根没有 fs 这个属性。
+         *
+         * 「通道不可用」必须如实报出来，让日志和返回值都能看见。
+         */
+        if (botAdapter === 'ICQQ') {
+          if (!target?.fs?.upload) return failGroupFileChannel(botAdapter, newFileSize)
+          await target.fs.upload(File)
+        } else if (['LagrangeCore', 'OneBotv11', 'Lagrange.OneBot'].includes(botAdapter)) {
+          if (!target?.sendFile) return failGroupFileChannel(botAdapter, newFileSize)
+          await target.sendFile(File)
+        } else {
+          if (!target?.sendMsg) return failGroupFileChannel(botAdapter, newFileSize)
+          await target.sendMsg(segment.file(File))
+        }
+        return true
       } else {
-        await e.reply!(resultMsg)
+        const status = isActiveMessage
+          ? await target?.sendMsg?.(segment.video(File) || videoUrl)
+          : await e.reply!(segment.video(File) || videoUrl)
+        return wasMessageSent(status)
       }
     } catch (error) {
-      kkkLogger.warn(`压缩完成通知发送失败，继续上传视频: ${getErrorMessage(error)}`)
-    }
-  }
-
-  const botAdapter = dependencies.resolveBotAdapter(e)
-
-  if (Version.BotName === 'TRSS-Yunzai' && botAdapter === 'LagrangeCore') {
-    kkkLogger.warn('TRSS-Yunzai & Lagrange插件暂不支持上传视频，请使用ws链接Lagrange.Onebot')
-    return false
-  }
-
-  /**
-   * 确定上传方式：调用方的「必须走群文件」优先，其次才是用户配置的偏好。
-   *
-   * 为什么要尊重调用方传值：那个 true 表达的是**事实**而不是偏好 ——「这个体积塞不进消息段」。
-   * 目前只剩 bilibili/push/deliver.ts 一处在传，那是「体积已越过 groupfilevalue 分流线」的分支。
-   * 消息段发不出去时，另一个选择不是「发在聊天里」，而是「发不出去」，所以必须尊重。
-   * 「我压根不想收这么大的文件」有 `usefilelimit` / `filelimit` 专门表达，不该由这里代劳。
-   *
-   * 为什么是 `||` 而不是 `??`：
-   *   `??` 只在 null / undefined 时回落，可 downloadVideo **总是**传一个算好的布尔值，
-   *   小文件那次传的就是 false。用 `??` 会让这个 false 连用户配置一起吃掉：
-   *   usegroupfile=true、groupfilevalue=50 时，60MB 的视频（60 < 102，适配器说「不必须」）
-   *   会被判成 false 而走消息段，用户设的 50MB 分流线就此失效。
-   *   传入的 false 语义是「不强制」，不是「禁止」，所以两个判据取或：
-   *   必要性成立、或者用户偏好成立，就走群文件。
-   *   显式写 `=== true` 是为了让 undefined 和 false 走同一条路，不依赖真值转换。
-   *
-   * 结果不要写回 `options.useGroupFile`：仓库里没有任何地方在 uploadFile 返回后读这个字段
-   * （调用点传的都是临时字面量对象），写回只会悄悄改写调用方的入参。
-   */
-  const requiredByCaller = options?.useGroupFile === true
-  const preferredByConfig = Boolean(Config.upload?.usegroupfile) && newFileSize > (Config.upload?.groupfilevalue || 100)
-  const useGroupFile = requiredByCaller || preferredByConfig
-
-  let File
-  const useBase64Video = Config.upload.videoSendMode === 'base64' || Config.upload.sendbase64
-  if (useBase64Video && !useGroupFile) {
-    File = `base64://${fs.readFileSync(file.filepath).toString('base64')}`
-    kkkLogger.mark('已开启base64转换...')
-  } else {
-    File = useGroupFile ? file.filepath : `file://${file.filepath}`
-  }
-  const preview = Common.registerVideoPreview(file.filepath, Boolean(Config.app.removeCache))
-  // 预览按随机令牌寻址，不在这里印出来就没人拿得到入口
-  if (Config.app.APIServer) kkkLogger.mark(`临时预览地址：/kkk/ssr/video/${preview.token}`)
-
-  try {
-    const msgType = isActiveMessage ? '主动' : '被动'
-    const uploadType = useGroupFile ? '群文件' : '消息'
-    kkkLogger.mark(`${msgType}消息: ${newFileSize.toFixed(1)}MB 通过${uploadType}上传`)
-
-    const target = isActiveMessage && options?.activeOption?.uin
-      ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
-      : toMessageTarget(e.isGroup ? e.group : e.friend)
-
-    if (useGroupFile) {
-      /**
-       * 发之前先确认群文件接口真的存在。
-       *
-       * 三条分支都不能写成可选链（`await target!.fs?.upload?.(File)`）：接口缺失时整句被
-       * 静默吞掉，紧接着照样 `return true` —— 文件没发出去，却向上报成功。
-       * ICQQ 的私聊必然踩中：icqq 里只有 Group 挂着群文件系统（lib/group.d.ts 的
-       * `readonly fs: Gfs`），Friend 上压根没有 fs 这个属性。
-       *
-       * 「通道不可用」必须如实报出来，让日志和返回值都能看见。
-       */
-      if (botAdapter === 'ICQQ') {
-        if (!target?.fs?.upload) return failGroupFileChannel(botAdapter, newFileSize)
-        await target.fs.upload(File)
-      } else if (['LagrangeCore', 'OneBotv11', 'Lagrange.OneBot'].includes(botAdapter)) {
-        if (!target?.sendFile) return failGroupFileChannel(botAdapter, newFileSize)
-        await target.sendFile(File)
-      } else {
-        if (!target?.sendMsg) return failGroupFileChannel(botAdapter, newFileSize)
-        await target.sendMsg(segment.file(File))
+      if (options && options.active === false) {
+        await e.reply?.('视频文件上传失败' + JSON.stringify(error, null, 2))
       }
-      return true
-    } else {
-      const status = isActiveMessage
-        ? await target?.sendMsg?.(segment.video(File) || videoUrl)
-        : await e.reply!(segment.video(File) || videoUrl)
-      return wasMessageSent(status)
+      kkkLogger.error('视频文件上传错误,' + String(error))
+      return false
     }
-  } catch (error) {
-    if (options && options.active === false) {
-      await e.reply?.('视频文件上传失败' + JSON.stringify(error, null, 2))
-    }
-    kkkLogger.error('视频文件上传错误,' + String(error))
-    return false
   } finally {
     // 用 if 而不是 `a && b && c` 链：宿主的 logger.info 落到 log4js 的 `Logger.prototype[levelMethod]`，那个函数没有 return，&& 链会在第二项短路、后面的 setTimeout 从来没注册过 —— removeCache 默认是 true，而普通解析路径（downloadVideo -> uploadFile）的缓存视频就靠这一处删，于是只增不减
     if (Config.app.removeCache) {
-      kkkLogger.info(`文件 ${file.filepath} 将在 10 分钟后删除`)
-      setTimeout(() => Common.removeFile(file.filepath), 10 * 60 * 1000)
+      for (const filepath of new Set([sourcePath, file.filepath])) {
+        kkkLogger.info(`文件 ${filepath} 将在 10 分钟后删除`)
+        setTimeout(() => Common.removeFile(filepath), 10 * 60 * 1000)
+      }
     }
   }
 }

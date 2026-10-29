@@ -1,8 +1,9 @@
-import { readFileSync } from 'node:fs'
+import fs, { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { Server } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
 import express from 'express'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -204,6 +205,77 @@ describe('createPluginServer', () => {
         message: '视频文件不存在或文件名非法'
       })
     } finally {
+      await closeServer(server)
+    }
+  })
+
+  // 令牌还在、文件已被 uploadFile 的 10 分钟定时器删掉：这是正常时序，不该是 500
+  it('令牌有效但文件已被删掉时回 404', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'kkkkkk-server-'))
+    temporaryDirectories.push(directory)
+    const app = serverModule.createPluginServer({
+      amagiRoutes: routeFactories,
+      validateVideoRequest: token => token === PREVIEW_TOKEN ? join(directory, 'removed.mp4') : null,
+      getVideoPreview: () => undefined,
+      markVideoPreviewRemoved: () => {}
+    })
+    const server = app.listen(0)
+
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('server did not bind a TCP port')
+      const response = await fetch(`http://127.0.0.1:${address.port}/kkk/v1/stream/${PREVIEW_TOKEN}`)
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toMatchObject({ success: false, code: 404 })
+    } finally {
+      await closeServer(server)
+    }
+  })
+
+  it('读盘在发出任何字节前就出错时回 404 JSON，不挂起也不带 video/mp4 头', async () => {
+    const app = await createVideoApp()
+    const server = app.listen(0)
+    const readSpy = vi.spyOn(fs, 'createReadStream').mockImplementation(() => {
+      const stream = new Readable({ read () {} })
+      setImmediate(() => stream.destroy(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })))
+      return stream as fs.ReadStream
+    })
+
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('server did not bind a TCP port')
+      const response = await fetch(`http://127.0.0.1:${address.port}/kkk/v1/stream/preview.mp4`)
+
+      expect(response.status).toBe(404)
+      expect(response.headers.get('content-type')).toContain('application/json')
+      expect(await response.json()).toMatchObject({ success: false, code: 404 })
+    } finally {
+      readSpy.mockRestore()
+      await closeServer(server)
+    }
+  })
+
+  it('传到一半读盘出错时掐断连接，客户端收到中断而不是等到超时', async () => {
+    const app = await createVideoApp()
+    const server = app.listen(0)
+    const readSpy = vi.spyOn(fs, 'createReadStream').mockImplementation(() => {
+      const stream = new Readable({ read () {} })
+      stream.push(Buffer.from('01234'))
+      setImmediate(() => stream.destroy(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })))
+      return stream as fs.ReadStream
+    })
+
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('server did not bind a TCP port')
+      const response = await fetch(`http://127.0.0.1:${address.port}/kkk/v1/stream/preview.mp4`)
+
+      expect(response.status).toBe(200)
+      // Content-Length 是 10、只到了 5 个字节：连接被掐断，读 body 必须报错
+      await expect(response.text()).rejects.toThrow()
+    } finally {
+      readSpy.mockRestore()
       await closeServer(server)
     }
   })

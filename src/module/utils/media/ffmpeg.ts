@@ -7,7 +7,6 @@ import {
   type ExecFileOptions
 } from 'node:child_process'
 import { stat } from 'node:fs/promises'
-import Common from '@/module/utils/host/Common'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export interface FFmpegExecResult {
@@ -212,8 +211,8 @@ class FFmpeg {
         ])
         if (result && typeof result === 'object' && 'status' in result) {
           if (result.status) {
+            // 不删源：直播预览对同一个录像逐个订阅者调 uploadFile，源由 uploadFile 外层收尾删
             kkkLogger.mark(`视频已压缩并保存到: ${normalized.resultPath}`)
-            Common.removeFile(normalized.path)
           } else {
             kkkLogger.error(normalized.path + ' 压缩失败！')
             kkkLogger.error(result)

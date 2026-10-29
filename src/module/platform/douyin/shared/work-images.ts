@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { downloadFile, processImageUrl } from '@/module/utils/index'
+import { join } from 'node:path'
+import { Common, downloadFile, processImageUrl } from '@/module/utils/index'
 import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage, type LivePhotoMergeMode } from '@/module/platform/common/live-photo'
 import type { LivePhotoBatchItem } from '@/module/platform/common/types'
 import { getDouyinMusicUrl } from './music-url'
@@ -84,13 +85,14 @@ export const buildDouyinWorkImageMessages = async (
   const tempFiles: FileInfo[] = options.tempFileSink ?? []
 
   const musicUrl = options.bgmMusic ? getDouyinMusicUrl(options.bgmMusic) : ''
-  const bgm = musicUrl
-    ? await downloadFile(musicUrl, {
-      title: `Douyin_tmp_A_${Date.now()}_${randomUUID()}.mp3`,
-      headers: options.headers
-    })
-    : null
-  if (bgm?.filepath) tempFiles.push(bgm)
+  let bgm: FileInfo | null = null
+  if (musicUrl) {
+    const title = `Douyin_tmp_A_${Date.now()}_${randomUUID()}.mp3`
+    // 写入前先按 downloadFile 的落盘规则登记：下载中途抛错时半截文件已在盘上，调用方的 finally 要靠 tempFileSink 拿到它
+    const entry: FileInfo = { filepath: join(Common.tempDri.video, title), totalBytes: 0 }
+    tempFiles.push(entry)
+    bgm = Object.assign(entry, await downloadFile(musicUrl, { title, headers: options.headers }))
+  }
 
   // 静态图的位置传空条目，让结果与 images 逐位对齐；连续 BGM 模式的 context 链由批量入口在内部按序串下去
   const items: LivePhotoBatchItem[] = images.map(imageItem => {

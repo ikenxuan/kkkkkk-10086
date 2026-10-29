@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { at, firstUrl } from '@/module/utils/primitives/record'
 import type { CommentsPayload, DanmakuList, DanmakuResponse, DouyinAweme, DouyinConstructorData, DouyinRuntimeEvent, DouyinUser, DouyinVideo, DyVideo, EmojiResponse, NullableWorkResponse, UserInfoResponse, WorkResponse } from '@/module/platform/douyin/types'
 import type { ParseWorkType } from '@/types/database'
+import type { FileInfo } from '@/types/platform'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import type { AxiosRequestConfig } from 'axios'
@@ -211,31 +212,34 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
         case io.flags.is_slides === false && VideoData.data.aweme_detail.images !== null: {
           const images = VideoData.data.aweme_detail.images || []
           const hasLiveImage = images.some(item => (item.clip_type ?? 2) !== 2)
-
-          const built = await buildDouyinWorkImageMessages(images, {
-            // 静态图优先 url_list[2]、实况图失败后的回退只认 [0]，两条下标顺序不能合并掉；无实况图那条路更短一档（只到 [1]），也不能并进来
-            staticRule: {
-              urlOrder: hasLiveImage ? [2, 1, 0] : [2, 1],
-              skipWhenMissing: false,
-              title
-            },
-            liveFallbackRule: { urlOrder: [0], skipWhenMissing: true, title },
-            headers: batchHeaders,
-            imageHeaders,
-            mergeMode,
-            signal,
-            // 无实况图时压根不下 BGM：那条路没有实况图要配乐
-            bgmMusic: hasLiveImage ? VideoData.data.aweme_detail.music : undefined,
-            onStaticImage: !hasLiveImage && Config.app.removeCache === false
-              ? async (url, index) => {
-                Common.mkdir(join(Common.tempDri.images, title))
-                const path = join(Common.tempDri.images, title, `${index + 1}.png`)
-                await new Networks({ url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
-              }
-              : undefined
-          })
+          // 构建中途抛错时返回值拿不到，已落盘的文件只能从这个 sink 里清
+          const tempFiles: FileInfo[] = []
 
           try {
+            const built = await buildDouyinWorkImageMessages(images, {
+              // 静态图优先 url_list[2]、实况图失败后的回退只认 [0]，两条下标顺序不能合并掉；无实况图那条路更短一档（只到 [1]），也不能并进来
+              staticRule: {
+                urlOrder: hasLiveImage ? [2, 1, 0] : [2, 1],
+                skipWhenMissing: false,
+                title
+              },
+              liveFallbackRule: { urlOrder: [0], skipWhenMissing: true, title },
+              headers: batchHeaders,
+              imageHeaders,
+              mergeMode,
+              signal,
+              // 无实况图时压根不下 BGM：那条路没有实况图要配乐
+              bgmMusic: hasLiveImage ? VideoData.data.aweme_detail.music : undefined,
+              onStaticImage: !hasLiveImage && Config.app.removeCache === false
+                ? async (url, index) => {
+                  Common.mkdir(join(Common.tempDri.images, title))
+                  const path = join(Common.tempDri.images, title, `${index + 1}.png`)
+                  await new Networks({ url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
+                }
+                : undefined,
+              tempFileSink: tempFiles
+            })
+
             // 超时后守卫已判失败，晚到的半截结果不再补发
             if (signal.aborted) return
             if (hasLiveImage) {
@@ -248,7 +252,7 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
               await io.send(await common.makeForwardMsg(io.e, built.messages, '解析完的图集图片'))
             }
           } finally {
-            for (const item of built.tempFiles) await Common.removeFile(item.filepath, true)
+            for (const item of tempFiles) await Common.removeFile(item.filepath, true)
           }
           if (hasLiveImage) io.flags.hasProcessedLiveImage = true
           break
@@ -260,33 +264,38 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
             kkkLogger.debug('未获取到合辑的图片数据')
           }
 
-          const built = await buildDouyinWorkImageMessages(images1, {
-            staticRule: {
-              urlOrder: [0],
-              skipWhenMissing: true,
-              title: VideoData.data.aweme_detail.preview_title || '抖音图集'
-            },
-            liveFallbackRule: { urlOrder: [0], skipWhenMissing: true, title },
-            headers: batchHeaders,
-            imageHeaders,
-            mergeMode,
-            signal,
-            bgmMusic: VideoData.data.aweme_detail.music
-          })
-
+          const tempFiles: FileInfo[] = []
           try {
-            if (signal.aborted) return
-            // 全部下载失败时 images 为空，照发就是一条点不开的空转发
-            if (built.messages.length === 0) {
-              kkkLogger.warn(`抖音合辑解析未生成可发送内容，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
-            } else {
-              // 漏 await 会让 reject 变成 unhandledRejection，绕过 runMediaTasks
-              await io.send(await common.makeForwardMsg(io.e, built.messages, '合辑内容'))
+            const built = await buildDouyinWorkImageMessages(images1, {
+              staticRule: {
+                urlOrder: [0],
+                skipWhenMissing: true,
+                title: VideoData.data.aweme_detail.preview_title || '抖音图集'
+              },
+              liveFallbackRule: { urlOrder: [0], skipWhenMissing: true, title },
+              headers: batchHeaders,
+              imageHeaders,
+              mergeMode,
+              signal,
+              bgmMusic: VideoData.data.aweme_detail.music,
+              tempFileSink: tempFiles
+            })
+
+            // 只接发送的错：构建失败要冒泡给 runMediaTasks 记成这条支线失败
+            try {
+              if (signal.aborted) return
+              // 全部下载失败时 images 为空，照发就是一条点不开的空转发
+              if (built.messages.length === 0) {
+                kkkLogger.warn(`抖音合辑解析未生成可发送内容，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
+              } else {
+                // 漏 await 会让 reject 变成 unhandledRejection，绕过 runMediaTasks
+                await io.send(await common.makeForwardMsg(io.e, built.messages, '合辑内容'))
+              }
+            } catch (error) {
+              kkkLogger.error(error)
             }
-          } catch (error) {
-            kkkLogger.error(error)
           } finally {
-            for (const item of built.tempFiles) {
+            for (const item of tempFiles) {
               await Common.removeFile(item.filepath, true)
             }
           }
