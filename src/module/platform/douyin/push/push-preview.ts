@@ -8,9 +8,7 @@ import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/ama
 import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
 
 /** 预览渲染结果 */
-export type PushPreviewResult =
-  | { ok: true, image: unknown }
-  | { ok: false, message: string }
+export type PushPreviewResult = { ok: true, image: unknown } | { ok: false, message: string }
 
 /** 支持预览的列表推送类型 */
 export type PreviewListPushType = 'favorite' | 'recommend'

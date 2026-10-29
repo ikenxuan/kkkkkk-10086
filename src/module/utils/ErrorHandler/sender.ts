@@ -23,9 +23,7 @@ import { kkkLogger } from '@/module/utils/primitives/logger'
  * @returns 目标 Bot 的账号；两条路都取不到时为 undefined
  */
 const getBotId = (event?: MessageEvent, platform?: Platform): MessageId | undefined => {
-  const fromEvent = (event?.self_id || event?.bot?.uin || event?.bot?.self_id) as
-    | MessageId
-    | undefined
+  const fromEvent = (event?.self_id || event?.bot?.uin || event?.bot?.self_id) as MessageId | undefined
   if (fromEvent) return fromEvent
   if (platform !== 'douyin' && platform !== 'bilibili') return undefined
 

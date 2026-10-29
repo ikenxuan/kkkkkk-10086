@@ -128,14 +128,7 @@ export interface BilibiliUgcData {
  */
 export interface BilibiliAdditionalData {
   /** 卡片类型 */
-  type:
-    | 'ADDITIONAL_TYPE_RESERVE'
-    | 'ADDITIONAL_TYPE_VOTE'
-    | 'ADDITIONAL_TYPE_COMMON'
-    | 'ADDITIONAL_TYPE_UGC'
-    | 'ADDITIONAL_TYPE_GOODS'
-    | 'ADDITIONAL_TYPE_UPOWER_LOTTERY'
-    | 'ADDITIONAL_TYPE_NONE'
+  type: 'ADDITIONAL_TYPE_RESERVE' | 'ADDITIONAL_TYPE_VOTE' | 'ADDITIONAL_TYPE_COMMON' | 'ADDITIONAL_TYPE_UGC' | 'ADDITIONAL_TYPE_GOODS' | 'ADDITIONAL_TYPE_UPOWER_LOTTERY' | 'ADDITIONAL_TYPE_NONE'
   /** 预约数据 */
   reserve?: BilibiliReserveData
   /** 投票数据 */

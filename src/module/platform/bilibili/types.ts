@@ -23,13 +23,7 @@ export interface BilibiliVideoStream {
   [key: string]: unknown
 }
 
-export type BilibiliResourceDataType =
-  | 'one_video'
-  | 'bangumi_video_info'
-  | 'dynamic_info'
-  | 'live_room_detail'
-  | 'undefined'
-  | string
+export type BilibiliResourceDataType = 'one_video' | 'bangumi_video_info' | 'dynamic_info' | 'live_room_detail' | 'undefined' | string
 
 export interface BilibiliResourceIdData {
   type: BilibiliResourceDataType
@@ -463,9 +457,7 @@ export interface LiveCardData {
 }
 
 /** 专栏分类原始条目，B站 `viewinfo` 给的是对象，老代码也可能拿到裸字符串 */
-export type BilibiliArticleCategoryInput =
-  | { id?: number | string, name?: string, parent_id?: number | string }
-  | string
+export type BilibiliArticleCategoryInput = { id?: number | string, name?: string, parent_id?: number | string } | string
 
 export interface ArticleStats {
   view?: number

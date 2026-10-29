@@ -1,10 +1,7 @@
 import type { DanmakuFontSize, VerticalMode, VideoCodec } from '@/types/platform'
 
 /** 推送解析的动态类型：AV 视频动态，DRAW 图文动态，ARTICLE 文章动态 */
-export type BilibiliDynamicType =
-  | 'DYNAMIC_TYPE_AV'
-  | 'DYNAMIC_TYPE_DRAW'
-  | 'DYNAMIC_TYPE_ARTICLE'
+export type BilibiliDynamicType = 'DYNAMIC_TYPE_AV' | 'DYNAMIC_TYPE_DRAW' | 'DYNAMIC_TYPE_ARTICLE'
 
 /**
  * B站直播录制配置。

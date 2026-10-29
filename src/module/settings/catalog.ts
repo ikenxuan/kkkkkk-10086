@@ -25,11 +25,7 @@ export type SettingKind = 'switch' | 'number' | 'choice'
  * 总览图行首的图标键。模板侧（`other/settings`）把它映射成具体图标，
  * 这边只给语义，不认识图标库的名字。
  */
-export type SettingIcon =
-  | 'power' | 'zap' | 'order' | 'tip' | 'parallel' | 'emoji' | 'trash' | 'update' | 'forward'
-  | 'theme' | 'scale' | 'timer' | 'server' | 'port' | 'link' | 'comment' | 'count' | 'images'
-  | 'audio' | 'quality' | 'size' | 'text' | 'bell' | 'video' | 'log' | 'shield' | 'info'
-  | 'layout' | 'binary' | 'send' | 'image-send' | 'filter' | 'compress' | 'gauge' | 'folder' | 'globe'
+export type SettingIcon = 'power' | 'zap' | 'order' | 'tip' | 'parallel' | 'emoji' | 'trash' | 'update' | 'forward' | 'theme' | 'scale' | 'timer' | 'server' | 'port' | 'link' | 'comment' | 'count' | 'images' | 'audio' | 'quality' | 'size' | 'text' | 'bell' | 'video' | 'log' | 'shield' | 'info' | 'layout' | 'binary' | 'send' | 'image-send' | 'filter' | 'compress' | 'gauge' | 'folder' | 'globe'
 
 /** 清单里的一条登记：字段路径、命令里用的名字，以及要跟着一起写的同义键 */
 interface SettingEntry {

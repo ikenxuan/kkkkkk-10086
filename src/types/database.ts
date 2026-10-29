@@ -13,16 +13,7 @@ export type StatisticsPlatform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongs
  * B站取链接解析出的类型、快手/小红书按作品数据里有没有视频流判定。
  * `unknown` 只是兜底，正常路径不该落进来。
  */
-export type ParseWorkType =
-  | 'video'
-  | 'gallery'
-  | 'collection'
-  | 'article'
-  | 'live'
-  | 'bangumi'
-  | 'dynamic'
-  | 'music'
-  | 'unknown'
+export type ParseWorkType = 'video' | 'gallery' | 'collection' | 'article' | 'live' | 'bangumi' | 'dynamic' | 'music' | 'unknown'
 
 export type FilterMode = 'blacklist' | 'whitelist'
 

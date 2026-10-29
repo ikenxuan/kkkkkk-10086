@@ -20,9 +20,7 @@ export interface DouyinEmojiInfo {
 }
 
 /** 一条弹幕拆出的有序片段，文字或表情 */
-export type StripSegment =
-  | { type: 'text', content: string }
-  | { type: 'emoji', name: string, url: string }
+export type StripSegment = { type: 'text', content: string } | { type: 'emoji', name: string, url: string }
 
 /** 挑出「该显示点赞角标」的弹幕之后的结果 */
 export interface LikedSelection {

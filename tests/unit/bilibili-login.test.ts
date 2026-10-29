@@ -82,10 +82,7 @@ const RENEWED = { cookie: 'SESSDATA=renewed-placeholder; bili_jct=renewed-placeh
 interface SessionError { code: string, message: string }
 
 /** 会话状态。只声明源码在 onState 里认的那几个 phase */
-type SessionState =
-  | { phase: 'expired' }
-  | { phase: 'rejected' }
-  | { phase: 'failed', error: SessionError }
+type SessionState = { phase: 'expired' } | { phase: 'rejected' } | { phase: 'failed', error: SessionError }
 
 /** watch() 的入参，只声明本文件会驱动的回调 */
 interface WatchOptions {
@@ -99,14 +96,7 @@ interface WatchOptions {
   onState?: (state: SessionState) => void
 }
 /** 一条脚本指令，对应引擎在某一轮轮询里做的一件事 */
-type Step =
-  | { kind: 'qrcode', expiresInSec?: number }
-  | { kind: 'scanned' }
-  | { kind: 'state', state: SessionState }
-  | { kind: 'success', cookie: string, raw?: unknown }
-  | { kind: 'error', error: SessionError }
-  | { kind: 'timeout' }
-  | { kind: 'throw', error: Error }
+type Step = { kind: 'qrcode', expiresInSec?: number } | { kind: 'scanned' } | { kind: 'state', state: SessionState } | { kind: 'success', cookie: string, raw?: unknown } | { kind: 'error', error: SessionError } | { kind: 'timeout' } | { kind: 'throw', error: Error }
 
 /** 先抓住真的 setTimeout：替身要靠它继续排真实定时器，源码结束时的 clearTimeout 才有真句柄可清 */
 const realSetTimeout = globalThis.setTimeout

@@ -94,13 +94,7 @@ interface OtherChallengeDouble {
 type ChallengeDouble = SmsChallengeDouble | OtherChallengeDouble
 
 /** 会话状态。只声明源码在 onState 里认的那几个 phase */
-type SessionState =
-  | { phase: 'pending' }
-  | { phase: 'scanned' }
-  | { phase: 'expired' }
-  | { phase: 'rejected' }
-  | { phase: 'risk', reason: string }
-  | { phase: 'failed', error: SessionError }
+type SessionState = { phase: 'pending' } | { phase: 'scanned' } | { phase: 'expired' } | { phase: 'rejected' } | { phase: 'risk', reason: string } | { phase: 'failed', error: SessionError }
 
 /** watch() 的入参，只声明本文件会驱动的回调 */
 interface WatchOptions {
@@ -115,15 +109,7 @@ interface WatchOptions {
 }
 
 /** 一条脚本指令，对应引擎在某一轮轮询里做的一件事 */
-type Step =
-  | { kind: 'qrcode', content?: string, expiresInSec?: number }
-  | { kind: 'scanned' }
-  | { kind: 'challenge', challenge: ChallengeDouble, reject?: SessionError }
-  | { kind: 'state', state: SessionState }
-  | { kind: 'success', cookie: string }
-  | { kind: 'error', error: SessionError }
-  | { kind: 'timeout' }
-  | { kind: 'elapse', ms: number }
+type Step = { kind: 'qrcode', content?: string, expiresInSec?: number } | { kind: 'scanned' } | { kind: 'challenge', challenge: ChallengeDouble, reject?: SessionError } | { kind: 'state', state: SessionState } | { kind: 'success', cookie: string } | { kind: 'error', error: SessionError } | { kind: 'timeout' } | { kind: 'elapse', ms: number }
 
 /**
  * 发码成功的短信挑战

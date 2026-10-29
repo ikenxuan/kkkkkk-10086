@@ -108,15 +108,5 @@ export interface VideoDownloadOptions extends CdnFallbackOptions {
 
 export type DownloadUploadConfig = Pick<
   UploadConfig,
-  | 'downloadMultiThread'
-  | 'downloadConcurrency'
-  | 'downloadThrottle'
-  | 'downloadMaxSpeed'
-  | 'downloadMinSpeed'
-  | 'downloadAutoReduce'
-  | 'downloadSlowRestart'
-  | 'downloadSlowFloor'
-  | 'downloadSlowSustain'
-  | 'downloadExternalTool'
-  | 'downloadExternalMinSize'
+  'downloadMultiThread' | 'downloadConcurrency' | 'downloadThrottle' | 'downloadMaxSpeed' | 'downloadMinSpeed' | 'downloadAutoReduce' | 'downloadSlowRestart' | 'downloadSlowFloor' | 'downloadSlowSustain' | 'downloadExternalTool' | 'downloadExternalMinSize'
 >

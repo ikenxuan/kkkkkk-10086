@@ -916,9 +916,7 @@ const HEALTHY_STEP = HEALTHY_FLOOR_BYTES * 4
 /** 总量已知的场景用它：离下完还远，收尾豁免不该插手。 */
 const KNOWN_TOTAL = 10 * 1024 * 1024
 
-type Outcome =
-  | { status: 'resolved', value: { filepath: string, totalBytes: number } }
-  | { status: 'rejected', error: unknown }
+type Outcome = { status: 'resolved', value: { filepath: string, totalBytes: number } } | { status: 'rejected', error: unknown }
 
 interface PolledRun {
   filepath: string

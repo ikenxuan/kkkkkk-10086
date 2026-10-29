@@ -3,12 +3,7 @@ import {
   runWithRequestGuard
 } from '@/module/utils/Network/request-guard'
 
-export type ParseSchedulerState =
-  | 'queued'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'deduplicated'
+export type ParseSchedulerState = 'queued' | 'running' | 'succeeded' | 'failed' | 'deduplicated'
 
 export interface ParseSchedulerSnapshot {
   concurrency: number

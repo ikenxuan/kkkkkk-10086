@@ -6,9 +6,7 @@ import * as dynamicTextModule from '@/module/platform/bilibili/shared/dynamic-te
 
 type ArticleOpus = Parameters<ArticleDynamicTextApi['buildBilibiliArticleRichText']>[0]
 
-type ForwardNode =
-  | { type: 'text', text: string }
-  | { type: 'image', src: string, alt?: string, caption?: string }
+type ForwardNode = { type: 'text', text: string } | { type: 'image', src: string, alt?: string, caption?: string }
 
 interface ArticleDynamicTextApi {
   buildBilibiliArticleRichText: (

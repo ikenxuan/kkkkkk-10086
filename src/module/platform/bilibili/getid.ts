@@ -4,24 +4,7 @@ import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/uti
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** B站数据类型 */
-export type BilibiliDataType =
-  | 'one_video'
-  | 'nock_video'
-  | 'video_playurl'
-  | 'work_comments'
-  | 'bangumi_video_info'
-  | 'bangumi_video_playurl'
-  | 'user_dynamic'
-  | 'dynamic_info'
-  | 'dynamic_card'
-  | 'user_profile'
-  | 'live_room_detail'
-  | 'liveroom_def'
-  | 'emoji_list'
-  | 'new_login_qrcode'
-  | 'check_qrcode'
-  | 'login_basic_info'
-  | 'undefined'
+export type BilibiliDataType = 'one_video' | 'nock_video' | 'video_playurl' | 'work_comments' | 'bangumi_video_info' | 'bangumi_video_playurl' | 'user_dynamic' | 'dynamic_info' | 'dynamic_card' | 'user_profile' | 'live_room_detail' | 'liveroom_def' | 'emoji_list' | 'new_login_qrcode' | 'check_qrcode' | 'login_basic_info' | 'undefined'
 
 /** B站链接解析结果 */
 export interface BilibiliIdData {

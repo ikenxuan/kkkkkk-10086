@@ -137,9 +137,7 @@ const RISK_CONTROL_CODES: Readonly<Record<ApiCachePlatform, readonly number[]>> 
 }
 
 /** 缓存条目里存的那一次结果。失败缓存复用同一个形状。 */
-type CacheOutcome =
-  | { kind: 'value', value: unknown }
-  | { kind: 'error', error: unknown }
+type CacheOutcome = { kind: 'value', value: unknown } | { kind: 'error', error: unknown }
 
 interface CacheEntry {
   tier: ApiCacheTier

@@ -4,19 +4,7 @@ import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/uti
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 抖音数据类型 */
-export type DouyinDataType =
-  | 'one_work'
-  | 'work_comments'
-  | 'user_mix_videos'
-  | 'user_dynamic'
-  | 'user_profile'
-  | 'live_room_detail'
-  | 'liveroom_def'
-  | 'emoji_list'
-  | 'music_work'
-  | 'suggest_words'
-  | 'search_info'
-  | 'undefined'
+export type DouyinDataType = 'one_work' | 'work_comments' | 'user_mix_videos' | 'user_dynamic' | 'user_profile' | 'live_room_detail' | 'liveroom_def' | 'emoji_list' | 'music_work' | 'suggest_words' | 'search_info' | 'undefined'
 
 /** 抖音链接解析结果 */
 export interface DouyinIdData {

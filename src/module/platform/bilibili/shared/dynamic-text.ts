@@ -307,9 +307,7 @@ export const getHotBilibiliDanmaku = (
 }
 
 /** 主代理可直接映射为 segment.text / segment.image 的消息节点。 */
-export type BilibiliRichTextForwardNode =
-  | { type: 'text', text: string }
-  | { type: 'image', src: string, alt?: string, caption?: string }
+export type BilibiliRichTextForwardNode = { type: 'text', text: string } | { type: 'image', src: string, alt?: string, caption?: string }
 
 export interface BilibiliRichTextForwardOptions {
   title?: string

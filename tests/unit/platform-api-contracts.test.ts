@@ -108,9 +108,7 @@ interface ExpectedBilibiliDescV2Item {
 }
 
 /** viewinfo 给对象，旧调用也允许裸字符串，两种输入都要保留。 */
-type ExpectedBilibiliArticleCategoryInput =
-  | { id?: number | string, name?: string, parent_id?: number | string }
-  | string
+type ExpectedBilibiliArticleCategoryInput = { id?: number | string, name?: string, parent_id?: number | string } | string
 
 interface ExpectedRichTextInlineStyle {
   /** 粗体 */

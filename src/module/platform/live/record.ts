@@ -55,9 +55,7 @@ export interface LiveSource {
 }
 
 /** 取流结果。失败原因直接带上给用户看的那句话：「录不到」有五六种原因，统一回「录制失败」等于把排查推给用户 */
-export type LiveSourceResult =
-  | { ok: true, source: LiveSource }
-  | { ok: false, message: string }
+export type LiveSourceResult = { ok: true, source: LiveSource } | { ok: false, message: string }
 
 /**
  * 配置的录制时长换算成毫秒并按 {@link LIVE_RECORD_MAX_DURATION_MS} 截断。

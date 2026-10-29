@@ -3,31 +3,9 @@
  */
 export type RichTextNode = RichTextInlineNode | RichTextBlockNode
 
-export type RichTextInlineNode =
-  | RichTextTextNode
-  | RichTextEmojiNode
-  | RichTextMentionNode
-  | RichTextSearchKeywordNode
-  | RichTextLineBreakNode
-  | RichTextTopicNode
-  | RichTextAtNode
-  | RichTextLotteryNode
-  | RichTextWebLinkNode
-  | RichTextOpusLinkNode
-  | RichTextVoteNode
-  | RichTextViewPictureNode
-  | RichTextHashtagNode
+export type RichTextInlineNode = RichTextTextNode | RichTextEmojiNode | RichTextMentionNode | RichTextSearchKeywordNode | RichTextLineBreakNode | RichTextTopicNode | RichTextAtNode | RichTextLotteryNode | RichTextWebLinkNode | RichTextOpusLinkNode | RichTextVoteNode | RichTextViewPictureNode | RichTextHashtagNode
 
-export type RichTextBlockNode =
-  | RichTextHeadingNode
-  | RichTextParagraphNode
-  | RichTextImageNode
-  | RichTextBlockquoteNode
-  | RichTextListNode
-  | RichTextListItemNode
-  | RichTextCodeBlockNode
-  | RichTextLinkCardNode
-  | RichTextHorizontalRuleNode
+export type RichTextBlockNode = RichTextHeadingNode | RichTextParagraphNode | RichTextImageNode | RichTextBlockquoteNode | RichTextListNode | RichTextListItemNode | RichTextCodeBlockNode | RichTextLinkCardNode | RichTextHorizontalRuleNode
 
 /**
  * `version` 用来给后续节点协议升级留空间；`platform` 用来标记来源平台，方便后续按平台做兼容。

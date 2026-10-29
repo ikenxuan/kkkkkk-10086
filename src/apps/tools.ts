@@ -91,9 +91,7 @@ interface PlatformParser {
  */
 const SELECTION_CONTEXT = 'kkkSelection'
 
-type PendingSelection =
-  | { platform: 'bilibili', iddata: BilibiliIdData }
-  | { platform: 'douyin', videos: DouyinSelectionVideo[] }
+type PendingSelection = { platform: 'bilibili', iddata: BilibiliIdData } | { platform: 'douyin', videos: DouyinSelectionVideo[] }
 
 // 键用 setContext 存进宿主 stateArr 的那个原事件对象，蹭宿主超时回收、不用自己计时；热重载后本表为空而 stateArr 还在，处理器要 finish 掉那种孤儿上下文。
 const pendingSelections = new WeakMap<object, PendingSelection>()
