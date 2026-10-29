@@ -7,7 +7,7 @@ import { Render } from '@/module/utils/render/Render'
 import Version from '@/module/utils/diagnostics/Version'
 import { getAdapterInfo, resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
 import { getActiveLogEntries } from '@/module/utils/ErrorHandler/log-context'
-import { collectAmagiDetail, collectApiDiagnostics, collectRawBody, isEgressRiskCode, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
+import { collectAmagiDetail, collectApiDiagnostics, collectRawBody, isPlatformWideFailureCode, scrubStackPaths } from '@/module/utils/ErrorHandler/diagnostics'
 import { buildContextLogEntries, buildEventContextLogEntries } from '@/module/utils/ErrorHandler/render'
 import { getBuildMetadata, formatBuildTime } from '@/module/tooling/build-metadata'
 import type { MessageEvent } from '@/types/message'
@@ -161,7 +161,7 @@ const pushErrorCardSentAt = new Map<string, number>()
 /**
  * 推送错误卡片的去重键。
  *
- * 出口级风控码按「平台×码」：同一出口下所有订阅一起中招，按订阅分会一轮刷 N 张。其余按「订阅×码」，
+ * 出口级风控码与 B站 -101 按「平台×码」：所有订阅一起中招，按订阅分会一轮刷 N 张。其余按「订阅×码」，
  * 订阅身份取 `args[0]` 的原始类型字段（`sec_uid` / `host_mid` / `id` 这类）：`groupWithBot` 只有群号，
  * 多个博主推同一组群很常见。`args[1]` 是带 Cookie 的请求配置，绝不进键。
  * @param platform 平台名
@@ -176,7 +176,7 @@ const pushErrorCardKey = (
   pushContext: { groupWithBot: string[] } | undefined,
   params: unknown
 ): string => {
-  if (code !== undefined && isEgressRiskCode(platform, code)) return `风控:${platform}:${code}`
+  if (code !== undefined && isPlatformWideFailureCode(platform, code)) return `平台:${platform}:${code}`
   const groups = pushContext?.groupWithBot.toSorted().join(',') || '-'
   const identity = Object.entries(isRecord(params) ? params : {})
     .filter(([, value]) => typeof value === 'string' || typeof value === 'number')

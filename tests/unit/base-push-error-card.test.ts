@@ -550,7 +550,7 @@ describe('有事件时连抖音那条也不出卡', () => {
 })
 
 /**
- * 定时推送的出卡去重：B站风控类按「平台×码」，其余按「订阅×码」，冷却 1 小时、按第一张卡起算。
+ * 定时推送的出卡去重：B站风控类与 -101 按「平台×码」，其余按「订阅×码」，冷却 1 小时、按第一张卡起算。
  *
  * 计数看 `Bot.sendMasterMsg`（主人真正收到几条）。每次失败都断言原样抛：去重只拦出卡，
  * 推送循环靠这个 throw 跳过当前订阅。
@@ -640,18 +640,27 @@ describe('推送错误卡片去重', () => {
     expect(delivered()).toBe(1)
   })
 
-  // 期望码表手写一份不从 diagnostics 取：判据删掉任一个码这里才会红
-  it.each([[-352], [-412], [-509], [-799]])('B站风控码 %i 跨订阅只出一张（平台×码）', async code => {
+  // 期望码表手写一份不从 diagnostics 取：判据删掉任一个码这里才会红。-101 是账号级，Cookie 全局共用，与风控同按平台
+  it.each([[-352], [-412], [-509], [-799], [-101]])('B站平台级码 %i 跨订阅只出一张（平台×码）', async code => {
     await bilibiliFails(code, 1, GROUP)
     await bilibiliFails(code, 2, OTHER_GROUP)
 
     expect(delivered()).toBe(1)
   })
 
-  // -101 在 api-cache 的那张风控表里，但不在出卡判据的表里：两张表是两条路，不混用
-  it.each([[-500], [-101]])('B站普通公共码 %i 按订阅各出一张', async code => {
+  // -500 在公共码表里会出卡，但不是平台级：判据不能把整张公共码表都按平台去重
+  it.each([[-500]])('B站普通公共码 %i 按订阅各出一张', async code => {
     await bilibiliFails(code, 1, GROUP)
     await bilibiliFails(code, 2, OTHER_GROUP)
+
+    expect(delivered()).toBe(2)
+  })
+
+  it('同平台的 -101 与 -352 互不吞，各自跨订阅只出一张', async () => {
+    await bilibiliFails(-101, 1, GROUP)
+    await bilibiliFails(-352, 2, OTHER_GROUP)
+    await bilibiliFails(-101, 3, OTHER_GROUP)
+    await bilibiliFails(-352, 4, GROUP)
 
     expect(delivered()).toBe(2)
   })
@@ -659,6 +668,13 @@ describe('推送错误卡片去重', () => {
   it('抖音没有风控码表，-352 也按订阅各出一张', async () => {
     await douyinFails(-352, 'a', { groupWithBot: GROUP })
     await douyinFails(-352, 'b', { groupWithBot: OTHER_GROUP })
+
+    expect(delivered()).toBe(2)
+  })
+
+  it('-101 只对 B站算平台级，抖音 -101 按订阅各出一张', async () => {
+    await douyinFails(-101, 'a', { groupWithBot: GROUP })
+    await douyinFails(-101, 'b', { groupWithBot: OTHER_GROUP })
 
     expect(delivered()).toBe(2)
   })

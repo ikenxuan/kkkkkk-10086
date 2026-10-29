@@ -96,17 +96,22 @@ const THROTTLED_CODES: Readonly<Record<string, readonly number[]>> = {
 /** B站 gaia 风控码。带不带 `v_voucher` 决定它有没有交互式出路，见 {@link resolveFailureAdvice} */
 const RISK_CONTROL_CODE = -352
 
+/** B站账号未登录：Cookie 全局共用，一次失效所有订阅一起报 */
+const NOT_LOGGED_IN_CODE = -101
+
 /**
- * 出口级的风控/限流码：同一出口下所有订阅一起中招，推送错误卡片按「平台×码」去重。
+ * 整个平台一起中招的业务码：所有订阅同时报同一个码，推送错误卡片按「平台×码」去重。
  *
  * 不能拿 amagi 的 `kind === 'risk'` 代替：7.0.0-beta.10 的 bilibiliJudge 只把 -412 判成 risk，
- * 最常刷屏的 -352 落在 unknown。`api-cache.ts` 那张表多一个 -101，是缓存侧的另一路，不混用。
+ * 最常刷屏的 -352 落在 unknown。-101 不并进 {@link THROTTLED_CODES}：那张表还决定卡片建议「只能等」，
+ * 而 -101 的出路是重新登录。`api-cache.ts` 的失败缓存表刻意不收 -352，两边不共用一张表。
  * @param platform 平台名
  * @param code 已经归一成数字的业务码
- * @returns 是 {@link THROTTLED_CODES} 或 B站 {@link RISK_CONTROL_CODE} 时为 true
+ * @returns 是 {@link THROTTLED_CODES}、B站 {@link RISK_CONTROL_CODE} 或 B站 {@link NOT_LOGGED_IN_CODE} 时为 true
  */
-export const isEgressRiskCode = (platform: string, code: number): boolean =>
-  THROTTLED_CODES[platform]?.includes(code) === true || (platform === 'bilibili' && code === RISK_CONTROL_CODE)
+export const isPlatformWideFailureCode = (platform: string, code: number): boolean =>
+  THROTTLED_CODES[platform]?.includes(code) === true ||
+  (platform === 'bilibili' && (code === RISK_CONTROL_CODE || code === NOT_LOGGED_IN_CODE))
 
 /**
  * 认得出来的失败给一句人话，认不出来返回空串由调用方 filter 掉 —— 猜一句比不说更糟。
