@@ -18,7 +18,8 @@ const doubles = vi.hoisted(() => ({
   kuaishouEvents: vi.fn(),
   kuaishouGetData: vi.fn(),
   kuaishouAction: vi.fn(),
-  getReplyMessage: vi.fn()
+  getReplyMessage: vi.fn(),
+  hasQuoteSignal: vi.fn()
 }))
 
 const configMock = vi.hoisted(() => ({
@@ -33,7 +34,7 @@ const configMock = vi.hoisted(() => ({
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 vi.mock('../../src/module/utils/index', () => ({
   Config: configMock,
-  Common: { getReplyMessage: doubles.getReplyMessage },
+  Common: { getReplyMessage: doubles.getReplyMessage, hasQuoteSignal: doubles.hasQuoteSignal },
   UploadRecord: vi.fn(),
   wrapWithErrorHandler: (fn: (event: unknown) => unknown) => fn,
   downloadVideo: vi.fn(),
@@ -214,6 +215,7 @@ describe('tools 链接派发', () => {
     vi.clearAllMocks()
     doubles.kuaishouAction.mockReset()
     doubles.getReplyMessage.mockReset()
+    doubles.hasQuoteSignal.mockReset()
     doubles.kuaishouGetData.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
     doubles.getKuaishouID.mockResolvedValue(parseSucceeded({ type: 'one_work', photoId: 'photo-1', P: '快手' }))
     doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
@@ -403,6 +405,7 @@ describe('tools 链接派发', () => {
   })
 
   it('二维码识别出链接就派发且不改写 msg；识别不出或与正文相同就交还宿主', async () => {
+    doubles.hasQuoteSignal.mockReturnValue(true)
     const app = new KkkTools()
     const event = { msg: '', group_id: 100, user_id: 200, reply: vi.fn() }
 
@@ -416,6 +419,16 @@ describe('tools 链接派发', () => {
     doubles.getReplyMessage.mockResolvedValueOnce('[图片]')
     await expect(app.imageQrCode({ ...event, msg: '[图片]' })).resolves.toBe(false)
     expect(doubles.getKuaishouID).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有引用信号就交还宿主，不取引用', async () => {
+    doubles.hasQuoteSignal.mockReturnValue(false)
+    const app = new KkkTools()
+    const event = { msg: '', group_id: 100, user_id: 200, reply: vi.fn() }
+
+    await expect(app.imageQrCode(event)).resolves.toBe(false)
+    expect(doubles.getReplyMessage).not.toHaveBeenCalled()
+    expect(doubles.getKuaishouID).not.toHaveBeenCalled()
   })
 })
 

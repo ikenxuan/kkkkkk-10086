@@ -23,6 +23,7 @@ const recordParseMock = vi.hoisted(() => vi.fn())
 const recordMediaMetricsMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 const getReplyMessageMock = vi.hoisted(() => vi.fn<typeof HostCommon.getReplyMessage>())
+const hasQuoteSignalMock = vi.hoisted(() => vi.fn<typeof HostCommon.hasQuoteSignal>())
 const qrScanMock = vi.hoisted(() => vi.fn<(imageData: Uint8Array) => Promise<string | null>>())
 const imageFetchMock = vi.hoisted(() => vi.fn<() => Promise<Buffer>>())
 
@@ -61,7 +62,7 @@ vi.mock('../../src/module/platform/live/record', () => ({
 
 vi.mock('../../src/module/utils/index', () => ({
   Config: config,
-  Common: { getReplyMessage: getReplyMessageMock },
+  Common: { getReplyMessage: getReplyMessageMock, hasQuoteSignal: hasQuoteSignalMock },
   UploadRecord: vi.fn(),
   wrapWithErrorHandler: (fn: () => unknown) => async () => await fn(),
   downloadVideo: downloadVideoMock,
@@ -707,7 +708,7 @@ describe('kkkTools 解析统计埋点', () => {
 
 /**
  * 纯图消息到不了 imageQrCode：宿主 dealEvent 把图片段放进 `e.img`、不拼进 `e.msg`。
- * 想扫自己刚发的图，就得带上 `#解析` 走 prefix，二维码由真的 getReplyMessage 从当前消息里扫出来。
+ * 想扫自己刚发的图，就得带上 `#解析` 走 prefix，图在字前、字在图前都由真的 getReplyMessage 从当前消息里扫出来。
  */
 describe('kkkTools「#解析」带图', () => {
   const QR_LINK = 'https://www.bilibili.com/video/BV1xx411c7mD'
@@ -717,18 +718,23 @@ describe('kkkTools「#解析」带图', () => {
   const imageSegment = { type: 'image', file: 'C0FFEE0123456789.jpg', url: IMAGE_URL }
 
   beforeEach(() => {
+    getReplyMessageMock.mockClear()
+    hasQuoteSignalMock.mockClear()
+    qrScanMock.mockClear()
+    imageFetchMock.mockClear()
     getReplyMessageMock.mockImplementation(async event => await hostCommon.getReplyMessage(event))
+    hasQuoteSignalMock.mockImplementation(event => hostCommon.hasQuoteSignal(event))
     imageFetchMock.mockResolvedValue(IMAGE_BYTES)
     qrScanMock.mockResolvedValue(QR_LINK)
   })
 
   afterEach(() => {
     getReplyMessageMock.mockReset()
+    hasQuoteSignalMock.mockReset()
     imageFetchMock.mockReset()
     qrScanMock.mockReset()
   })
 
-  // 只钉图在前：extractMessageText 命中第一段非空文字就返回，字在前时图片段轮不到扫码
   it('图在前：扫出二维码里的链接并交给对应平台解析', async () => {
     const event = { ...createEvent('user-qr'), msg: '#解析', message: [imageSegment, { type: 'text', text: '#解析' }] }
 
@@ -738,5 +744,51 @@ describe('kkkTools「#解析」带图', () => {
     expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(QR_LINK)
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
     expect(event.reply).not.toHaveBeenCalled()
+  })
+
+  it('字在前：文字里没有链接就接着扫后面的图', async () => {
+    const event = { ...createEvent('user-qr2'), msg: '#解析', message: [{ type: 'text', text: '#解析' }, imageSegment] }
+
+    await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+    expect(qrScanMock).toHaveBeenCalledExactlyOnceWith(IMAGE_BYTES)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(QR_LINK)
+    expect(event.reply).not.toHaveBeenCalled()
+  })
+
+  describe('imageQrCode 只认引用信号', () => {
+    it('没有任何引用信号：不取引用，直接交还宿主', async () => {
+      const event = { ...createEvent('user-s8'), msg: '' }
+
+      await expect(createApp(event).imageQrCode(event)).resolves.toBe(false)
+
+      expect(getReplyMessageMock).not.toHaveBeenCalled()
+    })
+
+    it('没引用、图片段排在空白文字前：不扫图，交还宿主', async () => {
+      const event = { ...createEvent('user-s9'), msg: '', message: [imageSegment, { type: 'text', text: ' ' }] }
+
+      await expect(createApp(event).imageQrCode(event)).resolves.toBe(false)
+
+      expect(getReplyMessageMock).not.toHaveBeenCalled()
+      expect(qrScanMock).not.toHaveBeenCalled()
+      expect(imageFetchMock).not.toHaveBeenCalled()
+    })
+
+    it('当前消息只有空白、二维码在被引用的消息里：照旧扫出链接并派发', async () => {
+      // 本文件不 mock Version、也没有全局 Bot，resolveBotAdapter 落到 ICQQ，走 getChatHistory
+      const event = {
+        ...createEvent('user-s9b'),
+        msg: '',
+        message: [{ type: 'text', text: ' ' }],
+        isGroup: true,
+        source: { user_id: 1, time: 1, seq: 1, rand: 1, message: '' },
+        group: { getChatHistory: async () => [{ message: [imageSegment] }] } as never
+      }
+
+      await expect(createApp(event).imageQrCode(event)).resolves.toBe(true)
+
+      expect(getBilibiliIDMock).toHaveBeenCalledWith(QR_LINK)
+    })
   })
 })

@@ -106,7 +106,7 @@ const appOrder = (chain: ChainRule[]): string[] => [...new Set(chain.map(rule =>
 /** 发命令的人 */
 interface Sender {
   isMaster: boolean
-  /** `Common.getReplyMessage` 从引用或二维码里取出的文本；没有引用时它原样返回 msg */
+  /** `Common.getReplyMessage` 从引用或二维码里取出的文本；没有引用时它原样返回 msg，imageQrCode 无引用信号也 false */
   resolved?: string
 }
 
@@ -129,7 +129,7 @@ const HANDS_OFF: Record<string, (msg: string, sender: Sender) => boolean> = {
   'tools.bilibili': hasNoLink,
   'tools.kuaishou': hasNoLink,
   'tools.xiaohongshu': hasNoLink,
-  // tools.ts imageQrCode：取不到新文本或文本没变就 false，变了再交给 dispatchLinks
+  // tools.ts imageQrCode：无引用信号、取不到新文本或文本没变就 false，变了再交给 dispatchLinks
   'tools.imageQrCode': (msg, sender) => {
     const resolved = sender.resolved ?? msg
     return !resolved || resolved === msg || hasNoLink(resolved)

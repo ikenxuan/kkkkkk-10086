@@ -27,6 +27,7 @@ interface VideoPreview {
 
 // 与宿主 rule[] 同一套路由粗筛，平台开关不在这里看：引用/二维码只判「像不像可解析内容」，真正的判定在解析入口
 const supportedLinkPatterns = SUPPORTED_PLATFORM_REGISTRY.map(buildPlatformRoutePattern)
+const hasSupportedLink = (text: string): boolean => supportedLinkPatterns.some(pattern => pattern.test(text))
 
 /**
  * 判断 URL 是否可安全拉取：仅允许 http(s)，且主机不是本机/内网地址。
@@ -151,7 +152,7 @@ class Tools {
       const buffer = await this.getImageBuffer(image)
       if (!buffer) return null
       const qrContent = await scan(buffer)
-      if (qrContent && supportedLinkPatterns.some(pattern => pattern.test(qrContent))) {
+      if (qrContent && hasSupportedLink(qrContent)) {
         kkkLogger.debug(`从${source}二维码中识别到支持的平台链接: ${qrContent}`)
         return qrContent
       }
@@ -183,11 +184,13 @@ class Tools {
   }
 
   async extractMessageText (messages: MessageContent | HostMessageSegments | null | undefined, source = '消息'): Promise<string> {
+    let fallback = ''
     for (const msg of normalizeMessageSegments(messages)) {
       if (typeof msg === 'string') {
         const markdownText = await this.extractMarkdownText(msg, source)
         if (markdownText) return markdownText
-        if (msg) return msg
+        if (msg && hasSupportedLink(msg)) return msg
+        fallback ||= msg
         continue
       }
       if (msg.type === 'text' || msg.type === 'json') {
@@ -196,7 +199,8 @@ class Tools {
         const normalized = typeof text === 'string' ? text : ''
         const markdownText = await this.extractMarkdownText(normalized, source)
         if (markdownText) return markdownText
-        if (normalized) return normalized
+        if (normalized && hasSupportedLink(normalized)) return normalized
+        fallback ||= normalized
       }
       if (msg.type === 'image') {
         const data = isRecord(msg.data) ? msg.data : undefined
@@ -208,7 +212,7 @@ class Tools {
         }
       }
     }
-    return ''
+    return fallback
   }
 
   async extractMarkdownText (text: string, source: string): Promise<string> {
@@ -233,12 +237,25 @@ class Tools {
     return content === text ? '' : content
   }
 
+  /**
+   * 事件上有没有任何一种引用信号；imageQrCode 靠它零 IO 交还宿主。
+   * `msg_elements` 判长度不判真值：QQBot-Plugin 对每条消息都写 `event.msg_elements || []`。
+   * @param event 事件对象
+   * @returns 四条引用分支任一入口条件成立时 true
+   */
+  hasQuoteSignal (event: MessageEvent): boolean {
+    const legacyEvent = event as MessageEvent & Record<string, unknown>
+    if (event.reply_id || event.source) return true
+    if (Array.isArray(legacyEvent.msg_elements) && legacyEvent.msg_elements.length > 0) return true
+    return normalizeMessageSegments(event.message).some(msg => typeof msg !== 'string' && msg.type === 'reply')
+  }
+
   async getReplyMessage (event: MessageEvent): Promise<string> {
     const legacyEvent = event as MessageEvent & Record<string, unknown>
     const botAdapter = resolveBotAdapter(event)
     const messages = normalizeMessageSegments(event.message)
     const currentMessageText = await this.extractMessageText(messages, '当前消息')
-    if (currentMessageText && supportedLinkPatterns.some(pattern => pattern.test(currentMessageText))) return currentMessageText
+    if (currentMessageText && hasSupportedLink(currentMessageText)) return currentMessageText
 
     if (Version.BotName === 'TRSS-Yunzai' && event.reply_id && event.getReply) {
       const replyMsg = await event.getReply()
@@ -251,6 +268,8 @@ class Tools {
         )
         const replyText = await this.extractMessageText(replyElements, '引用消息')
         if (replyText) event.msg = replyText
+        // 段为空不算拿到：QQBot 本地没存时 getReply 回 `message: []`，被引用的正文只在后面的 msg_elements 里
+        if (replyElements.length > 0) return event.msg || ''
       }
     }
     if (botAdapter === 'ICQQ' && event.source) {
@@ -369,18 +388,18 @@ function normalizeMessageSegments (value: unknown): MessageSegment[] {
 /**
  * QQBot 的 `msg_elements` 摊成 `extractMessageText` 认得的候选。
  *
- * 这个适配器不提供 `getMsg` / `getChatHistory` / `sendApi`，宿主因此永远造不出
- * `e.getReply`，上面那三条分支一条都进不去；但它是唯一**直接下发被引用消息正文**的
- * 适配器，不需要二次拉取。元素是 QQ 原始 payload 的透传（适配器只做
+ * QQBot-Plugin 自己在 `pick.js` 上挂了 `getReply`，TRSS 分支进得去，但它只读本地存储：
+ * sqlite 才可能命中、redis 下恒为 null，私聊没存时回 `message: []`。所以 `msg_elements`
+ * 仍是唯一稳定带着被引用正文的来源，不需要二次拉取。元素是 QQ 原始 payload 的透传（适配器只做
  * `event.msg_elements || []`），所以形状判定只能写在这里：
  *
  * - 文字、官机艾特：`content`
  * - 机器人自己发的图：`content` 里的 markdown `![...](url)`，交给 extractMarkdownText
  * - 用户发的图/语音/视频/文件：`attachments[]`，此时 `content` 是 `<faceType=…>` 或空串
  *
- * faceType 标记必须跳过，不是为了好看：`extractMessageText` 命中第一个非空结果就返回，
- * 而它是非空字符串 —— 不跳过的话「图片表情包」那种 content 与 attachments 并存的元素
- * 永远落不到图片上。attachments 只取图片，扫二维码对语音视频文件没有意义。
+ * faceType 标记必须跳过，不是为了好看：`extractMessageText` 全扫完仍无链接时回第一段非空文字，
+ * 而它是非空字符串 —— 不跳过的话「图片表情包」那种 content 与无码图并存的元素
+ * 会把标记当成引用正文交出去。attachments 只取图片，扫二维码对语音视频文件没有意义。
  */
 function qqbotReplySegments (elements: unknown): MessageSegment[] {
   const segments: MessageSegment[] = []

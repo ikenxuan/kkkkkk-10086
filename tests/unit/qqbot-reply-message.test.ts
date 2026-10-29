@@ -8,8 +8,8 @@ import { describe, expect, it, vi } from 'vitest'
  * attachments 的形状判。前两条是线上抓的实样，后面几条来自适配器作者的
  * `msg_elements.md`。
  *
- * 这条分支存在的理由：QQBot 不提供 `getMsg` / `getChatHistory` / `sendApi`，
- * 宿主因此永远造不出 `e.getReply`，`getReplyMessage` 原有的三条分支一条都进不去。
+ * 这条分支存在的理由：QQBot-Plugin 的 `getReply` 只读本地存储（redis 下恒为 null、私聊没存时回空段），
+ * `msg_elements` 是唯一稳定带着被引用正文的来源。
  */
 vi.stubGlobal('logger', {
   debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), mark: vi.fn()
@@ -67,8 +67,8 @@ describe('QQBot 引用解析', () => {
 
   it('faceType 标记不挡住同一元素里的 attachments 图片', async () => {
     // msg_elements.md 案例 3「图片表情包」：content 与 attachments 并存。
-    // extractMessageText 命中第一个非空结果就返回，而 faceType 标记是非空字符串 ——
-    // 不跳过它的话这种元素永远落不到图片上。
+    // extractMessageText 全扫完仍无链接时回第一段非空文字，而 faceType 标记是非空字符串 ——
+    // 不跳过它的话，图里没码时标记会被当成引用正文。
     await expect(Common.getReplyMessage(eventWith([
       {
         content: '<faceType=6,faceId="0",ext="eyJ0ZXh0IjoiIn0=">',
