@@ -4,24 +4,19 @@ import { bilibiliFetcher, buildAmagiRequestConfig, douyinFetcher } from '@/modul
 import { DouYinpush, getDouyinID } from '@/module/platform/douyin/index'
 import { resolveDouyinUserByShortId } from '@/module/platform/douyin/push/resolve-user'
 import { Config, wrapWithErrorHandler } from '@/module/utils/index'
-import type { PluginRule, PluginTask } from 'trss-yunzai'
+import type { PluginTask } from 'trss-yunzai'
 import type { BilibiliPushItem, DouyinPushItem } from '@/types/config'
 import type { CommandEvent } from '@/types/message'
 import type { Platform } from '@/types/platform'
 import { isRecord, readPath, readString } from '@/module/utils/primitives/record'
 import { isDefaultTool } from '@/module/utils/config/app-config'
 import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
+import { rejectGroupRoleInPrivate, toRulePermission } from '@/module/utils/host/rule-permission'
 
 // 沿用「取不到就抛」，不静默把 undefined 传给下游
 const requireData = (response: unknown, label: string): unknown => {
   if (!isRecord(response)) throw new TypeError(`${label}返回结构异常`)
   return response.data
-}
-
-// 宿主 `filtPermission` 只特判 master / owner / admin，其余取值（含锅巴的 group.owner 和 undefined）都直接放行，等价于 all
-const asRulePermission = (value: string | undefined): PluginRule['permission'] => {
-  if (value === 'master' || value === 'owner' || value === 'admin') return value
-  return 'all'
 }
 
 /** `群号:机器人账号` 只要前半段 */
@@ -39,10 +34,10 @@ export class kkkPush extends plugin<'message'> {
       event: 'message',
       priority: isDefaultTool(Config.app) ? -Infinity : Config.app.priority,
       rule: [
-        { reg: /^#设置抖音推送/, fnc: 'setdyPush', permission: asRulePermission(Config.douyin.push?.permission) },
-        { reg: /^#设置[bB]站推送/, fnc: 'setbiliPush', permission: asRulePermission(Config.bilibili.push?.permission) },
+        { reg: /^#设置抖音推送/, fnc: 'setdyPush', permission: toRulePermission(Config.douyin.push?.permission) },
+        { reg: /^#设置[bB]站推送/, fnc: 'setbiliPush', permission: toRulePermission(Config.bilibili.push?.permission) },
         { reg: /^#(抖音|[bB]站)(全部)?强制推送/, fnc: 'forcePush', permission: 'master' },
-        { reg: /^#(抖音|[bB]站)推送列表$/, fnc: 'pushlist' },
+        { reg: /^#?(抖音|[bB]站)推送列表$/, fnc: 'pushlist' },
         { reg: /^#kkk设置推送机器人/, fnc: 'changeBotID', permission: 'master' },
         { reg: /^#kkk推送全局忽略/, fnc: 'globalIgnore', permission: 'master' }
       ]
@@ -107,6 +102,7 @@ export class kkkPush extends plugin<'message'> {
    * @param e 事件对象，包含消息相关信息
    */
   async setdyPush (e: CommandEvent): Promise<boolean> {
+    if (await rejectGroupRoleInPrivate(e, Config.douyin.push?.permission)) return true
     const query = e.msg.replace(/^#设置抖音推送/, '').trim()
     if (query === '开启' || query === '关闭') {
       const enable = query === '开启'
@@ -134,6 +130,7 @@ export class kkkPush extends plugin<'message'> {
    * @param e 包含消息信息的对象
    */
   async setbiliPush (e: CommandEvent): Promise<boolean> {
+    if (await rejectGroupRoleInPrivate(e, Config.bilibili.push?.permission)) return true
     const query = e.msg
       .replace(/^#设置[bB]站推送/, '')
       .replace(/^(?:[Uu][Ii][Dd]:)?/, '')

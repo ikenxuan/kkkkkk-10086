@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { getBilibiliID } from '../../src/module/platform/bilibili/getid'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
@@ -199,5 +199,57 @@ describe('推送全局忽略的 getid 边界', () => {
     expect(mocks.fetchDynamicDetail).not.toHaveBeenCalled()
     expect(mocks.getDouyinDB).not.toHaveBeenCalled()
     expect(mocks.getBilibiliDB).not.toHaveBeenCalled()
+  })
+})
+
+describe('设置推送命令落在群主/群管理员档时的私聊守卫', () => {
+  const modify = vi.fn()
+  const createSetEvent = (msg: string, isMaster: boolean) => ({ msg, user_id: 1, isPrivate: true, isMaster, reply: vi.fn() })
+
+  beforeEach(() => {
+    Object.assign(config, { modify })
+  })
+
+  afterEach(() => {
+    Object.assign(config.douyin.push, { permission: undefined })
+    Object.assign(config.bilibili.push, { permission: undefined })
+  })
+
+  it('抖音 group.admin：rule 落到宿主 admin，私聊非主人不改配置、回守卫那句', async () => {
+    Object.assign(config.douyin.push, { permission: 'group.admin' })
+    const app = new KkkPush()
+    const event = createSetEvent('#设置抖音推送关闭', false)
+
+    expect(app.rule?.find(rule => rule.fnc === 'setdyPush')?.permission).toBe('admin')
+    await expect(app.setdyPush(event)).resolves.toBe(true)
+
+    expect(modify).not.toHaveBeenCalled()
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('暂无权限，该命令只能在群聊中使用')
+  })
+
+  it('抖音 group.admin：主人私聊照常开关', async () => {
+    Object.assign(config.douyin.push, { permission: 'group.admin' })
+    const event = createSetEvent('#设置抖音推送关闭', true)
+
+    await expect(new KkkPush().setdyPush(event)).resolves.toBe(true)
+
+    expect(modify).toHaveBeenCalledExactlyOnceWith('douyin', 'push.switch', false)
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('抖音推送已关闭，重启后生效')
+  })
+
+  it('B站 group.owner：私聊非主人被拦，主人照常开关', async () => {
+    Object.assign(config.bilibili.push, { permission: 'group.owner' })
+    const app = new KkkPush()
+    const member = createSetEvent('#设置B站推送开启', false)
+    const master = createSetEvent('#设置B站推送开启', true)
+
+    expect(app.rule?.find(rule => rule.fnc === 'setbiliPush')?.permission).toBe('owner')
+    await expect(app.setbiliPush(member)).resolves.toBe(true)
+    expect(modify).not.toHaveBeenCalled()
+    expect(member.reply).toHaveBeenCalledExactlyOnceWith('暂无权限，该命令只能在群聊中使用')
+
+    await expect(app.setbiliPush(master)).resolves.toBe(true)
+    expect(modify).toHaveBeenCalledExactlyOnceWith('bilibili', 'push.switch', true)
+    expect(master.reply).toHaveBeenCalledExactlyOnceWith('B站推送已开启，重启后生效')
   })
 })

@@ -205,6 +205,9 @@ const HELP_SAMPLES: Array<[title: string, message: string, handler: string]> = [
   ['#kkk全局解析统计', '#kkk全局解析统计', 'statistics.globalStatistics'],
   ['#抖音/B站推送列表', '#抖音推送列表', 'push.pushlist'],
   ['#抖音/B站推送列表', '#B站推送列表', 'push.pushlist'],
+  ['#抖音/B站推送列表', '抖音推送列表', 'push.pushlist'],
+  ['#抖音/B站推送列表', 'B站推送列表', 'push.pushlist'],
+  ['#抖音/B站推送列表', 'b站推送列表', 'push.pushlist'],
   ['#抖音/B站全部?强制推送', '#抖音强制推送', 'push.forcePush'],
   ['#抖音/B站全部?强制推送', '#B站全部强制推送', 'push.forcePush'],
   ['#设置抖音/B站推送 开启/关闭', '#设置抖音推送 开启', 'push.setdyPush'],
@@ -582,5 +585,11 @@ describe('变异钉：两处靠排列次序成立的归属', () => {
     expect(testPush.length).toBeGreaterThan(0)
     const reordered = [...rest.slice(0, lastTools + 1), ...testPush, ...rest.slice(lastTools + 1)]
     expect(dispatch(`#测试抖音作品推送 ${DOUYIN_VIDEO}`, MASTER, reordered)).toMatchObject({ hits: ['tools.douyin', 'testPush.testDouyinPush'], handler: 'tools.douyin' })
+  })
+})
+
+describe('反例：推送列表的 # 可省，但仍锚在整句上', () => {
+  it.each(['我想看抖音推送列表', '抖音推送列表呢', '#抖音推送列表 1'])('%s 一条规则都不中', message => {
+    expect(dispatch(message)).toEqual({ hits: [], passed: [], handler: null, denied: null })
   })
 })

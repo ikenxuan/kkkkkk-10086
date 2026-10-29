@@ -124,7 +124,7 @@
         "permission": "master"
       },
       {
-        "reg": "/^#(抖音|[bB]站)推送列表$/",
+        "reg": "/^#?(抖音|[bB]站)推送列表$/",
         "regType": "RegExp",
         "fnc": "pushlist",
         "permission": null
