@@ -17,3 +17,9 @@ export const douyinQrcodeimgBasic: DouyinQrcodeImgData = {
 export const douyinQrcodeimgNoAvatar: DouyinQrcodeImgData = {
   share_url: douyinQrcodeimgBasic.share_url
 }
+
+// 调用方给了 expiresHint：抖音二维码 TTL 约 60 秒，比撤回决策线短，按 TTL 印
+export const douyinQrcodeimgExpiresHint: DouyinQrcodeImgData = {
+  ...douyinQrcodeimgBasic,
+  expiresHint: '此二维码 60 秒内有效，请及时扫码登录。'
+}

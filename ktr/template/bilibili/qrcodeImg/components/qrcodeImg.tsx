@@ -148,7 +148,7 @@ export const BilibiliQrcodeImg: React.FC<PosterProps<BilibiliQrcodeImgData>> = R
                 className="h-6 w-1.5 rounded-full shadow-[0_0_8px_rgba(255,102,153,0.8)]"
                 style={{ backgroundColor: theme.accent }}
               ></span>
-              此二维码 120 秒内有效，请及时扫码登录。
+              {props.data.expiresHint ?? '此二维码 120 秒内有效，请及时扫码登录。'}
             </p>
           </div>
         </div>

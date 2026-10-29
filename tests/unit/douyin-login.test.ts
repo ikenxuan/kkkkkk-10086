@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
  * 协议层已经全在 `@ikenxuan/amagi` 的登录会话引擎里（`client.douyin.login.qrcode().watch()`），
  * 本文件只剩「与用户的交互 + 终态收口」，所以钉住的正是那部分：
  *
- * - **两段等待窗口由本仓自己的定时器控制**。二维码有效期（且以 SCAN_TIMEOUT 封顶）→
+ * - **两段等待窗口由本仓自己的定时器控制**。二维码有效期（且以 110 秒撤回决策线封顶）→
  *   扫码后的确认时限，是两段各自独立的窗口，塌成引擎的单个 `timeoutMs` 就会表现成
  *   「用户白等」或者「刚扫完就说超时」。判据直接读 `setTimeout` 收到的毫秒数。
  * - **验证码的三次机会跨回调存活**。答错后引擎照旧轮询并再次回调 `onChallenge`，
@@ -123,6 +123,7 @@ type Step =
   | { kind: 'success', cookie: string }
   | { kind: 'error', error: SessionError }
   | { kind: 'timeout' }
+  | { kind: 'elapse', ms: number }
 
 /**
  * 发码成功的短信挑战
@@ -138,6 +139,12 @@ const smsChallenge = (overrides: Partial<Omit<SmsChallengeDouble, 'kind'>> = {})
 
 /** 先抓住真的 setTimeout：替身要靠它继续排真实定时器，源码结束时的 clearTimeout 才有真句柄可清 */
 const realSetTimeout = globalThis.setTimeout
+
+/** 固定的起始墙钟 */
+const T0 = 1_700_000_000_000
+
+/** Date.now() 的替身时钟：run() 一开始钉到 T0，只由 elapse 步推进 */
+let now = T0
 
 /** 源码每排一段等待窗口就在这里留一条记录。本套用例里 IO 全是替身，只有源码会排定时器 */
 const timers: Array<{ ms: number, fire: () => void }> = []
@@ -198,6 +205,11 @@ const createClientDouble = (script: Step[]) => {
         case 'timeout':
           lastTimer().fire()
           break
+        case 'elapse': {
+          // 只拨替身时钟不动定时器：决策线按 Date.now() 判，钉死的时钟让真实耗时不混进经过时间
+          now += step.ms
+          break
+        }
       }
     }
   }
@@ -273,6 +285,8 @@ const run = async (
   script: Step[],
   waitForCode?: (prompt: string, timeoutSeconds: number) => Promise<string>
 ) => {
+  now = T0
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
   const client = createClientDouble(script)
   doubles.getAmagiClient.mockReturnValue(client)
   const event = createEvent()
@@ -308,7 +322,8 @@ describe('二维码获取', () => {
     expect(client.qrcode).toHaveBeenCalledWith(requestConfig)
     expect(doubles.Render).toHaveBeenCalledWith('douyin/qrcodeImg', {
       share_url: 'https://www.douyin.com/qr/x',
-      avatarUrl: undefined
+      avatarUrl: undefined,
+      expiresHint: '此二维码 60 秒内有效，请及时扫码登录。'
     })
     expect(event.replies).toContainEqual([{ file: 'base64://qrcode-png' }])
   })
@@ -335,23 +350,26 @@ describe('二维码获取', () => {
 })
 
 describe('等待窗口', () => {
-  it('二维码有效期长于 SCAN_TIMEOUT 时以 SCAN_TIMEOUT 封顶', async () => {
+  it('二维码有效期长于撤回决策线时以 110 秒封顶，海报印的也是 110 秒', async () => {
     await run([{ kind: 'qrcode', expiresInSec: 600 }])
 
-    expect(timers[0]?.ms).toBe(120_000)
+    expect(timers[0]?.ms).toBe(110_000)
+    expect(doubles.Render).toHaveBeenCalledWith('douyin/qrcodeImg', expect.objectContaining({
+      expiresHint: '此二维码 110 秒内有效，请及时扫码登录。'
+    }))
   })
 
-  it('二维码有效期短于 SCAN_TIMEOUT 时按有效期收口', async () => {
+  it('二维码有效期短于撤回决策线时按有效期收口', async () => {
     const { event } = await run([{ kind: 'qrcode', expiresInSec: 60 }, { kind: 'timeout' }])
 
     expect(timers[0]?.ms).toBe(60_000)
     expect(said(event)).toContain('登录超时！二维码已失效！')
   })
 
-  it('服务端没给有效期时退回 SCAN_TIMEOUT', async () => {
+  it('服务端没给有效期时退回撤回决策线', async () => {
     await run([{ kind: 'qrcode', expiresInSec: 0 }])
 
-    expect(timers[0]?.ms).toBe(120_000)
+    expect(timers[0]?.ms).toBe(110_000)
   })
 
   it('扫码提示只发一次，并把等待窗口改写成确认时限', async () => {
@@ -370,7 +388,7 @@ describe('等待窗口', () => {
   it('交给引擎的 timeoutMs 只是两段窗口之和的兜底，中止由本仓的 signal 控', async () => {
     const { client } = await run([{ kind: 'qrcode' }])
 
-    expect(client.watchOptions?.timeoutMs).toBe(300_000)
+    expect(client.watchOptions?.timeoutMs).toBe(290_000)
     expect(client.watchOptions?.signal).toBeInstanceOf(AbortSignal)
   })
 })
@@ -384,6 +402,28 @@ describe('终态收口', () => {
     expect(said(event)).toContain('登录成功')
     // 免责声明 + 二维码两条都要撤掉，二维码不能留在群里
     expect(event.recalled).toEqual(['msg-1', 'msg-2'])
+  })
+
+  it('发出满 110 秒的消息收尾时照样撤回', async () => {
+    const { event } = await run([
+      { kind: 'qrcode' },
+      { kind: 'elapse', ms: 110_000 },
+      { kind: 'success', cookie: FULL_COOKIE }
+    ])
+
+    expect(event.recalled).toEqual(['msg-1', 'msg-2'])
+  })
+
+  it('发出超过 110 秒的消息过了撤回决策线，收尾不再撤回，结论照常补发', async () => {
+    const { event } = await run([
+      { kind: 'qrcode' },
+      { kind: 'elapse', ms: 111_000 },
+      { kind: 'success', cookie: FULL_COOKIE }
+    ])
+
+    expect(event.recalled).toEqual([])
+    expect(event.bot.recallMsg).not.toHaveBeenCalled()
+    expect(said(event)).toContain('登录成功')
   })
 
   it('已确认但没拿到登录凭证时不写 cookies.yaml', async () => {

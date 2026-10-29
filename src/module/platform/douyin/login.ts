@@ -2,8 +2,13 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import type { ChallengeAnswer, LoginChallenge } from '@ikenxuan/amagi'
 import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagi/amagi-client'
-import { getErrorMessage } from '@/module/utils/primitives/error-message'
-import { isRecord } from '@/module/utils/primitives/record'
+import {
+  CONFIRM_TIMEOUT,
+  createLoginMessageTracker,
+  LOGIN_RECALL_DEADLINE_MS,
+  LoginWatchStopped,
+  scanWindow
+} from '@/module/platform/common/login-session'
 import { readImageBytes } from '@/module/utils/render/image-payload'
 import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/primitives/avatar'
 import type { MessageEvent } from '@/types/message'
@@ -13,18 +18,13 @@ import { kkkLogger } from '@/module/utils/primitives/logger'
 /**
  * 下面这几个常量原样取自上游 3cf285ae（`platform/douyin/login.ts`），逐条的来历：
  *
- * - {@link SCAN_TIMEOUT}：上游按「消息可撤回窗口」定的 2 分钟。
- * - {@link CONFIRM_TIMEOUT}、{@link CODE_INPUT_TIMEOUT}、{@link CODE_MAX_ATTEMPTS}：
- *   上游没写理由，这里也不替它编一个，只记下取值与出处。
+ * - 等扫码的窗口由 {@link LOGIN_RECALL_DEADLINE_MS}（共用模块，110 秒撤回决策线）封顶；
+ *   上游 dce1f124 同样改成了 110 秒。
+ * - {@link CONFIRM_TIMEOUT}（定义在 `platform/common/login-session`）、{@link CODE_INPUT_TIMEOUT}、
+ *   {@link CODE_MAX_ATTEMPTS}：上游没写理由，这里也不替它编一个，只记下取值与出处。
  * - {@link REQUIRED_COOKIES}：上游列的那几个键，缺任何一个都只是告警而非失败 ——
  *   抖音并非每次登录都把它们全下发。
  */
-
-/** 等待用户扫码的时限上限，与消息可撤回窗口（2 分钟）对齐；二维码本身更早失效时以它为准 */
-const SCAN_TIMEOUT = 120_000
-
-/** 扫码后等待手机确认或完成二次验证的时限 */
-const CONFIRM_TIMEOUT = 180_000
 
 /** 等待用户回填短信验证码的时限（秒） */
 const CODE_INPUT_TIMEOUT = 90
@@ -55,47 +55,6 @@ export interface DouyinLoginOptions {
    * @param timeoutSeconds 等待上限（秒），取 CODE_INPUT_TIMEOUT；超时或没取到就返回空串
    */
   waitForCode?: (prompt: string, timeoutSeconds: number) => Promise<string>
-}
-
-/** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/amagi/soft-error.ts 那个 AmagiError 无关 */
-class LoginWatchStopped extends Error {}
-
-const getMessageId = (msg: unknown): unknown => {
-  if (!isRecord(msg)) return undefined
-  return msg.message_id || msg.messageId
-}
-
-/**
- * 登录过程中发出的消息，全部登记在这里，结束时统一撤回，避免二维码留在群里
- * @param e 消息事件
- */
-const createMessageTracker = (e: DouyinLoginEvent) => {
-  const messageIds: unknown[] = []
-
-  return {
-    /**
-     * 发送并登记一条消息
-     * @param message 消息内容
-     */
-    async send (message: unknown): Promise<unknown> {
-      const sent = await e.reply(message, true)
-      const id = getMessageId(sent)
-      if (id) messageIds.push(id)
-      return sent
-    },
-
-    /** 撤回目前登记的全部消息 */
-    async recallAll (): Promise<void> {
-      const pending = messageIds.splice(0, messageIds.length)
-      await Promise.all(pending.map(async id => {
-        try {
-          await e.bot?.recallMsg?.(e, id)
-        } catch (error) {
-          kkkLogger.debug(`[抖音登录] 撤回消息失败: ${getErrorMessage(error)}`)
-        }
-      }))
-    }
-  }
 }
 
 /**
@@ -130,7 +89,7 @@ export const dylogin = async (
   e: DouyinLoginEvent,
   options: DouyinLoginOptions = {}
 ): Promise<boolean> => {
-  const tracker = createMessageTracker(e)
+  const tracker = createLoginMessageTracker(e, '[抖音登录]')
   const waitForCode = options.waitForCode
   /** 扫码提示只发一次，两段超时的文案也看它 */
   let scanned = false
@@ -237,16 +196,17 @@ export const dylogin = async (
     await client.douyin.login.qrcode(buildAmagiRequestConfig()).watch({
       signal: abort.signal,
       // 只当兜底上限：两段窗口由 armTimeout 控，不传的话引擎默认停在二维码的 expiresAt 上，会把确认阶段一起掐掉
-      timeoutMs: SCAN_TIMEOUT + CONFIRM_TIMEOUT,
+      timeoutMs: LOGIN_RECALL_DEADLINE_MS + CONFIRM_TIMEOUT,
       onQrcode: async qrcode => {
-        // 二维码实际只有约 60 秒有效期，等到 2 分钟才提示超时会让用户白等
-        const validFor = qrcode.expiresInSec
-        armTimeout(validFor > 0 ? Math.min(validFor * 1000, SCAN_TIMEOUT) : SCAN_TIMEOUT)
-        kkkLogger.mark(`[抖音登录] 二维码已获取，有效期 ${validFor} 秒`)
+        // 二维码实际只有约 60 秒有效期，等到 110 秒才提示超时会让用户白等
+        const scan = scanWindow(qrcode.expiresInSec)
+        armTimeout(scan.ms)
+        kkkLogger.mark(`[抖音登录] 二维码已获取，有效期 ${qrcode.expiresInSec} 秒`)
 
         const rendered = await Render('douyin/qrcodeImg', {
           share_url: qrcode.content,
-          avatarUrl: resolveTriggerAvatarUrl(e)
+          avatarUrl: resolveTriggerAvatarUrl(e),
+          expiresHint: scan.expiresHint
         })
         const qrcodeImage = rendered ? rendered[0] : undefined
         if (!qrcodeImage) throw new Error('生成二维码图片失败')

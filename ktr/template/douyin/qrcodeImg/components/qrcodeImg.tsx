@@ -129,7 +129,7 @@ export const DouyinQrcodeImg: React.FC<PosterProps<DouyinQrcodeImgData>> = React
           <div className="absolute -bottom-24 left-0 right-0 text-center">
             <p className="text-[28px] font-medium tracking-wide flex items-center justify-center gap-3" style={{ color: theme.subText }}>
               <span className="h-6 w-1.5 rounded-full bg-danger shadow-[0_0_8px_rgba(255,44,85,0.8)]"></span>
-              此二维码 120 秒内有效，请及时扫码登录。
+              {props.data.expiresHint ?? '此二维码 120 秒内有效，请及时扫码登录。'}
             </p>
           </div>
         </div>

@@ -32,7 +32,7 @@ export type {
   DouyinPushItem as douyinPushItem,
   BilibiliPushItem as bilibiliPushItem
 } from '@/types/config'
-import { isRecord } from '@/module/utils/primitives/record'
+import { isRecord, readPath } from '@/module/utils/primitives/record'
 import { getDegradedConfigSnapshot, recordConfigParseFailure, recordConfigParseSuccess } from './config-health'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -140,6 +140,7 @@ type CompleteConfig = Partial<PluginConfigMap> & {
 
 type ConfigService = PluginConfigMap & {
   amagi: AmagiConfig
+  bilibiliRefreshToken: Cfg['bilibiliRefreshToken']
   All: Cfg['All']
   modify: Cfg['modify']
   update: Cfg['update']
@@ -214,6 +215,11 @@ export class Cfg {
       kuaishou: asCookieString(raw.kuaishou),
       xiaohongshu: asCookieString(raw.xiaohongshu)
     }
+  }
+
+  /** B站续期令牌。不并进 `cookies`：那个 getter 被当成平台名集合用（server/index.ts），会整份交给 amagi，还会被锅巴回显，令牌混进去就是泄露 */
+  get bilibiliRefreshToken (): string {
+    return asCookieString(readPath(this.getDefOrConfig('cookies'), ['bilibiliRefreshToken']))
   }
 
   get douyin (): DouyinConfig {

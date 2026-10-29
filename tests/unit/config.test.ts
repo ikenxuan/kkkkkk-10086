@@ -175,6 +175,32 @@ describe('Cfg', () => {
 
       expect(cfg.cookies.bilibili).toBe(raw)
     })
+
+    it('续期令牌留空时读出来是空串', async () => {
+      const cfg = await cfgWithCookies('bilibiliRefreshToken:\n')
+
+      expect(cfg.bilibiliRefreshToken).toBe('')
+    })
+
+    it('续期令牌误填成数字时同样转成字符串', async () => {
+      const cfg = await cfgWithCookies('bilibiliRefreshToken: 12345\n')
+
+      expect(cfg.bilibiliRefreshToken).toBe('12345')
+    })
+
+    it('整份文件缺失时续期令牌也是空串', async () => {
+      const cfg = createCfg(await createConfigRoot())
+
+      expect(cfg.bilibiliRefreshToken).toBe('')
+    })
+
+    it('续期令牌不混进 cookies：那份对象仍只有四个平台键', async () => {
+      // cookies 被当平台名集合用，也会整份交给 amagi，令牌混进去就多出一个「平台」并被当 ck 发出去
+      const cfg = await cfgWithCookies('bilibili: "SESSDATA=placeholder"\nbilibiliRefreshToken: rt-placeholder\n')
+
+      expect(Object.keys(cfg.cookies).sort()).toEqual(['bilibili', 'douyin', 'kuaishou', 'xiaohongshu'].sort())
+      expect(cfg.bilibiliRefreshToken).toBe('rt-placeholder')
+    })
   })
 
   it('returns an empty object and logs when parsed YAML is not a record', async () => {

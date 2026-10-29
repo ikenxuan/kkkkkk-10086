@@ -17,3 +17,9 @@ export const bilibiliQrcodeimgBasic: BilibiliQrcodeImgData = {
 export const bilibiliQrcodeimgNoAvatar: BilibiliQrcodeImgData = {
   share_url: bilibiliQrcodeimgBasic.share_url
 }
+
+// 调用方给了 expiresHint：B站二维码 TTL 180 秒，等待窗口按撤回决策线截到 110 秒
+export const bilibiliQrcodeimgExpiresHint: BilibiliQrcodeImgData = {
+  ...bilibiliQrcodeimgBasic,
+  expiresHint: '此二维码 110 秒内有效，请及时扫码登录。'
+}
