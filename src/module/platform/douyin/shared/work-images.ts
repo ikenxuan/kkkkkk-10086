@@ -100,7 +100,9 @@ export const buildDouyinWorkImageMessages = async (
     return {
       staticUrl: imageItem.url_list?.[0] || imageItem.url_list?.[2] || imageItem.url_list?.[1],
       liveVideoUrl: getDouyinLiveVideoUrl(imageItem),
-      loopCount: imageItem.clip_type === 4 ? 1 : 3
+      loopCount: imageItem.clip_type === 4 ? 1 : 3,
+      // 只有 clip_type=5 是实况图；4 是短片，其余未知类型照上游也不拼动态照片
+      livePhotoCapable: imageItem.clip_type === 5
     }
   })
 

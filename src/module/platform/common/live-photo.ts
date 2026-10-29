@@ -329,11 +329,12 @@ type LivePhotoDownload =
     motionPath: string
   }
 
-const getGenerationPlan = (): { video: boolean, livePhoto: boolean } => {
+/** 不能拼动态照片的条目在 livephoto_only 下兜底出视频，否则这张图在合并转发里整个消失 */
+const getGenerationPlan = (item: LivePhotoBatchItem): { video: boolean, livePhoto: boolean } => {
   const mode = getLivePhotoMode()
   return {
-    video: mode === 'video_and_livephoto' || mode === 'video_only',
-    livePhoto: mode === 'video_and_livephoto' || mode === 'livephoto_only'
+    video: mode === 'video_and_livephoto' || mode === 'video_only' || (mode === 'livephoto_only' && item.livePhotoCapable === false),
+    livePhoto: (mode === 'video_and_livephoto' || mode === 'livephoto_only') && item.livePhotoCapable !== false
   }
 }
 
@@ -342,7 +343,7 @@ const downloadLivePhotoSources = async (
   item: LivePhotoBatchItem,
   shared: BuildLivePhotoBatchOptions
 ): Promise<LivePhotoDownload> => {
-  const plan = getGenerationPlan()
+  const plan = getGenerationPlan(item)
   if (!item.staticUrl || !item.liveVideoUrl || (!plan.video && !plan.livePhoto)) {
     return { kind: 'skipped' }
   }
@@ -394,7 +395,7 @@ const composeLivePhoto = async (
   context: LoopVideoContext | undefined
 ): Promise<BuildLivePhotoResult> => {
   const platform = shared.platform || 'livephoto'
-  const plan = getGenerationPlan()
+  const plan = getGenerationPlan(item)
   const messages: unknown[] = []
   const tempFiles: FileInfo[] = []
   let nextContext = context

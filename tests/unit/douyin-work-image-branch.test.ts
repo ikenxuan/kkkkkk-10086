@@ -461,7 +461,7 @@ describe('图集与背景音乐两个开关各自生效', () => {
   候选顺序打乱、`clip_type` 缺省那一支从空条目变成实况图条目，三种改法单测全绿。
 */
 describe('实况图批量入口的图片参数', () => {
-  /** 实况图与静态图混排：`clip_type` 4 循环 1 次、3 循环 3 次，2 与缺省都按静态图占位 */
+  /** 实况图与静态图混排：`clip_type` 4 循环 1 次、3 循环 3 次且都不能拼动态照片，2 与缺省都按静态图占位 */
   const mixedImages = (): unknown[] => [
     { clip_type: 2, url_list: ['https://example.com/static-a.jpg', 'https://example.com/static-b.jpg', 'https://example.com/static-c.jpg'] },
     { clip_type: 4, url_list: ['https://example.com/live-1a.jpg', 'https://example.com/live-1b.jpg', 'https://example.com/live-1c.jpg'] },
@@ -484,9 +484,24 @@ describe('实况图批量入口的图片参数', () => {
 
     expect(mocks.buildLivePhotoMessagesBatch).toHaveBeenCalledWith([
       {},
-      { staticUrl: 'https://example.com/live-1a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 1 },
-      { staticUrl: 'https://example.com/live-2a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 3 },
+      { staticUrl: 'https://example.com/live-1a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 1, livePhotoCapable: false },
+      { staticUrl: 'https://example.com/live-2a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 3, livePhotoCapable: false },
       {}
+    ], expect.anything())
+  })
+
+  // 上游 getDouyinLiveImageSendPolicy（0e785c9b）只认 clip_type=5 能做实况图，4 是短片
+  it('只有 clip_type 5 标成能拼动态照片，4 是短片标成不能', async () => {
+    mocks.parseWork.mockResolvedValue(workWithImages([
+      { clip_type: 5, url_list: ['https://example.com/live-5a.jpg'] },
+      { clip_type: 4, url_list: ['https://example.com/live-4a.jpg'] }
+    ], false))
+
+    await parseImageWork()
+
+    expect(mocks.buildLivePhotoMessagesBatch).toHaveBeenCalledWith([
+      { staticUrl: 'https://example.com/live-5a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 3, livePhotoCapable: true },
+      { staticUrl: 'https://example.com/live-4a.jpg', liveVideoUrl: 'https://example.com/live.mp4', loopCount: 1, livePhotoCapable: false }
     ], expect.anything())
   })
 

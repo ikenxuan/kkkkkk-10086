@@ -226,6 +226,31 @@ describe('buildLivePhotoMessages generation modes', () => {
     expect((result.messages as Array<{ type: string }>).map(message => message.type)).toEqual(['video', 'image'])
   })
 
+  // 期望照抄上游 getDouyinLiveImageSendPolicy（0e785c9b）：不能拼动态照片的条目从不出 image，livephoto_only 下兜底出视频
+  const capabilityCases = [
+    { mode: 'video_and_livephoto', capable: false, expected: ['video'] },
+    { mode: 'video_only', capable: false, expected: ['video'] },
+    { mode: 'livephoto_only', capable: false, expected: ['video'] },
+    { mode: 'video_and_livephoto', capable: true, expected: ['video', 'image'] },
+    { mode: 'video_only', capable: true, expected: ['video'] },
+    { mode: 'livephoto_only', capable: true, expected: ['image'] },
+    { mode: 'video_and_livephoto', capable: undefined, expected: ['video', 'image'] },
+    { mode: 'video_only', capable: undefined, expected: ['video'] },
+    { mode: 'livephoto_only', capable: undefined, expected: ['image'] }
+  ]
+
+  for (const { mode, capable, expected } of capabilityCases) {
+    it(`livePhotoCapable=${String(capable)} in ${mode} yields ${expected.join('+')}`, async () => {
+      configMock.app.livePhotoMode = mode
+
+      const result = await buildLivePhotoMessages({ platform: 'test', staticUrl, liveVideoUrl, index: 0, livePhotoCapable: capable })
+
+      expect((result.messages as Array<{ type: string }>).map(message => message.type)).toEqual(expected)
+      expect(result.generatedLivePhoto).toBe(expected.includes('image'))
+      expect(loopVideoWithTransitionMock).toHaveBeenCalledTimes(expected.includes('video') ? 1 : 0)
+    })
+  }
+
   it('skips the looped video when ffmpeg reports a failure', async () => {
     loopVideoWithTransitionMock.mockResolvedValue({ success: false })
 

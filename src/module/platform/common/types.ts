@@ -39,4 +39,6 @@ export interface LivePhotoBatchItem {
   index?: number
   /** 视频循环次数。抖音的 clip_type === 4 要 1、其余 3，是按图区分的参数 */
   loopCount?: number
+  /** 为 false 时这张只出视频不拼动态照片：抖音 clip_type=4 是短片，塞进动态照片会整段播；缺省按可拼处理 */
+  livePhotoCapable?: boolean
 }

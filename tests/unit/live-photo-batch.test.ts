@@ -231,6 +231,30 @@ describe('buildLivePhotoMessagesBatch 输出顺序', () => {
     expect(downloads.started.map(indexOfUrl).sort()).toEqual([1, 1, 3, 3])
   })
 
+  it('能力位按图生效：livephoto_only 下不能拼动态照片的那张兜底出视频，相邻的照常出动态照片', async () => {
+    configMock.app = { livePhotoMode: 'livephoto_only', livePhotoSystem: 'google' }
+
+    const batch = await buildLivePhotoMessagesBatch([
+      { staticUrl: staticUrl(0), liveVideoUrl: liveVideoUrl(0), livePhotoCapable: false },
+      { staticUrl: staticUrl(1), liveVideoUrl: liveVideoUrl(1), livePhotoCapable: true },
+      { staticUrl: staticUrl(2), liveVideoUrl: liveVideoUrl(2) }
+    ], { platform: 'test', windowSize: 3 })
+
+    expect(batch.results.map(result => (result.messages as StubMessage[]).map(message => message.type))).toEqual([['video'], ['image'], ['image']])
+    expect(batch.results.map(result => result.generatedLivePhoto)).toEqual([false, true, true])
+    // 只有兜底那张进了 ffmpeg 循环
+    expect(loop.inputs.map(indexOfSourcePath)).toEqual([0])
+  })
+
+  it('能力位为 false 时 video_and_livephoto 只出视频，整批没生成动态照片就不该触发提示图', async () => {
+    const batch = await buildLivePhotoMessagesBatch([
+      { staticUrl: staticUrl(0), liveVideoUrl: liveVideoUrl(0), livePhotoCapable: false }
+    ], { platform: 'test', windowSize: 1 })
+
+    expect(batch.results.map(result => (result.messages as StubMessage[]).map(message => message.type))).toEqual([['video']])
+    expect(batch.generatedLivePhoto).toBe(false)
+  })
+
   it('ffmpeg 严格串行，不并发重叠', async () => {
     await buildLivePhotoMessagesBatch(liveItems(4), { platform: 'test', windowSize: 4 })
     expect(loop.maxConcurrent).toBe(1)
