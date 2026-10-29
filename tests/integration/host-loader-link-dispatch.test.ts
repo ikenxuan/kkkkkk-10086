@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { installHostLoaderPatch, type HostLoaderPatchResult } from '../../src/module/loader/host-loader-patch'
+import { createEpisodeSession, endEpisodeSession, type EpisodeSession } from '../../src/module/platform/common/episode-selection'
 
 interface HostLoader {
   priority: unknown[]
@@ -124,5 +125,70 @@ describe('real host loader supported-link cooldown dispatch', () => {
     loader.setLimit(ordinary, config)
     expect(loader.singleCD[cooldownKey]).toBe(true)
     expect(loader.checkLimit(ordinary, config)).toBe(false)
+  })
+})
+
+describe('real host loader episode-selection button cooldown', () => {
+  const SCOPE = 'integration-bot:group:integration-group'
+  const config = { singleCD: 60_000, groupCD: 60_000 }
+
+  const installPatch = (): void => {
+    descriptors.set('checkLimit', Object.getOwnPropertyDescriptor(loader, 'checkLimit'))
+    descriptors.set('setLimit', Object.getOwnPropertyDescriptor(loader, 'setLimit'))
+    const result = installHostLoaderPatch({ loader, warn: vi.fn() })
+    if (result instanceof Promise) throw new Error('显式 loader 安装不应异步')
+    patchResult = result
+    expect(result.installed).toBe(true)
+  }
+
+  const liveSession = (): EpisodeSession => createEpisodeSession({
+    scope: SCOPE,
+    platform: 'bilibili',
+    title: '集成测试番剧',
+    mode: 'button',
+    episodes: [{ episode: 3, target: 'ep3' }],
+    renderPage: async () => [],
+    compose: poster => poster
+  })
+
+  it('活会话上的按钮点击：singleCD 在身也放行，setLimit 不写 singleCD', () => {
+    const session = liveSession()
+    const click = makeEvent(`#kkk选集 ${session.token} 3`)
+    const cooldownKey = `${click.group_id}.${click.user_id}`
+    loader.singleCD[cooldownKey] = true
+    installPatch()
+
+    expect(loader.checkLimit(click, config)).toBe(true)
+    delete loader.singleCD[cooldownKey]
+    loader.setLimit(click, config)
+    expect(loader.singleCD[cooldownKey]).toBeUndefined()
+    // groupCD 不豁免，照常写
+    expect(loader.groupCD[click.group_id]).toBe(true)
+  })
+
+  it('同文 1 秒节流不动：同一条点击第二次被挡', () => {
+    const click = makeEvent(`#kkk选集 ${liveSession().token} 3`)
+    installPatch()
+
+    expect(loader.checkLimit(click, config)).toBe(true)
+    expect(loader.checkLimit(click, config)).toBe(false)
+  })
+
+  it('groupCD 不动：群冷却在身时照样被挡', () => {
+    const click = makeEvent(`#kkk选集 ${liveSession().token} 3`)
+    loader.groupCD[click.group_id] = true
+    installPatch()
+
+    expect(loader.checkLimit(click, config)).toBe(false)
+  })
+
+  it('会话结束后同一条命令照旧受 singleCD 限制', () => {
+    const session = liveSession()
+    const click = makeEvent(`#kkk选集 ${session.token} 3`)
+    loader.singleCD[`${click.group_id}.${click.user_id}`] = true
+    installPatch()
+
+    expect(endEpisodeSession(session.token, SCOPE)).toBe(true)
+    expect(loader.checkLimit(click, config)).toBe(false)
   })
 })

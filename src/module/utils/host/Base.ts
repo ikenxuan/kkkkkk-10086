@@ -375,7 +375,8 @@ export class Base {
   }
 
   /**
-   * @param btn - 按钮数组
+   * TRSS 的 `segment.button(...data)` 每个实参是一行，所以多行键盘要展开传。
+   * @param btn - 按钮数组；元素是数组时每个元素算一行，否则整个数组是一行
    * @returns 返回按钮对象或null
    */
   // cSpell:ignore mkbutton
@@ -389,7 +390,7 @@ export class Base {
     }
 
     if (Version.BotName === 'TRSS-Yunzai') {
-      return segment.button(btn)
+      return Array.isArray(btn[0]) ? segment.button(...btn) : segment.button(btn)
     }
 
     return null

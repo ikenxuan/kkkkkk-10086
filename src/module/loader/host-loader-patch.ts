@@ -1,3 +1,4 @@
+import { isEpisodeSelectionCooldownExempt } from '@/module/platform/common/episode-selection'
 import { hasSupportedLinkInEvent } from '@/module/platform/supported-links'
 
 const PATCH_MARKER = Symbol.for('kkkkkk-10086.host-loader-patch')
@@ -183,7 +184,8 @@ const installValidatedLoader = (loader: HostLoader, warn?: WarnFn): HostLoaderPa
   const configFor = (event: unknown, config?: Record<string, unknown>): Record<string, unknown> | undefined => {
     if (!config || !isRecord(event) || !event.group_id) return config
     try {
-      return hasSupportedLinkInEvent(event as Parameters<typeof hasSupportedLinkInEvent>[0])
+      // 选集按钮排在链接判定前：对普通消息只是一次前缀锚定的正则，比链接候选扫描便宜，命中时消息里也不会有链接
+      return isEpisodeSelectionCooldownExempt(event) || hasSupportedLinkInEvent(event as Parameters<typeof hasSupportedLinkInEvent>[0])
         ? { ...config, singleCD: 0 }
         : config
     } catch {

@@ -11,11 +11,24 @@ vi.mock('../../src/module/platform/supported-links', () => ({
   hasSupportedLinkInEvent: linkMocks.hasSupportedLinkInEvent
 }))
 
+const selectionMocks = vi.hoisted(() => ({
+  isEpisodeSelectionCooldownExempt: vi.fn((event: { selection?: boolean, selectionExplode?: boolean }) => {
+    if (event.selectionExplode) throw new Error('selection detection exploded')
+    return event.selection === true
+  })
+}))
+
+vi.mock('../../src/module/platform/common/episode-selection', () => ({
+  isEpisodeSelectionCooldownExempt: selectionMocks.isEpisodeSelectionCooldownExempt
+}))
+
 import { installHostLoaderPatch, type HostLoaderPatchResult } from '../../src/module/loader/host-loader-patch'
 
 interface EventFixture {
   supported?: boolean
   explode?: boolean
+  selection?: boolean
+  selectionExplode?: boolean
   muted?: boolean
   group_id?: string
   user_id: string
@@ -320,8 +333,9 @@ describe('host loader patch', () => {
     const loader = new FakeHostLoader()
     install(loader)
     const groupCfg = { singleCD: 60000 }
-    const privateEvent = { ...event(true), group_id: undefined }
+    const privateEvent = { ...event(true), selection: true, group_id: undefined }
     linkMocks.hasSupportedLinkInEvent.mockClear()
+    selectionMocks.isEpisodeSelectionCooldownExempt.mockClear()
 
     loader.checkLimit(privateEvent, groupCfg)
     loader.setLimit(privateEvent, groupCfg)
@@ -329,6 +343,59 @@ describe('host loader patch', () => {
     expect(loader.checkConfigs[0]).toBe(groupCfg)
     expect(loader.setConfigs[0]).toBe(groupCfg)
     expect(linkMocks.hasSupportedLinkInEvent).not.toHaveBeenCalled()
+    expect(selectionMocks.isEpisodeSelectionCooldownExempt).not.toHaveBeenCalled()
+  })
+
+  it('选集按钮点在活会话上：checkLimit / setLimit 都拿到 singleCD 为 0 的副本，原配置不被改', () => {
+    const loader = new FakeHostLoader()
+    install(loader)
+    const groupCfg = { singleCD: 60000, groupCD: 3000, custom: 42 }
+    const click = { ...event(false), selection: true, raw_message: '#kkk选集 AbCdEf12 3' }
+    loader.singleCD['group.user'] = true
+
+    expect(loader.checkLimit(click, groupCfg)).toBe(true)
+    loader.setLimit(click, groupCfg)
+
+    expect(loader.checkConfigs).toEqual([{ singleCD: 0, groupCD: 3000, custom: 42 }])
+    expect(loader.setConfigs).toEqual([{ singleCD: 0, groupCD: 3000, custom: 42 }])
+    expect(loader.checkConfigs[0]).not.toBe(groupCfg)
+    expect(groupCfg).toEqual({ singleCD: 60000, groupCD: 3000, custom: 42 })
+  })
+
+  it('豁免成立时不再跑链接判定', () => {
+    const loader = new FakeHostLoader()
+    install(loader)
+    linkMocks.hasSupportedLinkInEvent.mockClear()
+    selectionMocks.isEpisodeSelectionCooldownExempt.mockClear()
+
+    loader.checkLimit({ ...event(false), selection: true }, { singleCD: 60000 })
+
+    expect(selectionMocks.isEpisodeSelectionCooldownExempt).toHaveBeenCalledOnce()
+    expect(linkMocks.hasSupportedLinkInEvent).not.toHaveBeenCalled()
+  })
+
+  it('豁免不成立时照旧走链接判定', () => {
+    const loader = new FakeHostLoader()
+    install(loader)
+    linkMocks.hasSupportedLinkInEvent.mockClear()
+
+    loader.checkLimit(event(true), { singleCD: 60000 })
+
+    expect(linkMocks.hasSupportedLinkInEvent).toHaveBeenCalledOnce()
+    expect(loader.checkConfigs).toEqual([{ singleCD: 0 }])
+  })
+
+  it('选集判定抛错时退回原配置，不炸分发', () => {
+    const loader = new FakeHostLoader()
+    install(loader)
+    const groupCfg = { singleCD: 60000 }
+    const explosive = { ...event(true), selectionExplode: true }
+
+    expect(() => loader.checkLimit(explosive, groupCfg)).not.toThrow()
+    expect(() => loader.setLimit(explosive, groupCfg)).not.toThrow()
+    expect(loader.checkConfigs[0]).toBe(groupCfg)
+    expect(loader.setConfigs[0]).toBe(groupCfg)
+    expect(loader.singleCD).toEqual({ 'group.user': true })
   })
 
   it('falls back to the original config when link detection throws', () => {

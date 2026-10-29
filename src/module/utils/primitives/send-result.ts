@@ -38,3 +38,20 @@ export const wasMessageSent = (status: unknown): boolean => {
 
   return true
 }
+
+/**
+ * 取宿主发送返回里的消息 id，供之后撤回。
+ *
+ * 与 {@link wasMessageSent} 读的是同一份返回形状：QQBot 的 message_id 是数组（且发成功也可能为空），
+ * 其它适配器是标量。这里只管「能撤回哪几条」，发没发出去仍以 wasMessageSent 为准。
+ * @param status `e.reply` 的返回值
+ * @returns 标量 → 一条；数组 → 去掉空值后逐个转字符串；其它（含 `{ error }`、false、undefined）→ 空数组
+ */
+export const getSentMessageIds = (status: unknown): string[] => {
+  const ids = isRecord(status) ? status.message_id : status
+  if (typeof ids === 'string' || typeof ids === 'number') return ids === '' || ids === 0 ? [] : [String(ids)]
+  if (!Array.isArray(ids)) return []
+  return ids
+    .filter((id): id is string | number => (typeof id === 'string' && id !== '') || (typeof id === 'number' && id !== 0))
+    .map(String)
+}
