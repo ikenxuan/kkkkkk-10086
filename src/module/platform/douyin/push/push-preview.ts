@@ -1,6 +1,7 @@
-import { Base, Common, Render } from '@/module/utils/index'
+import { Base, Common, Config, Render } from '@/module/utils/index'
 import { getDouyinID } from '@/module/platform/douyin/getid'
 import { buildDouyinLivePayload } from '@/module/platform/douyin/shared/live'
+import { buildDouyinWorkShareUrl, toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'
 import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/types'
 import { getDouyinWorkCoverUrl, type DouyinAweme } from '@/module/platform/douyin/work-type'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
@@ -32,6 +33,7 @@ interface DouyinUser {
 }
 
 interface PreviewAweme extends DouyinAweme {
+  aweme_id?: string
   desc?: string
   create_time?: number
   share_url?: string
@@ -81,13 +83,6 @@ const douyinId = (user: DouyinUser | { sec_uid?: string, nickname?: string } | u
   return record?.unique_id || record?.short_id || ''
 }
 
-/** 契约里 share_url 必填 string、模板拿它做二维码，所以最后一定要落到一个非空地址 */
-const buildWorkShareLink = (aweme: PreviewAweme | undefined, fallbackUrl: string): string => {
-  const videoId = aweme?.video?.play_addr?.uri
-  if (videoId) return `https://aweme.snssdk.com/aweme/v1/play/?video_id=${videoId}&ratio=1080p&line=0`
-  return aweme?.share_url || fallbackUrl
-}
-
 const pushTypeLabels: Record<PreviewListPushType, string> = {
   favorite: '喜欢列表',
   recommend: '推荐列表'
@@ -135,7 +130,7 @@ export class DouyinPushPreview extends Base {
       shouchang: Common.count(aweme.statistics?.collect_count),
       create_time: Common.convertTimestampToDateTime(aweme.create_time as number),
       avater_url: avatarUrl(user),
-      share_url: buildWorkShareLink(aweme, url),
+      share_url: await toDouyinShortUrl(buildDouyinWorkShareUrl(aweme, iddata.aweme_id, Config.douyin?.push?.shareType)),
       username: aweme.author?.nickname || user.nickname || '未知用户',
       抖音号: douyinId(user || aweme.author),
       粉丝: Common.count(user.follower_count),
@@ -184,7 +179,8 @@ export class DouyinPushPreview extends Base {
       shouchang: Common.count(aweme.statistics?.collect_count),
       create_time: Common.convertTimestampToDateTime(aweme.create_time as number),
       avater_url: avatarUrl(author),
-      share_url: buildWorkShareLink(aweme, aweme.share_url || url),
+      // 列表条目缺 aweme_id 时拼不出规范链接，沿用旧的 share_url 回退
+      share_url: aweme.aweme_id ? await toDouyinShortUrl(buildDouyinWorkShareUrl(aweme, aweme.aweme_id, Config.douyin?.push?.shareType)) : aweme.share_url || url,
       username: aweme.author?.nickname || author.nickname || '未知用户',
       抖音号: douyinId(author || aweme.author),
       粉丝: Common.count(author.follower_count),

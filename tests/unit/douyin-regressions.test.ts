@@ -34,6 +34,8 @@ const addAwemeCacheMock = vi.hoisted(() => vi.fn())
 const shouldFilterMock = vi.hoisted(() => vi.fn())
 const getDouyinIdMock = vi.hoisted(() => vi.fn<typeof getDouyinID>())
 const guardedDouyinDataMock = vi.hoisted(() => vi.fn())
+// 二维码短链单独计数，免得预览多签一次短链就打乱取数调用的次数断言
+const fetchShortUrlMock = vi.hoisted(() => vi.fn(async () => ({ data: { data: 'https://v.douyin.com/stub/' } })))
 
 // 方法名汇进同一个 spy：guard 表里的方法走 guardedDouyinDataMock，其余走 douyinDataMock；
 // fetchLiveRoomInfo 只在裸 fetcher（推送）侧进 guard 表，解析侧走 this.amagi.douyin
@@ -45,9 +47,11 @@ const BARE_GUARDED = vi.hoisted(() => new Set([
 ]))
 const makeFetcherStub = vi.hoisted(() => (guarded: Set<string>) => new Proxy({}, {
   get: (_target, method: string) => async (options: unknown) =>
-    guarded.has(method)
-      ? await guardedDouyinDataMock(method, options)
-      : await douyinDataMock(method, options)
+    method === 'fetchShortUrl'
+      ? await fetchShortUrlMock()
+      : guarded.has(method)
+        ? await guardedDouyinDataMock(method, options)
+        : await douyinDataMock(method, options)
 }))
 const amagiDouyinStub = vi.hoisted(() => makeFetcherStub(AMAGI_GUARDED))
 const bareDouyinFetcherStub = vi.hoisted(() => makeFetcherStub(BARE_GUARDED))
@@ -187,6 +191,7 @@ beforeEach(() => {
   configMock.douyin.push.shareType = 'download'
   configMock.getConfig.mockClear()
   douyinDataMock.mockReset()
+  fetchShortUrlMock.mockClear()
   douyinCommentsMock.mockReset()
   makeForwardMsgMock.mockReset()
   renderMock.mockReset()
@@ -963,6 +968,19 @@ describe('Douyin migration regressions', () => {
       number: 1
     })
     expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/dynamic', expect.objectContaining({ desc: 'work' }))
+  })
+
+  it('列表条目缺 aweme_id 时不签短链，二维码回退 share_url', async () => {
+    const url = 'https://douyin.test/user'
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'sec-1' }))
+    douyinDataMock.mockResolvedValue({ data: { user: { nickname: 'author' } } })
+    guardedDouyinDataMock.mockResolvedValue({ data: { aweme_list: [{ desc: 'work', share_url: 'https://www.iesdouyin.com/share/video/x/' }] } })
+    renderMock.mockResolvedValue('image')
+
+    await new DouyinPushPreview({} as never).renderList('recommend', url)
+
+    expect(fetchShortUrlMock).not.toHaveBeenCalled()
+    expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/dynamic', expect.objectContaining({ share_url: 'https://www.iesdouyin.com/share/video/x/' }))
   })
 
   it('previews live details through the guarded API wrapper', async () => {

@@ -209,7 +209,11 @@ beforeEach(() => {
   shouldFilterMock.mockResolvedValue(false)
   renderMock.mockResolvedValue([{ type: 'image' }])
   getDouyinIdMock.mockImplementation(async () => parseSucceeded({ type: 'one_work', is_mp4: true }))
-  douyinDataMock.mockResolvedValue(userProfile)
+  // fetchShortUrl 也落到这个 spy：默认让它抛，等价「签发失败回退原链接」，二维码断言照旧看原链接
+  douyinDataMock.mockImplementation(async (method: string) => {
+    if (method === 'fetchShortUrl') throw new Error('短链签发失败')
+    return userProfile
+  })
   guardedDouyinDataMock.mockResolvedValue({ data: { aweme_list: [] } })
 })
 
@@ -447,6 +451,42 @@ describe('抖音推送卡片的分享链接', () => {
 
       expect(renderedShareUrl()).toBe('https://www.douyin.com/article/work-1')
       expect(getLocationMock).not.toHaveBeenCalled()
+    })
+  }
+
+  it('短链签发成功时二维码用 v.douyin.com 短链，签发目标是原先的规范链接', async () => {
+    configMock.douyin.push.shareType = 'web'
+    douyinDataMock.mockImplementation(async (method: string) =>
+      method === 'fetchShortUrl' ? { data: { data: 'https://v.douyin.com/signed/' } } : userProfile
+    )
+
+    expect(await new DouYinpush().getdata({ 'post_work-1': sharePushItem(videoDetail()) } as never)).toBe(true)
+
+    expect(renderedShareUrl()).toBe('https://v.douyin.com/signed/')
+    expect(douyinDataMock).toHaveBeenCalledWith('fetchShortUrl', { target: 'https://www.douyin.com/video/work-1' })
+    expect(getLocationMock).not.toHaveBeenCalled()
+  })
+
+  // 预览卡与正式推送原先各有一套判据（预览只看 play_addr.uri 拼 snssdk），web 模式下两张卡的二维码会不一样
+  for (const shareType of ['web', 'download'] as const) {
+    it(`${shareType} 模式下 #测试抖音推送 预览卡与正式推送的二维码同值`, async () => {
+      configMock.douyin.push.shareType = shareType
+      const detail = sharePushItem(videoDetail()).Detail_Data
+      getDouyinIdMock.mockImplementation(async () => parseSucceeded({ type: 'one_work', aweme_id: 'work-1', is_mp4: true }))
+      douyinDataMock.mockImplementation(async (method: string) => {
+        if (method === 'fetchShortUrl') throw new Error('短链签发失败')
+        return method === 'parseWork' ? { data: { aweme_detail: detail } } : userProfile
+      })
+      const { DouyinPushPreview } = await import('../../src/module/platform/douyin/push/push-preview')
+
+      expect(await new DouYinpush().getdata({ 'post_work-1': sharePushItem(videoDetail()) } as never)).toBe(true)
+      expect(await new DouyinPushPreview({} as never).renderWork('https://v.douyin.com/short-link/')).toMatchObject({ ok: true })
+
+      const [pushCall, previewCall] = renderMock.mock.calls
+      expect(previewCall?.[1]?.share_url).toBe(pushCall?.[1]?.share_url)
+      expect(pushCall?.[1]?.share_url).toBe(shareType === 'web'
+        ? 'https://www.douyin.com/video/work-1'
+        : 'https://aweme.snssdk.com/aweme/v1/play/?video_id=video-uri&file_id=FID-1')
     })
   }
 })

@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   loggerError: vi.fn(),
   processImageUrl: vi.fn(),
   render: vi.fn(),
+  renderWorkImage: vi.fn(),
+  fetchShortUrl: vi.fn(),
   uploadFile: vi.fn(),
   config: {
     getConfig: vi.fn(() => ({ sendContent: ['info', 'comment', 'video'] })),
@@ -107,10 +109,14 @@ vi.mock('../../src/module/utils/index', async () => {
   }
 })
 
-// douyin.ts 只从这里取 buildAmagiRequestConfig，fetcher 走的是 Base 上的 amagi
+// 取数走 Base 上的 amagi；裸 fetcher 只有短链签发（shared/share-url）在用，给成可计数的同一个 spy
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
-  douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
+  douyinFetcher: new Proxy({}, { get: (_target, method) => method === 'fetchShortUrl' ? mocks.fetchShortUrl : vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
+}))
+
+vi.mock('../../src/module/platform/douyin/parse/render', () => ({
+  renderWorkImage: mocks.renderWorkImage
 }))
 
 vi.mock('../../src/module/platform/douyin/parse/danmaku', () => ({
@@ -284,6 +290,28 @@ describe('Douyin one_work media tasks', () => {
     })
     mocks.burnDouyinDanmaku.mockResolvedValue(false)
     mocks.legacyBurnDanmaku.mockResolvedValue(false)
+    mocks.config.douyin.videoInfoMode = 'text'
+    mocks.renderWorkImage.mockResolvedValue([])
+    // 默认签发失败，二维码回退原链接
+    mocks.fetchShortUrl.mockRejectedValue(new Error('短链签发失败'))
+  })
+
+  it('详情图与评论图都要二维码时，同一次解析只签发一次短链，两张图拿到同一个值', async () => {
+    mocks.config.douyin.videoInfoMode = 'image'
+    mocks.renderWorkImage.mockResolvedValue(['rendered-work'])
+    mocks.fetchShortUrl.mockResolvedValue({ data: { data: 'https://v.douyin.com/once/' } })
+    const parser = new DouYin(
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
+      { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+      {}
+    )
+
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
+
+    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=video-uri' }, {})
+    expect(mocks.renderWorkImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ shareLink: 'https://v.douyin.com/once/' }))
+    const commentCall = mocks.render.mock.calls.find(([route]) => route === 'douyin/comment')
+    expect(commentCall?.[1]).toMatchObject({ share_url: 'https://v.douyin.com/once/' })
   })
 
   it('shares one emoji lookup between danmaku burning and comment rendering, then falls back to the original video', async () => {

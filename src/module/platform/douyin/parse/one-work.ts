@@ -14,6 +14,7 @@ import { douyinComments } from './comments'
 import { renderWorkImage } from './render'
 import { isDouyinArticle, isDouyinVideo } from '@/module/platform/douyin/work-type'
 import { buildDouyinPlayUrl, collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
+import { toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'
 import fs from 'fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -116,6 +117,8 @@ interface DouyinOneWorkContext {
   video: DouyinVideo | null
   cover: string
   videoSent: boolean
+  /** 详情图与评论图二维码共用的短链签发；两条支线并发，存 Promise 才能合成一次请求 */
+  shareUrl?: Promise<string>
 }
 
 /**
@@ -408,6 +411,21 @@ const pickWorkVideoSource = (ctx: DouyinOneWorkContext): void => {
 }
 
 /**
+ * 详情图与评论图二维码的短链，同一次解析只签发一次（上游两处各调一次，本仓合并）。
+ * 只能在 pickWorkVideoSource 之后调：视频分支读的是它写好的 selectedVideo。
+ * @param ctx - 本次解析的可变上下文，签发结果挂在它上面随它释放
+ * @returns 短链；签发失败时是原链接
+ */
+const workShortUrl = (ctx: DouyinOneWorkContext): Promise<string> => {
+  const aweme = ctx.VideoData.data.aweme_detail
+  ctx.shareUrl ??= toDouyinShortUrl(ctx.isVideo
+    ? buildDouyinPlayUrl(ctx.selectedVideo?.play_addr ?? aweme.video.play_addr) ||
+      `https://www.douyin.com/video/${aweme.aweme_id}`
+    : `https://www.douyin.com/${ctx.isArticle ? 'article' : 'note'}/${aweme.aweme_id}`)
+  return ctx.shareUrl
+}
+
+/**
  * 不看作品类型，只看开关：renderWorkImage 是图集/文章信息图的唯一入口，加 isVideo 守卫会让它们没封面
  * @param ctx - 本次解析的可变上下文
  * @param io - 发送与判型标记
@@ -456,10 +474,7 @@ const buildVideoInfoTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (()
           Detail_Data: userProfile ? { ...aweme, user_info: { data: { user: userProfile } } } : aweme,
           create_time: aweme.create_time,
           // 页脚二维码：视频从选中那一路的 play_addr 拼（顶层默认档 + ratio=1080p 会让扫码拿到另一条流）；非视频用规范短链
-          shareLink: ctx.isVideo
-            ? buildDouyinPlayUrl(ctx.selectedVideo?.play_addr ?? aweme.video.play_addr) ||
-              `https://www.douyin.com/video/${aweme.aweme_id}`
-            : `https://www.douyin.com/${ctx.isArticle ? 'article' : 'note'}/${aweme.aweme_id}`,
+          shareLink: await workShortUrl(ctx),
           dynamicTypeLabel: ctx.isArticle ? '文章作品' : ctx.isVideo ? '视频作品' : io.flags.is_slides ? '合辑作品' : '图文作品',
           // 关了 autoResolution 时没有「选中」这回事，selectedVideo 留 undefined，卡片就不印清晰度
           videoSource: ctx.selectedVideo
@@ -622,10 +637,7 @@ const buildCommentTask = (
               ? aweme.statistics.comment_count ?? 0
               : commentsResult.CommentsData.length,
             // 判型不能用 is_mp4：`modal_id=` 链接在 getid 里被硬编码成 true，图集照它去读 video.play_addr 会抛
-            share_url: ctx.isVideo
-              ? buildDouyinPlayUrl(ctx.selectedVideo?.play_addr ?? aweme.video.play_addr) ||
-                `https://www.douyin.com/video/${aweme.aweme_id}`
-              : `https://www.douyin.com/${ctx.isArticle ? 'article' : 'note'}/${aweme.aweme_id}`,
+            share_url: await workShortUrl(ctx),
             VideoSize: ctx.mp4size,
             VideoFPS: ctx.FPS,
             ImageLength: ctx.imagenum,

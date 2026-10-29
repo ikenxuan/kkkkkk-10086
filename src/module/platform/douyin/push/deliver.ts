@@ -5,7 +5,8 @@ import type { DouyinPushType } from '@/types/database'
 import type { DouyinIdData } from '@/module/platform/douyin/getid'
 // 不从 '@/module/platform/douyin/index' 取：那个 barrel 在单测里被整体替身掉，漏导出一个符号就静默变成 undefined
 import { getDouyinID } from '@/module/platform/douyin/getid'
-import { buildDouyinPlayUrl, collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
+import { collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
+import { buildDouyinWorkShareUrl, toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'
 import { buildDouyinWorkImageMessages } from '@/module/platform/douyin/shared/work-images'
 import type { FileInfo } from '@/types/platform'
 import { buildDouyinFavoritePayload, buildDouyinRecommendPayload } from './list-card'
@@ -137,16 +138,7 @@ const renderPushCard = async (awemeId: string, pushItem: DouyinPushItem): Promis
         webRid: Detail_Data.room_data?.owner?.web_rid || liveItem?.owner?.web_rid || ''
       }))
     } else {
-      const workPageUrl = `https://www.douyin.com/video/${actualAwemeId}`
-      // 一律用无追踪参数的规范短链：跟完 share_url 的 302 只是多出一串追踪参数，白搭一次请求还拉高二维码密度
-      const shareUrl = isArticle
-        ? `https://www.douyin.com/article/${actualAwemeId}`
-        : isImage
-          ? `https://www.douyin.com/note/${actualAwemeId}`
-          : Config.douyin?.push?.shareType === 'web'
-            ? workPageUrl
-            // 直链模式让扫码直接拿到视频流；接口没给 play_addr 时退回作品页，模板契约的 share_url 不接受空串
-            : buildDouyinPlayUrl(workData.video?.play_addr) || workPageUrl
+      const shareUrl = await toDouyinShortUrl(buildDouyinWorkShareUrl(workData, actualAwemeId, Config.douyin?.push?.shareType))
 
       // 喜欢/推荐列表有专用卡片：通用卡只有一个作者区，装不下「甲喜欢了乙的作品」里的甲，source_user_info 就是甲（订阅者）
       if (pushType === 'favorite' || pushType === 'recommend') {

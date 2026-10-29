@@ -56,7 +56,8 @@ const mocks = vi.hoisted(() => ({
   botMakeForwardMsg: vi.fn(),
   shouldFilter: vi.fn(),
   addAwemeCache: vi.fn(),
-  updateLiveStatus: vi.fn()
+  updateLiveStatus: vi.fn(),
+  fetchShortUrl: vi.fn()
 }))
 
 vi.mock('../../src/module/utils/index', () => ({
@@ -109,8 +110,9 @@ vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoTipMessage: vi.fn()
 }))
 
+// 显式给出 fetchShortUrl：替身成 {} 时调用抛 TypeError 被吞成「回退」，签发路径等于没测
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
-  douyinFetcher: {},
+  douyinFetcher: { fetchShortUrl: mocks.fetchShortUrl },
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
@@ -279,6 +281,8 @@ beforeEach(() => {
     title
   }))
   mocks.botMakeForwardMsg.mockImplementation(async (nodes: unknown[]) => ({ type: 'miao-forward', nodes }))
+  // 默认签发失败，卡片二维码回退原链接；只有专门测短链的用例才改成成功
+  mocks.fetchShortUrl.mockRejectedValue(new Error('短链签发失败'))
 })
 
 const run = async (data: Record<string, unknown>) => await new DouYinpush().getdata(data as never)
@@ -467,6 +471,15 @@ describe('视频作品的二次解析', () => {
 
     expect(hostLogger.error).toHaveBeenCalledExactlyOnceWith(failure)
     expect(mocks.addAwemeCache).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', 'group-1', 'post')
+  })
+
+  it('短链签发成功：卡片 share_url 是短链，签发目标是播放直链', async () => {
+    mocks.fetchShortUrl.mockResolvedValueOnce({ data: { data: 'https://v.douyin.com/short/' } })
+
+    await runWork(workDetail())
+
+    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=v-uri' }, {})
+    expect(mocks.render).toHaveBeenCalledExactlyOnceWith('douyin/dynamic', expect.objectContaining({ share_url: 'https://v.douyin.com/short/' }))
   })
 
   it('parsedynamic 关闭时只发卡、不下载，已推标记照写', async () => {
@@ -786,6 +799,13 @@ describe('文章与直播', () => {
     expect(mocks.downloadVideo).not.toHaveBeenCalled()
     expect(mocks.buildImages).not.toHaveBeenCalled()
     expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
+  })
+
+  it('直播卡片不签发短链', async () => {
+    await run({ 'live_sec-1': liveItem() })
+
+    expect(mocks.render).toHaveBeenCalledOnce()
+    expect(mocks.fetchShortUrl).not.toHaveBeenCalled()
   })
 
   it('直播条目不走过滤判定', async () => {
