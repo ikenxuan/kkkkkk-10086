@@ -67,6 +67,8 @@ export interface VideoDownloadOptions {
   resource?: string
   /** 下载前实测候选地址速度，按结果重排。由平台层按自己的开关决定，见 `utils/Network/CdnProbe.ts` */
   probeCdn?: boolean
+  /** 媒体支线守卫超时时 abort 的信号：已取消就不下载、下完也不再交给上传；推送等没有守卫的调用点不传 */
+  signal?: AbortSignal
 }
 
 export interface DownloadFileOptions {
@@ -82,6 +84,8 @@ export interface DownloadFileOptions {
   resource?: string
   /** 测速开关，见 {@link VideoDownloadOptions.probeCdn} */
   probeCdn?: boolean
+  /** 取消信号，见 {@link VideoDownloadOptions.signal}；已取消时抛出它的 reason */
+  signal?: AbortSignal
 }
 
 export interface ApiErrorRecord extends Record<string, unknown> {

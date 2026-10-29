@@ -88,6 +88,8 @@ const createShardServer = (
 
   server.request = (async (config: { headers?: Record<string, unknown>, signal?: AbortSignal }) => {
     server.requests += 1
+    // 照真实 axios：拿着已经取消的 signal 发请求当场抛 ERR_CANCELED，不照做的话「取消后又重试」那一次会一直挂着
+    if (config.signal?.aborted) throw Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' })
     const match = String(config.headers?.Range ?? '').match(/bytes=(\d+)-(\d+)/)
     const start = Number(match?.[1] ?? 0)
     const end = Number(match?.[2] ?? total - 1)
@@ -611,5 +613,67 @@ describe('分片重试对状态码的判定', () => {
 
   it('认不出状态码的网络错仍然重试', async () => {
     expect(await countAttempts(httpError({ code: 'ECONNRESET' }), 1)).toBe(2)
+  })
+})
+
+describe('调用方取消', () => {
+  const TOTAL = 4096
+  const reason = new Error('caller gave up')
+
+  const partFiles = (): string[] => readdirSync(workspace).filter(name => name.endsWith('.part'))
+
+  /**
+   * 给「应当一瞬间落定」的场合加一个**真实**时钟的上限：取消没接上时分片流一直挂着，要炸成一个能读的值。
+   *
+   * @param run 被测的那次分片下载
+   * @param ms 上限毫秒数
+   */
+  const settleWithin = async (run: RunHandle, ms = 2000): Promise<unknown> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const hung = new Promise<'hung'>(resolve => { timer = setTimeout(() => resolve('hung'), ms) })
+    try {
+      const outcome = await Promise.race([run.outcome, hung])
+      return outcome === 'hung' ? outcome : outcome.status === 'rejected' ? outcome.error : outcome
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  it('进来时已经取消：一个分片请求都不发，也不建临时文件', async () => {
+    const server = createShardServer(TOTAL)
+    const controller = new AbortController()
+    controller.abort(reason)
+
+    const run = startMultipart(server, { total: TOTAL, maxRetries: 2, signal: controller.signal })
+    try {
+      expect(await settleWithin(run)).toBe(reason)
+      expect(server.requests).toBe(0)
+      expect(partFiles()).toEqual([])
+    } finally {
+      finishAllShards(server)
+      await run.outcome
+    }
+  })
+
+  it('下到一半取消：分片不再重试，临时文件清掉，抛出的就是调用方的取消原因', async () => {
+    const server = createShardServer(TOTAL)
+    const controller = new AbortController()
+    const run = startMultipart(server, { total: TOTAL, maxRetries: 2, signal: controller.signal })
+    await server.waitForShards(2)
+    try {
+      const first = server.shards[0] as Shard
+      first.stream.push(Buffer.alloc(16, 1))
+      first.pushed += 16
+      controller.abort(reason)
+
+      expect(await settleWithin(run)).toBe(reason)
+      // ERR_CANCELED 没有状态码，按 isRetryable 会被当成可重试；每个分片恰好问过一次才说明没重来
+      expect(server.requests).toBe(server.shards.length)
+      expect(existsSync(run.filepath)).toBe(false)
+      expect(partFiles()).toEqual([])
+    } finally {
+      finishAllShards(server)
+      await run.outcome
+    }
   })
 })

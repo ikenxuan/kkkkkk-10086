@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -51,6 +52,32 @@ vi.mock('../../src/module/utils/Network/MultipartDownloader', async importOrigin
   ...(await importOriginal<typeof import('../../src/module/utils/Network/MultipartDownloader')>()),
   downloadMultipart: multipart.download
 }))
+
+/** 外部工具同理：参数构造和子进程收场在 external-downloader 里测，这里只看 pipeline 交下去什么；工具探测换掉是为了不真 spawn */
+const external = vi.hoisted(() => ({
+  resolve: vi.fn<(configured: unknown) => Promise<'builtin' | 'curl' | 'wget'>>(),
+  download: vi.fn<(tool: string, options: Record<string, unknown>) => Promise<{ filepath: string, totalBytes: number }>>()
+}))
+
+vi.mock('../../src/module/utils/Network/ExternalDownloader', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/Network/ExternalDownloader')>()),
+  resolveDownloadTool: external.resolve,
+  downloadWithTool: external.download
+}))
+
+/** 只记账不换实现：「取消不算节点失败」要直接数调用次数，惩罚期查得到的只是其中一部分后果 */
+const cdnFailures = vi.hoisted(() => ({ list: [] as string[] }))
+
+vi.mock('../../src/module/utils/Network/CdnRegistry', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/Network/CdnRegistry')>()
+  return {
+    ...actual,
+    reportCdnFailure: (...args: Parameters<typeof actual.reportCdnFailure>) => {
+      cdnFailures.list.push(String(args[1]))
+      actual.reportCdnFailure(...args)
+    }
+  }
+})
 
 import {
   isCdnHostPenalized,
@@ -174,6 +201,10 @@ interface RunOptions {
    * `stop` 记下参数就立刻给出成功 —— 只想看「这一次尝试交给重试的是什么」时用它。
    */
   retry?: 'recurse' | 'stop'
+  /** 调用方的取消信号，即 `Networks` 构造时收到的那一个 */
+  signal?: AbortSignal
+  /** 每次进 `retry` 时先调它，用来在「上一次尝试已收尾、下一次还没开始」那一刻取样 */
+  onRetry?: () => void
 }
 
 const startPipeline = (server: FakeServer, run: RunOptions): PipelineRun => {
@@ -191,7 +222,9 @@ const startPipeline = (server: FakeServer, run: RunOptions): PipelineRun => {
     maxRetries: run.maxRetries ?? 0,
     filepath,
     downloadBucket: 'douyin',
+    signal: run.signal,
     retry: async (retryCount, options) => {
+      run.onRetry?.()
       retries.push({ retryCount, options })
       if (run.retry === 'stop') return { filepath, totalBytes: 0 }
       return await attemptDownloadStream(context, () => {}, retryCount, options)
@@ -233,6 +266,11 @@ beforeEach(() => {
   probe.order.mockImplementation(async urls => [...urls])
   multipart.download.mockReset()
   multipart.download.mockResolvedValue({ filepath: 'multipart', totalBytes: 0 })
+  external.resolve.mockReset()
+  external.resolve.mockResolvedValue('builtin')
+  external.download.mockReset()
+  external.download.mockResolvedValue({ filepath: 'external', totalBytes: 0 })
+  cdnFailures.list.length = 0
   waits.list.length = 0
   logs.warn.length = 0
   logs.debug.length = 0
@@ -603,5 +641,213 @@ describe('分片下载也套同一道门控', () => {
     expect(multipart.download).toHaveBeenCalledWith(
       expect.objectContaining({ slowFloorBytesPerSecond: expected })
     )
+  })
+})
+
+/** Range 探测应答：206 加一条合法 content-range，`total` 决定落进哪条下载路的体积门槛 */
+const rangeProbeReply = (total: number): Reply => ({
+  kind: 'body',
+  bytes: Buffer.alloc(1),
+  status: 206,
+  headers: { 'content-range': `bytes 0-0/${total}` }
+})
+
+/** 外部工具的体积门槛默认 64MB（`externalMinBytes`），探测报的总长要越过它才交给工具 */
+const EXTERNAL_TOTAL = 128 * 1024 * 1024
+
+/** 落定成拒绝时取出错误，否则原样返回结果：`toBe(reason)` 失败时 diff 里直接看得到实际落定成了什么 */
+const rejectionOf = (outcome: Awaited<PipelineRun['outcome']>): unknown =>
+  outcome.status === 'rejected' ? outcome.error : outcome
+
+/**
+ * 给「应当一瞬间落定」的场合加一个**真实**时钟的上限。
+ *
+ * 取消没接上时被测代码会一直挂着（手动流不收尾），挂住要炸成一个能读的值，而不是干等 testTimeout。
+ *
+ * @param promise 被测的落定结果
+ * @param ms 上限毫秒数
+ */
+const settleWithin = async <T>(promise: Promise<T>, ms = 2000): Promise<T | 'hung'> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hung = new Promise<'hung'>(resolve => { timer = setTimeout(() => resolve('hung'), ms) })
+  try {
+    return await Promise.race([promise, hung])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// 调用方 signal 就是媒体支线守卫超时时 abort 的那一个；取消之后再换地址重下，等于超时白判
+describe('调用方取消', () => {
+  const reason = new Error('caller gave up')
+
+  it('进来时已经取消：测速、Range 探测、下载一个请求都不发', async () => {
+    config.upload = { downloadMultiThread: true }
+    external.resolve.mockResolvedValue('curl')
+    const server = createServer([rangeProbeReply(EXTERNAL_TOTAL)])
+    const controller = new AbortController()
+    controller.abort(reason)
+
+    const run = startPipeline(server, {
+      url: URL_A,
+      options: { candidates: [URL_B], probeCdn: true },
+      maxRetries: 2,
+      signal: controller.signal
+    })
+    const outcome = await run.outcome
+
+    expect(rejectionOf(outcome)).toBe(reason)
+    expect(server.requests).toEqual([])
+    expect(probe.order).not.toHaveBeenCalled()
+    expect(multipart.download).not.toHaveBeenCalled()
+    expect(external.download).not.toHaveBeenCalled()
+    expect(run.retries).toEqual([])
+  })
+
+  it('内建流下到一半取消：不重试、不记地址簿，抛出的就是调用方的取消原因', async () => {
+    const server = createServer([{ kind: 'manual', headers: { 'content-length': '4096' } }])
+    const controller = new AbortController()
+    const run = startPipeline(server, {
+      url: URL_A,
+      options: { candidates: [URL_B] },
+      maxRetries: 2,
+      signal: controller.signal,
+      retry: 'stop'
+    })
+    await server.waitForStream(1)
+    const stream = server.streams[0] as ManualStream
+    try {
+      stream.push(Buffer.alloc(1024, 1))
+      controller.abort(reason)
+
+      const outcome = await settleWithin(run.outcome)
+
+      expect(outcome === 'hung' ? 'hung' : rejectionOf(outcome)).toBe(reason)
+      expect(run.retries).toEqual([])
+      expect(cdnFailures.list).toEqual([])
+      expect(waits.list).toEqual([])
+      expect(logs.warn.filter(line => line.includes('重试'))).toEqual([])
+      expect(server.requests).toHaveLength(1)
+    } finally {
+      // 取消没接上时流还挂着，收个尾免得它拖到别的用例里
+      if (!stream.destroyed) stream.push(null)
+    }
+  })
+
+  it('每次尝试收尾时都摘掉挂在调用方 signal 上的 listener，重试链不叠', async () => {
+    const server = createServer([{ kind: 'fail', error: httpFailure(404) }])
+    const controller = new AbortController()
+    const listenerCounts: number[] = []
+    const run = startPipeline(server, {
+      url: URL_A,
+      options: { candidates: [URL_B, URL_C] },
+      maxRetries: 2,
+      signal: controller.signal,
+      onRetry: () => { listenerCounts.push(getEventListeners(controller.signal, 'abort').length) },
+      retry: 'recurse'
+    })
+
+    await run.outcome
+
+    expect(urlsOf(server)).toEqual([URL_A, URL_B, URL_C])
+    expect(listenerCounts).toEqual([0, 0])
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it('分片路收到同一个 signal，分片里取消也不重试', async () => {
+    config.upload = { downloadMultiThread: true }
+    const server = createServer([rangeProbeReply(MULTIPART_MIN_SIZE)])
+    const controller = new AbortController()
+    multipart.download.mockImplementation(async options => {
+      const { signal } = options as { signal?: AbortSignal }
+      if (signal === undefined) throw new Error('分片路没收到 signal')
+      controller.abort(reason)
+      signal.throwIfAborted()
+      return { filepath: 'multipart', totalBytes: 0 }
+    })
+
+    const run = startPipeline(server, { url: URL_A, maxRetries: 2, signal: controller.signal, retry: 'stop' })
+    const outcome = await run.outcome
+
+    const [options] = multipart.download.mock.calls[0] ?? []
+    expect((options as { signal?: AbortSignal } | undefined)?.signal).toBe(controller.signal)
+    expect(rejectionOf(outcome)).toBe(reason)
+    expect(run.retries).toEqual([])
+  })
+
+  it('外部工具收到同一个 signal，被它掐掉后不重试、不记地址簿', async () => {
+    external.resolve.mockResolvedValue('curl')
+    const server = createServer([rangeProbeReply(EXTERNAL_TOTAL)])
+    const controller = new AbortController()
+    external.download.mockImplementation(async (_tool, options) => {
+      if (options.signal === undefined) throw new Error('外部工具没收到 signal')
+      controller.abort(reason)
+      // 照实摆子进程被 SIGTERM 掐掉之后的形状：exitCode 为 null，stderr 没有状态码
+      throw Object.assign(new Error('curl 下载失败（退出码 未知）'), {
+        code: 'KKK_EXTERNAL_DOWNLOAD_FAILED', exitCode: null, slow: false, stderr: ''
+      })
+    })
+
+    const run = startPipeline(server, {
+      url: URL_A,
+      options: { candidates: [URL_B] },
+      maxRetries: 2,
+      signal: controller.signal,
+      retry: 'stop'
+    })
+    const outcome = await run.outcome
+
+    expect(external.download.mock.calls[0]?.[1].signal).toBe(controller.signal)
+    expect(rejectionOf(outcome)).toBe(reason)
+    expect(run.retries).toEqual([])
+    expect(cdnFailures.list).toEqual([])
+  })
+})
+
+/**
+ * 外部工具的低速参数。
+ *
+ * 末次尝试不判低速与内建流同理（判死就换地址从 0 重来，慢线路永远下不完）；curl 不设 `--max-time`，
+ * 所以末次只留一道防卡死的下限；wget 自带 `--read-timeout 60`，末次什么都不用给。
+ */
+describe('外部工具的低速参数按重试预算给', () => {
+  const runExternal = async (tool: 'curl' | 'wget', maxRetries: number, retryCount: number): Promise<Record<string, unknown>> => {
+    external.resolve.mockResolvedValue(tool)
+    const server = createServer([rangeProbeReply(EXTERNAL_TOTAL)])
+    const run = startPipeline(server, { url: URL_A, maxRetries, retryCount, retry: 'stop' })
+
+    expect((await run.outcome).status).toBe('resolved')
+    const call = external.download.mock.calls[0]
+    expect(call?.[0]).toBe(tool)
+    return call?.[1] ?? {}
+  }
+
+  it.each(['curl', 'wget'] as const)('还有重试预算：%s 照旧拿默认地板速与持续窗口', async tool => {
+    expect(await runExternal(tool, 2, 0)).toMatchObject({
+      slowFloorBytesPerSecond: DEFAULT_SLOW_FLOOR_BYTES,
+      slowSustainMs: DEFAULT_SUSTAIN_MS
+    })
+  })
+
+  it('末次尝试：curl 只留 1 B/s 持续 30 秒，与内建流 30 秒零字节看守同一个窗口', async () => {
+    expect(await runExternal('curl', 2, 2)).toMatchObject({
+      slowFloorBytesPerSecond: 1,
+      slowSustainMs: 30_000
+    })
+  })
+
+  it('末次尝试：wget 地板速给 0，不判低速，断流交给它自己的 --read-timeout', async () => {
+    expect(await runExternal('wget', 2, 2)).toMatchObject({ slowFloorBytesPerSecond: 0 })
+  })
+
+  it.each([
+    ['curl', 0],
+    ['curl', 2],
+    ['wget', 0],
+    ['wget', 2]
+  ] as const)('用户关掉低速判定时 %s 第 %d 次尝试一律给 0', async (tool, retryCount) => {
+    config.upload = { downloadSlowRestart: false }
+
+    expect(await runExternal(tool, 2, retryCount)).toMatchObject({ slowFloorBytesPerSecond: 0 })
   })
 })

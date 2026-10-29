@@ -157,6 +157,8 @@ vi.mock('@karinjs/md-html', () => ({
 }))
 
 import { DouYin } from '../../src/module/platform/douyin/parse/douyin'
+import { Common } from '../../src/module/utils/index'
+import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS } from '../../src/module/utils/parse/media-tasks'
 import hostCommon from '../../src/runtime/common'
 
 /**
@@ -554,5 +556,77 @@ describe('Douyin one_work media tasks', () => {
         expect.anything()
       )
     })
+  })
+
+  // 守卫判超时之后 abort 的 signal 要到下载层；替身下载故意等超时之后才回，摆出「刚下完就超时」那段窗口
+  it('视频支线超时：下载收到已 abort 的 signal，晚到的原片不再上传，也不回落去下原视频', async () => {
+    mocks.burnDouyinDanmaku.mockResolvedValue(true)
+    let finishDownload: () => void = () => {}
+    let downloadSignal: unknown
+    mocks.downloadFile.mockImplementation(async (_url: string, options: { signal?: AbortSignal }) => {
+      downloadSignal = options.signal
+      await new Promise<void>(resolve => { finishDownload = resolve })
+      return { filepath: 'tmp/input.mp4' }
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const parser = new DouYin(
+        { reply: vi.fn().mockResolvedValue(sentOk()) },
+        { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+        { forceBurnDanmaku: true }
+      )
+      const execution = parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })
+      await vi.waitFor(() => expect(mocks.downloadFile).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS)
+      await execution
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(downloadSignal).toBeInstanceOf(AbortSignal)
+    expect((downloadSignal as AbortSignal).aborted).toBe(true)
+
+    finishDownload()
+    // 烧好的结果文件与原片一起删掉，和 HEAD「烧录失败」那条路的清理一致
+    await vi.waitFor(() => expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith(expect.stringMatching(/Douyin_Danmaku_/), true))
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(mocks.uploadFile).not.toHaveBeenCalled()
+    expect(mocks.downloadVideo).not.toHaveBeenCalled()
+    expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith('tmp/input.mp4', true)
+    expect(mocks.loggerError.mock.calls.filter(([message]) => String(message).includes('视频下载、弹幕烧录与发送任务失败'))).toHaveLength(1)
+  })
+
+  // 替身照真实 downloadFile 的形状：被取消就抛 signal.reason
+  it('视频支线超时：被取消的烧弹幕下载不再打「将发送原视频」，失败只由守卫记一条', async () => {
+    mocks.downloadFile.mockImplementation(async (_url: string, options: { signal?: AbortSignal }) => {
+      const signal = options.signal
+      if (!signal) throw new Error('烧弹幕下载没收到 signal')
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      throw signal.reason
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const parser = new DouYin(
+        { reply: vi.fn().mockResolvedValue(sentOk()) },
+        { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+        { forceBurnDanmaku: true }
+      )
+      const execution = parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })
+      await vi.waitFor(() => expect(mocks.downloadFile).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS)
+      await execution
+    } finally {
+      vi.useRealTimers()
+    }
+    // 守卫判完失败后支线还在收尾，剩下的全是微任务，一个 setImmediate 就排干
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(vi.mocked(logger.warn).mock.calls.filter(([message]) => String(message).includes('将发送原视频'))).toEqual([])
+    expect(mocks.downloadVideo).not.toHaveBeenCalled()
+    expect(mocks.uploadFile).not.toHaveBeenCalled()
+    expect(mocks.loggerError.mock.calls.filter(([message]) => String(message).includes('视频下载、弹幕烧录与发送任务失败'))).toHaveLength(1)
   })
 })

@@ -318,4 +318,29 @@ describe('KuaiShou.parse media tasks', () => {
     expect(options.timeoutMs).toBeUndefined()
     expect(VIDEO_DOWNLOAD_TIMEOUT_MS).toBeGreaterThan(60_000)
   })
+
+  // 快手经 downloadVideo 上传，「已 abort 就不上传」由 download-cancel 用例钉住；这里钉的是守卫的 signal 原样交到了它手上
+  it('视频支线超时：downloadVideo 收到守卫已 abort 的 signal，失败只记一条', async () => {
+    let downloadSignal: unknown
+    downloadVideoMock.mockImplementation(async (_event: unknown, options: { signal?: AbortSignal }) => {
+      downloadSignal = options.signal
+      if (!options.signal) return false
+      await new Promise(resolve => options.signal!.addEventListener('abort', resolve, { once: true }))
+      return false
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const execution = new KuaiShou(createEvent()).parse(buildVideoData())
+      await vi.waitFor(() => expect(downloadVideoMock).toHaveBeenCalledTimes(1))
+      await vi.advanceTimersByTimeAsync(VIDEO_DOWNLOAD_TIMEOUT_MS)
+      await execution
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(downloadSignal).toBeInstanceOf(AbortSignal)
+    expect((downloadSignal as AbortSignal).aborted).toBe(true)
+    expect(loggerMock.error.mock.calls.filter(([message]) => String(message).includes('[快手] 视频下载与发送任务失败'))).toHaveLength(1)
+  })
 })

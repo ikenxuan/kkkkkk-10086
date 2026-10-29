@@ -35,6 +35,8 @@ export interface NetworkRequestOptions {
   proxy?: AxiosProxyConfig | false
   /** 显式指定记入哪个平台的连接预算桶；缺省由 `withDownloadBucket()` 铺的 AsyncLocalStorage 上下文决定。 */
   downloadBucket?: string
+  /** 只作用于 {@link Networks.downloadStream}：调用方的取消信号，三条下载路都认，取消后直接抛、不换地址重试 */
+  signal?: AbortSignal
 }
 
 export class Networks {
@@ -53,6 +55,7 @@ export class Networks {
   readonly httpAgent: http.Agent
   readonly httpsAgent: https.Agent
   readonly downloadBucket: string | undefined
+  readonly signal: AbortSignal | undefined
 
   constructor (data: NetworkRequestOptions) {
     this.headers = data.headers || {}
@@ -66,6 +69,7 @@ export class Networks {
     // `??` 而不是 `||`：`maxRetries: 0`（「一次就够，别重试」）用 `||` 会静默变成 3
     this.maxRetries = data.maxRetries ?? 3
     this.downloadBucket = data.downloadBucket
+    this.signal = data.signal
     this.userAgent = getRandomUserAgent()
     this.proxy = resolveProxy(Config.request?.proxy)
 
@@ -236,6 +240,7 @@ export class Networks {
         maxRetries: this.maxRetries,
         filepath: this.filepath,
         downloadBucket: this.downloadBucket,
+        signal: this.signal,
         retry: async (nextRetryCount, nextOptions) =>
           await this.downloadStream(progressCallback, nextRetryCount, nextOptions)
       },

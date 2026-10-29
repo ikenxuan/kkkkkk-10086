@@ -363,7 +363,7 @@ export class Xiaohongshu extends Base {
      * 反馈照发，另外几条支线跟视频地址没关系，不该被它掐断。
      */
     const sendNoteVideo = noteVideo && sendContent.includes('video')
-      ? async (): Promise<void> => {
+      ? async (signal: AbortSignal): Promise<void> => {
         const stream = selectVideoStream(noteVideo.media?.stream)
         /*
           两条地址都要带下去，而不是只把第二条当「第一条字段缺失时的替补」。
@@ -405,7 +405,9 @@ export class Xiaohongshu extends Base {
             Cookie: Config.cookies.xiaohongshu
           } as AxiosRequestConfig['headers'],
           candidates: videoCandidates,
-          resource: noteId ? `xhs:${noteId}:video` : undefined
+          resource: noteId ? `xhs:${noteId}:video` : undefined,
+          // 守卫超时 abort 它：下载中止，下完的那一刻超时也不再上传
+          signal
         })
         if (sent) emittedContent = true
       }

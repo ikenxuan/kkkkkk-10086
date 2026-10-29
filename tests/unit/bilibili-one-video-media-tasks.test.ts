@@ -65,7 +65,11 @@ vi.mock('../../src/module/utils/index', async () => {
       count: (value: unknown) => String(value ?? 0),
       convertTimestampToDateTime: () => '2026-08-17 12:00:00',
       getCurrentTime: () => '2026-08-17 12:00:00',
-      useDarkTheme: () => false
+      useDarkTheme: () => false,
+      // 下面三项只有走真实 getvideo 的超时用例会碰
+      tempDri: { video: 'tmp/', images: 'tmp/' },
+      removeFile: vi.fn(async () => true),
+      getVideoFileSize: vi.fn(async () => 1)
     },
     baseHeaders: {},
     downloadFile: vi.fn(),
@@ -132,6 +136,9 @@ vi.mock('../../src/runtime/common', () => ({
 }))
 
 import { Bilibili } from '../../src/module/platform/bilibili/parse/bilibili'
+import { burnDanmaku } from '../../src/module/platform/common/danmaku'
+import { Common, downloadFile, downloadVideo, uploadFile } from '../../src/module/utils/index'
+import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS } from '../../src/module/utils/parse/media-tasks'
 
 const createDeferred = <T>(): Deferred<T> => {
   let resolveDeferred!: Deferred<T>['resolve']
@@ -464,5 +471,43 @@ describe('Bilibili one_video media tasks', () => {
         number: 2
       }, expect.anything())
     })
+  })
+
+  // 走真实 getvideo（durl 单文件 + 烧弹幕）：替身下载等超时之后才回，摆出「刚下完就超时」那段窗口
+  it('视频支线超时：下载收到已 abort 的 signal，晚到的原片不再上传，也不回落去下原视频', async () => {
+    mocks.config.bilibili.sendContent = ['info', 'video']
+    const { subject } = createSubject()
+    Reflect.deleteProperty(subject, 'getvideo')
+    Object.assign(subject, { fetchVideoDanmakuList: vi.fn(async () => [{ text: '占位弹幕' }]) })
+    vi.mocked(burnDanmaku).mockResolvedValueOnce(true)
+    let finishDownload: () => void = () => {}
+    let downloadSignal: unknown
+    vi.mocked(downloadFile).mockImplementationOnce(async (_url, options) => {
+      downloadSignal = options.signal
+      await new Promise<void>(resolve => { finishDownload = resolve })
+      return { filepath: 'tmp/input.mp4', totalBytes: 1 }
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const execution = subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })
+      await vi.waitFor(() => expect(downloadFile).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS)
+      await execution
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(downloadSignal).toBeInstanceOf(AbortSignal)
+    expect((downloadSignal as AbortSignal).aborted).toBe(true)
+
+    finishDownload()
+    await vi.waitFor(() => expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith(expect.stringMatching(/Bil_Danmaku_/), true))
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(uploadFile).not.toHaveBeenCalled()
+    expect(downloadVideo).not.toHaveBeenCalled()
+    expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith('tmp/input.mp4', true)
+    expect(mocks.logger.error.mock.calls.filter(([message]) => String(message).includes('视频下载、弹幕烧录与发送任务失败'))).toHaveLength(1)
   })
 })

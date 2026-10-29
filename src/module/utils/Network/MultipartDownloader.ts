@@ -65,6 +65,8 @@ interface MultipartDownloadOptions {
   /** 持续低速多久才判定 */
   slowSustainMs?: number
   onProgress: (downloaded: number, total: number, isLive: boolean) => void
+  /** 调用方的取消信号：联动内部 controller 掐掉所有分片，取消后分片不再重试，直接抛它的 reason */
+  signal?: AbortSignal
 }
 
 export const parseContentRange = (value: unknown): ContentRange | null => {
@@ -160,6 +162,7 @@ export const probeRangeSupport = async (options: ProbeOptions): Promise<{
 }
 
 export const downloadMultipart = async (options: MultipartDownloadOptions): Promise<FileInfo> => {
+  options.signal?.throwIfAborted()
   const budget = clampConcurrency(options.concurrency)
   // 文件级下载已占了这个桶一格额度，分片最多再要 budget - 1 格；用非阻塞的 tryAcquire 是因为分片排队等额度会互相等死（额度全被这些等着开分片的文件本身占着），一格都抢不到就只开一条 range 退化成单线程，那是正确的降级
   const shardSlots = tryAcquireDownloadSlots(budget - 1, { bucket: options.bucket })
@@ -263,6 +266,8 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
         }
         return
       } catch (error: unknown) {
+        // 取消后 axios 抛的 ERR_CANCELED 没有状态码，isRetryable 会判它可重试，于是退避后拿同一个已取消的 controller 一直试到 maxRetries
+        if (options.signal?.aborted) throw options.signal.reason
         const structural = getErrorCode(error).startsWith('MULTIPART_')
         if (structural || !isRetryable(error) || attempt >= options.maxRetries) throw error
         await new Promise<void>(resolve => setTimeout(resolve, Math.min(3000, 500 * 2 ** attempt)))
@@ -270,7 +275,11 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
     }
   }
 
+  const onCallerAbort = (): void => controller.abort()
+  options.signal?.addEventListener('abort', onCallerAbort, { once: true })
   try {
+    // 建临时文件那几步 await 期间取消的，listener 不会补派，只能显式判
+    options.signal?.throwIfAborted()
     await Promise.all(ranges.map(downloadPart))
     const stats = await fs.promises.stat(stagingPath)
     if (stats.size !== options.total) throw new Error('多线程下载临时文件大小不匹配')
@@ -284,6 +293,7 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
     if (slowAbort) throw slowAbort
     throw error
   } finally {
+    options.signal?.removeEventListener('abort', onCallerAbort)
     if (slowCheckInterval) clearInterval(slowCheckInterval)
     for (const slot of shardSlots) slot.release()
   }

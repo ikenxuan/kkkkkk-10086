@@ -585,4 +585,31 @@ describe('Xiaohongshu media tasks', () => {
     const [, options] = runMediaTasksSpy.mock.calls[0] as [unknown, { taskTimeoutMs?: Record<string, number> }]
     expect(options.taskTimeoutMs?.image).toBe(MAX_MEDIA_TASK_TIMEOUT_MS)
   })
+
+  // 小红书经 downloadVideo 上传，「已 abort 就不上传」由 download-cancel 用例钉住；这里钉的是守卫的 signal 原样交到了它手上
+  it('视频支线超时：downloadVideo 收到守卫已 abort 的 signal，失败只记一条', async () => {
+    configMock.xiaohongshu.sendContent = ['info', 'comment', 'video']
+    respond({ video: true })
+    let downloadSignal: unknown
+    downloadVideoMock.mockImplementation(async (_event: unknown, options: { signal?: AbortSignal }) => {
+      downloadSignal = options.signal
+      if (!options.signal) return false
+      await new Promise(resolve => options.signal!.addEventListener('abort', resolve, { once: true }))
+      return false
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const execution = new Xiaohongshu({ reply: vi.fn(async () => sentOk()) } as never).parse(NOTE_ID)
+      await vi.waitFor(() => expect(downloadVideoMock).toHaveBeenCalledTimes(1))
+      await vi.advanceTimersByTimeAsync(VIDEO_DOWNLOAD_TIMEOUT_MS)
+      await execution
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(downloadSignal).toBeInstanceOf(AbortSignal)
+    expect((downloadSignal as AbortSignal).aborted).toBe(true)
+    expect(loggerMock.error.mock.calls.filter(([message]) => String(message).includes('视频下载与发送任务失败'))).toHaveLength(1)
+  })
 })

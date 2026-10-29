@@ -275,7 +275,7 @@ export class Bilibili extends Base {
       : undefined
 
     const sendVideo = hasBilibiliContent('video', 'video')
-      ? async (): Promise<void> => {
+      ? async (signal: AbortSignal): Promise<void> => {
         await preparePlayback()
         let danmakuList: BilibiliDanmakuItem[] = []
         if (this.forceBurnDanmaku || Config.bilibili.burnDanmaku) {
@@ -301,7 +301,7 @@ export class Bilibili extends Base {
             ? { playUrlData, danmakuList }
             : {
                 infoData: infoData.data, playUrlData, danmakuList
-              })
+              }, signal)
         if (sent) sentContent = true
       }
       : undefined
@@ -509,9 +509,10 @@ export class Bilibili extends Base {
    * @param tag 临时文件名里的区分段，取 bvid / season_id 这类；缺省或空串时用 `<ms>_<uuid>`
    * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
    * @param audioCandidates 音频流的备用地址
+   * @param signal 媒体支线守卫的取消信号；ffmpeg 合流与烧录本身停不下来，只拦下载与上传
    * @returns 合成后的视频是否确实发出去了（uploadFile 的返回值）
    */
-  private async downloadMergedStream ({ videoUrl, audioUrl, danmakuList, tag, videoCandidates, audioCandidates, resourceKey }: {
+  private async downloadMergedStream ({ videoUrl, audioUrl, danmakuList, tag, videoCandidates, audioCandidates, resourceKey, signal }: {
     videoUrl: string
     audioUrl: string
     danmakuList: BilibiliDanmakuItem[]
@@ -519,6 +520,7 @@ export class Bilibili extends Base {
     videoCandidates?: readonly string[]
     audioCandidates?: readonly string[]
     resourceKey?: string
+    signal?: AbortSignal
   }): Promise<boolean> {
     const suffix = tag || `${Date.now()}_${randomUUID()}`
     // 这两个流地址自带鉴权参数，再带 Cookie 反而会被判风控
@@ -533,19 +535,27 @@ export class Bilibili extends Base {
         headers: streamHeaders,
         candidates: videoCandidates,
         resource: resourceBase ? `${resourceBase}:video` : undefined,
-        probeCdn
+        probeCdn,
+        signal
       }),
       downloadFile(audioUrl, {
         title: `Bil_A_${suffix}.mp3`,
         headers: streamHeaders,
         candidates: audioCandidates,
         resource: resourceBase ? `${resourceBase}:audio` : undefined,
-        probeCdn
+        probeCdn,
+        signal
       })
     ])
 
     const videoFilePath = bmp4.filepath
     const audioFilePath = bmp3.filepath
+    // 两路刚下完就超时：合流是一次停不下来的 ffmpeg，守卫已判失败就别起；排在「下载失败」那条 error 之前，免得超时再多记一条失败
+    if (signal?.aborted) {
+      await Common.removeFile(videoFilePath, true)
+      await Common.removeFile(audioFilePath, true)
+      return false
+    }
     if (!videoFilePath || !audioFilePath) {
       await Common.removeFile(videoFilePath, true)
       await Common.removeFile(audioFilePath, true)
@@ -590,6 +600,11 @@ export class Bilibili extends Base {
         const stats = fs.statSync(filePath)
         const fileSizeInMB = Number((stats.size / (1024 * 1024)).toFixed(2))
 
+        // 合流或烧录途中超时：转码停不下来，但结果不再上传；正常路径里替它收尾的是 uploadFile，这里只能自己删
+        if (signal?.aborted) {
+          await Common.removeFile(filePath, true)
+          return false
+        }
         // 走不走群文件只听 upload.usegroupfile / groupfilevalue；upload.filelimit 是「多大就放弃上传」的闸门，不在这里用
         uploaded = await uploadFile(
           this.e,
@@ -608,13 +623,15 @@ export class Bilibili extends Base {
    * @param danmakuList 需要烧进画面的弹幕；空数组表示不烧
    * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
    * @param resource 下载层的 CDN 地址簿键；单文件流用 `:full`、无音轨的 dash 用 `:video`，共用键会互相污染候选清单
+   * @param signal 媒体支线守卫的取消信号，缺省表示不经守卫
    * @returns 视频是否确实发出去了
    */
-  private async downloadSingleStream ({ videoUrl, danmakuList, videoCandidates, resource }: {
+  private async downloadSingleStream ({ videoUrl, danmakuList, videoCandidates, resource, signal }: {
     videoUrl: string
     danmakuList: BilibiliDanmakuItem[]
     videoCandidates?: readonly string[]
     resource?: string
+    signal?: AbortSignal
   }): Promise<boolean> {
     const probeCdn = Config.bilibili.bilibiliCdnProbe === true
     if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
@@ -623,7 +640,8 @@ export class Bilibili extends Base {
         headers: this.mediaHeaders,
         candidates: videoCandidates,
         resource,
-        probeCdn
+        probeCdn,
+        signal
       })
       if (videoFile.filepath) {
         const resultPath = join(Common.tempDri.video, `Bil_Danmaku_${Date.now()}_${randomUUID()}.mp4`)
@@ -633,19 +651,23 @@ export class Bilibili extends Base {
           danmakuOpacity: Config.bilibili.danmakuOpacity
         })
         await Common.removeFile(videoFile.filepath, true)
-        if (ok) {
+        if (ok && !signal?.aborted) {
           const size = await Common.getVideoFileSize(resultPath)
           return await uploadFile(this.e, { filepath: resultPath, totalBytes: size, originTitle: this.downloadfilename }, '')
         }
+        // 超时后守卫已判失败，烧好的结果不再上传；正常路径里替它收尾的是 uploadFile，这里只能自己删
+        if (ok) await Common.removeFile(resultPath, true)
       }
     }
+    if (signal?.aborted) return false
     return await downloadVideo(this.e, {
       video_url: videoUrl,
       title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` },
       headers: this.mediaHeaders,
       candidates: videoCandidates,
       resource,
-      probeCdn
+      probeCdn,
+      signal
     })
   }
 
@@ -653,9 +675,10 @@ export class Bilibili extends Base {
    * @param infoData - 单视频 / 番剧的信息响应
    * @param playUrlData - 播放地址响应
    * @param danmakuList - 需要烧进画面的弹幕；空数组表示不烧
+   * @param signal - 媒体支线守卫的取消信号；番剧路径不经守卫，不传
    * @returns 视频是否确实发出去了，取自下载 / 上传层的返回值
    */
-  async getvideo ({ infoData, playUrlData, danmakuList = [] }: GetVideoInput): Promise<boolean> {
+  async getvideo ({ infoData, playUrlData, danmakuList = [] }: GetVideoInput, signal?: AbortSignal): Promise<boolean> {
     if (Config.bilibili.videopriority === true) this.islogin = false
 
     // 单个视频取 bvid，番剧取 season_id：临时文件名的区分段 + CDN 地址簿的资源键
@@ -675,7 +698,7 @@ export class Bilibili extends Base {
       if (!videoUrl) {
         const videoStream = getBilibiliVideoStream(playUrlData)
         if (videoStream?.url) {
-          return await downloadVideo(this.e, { video_url: videoStream.url, title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` }, headers: this.mediaHeaders })
+          return await downloadVideo(this.e, { video_url: videoStream.url, title: { timestampTitle: `tmp_${Date.now()}.mp4`, originTitle: `${this.downloadfilename}.mp4` }, headers: this.mediaHeaders, signal })
         }
         kkkLogger.error(`无法下载视频,请配置CooKie后重试: ${String(videoId ?? '未知')}`)
         return false
@@ -690,7 +713,8 @@ export class Bilibili extends Base {
           resourceKey: videoId ? `bili:${videoId}` : undefined,
           danmakuList,
           // 有 videoId 时名字必须确定，跨调用续传靠它；退化成时间戳时同毫秒的两条解析会写进同一个文件
-          tag: String(videoId ?? `${Date.now()}_${randomUUID()}`)
+          tag: String(videoId ?? `${Date.now()}_${randomUUID()}`),
+          signal
         })
       }
 
@@ -698,7 +722,8 @@ export class Bilibili extends Base {
         videoUrl,
         danmakuList,
         videoCandidates,
-        resource: videoId ? `bili:${videoId}:video` : undefined
+        resource: videoId ? `bili:${videoId}:video` : undefined,
+        signal
       })
     } else {
       // 未登录 / ck 失效 / 视频优先时发直链。必须同时认 durl 和 dash：amagi 按 cookie 是否为空分流，本插件按 checkCk 判登录，ck 填了但失效时只回 dash；dash 的 video 无音轨，有 audio 就合流
@@ -740,7 +765,8 @@ export class Bilibili extends Base {
           audioCandidates: dashAudioCandidates,
           resourceKey: videoId ? `bili:${videoId}` : undefined,
           danmakuList,
-          tag: String(videoId ?? `${Date.now()}_${randomUUID()}`)
+          tag: String(videoId ?? `${Date.now()}_${randomUUID()}`),
+          signal
         })
       }
 
@@ -748,7 +774,8 @@ export class Bilibili extends Base {
         videoUrl,
         danmakuList,
         videoCandidates,
-        resource: videoId ? `bili:${videoId}:${durlUrl ? 'full' : 'video'}` : undefined
+        resource: videoId ? `bili:${videoId}:${durlUrl ? 'full' : 'video'}` : undefined,
+        signal
       })
     }
   }

@@ -390,6 +390,18 @@ describe('curl 参数构造', () => {
     }), '--speed-time')).toBe('1')
   })
 
+  // pipeline 末次尝试交下来的就是这一对：1 B/s 是 --speed-limit 能表达的最小正值，30 秒对齐内建流的零字节看守
+  it('末次尝试的防卡死下限 1 B/s × 30 秒照样译成 --speed-limit 1 --speed-time 30', async () => {
+    const args = await capturedArgs('curl', {
+      url: 'https://x.example.com/v',
+      slowFloorBytesPerSecond: 1,
+      slowSustainMs: 30_000
+    })
+
+    expect(flagValue(args, '--speed-limit')).toBe('1')
+    expect(flagValue(args, '--speed-time')).toBe('30')
+  })
+
   it.each([
     ['没限速', undefined],
     ['限速为 0', 0]
@@ -568,6 +580,16 @@ describe('wget 参数构造', () => {
     expect(args).not.toContain('--speed-time')
   })
 
+  // 末次尝试 pipeline 给 wget 的地板速是 0，这时防卡死全靠 --read-timeout，它不能跟着地板速一起消失
+  it('地板速为 0 时 --read-timeout 照旧在', async () => {
+    const args = await capturedArgs('wget', {
+      url: 'https://x.example.com/v',
+      slowFloorBytesPerSecond: 0
+    })
+
+    expect(flagValue(args, '--read-timeout')).toBe('60')
+  })
+
   it('限速用 --limit-rate=N 的等号写法', async () => {
     const args = await capturedArgs('wget', {
       url: 'https://x.example.com/v',
@@ -723,6 +745,22 @@ describe('downloadWithTool 的收场', () => {
       .catch(() => {})
 
     expect(lastSpawn().child.kill).toHaveBeenCalledWith('SIGTERM')
+  })
+
+  // 被信号掐掉的子进程 close 收到的退出码是 null（Windows 上 Node v24 实测同样如此），这不能被当成节点失败去换地址
+  it('被 signal 掐掉后的错误不判为该换地址', async () => {
+    const filepath = targetPath()
+    const controller = new AbortController()
+    stubSpawn(child => {
+      controller.abort()
+      setImmediate(() => child.emit('close', null))
+    })
+
+    const error = await downloadWithTool('curl', { url: 'https://x.example.com/v', filepath, signal: controller.signal })
+      .catch((caught: unknown) => caught)
+
+    expect(error).toMatchObject({ code: 'KKK_EXTERNAL_DOWNLOAD_FAILED', exitCode: null, slow: false, status: undefined })
+    expect(isRetryableExternalFailure(error)).toBe(false)
   })
 
   it('成功收尾时用真实体积回调一次进度', async () => {

@@ -80,11 +80,22 @@ export interface DownloadPipelineContext {
   filepath: string | undefined
   downloadBucket: string | undefined
   /**
+   * 调用方的取消信号（媒体支线守卫超时时 abort）。三条下载路都认它；取消后直接抛它的 reason，
+   * 不记地址簿、不换地址、不重试 —— 守卫已经判了失败，再下一遍只是白占带宽和下载额度。
+   */
+  signal: AbortSignal | undefined
+  /**
    * 递归重试。必须打到 `Networks.downloadStream` 上而不是本函数上：
    * 连接额度只在最外层那一次申请，重试要走那个方法里的 `retryCount > 0` 分支。
    */
   retry: (retryCount: number, options: DownloadOptions) => Promise<FileInfo>
 }
+
+// 内建流的断流看守窗口；末次尝试交给 curl 时也用它，两条路判「卡死」的口径才一致
+const STALL_TIMEOUT_MS = 30000
+
+// curl 的 --speed-limit 只收正整数，1 B/s 是它能表达的「零字节」：低于它持续 STALL_TIMEOUT_MS 就等于连接卡死
+const STALL_FLOOR_BYTES_PER_SECOND = 1
 
 export const attemptDownloadStream = async (
   context: DownloadPipelineContext,
@@ -101,6 +112,7 @@ export const attemptDownloadStream = async (
     timeout: connectTimeout,
     maxRetries,
     downloadBucket,
+    signal,
     retry
   } = context
   const { isLiveStream = false } = options
@@ -114,6 +126,8 @@ export const attemptDownloadStream = async (
   const judgeSlow = normalized.slowGuard.enabled && retryCount < maxRetries
   const filepath = context.filepath
   if (!filepath) throw new TypeError('下载文件路径不能为空')
+  // 测速和 Range 探测也是请求；排队等下载额度、或在重试退避里被取消的，拿到格子后在这里收住
+  signal?.throwIfAborted()
 
   // `primaryUrl` 永远排最前；`Networks.url` 是 readonly，换地址不能改实例，只能每次尝试自己算出用哪条
   const candidates = resolveCdnCandidates(
@@ -165,17 +179,23 @@ export const attemptDownloadStream = async (
   let rangeProbe: Awaited<ReturnType<typeof probeRangeSupport>> | undefined
   if (wantsMultipart || externalTool !== 'builtin') {
     try {
-      rangeProbe = await probeRangeSupport({ request, headers })
+      rangeProbe = await probeRangeSupport({ request, headers, signal })
     } catch (error: unknown) {
+      // 探测失败按「不支持分片」回落是对的，被调用方取消则不是：回落下去就是一次没人要的整文件下载
+      signal?.throwIfAborted()
       kkkLogger.debug(`服务器不满足分片下载条件，按单线程内建下载处理: ${getErrorMessage(error)}`)
     }
   }
 
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), isLiveStream ? liveStreamMaxDurationMs : 90000)
+  const onCallerAbort = (): void => controller.abort()
+  signal?.addEventListener('abort', onCallerAbort, { once: true })
   // 声明在 try 外面是为了让 catch 也看得见：`abort()` 之后 axios 抛的是它自己的 ERR_CANCELED，得靠这个引用把「为什么被取消」找回来
   let slowAbort: Error | undefined
   try {
+    // 已经取消的 signal 不会再派发 abort 事件，上面挂的 listener 永远不响，只能在这里显式判一次
+    signal?.throwIfAborted()
     let totalBytes = -1
     let startByte = 0
     // 换过地址就不能续传：两个镜像未必给出同一份字节流（抖音 `url_list[2]` 那种包装地址甚至可能给到另一个码率），接错了不报错，只产出一个能落盘、播不动的文件
@@ -201,7 +221,9 @@ export const attemptDownloadStream = async (
         // 低速阈值和另外几条路同源，判的是所有分片的合计速率 —— 细节见 MultipartDownloader。
         slowFloorBytesPerSecond: judgeSlow ? normalized.slowGuard.floorBytesPerSecond : 0,
         slowSustainMs: normalized.slowGuard.sustainMs,
-        onProgress: progressCallback
+        onProgress: progressCallback,
+        // 分片路用自己的 controller，挂在这里的那个停不了它
+        signal
       })
       reportCdnSuccess(url)
       return result
@@ -220,6 +242,7 @@ export const attemptDownloadStream = async (
     if (externalTool !== 'builtin' && rangeProbe?.total !== undefined && rangeProbe.total >= externalMinSize) {
       clearTimeout(timeoutId)
       kkkLogger.debug(`[下载] 交给 ${externalTool} 下载，${formatBytes(rangeProbe.total)}`)
+      const curlStallGuard = externalTool === 'curl' && normalized.slowGuard.enabled && !judgeSlow
       try {
         const result = await downloadWithTool(externalTool, {
           url,
@@ -227,15 +250,16 @@ export const attemptDownloadStream = async (
           headers,
           proxy,
           connectTimeoutMs: connectTimeout,
-          // 低速阈值原样交下去，各条下载路的判定口径才一致；curl 上它变成 --speed-limit 由 curl 自己在 C 代码里判，wget 没有等价物，那条路由 ExternalDownloader 里的看守盯着
-          // 这条路不套上面那道重试预算门控：curl 刻意不设 --max-time，--speed-limit 同时兼着「连接彻底卡死」的看守，关掉它等于这次下载一个时限都没有
-          slowFloorBytesPerSecond: normalized.slowGuard.enabled ? normalized.slowGuard.floorBytesPerSecond : 0,
-          slowSustainMs: normalized.slowGuard.sustainMs,
+          // 和另外两条路同一道重试预算门控：末次尝试不判低速，否则地板速以下的线路每次都被判死、永远下不完；curl 上它变成 --speed-limit，wget 由 ExternalDownloader 里的看守盯着
+          // 末次只给 curl 留 1 B/s × 30 秒：它刻意不设 --max-time，这是唯一的卡死时限；wget 给 0，断流靠它自己的 --read-timeout
+          slowFloorBytesPerSecond: judgeSlow ? normalized.slowGuard.floorBytesPerSecond : curlStallGuard ? STALL_FLOOR_BYTES_PER_SECOND : 0,
+          slowSustainMs: curlStallGuard ? STALL_TIMEOUT_MS : normalized.slowGuard.sustainMs,
           maxSpeedBytesPerSecond: throttle.enabled ? throttle.currentSpeed : 0,
           // 总长交下去，wget 那条路的看守才做得出「快下完了就别判」的豁免，进度条也才有分母；这个值是上面 Range 探测量出来的，不必再问一次
           totalBytes: rangeProbe.total,
           resume: startByte > 0,
-          onProgress: progressCallback
+          onProgress: progressCallback,
+          signal
         })
         reportCdnSuccess(url)
         return result
@@ -327,7 +351,7 @@ export const attemptDownloadStream = async (
       }
     })
     stuckCheckInterval = setInterval(() => {
-      if (Date.now() - lastChunkTime > 30000) {
+      if (Date.now() - lastChunkTime > STALL_TIMEOUT_MS) {
         controller.abort()
         if (stuckCheckInterval) clearInterval(stuckCheckInterval)
       }
@@ -372,6 +396,10 @@ export const attemptDownloadStream = async (
     return { filepath, totalBytes: downloadedBytes }
   } catch (error: unknown) {
     clearTimeout(timeoutId)
+    // 先摘再递归：重试发生在这个 catch 里，等 finally 才摘的话每深一层就叠一个
+    signal?.removeEventListener('abort', onCallerAbort)
+    // 调用方取消排在一切之前：axios 的 ERR_CANCELED 不进地址簿，可流程照样会走进下面的重试，拿新 controller 再下一遍；抛 reason 而不是原错误，调用方才认得出是自己取消的
+    signal?.throwIfAborted()
     const axiosError = toAxiosError(error)
     if (isLiveStream && axiosError.code === 'ERR_CANCELED') {
       const stats = await fs.promises.stat(filepath).catch(() => ({ size: 0 }))
@@ -417,5 +445,7 @@ export const attemptDownloadStream = async (
     // 重试次数用完时优先抛我们自己那份错误，因为 `axiosError` 到这儿已经把原因丢干净了（内建路上 `abort()` 让 axios 抛的是 ERR_CANCELED，观测速率和地板速全没了）；多线程那条不需要，它抛的本来就是我们造的错误，`code` 会被 `toAxiosError` 原样搬过去
     if (slow && slowAbort !== undefined) throw slowAbort
     throw axiosError
+  } finally {
+    signal?.removeEventListener('abort', onCallerAbort)
   }
 }

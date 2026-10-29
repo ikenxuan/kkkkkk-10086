@@ -249,8 +249,8 @@ export default class KuaiShou extends Base {
       }
       : undefined
 
-    /** 视频下载支线：只依赖 `video_url`，不等评论卡渲染完 */
-    const sendVideo = async (): Promise<void> => {
+    /** 视频下载支线：只依赖 `video_url`，不等评论卡渲染完；守卫超时 abort 的 signal 交给下载层，超时后不再下载也不再上传 */
+    const sendVideo = async (signal: AbortSignal): Promise<void> => {
       const sent = await downloadVideo(this.e as Parameters<typeof downloadVideo>[0], {
         video_url,
         title: {
@@ -262,7 +262,8 @@ export default class KuaiShou extends Base {
         // 键取响应里的 `photoId` 而不是 payload 上那个：后者是链接里的短 ID，同一作品的长短两种链接会各记一本地址簿
         resource: `kuaishou:${photo.photoId}:video`,
         // 快手默认关（主机名逐作品变化、按主机名缓存基本不命中），所以只认布尔真值，yaml 里的字符串脏值不该把它打开
-        probeCdn: Config.kuaishou.kuaishouCdnProbe === true
+        probeCdn: Config.kuaishou.kuaishouCdnProbe === true,
+        signal
       })
       if (sent) {
         producedOutput = true

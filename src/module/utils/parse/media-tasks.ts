@@ -47,7 +47,9 @@ export const VIDEO_DOWNLOAD_TIMEOUT_MS = MAX_MEDIA_TASK_TIMEOUT_MS
  * 压根跑不到，两处文案都成了空话。
  *
  * 留 180s 而不是跟快手/小红书一样给 10 分钟，是因为 `uploadFile` 卡死**不在**那两道闸的
- * 覆盖范围内（它们只盯下载的字节流），支线预算仍是上传侧唯一的拦截手段。
+ * 覆盖范围内（它们只盯下载的字节流）。预算到点时守卫 abort 支线的 signal：还在下载的就中止，
+ * 下完还没交出去的不再上传；已经交给适配器的上传取消不了（`uploadFile` 不收 signal），
+ * 这时预算只是上传侧的等待上限 —— 解析不再等它，卡住的那次上传照旧挂着。
  */
 export const PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS = 180_000
 

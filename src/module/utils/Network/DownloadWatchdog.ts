@@ -52,8 +52,9 @@ export const MIN_REMAINING_BYTES = 2 * 1024 * 1024
  * {@link MIN_REMAINING_BYTES}，这种线路熬不到那里）。想连前几次尝试都别判只能靠配置：
  * `downloadSlowRestart: false` 关掉，或把 `downloadSlowFloor` 调到自己的真实带宽以下。
  *
- * 外部下载器那条路不套这道门控：curl 刻意不设 `--max-time`，`--speed-limit`
- * 同时兼着「连接彻底卡死」的看守。
+ * 外部下载器那条路同样套这道门控。curl 刻意不设 `--max-time`，`--speed-limit` 是它唯一的
+ * 卡死时限，所以末次尝试不撤成 0，而是留 1 B/s 持续 30 秒，与内建流的断流看守同一个窗口；
+ * wget 末次给 0，断流交给它自己的 `--read-timeout`。
  */
 export const DEFAULT_SLOW_FLOOR_BYTES = MB
 

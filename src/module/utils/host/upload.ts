@@ -315,6 +315,7 @@ export const downloadVideo = async (
   downloadOpt: VideoDownloadOptions,
   uploadOpt?: UploadFileOptions
 ): Promise<boolean> => {
+  if (downloadOpt.signal?.aborted) return false
   // 探体积**不能**决定整次解析的生死：它只为上传前的准入判断服务，拿不到时下游有「未知体积」这条分支（`fileSizeContent === 0` 的处理）。所以逐个候选地址探、全答不出就当未知继续走下载（下载层自己还有一轮换地址重试，见 `Networks.attemptDownloadStream`）—— 裸 `getHeaders()` 会在节点回 403 时重试三次然后抛，连下载都没开始整条就炸，表现成「同一个链接有时能解析有时不能」，实际是负载均衡把人随机分到了一个拒绝服务的节点
   const fileHeaders = await probeVideoSize(downloadOpt)
   const fileSizeContent = fileHeaders?.['content-range']?.match(/\/(\d+)/) ? parseInt(fileHeaders['content-range']?.match(/\/(\d+)/)![1], 10) : 0
@@ -373,25 +374,30 @@ export const downloadVideo = async (
     liveStreamMaxDurationMs: downloadOpt.liveStreamMaxDurationMs,
     candidates: downloadOpt.candidates,
     resource: downloadOpt.resource,
-    probeCdn: downloadOpt.probeCdn
+    probeCdn: downloadOpt.probeCdn,
+    signal: downloadOpt.signal
   })
 
   res = { ...res, ...downloadOpt.title }
   res.totalBytes = Number((res.totalBytes / (1024 * 1024)).toFixed(2))
 
+  // 下完的那一刻正好超时：守卫已判失败，这时再上传就是一条没人等的孤儿消息；uploadFile 一旦交给适配器就取消不了，只能在这里拦
+  if (downloadOpt.signal?.aborted) return false
   // 体积不强制走群文件：多数适配器（QQBot 也上了分片上传）都能发到这个量级，走不走群文件交给 uploadFile 按 usegroupfile / groupfilevalue 决定，也就是只听用户偏好
   return await uploadFile(e, res, downloadOpt.video_url, uploadOpt)
 }
 
 /**
  * @param videoUrl 下载地址
- * @param opt 配置选项，包括标题、请求头、直播流选项等
+ * @param opt 配置选项，包括标题、请求头、直播流选项、取消信号等
  * @returns 返回一个包含文件路径和总字节数的对象
+ * @throws `opt.signal` 已取消或下载途中被取消时抛出它的 reason
  */
 export const downloadFile = async (
   videoUrl: string,
   opt: DownloadFileOptions
 ): Promise<FileInfo> => {
+  opt.signal?.throwIfAborted()
   const startTime = Date.now()
   // 进度回调挂在 axios stream 的 data 事件上，一个 50MB 的视频能触发几百上千次；两个游标都是这次下载私有的，跨下载共享会让第二个文件的开头几十个百分点不打印
   let lastPct = -1
@@ -400,7 +406,8 @@ export const downloadFile = async (
     url: videoUrl,
     headers: opt.headers ?? baseHeaders,
     filepath: join(Common.tempDri.video, opt.title),
-    timeout: 30000
+    timeout: 30000,
+    signal: opt.signal
   }).downloadStream((downloadedBytes, totalBytes, isLiveStream) => {
     const elapsed = Math.max(0.1, (Date.now() - startTime) / 1000)
     const downloaded = Math.max(0, downloadedBytes || 0)

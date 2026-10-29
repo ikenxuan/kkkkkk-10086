@@ -465,16 +465,16 @@ const buildVideoInfoTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (()
  * @param data - getid 的解析结果，取 aweme_id 做取数与断点续传的 resource 键
  * @param ctx - 本次解析的可变上下文，`videoSent` 写回这里
  * @param io - 发送与判型标记
- * @returns 非视频、没挑到地址或关掉开关时返回 undefined
+ * @returns 非视频、没挑到地址或关掉开关时返回 undefined；闭包收守卫的 signal，超时后下载中止、不再上传
  */
 const buildVideoTask = (
   data: DouyinConstructorData,
   ctx: DouyinOneWorkContext,
   io: DouyinOneWorkIo
-): (() => Promise<void>) | undefined =>
+): ((signal: AbortSignal) => Promise<void>) | undefined =>
   // g_video_url 空只有一种来路：上面那层 try/catch 兜住了视频源挑选失败。没地址可下就别启动这条支线，让封面和评论安静发完
   ctx.isVideo && Boolean(ctx.g_video_url) && hasDouyinContent('video', 'video')
-    ? async (): Promise<void> => {
+    ? async (signal: AbortSignal): Promise<void> => {
       // 媒体度量只记一次，原视频与烧弹幕发的是同一条；video.duration 是毫秒
       reportMedia({ kind: 'video', durationMs: fromMilliseconds(ctx.video?.duration) })
       let danmakuList: DanmakuList = []
@@ -496,7 +496,8 @@ const buildVideoTask = (
             },
             candidates: ctx.g_video_candidates,
             resource: `douyin:${data.aweme_id}:video`,
-            probeCdn
+            probeCdn,
+            signal
           },
           {
             message_id: io.e.message_id === undefined ? undefined : String(io.e.message_id)
@@ -529,7 +530,8 @@ const buildVideoTask = (
             },
             candidates: ctx.g_video_candidates,
             resource: `douyin:${data.aweme_id}:video`,
-            probeCdn
+            probeCdn,
+            signal
           })
           downloadedVideoPath = videoFile.filepath
           if (downloadedVideoPath) {
@@ -543,18 +545,21 @@ const buildVideoTask = (
               danmakuOpacity: Config.douyin.danmakuOpacity,
               emojiList
             })
-            if (burnSucceeded) {
+            // 超时后守卫已判失败，烧好的结果不再上传；落到下面和「烧录失败」同一条清理
+            if (burnSucceeded && !signal.aborted) {
               const size = await Common.getVideoFileSize(resultPath)
               ctx.videoSent = await uploadFile(io.e, { filepath: resultPath, totalBytes: size, originTitle: ctx.g_title }, '')
               return
             }
           }
         } catch (error) {
-          kkkLogger.warn('[抖音] 弹幕视频处理失败，将发送原视频', error)
+          // 被取消时守卫已记过一条失败，这句「将发送原视频」也不再成立
+          if (!signal.aborted) kkkLogger.warn('[抖音] 弹幕视频处理失败，将发送原视频', error)
         } finally {
           if (downloadedVideoPath) await Common.removeFile(downloadedVideoPath, true)
         }
         if (resultPath) await Common.removeFile(resultPath, true)
+        if (signal.aborted) return
         await sendOriginalVideo()
       } else {
         await sendOriginalVideo()
@@ -675,7 +680,7 @@ export const runDouyinOneWork = async (
     image: sendWorkImageBranch,
     comment: sendComment
   }, {
-    // 图文支线按图数放宽（下载 + ffmpeg 逐张转码，线性于图数）；视频支线放宽到 180s，让低速看守的三次判定跑完后还有时间把文件下完
+    // 图文支线按图数放宽（下载 + ffmpeg 逐张转码，线性于图数）；视频支线 180s：三次低速判定后末次尝试约剩 95s，低于地板速的线路只够下「线速 × 95s」以内的文件，超预算会中止下载
     taskTimeoutMs: {
       image: livePhotoBatchTimeoutMs(ctx.imagenum),
       video: PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS
