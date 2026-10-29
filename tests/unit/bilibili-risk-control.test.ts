@@ -33,8 +33,10 @@ vi.mock('../../src/module/utils/ErrorHandler/index', () => ({
   sendErrorToAllMasters
 }))
 
+// generate 照真包返回 Promise：同步替身曾把「没 await 拼出 [object Promise]」盖住
 vi.mock('@ikenxuan/qrcode', () => ({
-  generate: vi.fn(() => 'qr-base64')
+  generate: vi.fn(async () => 'qr-base64'),
+  generateSync: vi.fn(() => 'qr-base64')
 }))
 
 globalThis.logger = {
@@ -236,7 +238,9 @@ describe('bilibiliRiskControlStrategy 验证卡片', () => {
     await bilibiliRiskControlStrategy.handle(ctx as never)
 
     const replied = vi.mocked((ctx.event as { reply: ReturnType<typeof vi.fn> }).reply).mock.calls[0]?.[0]
-    expect(JSON.stringify(replied)).toContain('qr-base64')
+    // 测试环境没有 segment，二维码图片段退化成 base64:// 字符串
+    expect(replied).toContain('base64://qr-base64')
+    expect(JSON.stringify(replied)).not.toContain('[object Promise]')
     expect(JSON.stringify(replied)).toContain('扫码完成验证')
     expect(JSON.stringify(replied)).not.toContain('业务执行出错')
   })

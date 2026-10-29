@@ -1,10 +1,32 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Readable } from 'node:stream'
 
 const networkCtor = vi.hoisted(() => vi.fn())
+const warnMock = vi.hoisted(() => vi.fn())
+const scanMock = vi.hoisted(() => vi.fn(async (image: Buffer) => image.toString()))
+/** 假图解不出尺寸，sharp 替身按这里报宽高；`fail` 置真时 `metadata()` 抛错 */
+const sharpState = vi.hoisted(() => ({ width: 100, height: 100, fail: false }))
+const resizeMock = vi.hoisted(() => vi.fn())
 
-vi.stubGlobal('logger', { debug: vi.fn(), warn: vi.fn() })
-vi.mock('@ikenxuan/qrcode', () => ({ scan: vi.fn(async (image: Buffer) => image.toString()) }))
+vi.stubGlobal('logger', { debug: vi.fn(), warn: warnMock })
+vi.mock('@ikenxuan/qrcode', () => ({ scan: scanMock }))
+vi.mock('sharp', () => ({
+  default: vi.fn(() => {
+    const pipeline = {
+      metadata: async () => {
+        if (sharpState.fail) throw new Error('unsupported image format')
+        return { width: sharpState.width, height: sharpState.height }
+      },
+      resize: (...args: unknown[]) => {
+        resizeMock(...args)
+        return pipeline
+      },
+      png: () => pipeline,
+      toBuffer: async () => Buffer.from('https://v.douyin.com/resized/')
+    }
+    return pipeline
+  })
+}))
 vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { removeCache: false, Theme: 0 } }
 }))
@@ -89,5 +111,56 @@ describe('Yunzai message payload compatibility', () => {
     networkCtor.mockClear()
     await expect(Common.getImageBuffer('https://p3.douyinpic.com/a.png')).resolves.toEqual(Buffer.from('fetched'))
     expect(networkCtor).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('图片扫码前的缩图与候选去重', () => {
+  const ORIGINAL = 'https://v.douyin.com/original/'
+  const toBase64 = (text: string) => `base64://${Buffer.from(text).toString('base64')}`
+
+  beforeEach(() => {
+    Object.assign(sharpState, { width: 100, height: 100, fail: false })
+    resizeMock.mockClear()
+    scanMock.mockClear()
+    warnMock.mockClear()
+  })
+
+  it('长边超过 1600 时先缩到 1600 以内再扫', async () => {
+    Object.assign(sharpState, { width: 4000, height: 3000 })
+
+    await expect(Common.tryScanImageQrCode(toBase64(ORIGINAL))).resolves.toBe('https://v.douyin.com/resized/')
+    expect(resizeMock).toHaveBeenCalledExactlyOnceWith(1600, 1600, { fit: 'inside' })
+    expect(scanMock).toHaveBeenCalledExactlyOnceWith(Buffer.from('https://v.douyin.com/resized/'))
+  })
+
+  it('长边正好 1600 时不转码，原图直接交给扫码', async () => {
+    Object.assign(sharpState, { width: 1200, height: 1600 })
+
+    await expect(Common.tryScanImageQrCode(toBase64(ORIGINAL))).resolves.toBe(ORIGINAL)
+    expect(resizeMock).not.toHaveBeenCalled()
+    expect(scanMock).toHaveBeenCalledExactlyOnceWith(Buffer.from(ORIGINAL))
+  })
+
+  it('sharp 解不了这张图时跳过识别，不回退扫原图', async () => {
+    sharpState.fail = true
+
+    await expect(Common.tryScanImageQrCode(toBase64(ORIGINAL), '引用图片')).resolves.toBeNull()
+    expect(scanMock).not.toHaveBeenCalled()
+    expect(warnMock).toHaveBeenCalledTimes(1)
+    expect(String(warnMock.mock.calls[0]?.[0])).toContain('引用图片')
+  })
+
+  it('file 与 url 是同一个地址时只扫码一次', async () => {
+    const same = toBase64('no-qr-here')
+
+    await expect(Common.extractMessageText([{ type: 'image', file: same, url: same, data: { file: '' } }] as any)).resolves.toBe('')
+    expect(scanMock).toHaveBeenCalledExactlyOnceWith(Buffer.from('no-qr-here'))
+  })
+
+  it('第一个候选认出链接后不再试后面的', async () => {
+    const segment = { type: 'image', file: toBase64(ORIGINAL), url: toBase64('https://v.douyin.com/second/'), data: { file: toBase64('third') } }
+
+    await expect(Common.extractMessageText([segment] as any)).resolves.toBe(ORIGINAL)
+    expect(scanMock).toHaveBeenCalledExactlyOnceWith(Buffer.from(ORIGINAL))
   })
 })

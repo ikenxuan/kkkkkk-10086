@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path, { join, sep } from 'node:path'
-import { scan } from '@ikenxuan/qrcode'
 import type { HostMessageSegments, MessageContent, MessageElement, MessageEvent, MessageMedia, MessageSegment } from '@/types/message'
 import { TempPath } from '@/dir'
 import { resolveUseDarkTheme } from '@/module/utils/render/theme-decision'
@@ -28,6 +27,8 @@ interface VideoPreview {
 // 与宿主 rule[] 同一套路由粗筛，平台开关不在这里看：引用/二维码只判「像不像可解析内容」，真正的判定在解析入口
 const supportedLinkPatterns = SUPPORTED_PLATFORM_REGISTRY.map(buildPlatformRoutePattern)
 const hasSupportedLink = (text: string): boolean => supportedLinkPatterns.some(pattern => pattern.test(text))
+/** 扫码前的长边上限：再缩到 1024 时 400 px 的码就认不出了 */
+const QR_SCAN_MAX_EDGE = 1600
 
 /**
  * 判断 URL 是否可安全拉取：仅允许 http(s)，且主机不是本机/内网地址。
@@ -151,7 +152,11 @@ class Tools {
       kkkLogger.debug(`检测到${source}，尝试识别二维码`)
       const buffer = await this.getImageBuffer(image)
       if (!buffer) return null
-      const qrContent = await scan(buffer)
+      const scanInput = await this.shrinkForQrScan(buffer, source)
+      if (!scanInput) return null
+      // 只在真要扫码时才加载，常驻要占十几 MB
+      const { scan } = await import('@ikenxuan/qrcode')
+      const qrContent = await scan(scanInput)
       if (qrContent && hasSupportedLink(qrContent)) {
         kkkLogger.debug(`从${source}二维码中识别到支持的平台链接: ${qrContent}`)
         return qrContent
@@ -161,6 +166,26 @@ class Tools {
       kkkLogger.warn(`识别${source}二维码失败: ${getErrorMessage(error)}`)
     }
     return null
+  }
+
+  /**
+   * 原图直接解码扫码要吃掉两三百 MB，先把长边缩到 `QR_SCAN_MAX_EDGE`；不回退扫原图，否则低配机器照样被大图压垮。
+   * @param buffer 原图
+   * @param source 日志里的来源描述
+   * @returns 可交给扫码的图片；sharp 不可用或解不了这张图时为 `null`，调用方应跳过识别
+   */
+  private async shrinkForQrScan (buffer: Buffer, source: string): Promise<Buffer | null> {
+    try {
+      const { default: sharp } = await import('sharp')
+      const { width = 0, height = 0 } = await sharp(buffer).metadata()
+      // 不超上限就原样交出去，省掉一次约 200 ms 的转码
+      if (Math.max(width, height) <= QR_SCAN_MAX_EDGE) return buffer
+      // png 无损，避免对已压缩过的图再做一次有损压缩
+      return await sharp(buffer).resize(QR_SCAN_MAX_EDGE, QR_SCAN_MAX_EDGE, { fit: 'inside' }).png().toBuffer()
+    } catch (error: unknown) {
+      kkkLogger.warn(`${source}缩图失败，跳过二维码识别: ${getErrorMessage(error)}`)
+      return null
+    }
   }
 
   async getImageBuffer (image: MessageMedia): Promise<Buffer | null> {
@@ -204,9 +229,9 @@ class Tools {
       }
       if (msg.type === 'image') {
         const data = isRecord(msg.data) ? msg.data : undefined
-        const images = [msg.file, msg.url, data?.file, data?.url]
+        // 同一个地址常在 file 与 url 里各出现一次，按值去重免得重复下载解码；Buffer 按引用去重，不比内容
+        const images = new Set([msg.file, msg.url, data?.file, data?.url].filter(Boolean))
         for (const image of images) {
-          if (!image) continue
           const qrResult = await this.tryScanImageQrCode(image as MessageMedia, source)
           if (qrResult) return qrResult
         }

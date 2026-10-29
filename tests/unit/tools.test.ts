@@ -75,6 +75,8 @@ vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 
 // 只有「#解析」带图那组用的真 Common 会走到这两个：它直接引这两处，不经上面的 barrel 替身
 vi.mock('@ikenxuan/qrcode', () => ({ scan: qrScanMock }))
+// 假图解不出尺寸，真 sharp 会抛错让扫码被跳过；报个小尺寸让原 buffer 直达扫码
+vi.mock('sharp', () => ({ default: () => ({ metadata: async () => ({ width: 100, height: 100 }) }) }))
 vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: vi.fn(function () { return { getData: imageFetchMock } })
 }))

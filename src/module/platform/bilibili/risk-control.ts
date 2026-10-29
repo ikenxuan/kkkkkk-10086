@@ -1,5 +1,5 @@
 import util from 'node:util'
-import { generate } from '@ikenxuan/qrcode'
+import { generateSync } from '@ikenxuan/qrcode'
 import { registerErrorStrategy, renderErrorReport, sendErrorToAllMasters, sendErrorToMaster } from '@/module/utils/ErrorHandler/index'
 import type { ErrorHandlerContext, ErrorStrategy, ErrorStrategyResult } from '@/module/utils/ErrorHandler/types'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
@@ -18,7 +18,7 @@ const pickPayload = (value: unknown): Record<string, unknown> | undefined => {
 }
 
 const createQrImage = (url: string): unknown => {
-  const base64 = generate({
+  const base64 = generateSync({
     data: url,
     size: 800,
     dotsOptions: { dotType: 'rounded', color: 'rgba(0, 0, 0, 0.85)' },
