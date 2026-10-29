@@ -68,14 +68,26 @@ const ensureAbsoluteUrl = (link: string): string => {
   return /^[a-z][a-z\d+.-]*:\/\//i.test(link) ? link : `https://${link.replace(/^\/+/, '')}`
 }
 
-/** `new URL()` 失败时返回 undefined：匹配函数里裸调抛异常会中断整张模式表，后面的直播间等类型再也匹配不到，而长链接来自网络、不保证合法 */
-const parseUrlSafely = (link: string): URL | undefined => {
+/**
+ * `new URL()` 失败时返回 undefined：匹配函数里裸调抛异常会中断整张模式表，后面的直播间等类型再也匹配不到，而长链接来自网络、不保证合法
+ * @param link 待解析的链接
+ * @param base 相对链接的基准地址，`getLocation()` 原样返回 Location 头，可能是相对路径
+ * @returns 解析结果，不合法时为 undefined
+ */
+const parseUrlSafely = (link: string, base?: string): URL | undefined => {
   try {
-    return new URL(link)
+    return new URL(link, base)
   } catch {
     return undefined
   }
 }
+
+/** 只有短链才先读第一跳：完整链接走 `getLocation()` 会因 200 过不了它的 3xx 校验而白白重试三次 */
+const SHORT_LINK_HOSTS = ['b23.tv', 'bili2233.cn']
+
+/** 与 `supported-links.ts` 里未导出的同名函数同义：本身或子域都算命中 */
+const hostMatches = (hostname: string, expected: string): boolean =>
+  hostname === expected || hostname.endsWith(`.${expected}`)
 
 /**
  * 从直播间链接里取房间号。房间号不一定紧跟域名：手机端 / QQ 分享是 `live.bilibili.com/h5/<房间号>`，网页版还有 `/blanc/<房间号>`。
@@ -100,10 +112,18 @@ export const getBilibiliID = async (
   let longLink = ''
   const absoluteUrl = ensureAbsoluteUrl(url)
   try {
-    longLink = await new Networks({
+    const networks = new Networks({
       url: absoluteUrl,
       headers: baseHeaders
-    }).getLongLink()
+    })
+    const inputHost = parseUrlSafely(absoluteUrl)?.hostname ?? ''
+    if (SHORT_LINK_HOSTS.some(host => hostMatches(inputHost, host))) {
+      // 第一跳就是视频页时不再跟到终页：机房 / 海外 IP 在终页那一跳常被 412，getLongLink() 会白白重试三次
+      const firstHop = parseUrlSafely(await networks.getLocation(), absoluteUrl)
+      if (firstHop && hostMatches(firstHop.hostname, 'bilibili.com')) longLink = firstHop.href
+    }
+
+    if (!longLink) longLink = await networks.getLongLink()
 
     if (!longLink || longLink === '') {
       kkkLogger.error('获取B站长链接失败，请稍后再试')

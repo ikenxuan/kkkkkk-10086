@@ -3,6 +3,7 @@ import type { BilibiliDataType, BilibiliIdData } from '@/module/platform/bilibil
 import type { ParseAttempt } from '@/module/utils/parse/parse-outcome'
 
 const getLongLink = vi.hoisted(() => vi.fn())
+const getLocation = vi.hoisted(() => vi.fn())
 const convertAvToBvFetcher = vi.hoisted(() => vi.fn())
 /** 记录 Networks 实际收到的 url，用来断言协议补全发生在发请求之前 */
 const networksUrls = vi.hoisted(() => [] as string[])
@@ -15,6 +16,7 @@ vi.mock('../../src/module/utils/index', () => ({
     }
 
     getLongLink = getLongLink
+    getLocation = getLocation
   }
 }))
 
@@ -53,6 +55,9 @@ const unresolvedResult = {
 
 beforeEach(() => {
   getLongLink.mockReset()
+  getLocation.mockReset()
+  // 真实 getLocation 拿不到 Location 头时原样返回构造时的 url，既有的 b23 用例因此落回 getLongLink
+  getLocation.mockImplementation(async () => networksUrls[networksUrls.length - 1])
   networksUrls.length = 0
   loggerInfo.mockClear()
   loggerWarn.mockClear()
@@ -525,5 +530,110 @@ describe('getBilibiliID malformed long links', () => {
 
     expect(await getBilibiliID('https://b23.tv/share', true, dependencies)).toStrictEqual(unresolvedResult)
     expect(loggerError).not.toHaveBeenCalled()
+  })
+})
+
+describe('getBilibiliID short-link first hop', () => {
+  it('第一跳已是 bilibili.com 时直接用它，不再跟到终页', async () => {
+    getLocation.mockResolvedValue('https://www.bilibili.com/video/BV1hop411c7mD?share_source=copy')
+
+    expect(await getBilibiliID('https://b23.tv/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1hop411c7mD' }
+    })
+    expect(networksUrls).toStrictEqual(['https://b23.tv/abc'])
+    expect(getLocation).toHaveBeenCalledTimes(1)
+    expect(getLongLink).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('完整 bilibili.com 链接不读第一跳', async () => {
+    getLongLink.mockResolvedValue('https://www.bilibili.com/video/BV1full11c7mD')
+
+    expect(await getBilibiliID('https://www.bilibili.com/video/BV1full11c7mD', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1full11c7mD' }
+    })
+    expect(getLocation).not.toHaveBeenCalled()
+    expect(getLongLink).toHaveBeenCalledTimes(1)
+  })
+
+  it('第一跳原样回显入参时落回 getLongLink 与 fetch 兜底', async () => {
+    getLocation.mockResolvedValue('https://b23.tv/abc')
+    getLongLink.mockResolvedValue('https://b23.tv/abc')
+    fetchSpy.mockResolvedValue({ url: 'https://www.bilibili.com/video/BV1echo11c7mD' } as Response)
+
+    expect(await getBilibiliID('https://b23.tv/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1echo11c7mD' }
+    })
+    expect(getLongLink).toHaveBeenCalledTimes(1)
+    expect(fetchSpy).toHaveBeenCalledWith('https://b23.tv/abc', { redirect: 'follow' })
+  })
+
+  it('第一跳仍是短链主机时落回 getLongLink', async () => {
+    getLocation.mockResolvedValue('https://www.b23.tv/xyz')
+    getLongLink.mockResolvedValue('https://www.bilibili.com/video/BV1again1c7mD')
+
+    expect(await getBilibiliID('https://b23.tv/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1again1c7mD' }
+    })
+    expect(getLongLink).toHaveBeenCalledTimes(1)
+  })
+
+  it('相对路径的 Location 按短链主机补全，仍是短链所以落回 getLongLink', async () => {
+    getLocation.mockResolvedValue('/video/BV1rel411c7mD')
+    getLongLink.mockResolvedValue('https://www.bilibili.com/video/BV1long11c7mD')
+
+    expect(await getBilibiliID('https://b23.tv/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1long11c7mD' }
+    })
+    expect(getLongLink).toHaveBeenCalledTimes(1)
+  })
+
+  it('协议相对的 Location 补成 https 后命中', async () => {
+    getLocation.mockResolvedValue('//www.bilibili.com/video/BV1proto1c7mD')
+
+    expect(await getBilibiliID('https://b23.tv/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1proto1c7mD' }
+    })
+    expect(getLongLink).not.toHaveBeenCalled()
+  })
+
+  it('第一跳是别的域名时落回 getLongLink', async () => {
+    getLocation.mockResolvedValue('https://evil.example/www.bilibili.com/video/BV1evil11c7mD')
+    getLongLink.mockResolvedValue('https://www.bilibili.com/video/BV1safe11c7mD')
+
+    expect(await getBilibiliID('https://b23.tv/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1safe11c7mD' }
+    })
+    expect(getLongLink).toHaveBeenCalledTimes(1)
+  })
+
+  it('裸域名短链先补协议再读第一跳', async () => {
+    getLocation.mockResolvedValue('https://m.bilibili.com/video/BV1bare11c7mD')
+
+    expect(await getBilibiliID('b23.tv/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1bare11c7mD' }
+    })
+    expect(networksUrls).toStrictEqual(['https://b23.tv/abc'])
+    expect(getLocation).toHaveBeenCalledTimes(1)
+    expect(getLongLink).not.toHaveBeenCalled()
+  })
+
+  it('bili2233.cn 的子域同样读第一跳', async () => {
+    getLocation.mockResolvedValue('https://www.bilibili.com/video/BV1sub411c7mD')
+
+    expect(await getBilibiliID('https://www.bili2233.cn/abc', true, dependencies)).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'one_video', bvid: 'BV1sub411c7mD' }
+    })
+    expect(getLocation).toHaveBeenCalledTimes(1)
+    expect(getLongLink).not.toHaveBeenCalled()
   })
 })
