@@ -301,9 +301,11 @@ describe('supported links', () => {
     ])
   })
 
-  it('uses the real registry enablement for both the global and platform switches', () => {
+  it('extraction only follows platform switches while the singleCD exemption also needs the global switch', () => {
     config.app.videoTool = false
-    expect(extractSupportedLinks('https://b23.tv/AbCd12')).toEqual([])
+    expect(extractSupportedLinks('https://b23.tv/AbCd12')).toEqual([
+      { platform: 'bilibili', link: 'https://b23.tv/AbCd12' }
+    ])
     expect(hasSupportedLinkInEvent({ msg: 'https://v.douyin.com/Dy123' })).toBe(false)
 
     config.app.videoTool = true
@@ -311,6 +313,32 @@ describe('supported links', () => {
     expect(extractSupportedLinks('https://b23.tv/AbCd12 https://v.douyin.com/Dy123')).toEqual([
       { platform: 'douyin', link: 'https://v.douyin.com/Dy123' }
     ])
+    expect(hasSupportedLinkInEvent({ msg: 'https://b23.tv/AbCd12' })).toBe(false)
+    expect(hasSupportedLinkInEvent({ msg: 'https://v.douyin.com/Dy123' })).toBe(true)
+  })
+
+  it('denies the singleCD exemption when the global switch is off even with explicit platforms', () => {
+    config.app.videoTool = false
+    expect(hasSupportedLinkInEvent({ msg: 'https://v.douyin.com/Dy123' }, allPlatforms)).toBe(false)
+
+    config.app.videoTool = true
+    expect(hasSupportedLinkInEvent({ msg: 'https://v.douyin.com/Dy123' }, allPlatforms)).toBe(true)
+  })
+
+  it('never reads Config.app for an event without any link shape, even with the global switch off', () => {
+    const app = { videoTool: false as boolean | undefined }
+    let appReads = 0
+    Object.defineProperty(config, 'app', { get: () => { appReads += 1; return app }, configurable: true })
+    try {
+      expect(hasSupportedLinkInEvent({ msg: '今天天气不错', raw_message: '我用 bilibili.com 看视频' })).toBe(false)
+      expect(appReads).toBe(0)
+
+      // 对照：同一个 getter 在有候选时确实被读到，证明上面的 0 不是计数器没接上
+      expect(hasSupportedLinkInEvent({ msg: 'https://v.douyin.com/Dy123' })).toBe(false)
+      expect(appReads).toBe(1)
+    } finally {
+      Object.defineProperty(config, 'app', { value: app, writable: true, configurable: true, enumerable: true })
+    }
   })
 
   it('does not deduplicate at the extraction layer', () => {

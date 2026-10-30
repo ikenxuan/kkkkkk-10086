@@ -7,7 +7,7 @@
  * 在 `buildMenuForRole` 里被有意摘掉，走渲染那条路验不到它，漏写就会把主人
  * 专属命令泄进普通成员的帮助页。两个要求只能靠搬出 `apps/` 同时满足。
  */
-import { getConfigValue } from '@/module/utils/config/app-config'
+import { getConfigValue, isVideoToolEnabled } from '@/module/utils/config/app-config'
 import { Config } from '@/module/utils/index'
 /** 帮助条目的可见角色 */
 export type HelpRole = 'member' | 'master'
@@ -55,6 +55,11 @@ const pushRole = (name: HelpPlatform): HelpRole[] => {
 
 /** 已开启解析的平台名，拼进「自动识别分享链接」那条的描述里 */
 const enabledPlatforms = (): string => {
+  let videoTool = true
+  try {
+    videoTool = isVideoToolEnabled(Config?.app)
+  } catch {}
+  if (!videoTool) return '自动识别已关闭，可用「#解析」+ 链接'
   const names: string[] = []
   if (getConfigValue(ConfigSafe('douyin')?.switch, ConfigSafe('douyin')?.douyintool)) names.push('抖音')
   if (getConfigValue(ConfigSafe('bilibili')?.switch, ConfigSafe('bilibili')?.bilibilitool)) names.push('哔哩哔哩')
@@ -89,7 +94,7 @@ export const buildHelpGroups = (): HelpGroup[] => [
         roles: ['member', 'master']
       },
       {
-        // 紧跟解析条目：录直播走的就是解析那条路（recordLive 复用 findPlatformConfig 判平台再进 runCoordinatedParse），不是独立功能
+        // 紧跟解析条目：录直播走的就是解析那条路（recordLive 复用 extractSupportedLinks 判平台再进 runCoordinatedParse），不是独立功能
         title: '#kkk录直播 + 直播间链接',
         // 描述里三个数各有出处，别在这里写死：平台看 LiveRecordPlatform、10 分钟是 LIVE_RECORD_MAX_DURATION_MS、「录完才上传」是 ffmpeg 靠 -t 收口的硬约束
         description: '支持「抖音」「哔哩哔哩」的直播间链接；单次最长录 10 分钟，录完整段后作为文件上传，期间本群其它解析都在排队',

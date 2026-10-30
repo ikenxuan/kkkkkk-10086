@@ -99,6 +99,7 @@ const { kkkTools: KkkTools } = await import('../../src/apps/tools')
 
 const KUAISHOU_LINK = 'https://v.kuaishou.com/AbC123'
 const BILIBILI_LINK = 'https://www.bilibili.com/video/BV1xx411c7mD'
+const DOUYIN_LINK = 'https://v.douyin.com/Dy123'
 
 const warnMock = (): ReturnType<typeof vi.fn> => globalThis.logger.warn as unknown as ReturnType<typeof vi.fn>
 
@@ -370,6 +371,30 @@ describe('tools 链接派发', () => {
     }
   })
 
+  it('总开关运行时关掉后，加载期注册的自动识别规则与二维码路由立即静默放行', async () => {
+    const app = new KkkTools()
+    configMock.app.videoTool = false
+    configMock.app.videotool = false
+    doubles.hasQuoteSignal.mockReturnValue(true)
+    try {
+      const reply = vi.fn()
+      await expect(app.kuaishou({ msg: KUAISHOU_LINK, group_id: 100, user_id: 200, reply })).resolves.toBe(false)
+      await expect(app.douyin({ msg: DOUYIN_LINK, group_id: 100, user_id: 200, reply })).resolves.toBe(false)
+      await expect(app.bilibili({ msg: BILIBILI_LINK, group_id: 100, user_id: 200, reply })).resolves.toBe(false)
+      await expect(app.xiaohongshu({ msg: 'https://www.xiaohongshu.com/explore/66aa', group_id: 100, user_id: 200, reply })).resolves.toBe(false)
+      await expect(app.imageQrCode({ msg: '[图片]', group_id: 100, user_id: 200, reply })).resolves.toBe(false)
+
+      expect(doubles.getKuaishouID).not.toHaveBeenCalled()
+      expect(doubles.getDouyinID).not.toHaveBeenCalled()
+      expect(doubles.getBilibiliID).not.toHaveBeenCalled()
+      expect(doubles.getReplyMessage).not.toHaveBeenCalled()
+      expect(reply).not.toHaveBeenCalled()
+    } finally {
+      configMock.app.videoTool = true
+      configMock.app.videotool = true
+    }
+  })
+
   it('#解析 把引用里的每条链接都派发，且不改写原事件的 msg', async () => {
     doubles.getReplyMessage.mockImplementation(async (event: { msg?: string }) => {
       // 真实的 getReplyMessage 会把引用正文写回它收到的事件
@@ -402,6 +427,44 @@ describe('tools 链接派发', () => {
       { type: 'one_video', bvid: 'BV1xx411c7mD' },
       { forceBurnDanmaku: true }
     )
+  })
+
+  it('总开关关掉时 #解析 + 抖音链接照常派发给抖音：总开关只关自动识别', async () => {
+    configMock.app.videoTool = false
+    configMock.app.videotool = false
+    try {
+      doubles.getReplyMessage.mockResolvedValue(`#解析 ${DOUYIN_LINK}`)
+      const app = new KkkTools()
+      const event = { msg: `#解析 ${DOUYIN_LINK}`, group_id: 100, user_id: 200, reply: vi.fn() }
+
+      await expect(app.prefix(event)).resolves.toBe(true)
+
+      expect(doubles.getDouyinID).toHaveBeenCalledExactlyOnceWith(DOUYIN_LINK)
+      expect(event.reply).not.toHaveBeenCalledWith(expect.stringContaining('没找到可解析的链接'))
+    } finally {
+      configMock.app.videoTool = true
+      configMock.app.videotool = true
+    }
+  })
+
+  it('总开关和抖音开关都关时 #解析 + 抖音链接不派发，走「没找到可解析的链接」那条', async () => {
+    configMock.app.videoTool = false
+    configMock.app.videotool = false
+    configMock.douyin.switch = false
+    try {
+      doubles.getReplyMessage.mockResolvedValue(`#解析 ${DOUYIN_LINK}`)
+      const app = new KkkTools()
+      const event = { msg: `#解析 ${DOUYIN_LINK}`, group_id: 100, user_id: 200, reply: vi.fn() }
+
+      await expect(app.prefix(event)).resolves.toBe(true)
+
+      expect(doubles.getDouyinID).not.toHaveBeenCalled()
+      expect(event.reply).toHaveBeenCalledWith(expect.stringContaining('没找到可解析的链接'))
+    } finally {
+      configMock.app.videoTool = true
+      configMock.app.videotool = true
+      configMock.douyin.switch = true
+    }
   })
 
   it('二维码识别出链接就派发且不改写 msg；识别不出或与正文相同就交还宿主', async () => {

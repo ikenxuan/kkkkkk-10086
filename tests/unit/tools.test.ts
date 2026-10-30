@@ -513,6 +513,24 @@ describe('kkkTools 录直播派发', () => {
     )
   })
 
+  it('总开关关掉时照常认出 B站直播间：录直播是显式命令，只看平台开关', async () => {
+    config.app.videoTool = false
+    try {
+      const event = { ...createEvent('user-rec'), msg: '#kkk录直播 https://live.bilibili.com/1017' }
+
+      await expect(new ToolsApp().recordLive(event)).resolves.toBe(true)
+
+      expect(recordLiveRoomMock).toHaveBeenCalledWith(
+        expect.anything(),
+        'bilibili',
+        'https://live.bilibili.com/1017'
+      )
+      expect(event.reply).not.toHaveBeenCalled()
+    } finally {
+      config.app.videoTool = true
+    }
+  })
+
   it('没带链接时明确要链接，不进队列', async () => {
     const event = { ...createEvent('user-rec'), msg: '#kkk录直播' }
 

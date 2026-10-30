@@ -378,7 +378,8 @@ export class kkkTools extends plugin<'message'> {
    * @returns 认出链接并派发时 true；没有引用信号、引用里取不到新内容或没有支持的链接时 false，交还宿主继续派发
    */
   async imageQrCode (e: CommandEvent): Promise<boolean> {
-    if (!Common.hasQuoteSignal(e)) return false
+    // rule[] 是加载期快照，总开关运行时关掉只能靠这里交还宿主
+    if (!isVideoToolEnabled(Config.app) || !Common.hasQuoteSignal(e)) return false
     const originalMsg = e.msg || ''
     const msg = await Common.getReplyMessage(createMessageEventView(e, originalMsg))
     if (!msg || msg === originalMsg) return false
@@ -551,6 +552,8 @@ export class kkkTools extends plugin<'message'> {
    * @returns 处理结果
    */
   async douyin (e: CommandEvent): Promise<boolean> {
+    // 四个平台入口同 imageQrCode：总开关运行时关掉要立即交还宿主
+    if (!isVideoToolEnabled(Config.app)) return false
     return await this.dispatchLinks(e, e.msg || '')
   }
 
@@ -649,6 +652,7 @@ export class kkkTools extends plugin<'message'> {
    * @returns 处理结果
    */
   async bilibili (e: CommandEvent): Promise<boolean> {
+    if (!isVideoToolEnabled(Config.app)) return false
     return await this.dispatchLinks(e, e.msg || '')
   }
 
@@ -687,6 +691,7 @@ export class kkkTools extends plugin<'message'> {
    * @returns 处理结果
    */
   async kuaishou (e: CommandEvent): Promise<boolean> {
+    if (!isVideoToolEnabled(Config.app)) return false
     return await this.dispatchLinks(e, e.msg || '')
   }
 
@@ -712,6 +717,7 @@ export class kkkTools extends plugin<'message'> {
    * @returns 处理结果
    */
   async xiaohongshu (e: CommandEvent): Promise<boolean> {
+    if (!isVideoToolEnabled(Config.app)) return false
     return await this.dispatchLinks(e, e.msg || '')
   }
 
@@ -793,7 +799,7 @@ export class kkkTools extends plugin<'message'> {
    *
    * 平台判定必须在进协调器**之前**做完：`runCoordinatedParse` 的平台参数会进指纹、
    * 进媒体度量、进错误卡片，猜错等于把 B站 的失败记到抖音账上。判定复用
-   * `extractSupportedLinks` —— 和链接派发同一份注册表、同一批开关，所以
+   * `extractSupportedLinks` —— 和链接派发同一份注册表、只看平台开关（总开关不管显式命令），所以
    * 「链接不是这两家的」和「这个平台的解析被关掉了」在这里是同一个结论：不录。
    */
   async recordLive (e: CommandEvent): Promise<boolean> {

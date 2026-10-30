@@ -33,6 +33,7 @@ import type { CommandEvent } from '../../src/types/message'
 
 /** 平台开关全开，让 `enabledPlatforms()` 走有平台可用的那条分支 */
 const config = vi.hoisted(() => ({
+  app: { videoTool: true as boolean | undefined, videotool: undefined as boolean | undefined },
   douyin: { switch: true, push: { permission: 'all' } },
   bilibili: { switch: true, push: { permission: 'master' } },
   kuaishou: { switch: true },
@@ -242,5 +243,16 @@ describe('帮助卡列出的平台与 tools 同一读法', () => {
 
     const description = autoParseDescription()
     for (const name of ['抖音', '哔哩哔哩', '快手']) expect(description, name).not.toContain(name)
+  })
+
+  it.each([
+    ['新键 videoTool', { videoTool: false, videotool: undefined }],
+    ['旧键 videotool', { videoTool: undefined, videotool: false }]
+  ])('总开关（%s）关掉时改说自动识别已关闭，指向 #解析', (_label, app) => {
+    Object.assign(config, { app })
+    expect(autoParseDescription()).toBe('自动识别已关闭，可用「#解析」+ 链接')
+
+    Object.assign(config, { app: { videoTool: true, videotool: undefined } })
+    expect(autoParseDescription()).toBe('支持「抖音」「哔哩哔哩」「快手」「小红书」')
   })
 })

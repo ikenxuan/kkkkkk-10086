@@ -27,8 +27,9 @@ type SupportedLinkEvent = {
   message?: MessageContent
 }
 
+// 不看总开关：#解析 与 #kkk录直播 是显式命令，总开关只关自动识别（tools.ts 的 generateRules 与 imageQrCode 自己判）
 const isEnabled = (value: boolean | undefined, fallback?: boolean): boolean =>
-  isVideoToolEnabled(Config.app) && getConfigValue(value, fallback) !== false
+  getConfigValue(value, fallback) !== false
 
 export const SUPPORTED_PLATFORM_REGISTRY: readonly SupportedPlatformRegistration[] = [
   {
@@ -202,6 +203,8 @@ export const hasSupportedLinkInEvent = (
 ): boolean => {
   const candidates = existingEventText(event).flatMap(collectCandidates)
   if (candidates.length === 0) return false
+  // singleCD 豁免只属于自动识别：总开关关了没人接这条消息，豁免冷却等于替别的插件放行；显式传 platforms 也一样先判
+  if (!isVideoToolEnabled(Config.app)) return false
 
   const enabled = platforms ?? enabledPlatforms()
   return candidates.some(match => classifySupportedLink(normalizeLink(match[0]), enabled) !== undefined)

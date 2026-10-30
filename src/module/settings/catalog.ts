@@ -53,7 +53,7 @@ interface SettingEntry {
  * 「#kkk设置抖音推送开启」），旧的 `抖音推送开关` 退为别名。
  */
 const SETTING_ENTRIES: readonly SettingEntry[] = [
-  { field: 'app.videoTool', name: '视频解析工具总开关', description: '所有平台链接解析的总闸，各平台的解析开关都受它管', icon: 'power', mirrors: ['app.videotool'] },
+  { field: 'app.videoTool', name: '视频解析工具总开关', description: '只关自动识别，#解析/#kkk解析/#弹幕解析 + 链接照旧按各平台开关解析', icon: 'power', mirrors: ['app.videotool'] },
   { field: 'app.defaulttool', name: '默认解析', description: '以最高优先级识别链接，抢在其它插件之前', icon: 'zap', restart: true },
   { field: 'app.priority', name: '自定义优先级', description: '「默认解析」关闭后才生效，数值越小越先响应', icon: 'order', aliases: ['优先级'], restart: true },
   { field: 'app.parseTip', name: '解析提示', description: '开始解析前先发一句「检测到链接，开始解析」', icon: 'tip' },
