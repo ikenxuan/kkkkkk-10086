@@ -18,6 +18,11 @@ describe('isDouyinVideo 按 aweme_type 判定', () => {
   it('剧集不会被图集分支抢走', () => {
     expect(isDouyinImage({ aweme_type: 4 })).toBe(false)
   })
+
+  it('61 也是视频（上游 #371），没有 video 节点时同样不落进图集', () => {
+    expect(isDouyinVideo({ aweme_type: 61 })).toBe(true)
+    expect(isDouyinImage({ aweme_type: 61 })).toBe(false)
+  })
 })
 
 /**

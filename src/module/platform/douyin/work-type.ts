@@ -38,11 +38,12 @@ export const parseJsonSafely = <T = Record<string, unknown>>(
 export const isDouyinArticle = (aweme: DouyinAweme | undefined): boolean =>
   aweme?.aweme_type === 163 || Boolean(aweme?.article_info)
 
-// aweme_type：0/4/55 是视频（4 为剧集合集），68 图集，163 文章
+// aweme_type：0/4/55/61 是视频（4 为剧集合集，61 见上游 #371），68 图集，163 文章
 export const isDouyinVideo = (aweme: DouyinAweme | undefined): boolean => !isDouyinArticle(aweme) && (
   aweme?.aweme_type === 0 ||
   aweme?.aweme_type === 4 ||
   aweme?.aweme_type === 55 ||
+  aweme?.aweme_type === 61 ||
   (Boolean(aweme?.video) && !((aweme?.images?.length ?? 0) > 0))
 )
 

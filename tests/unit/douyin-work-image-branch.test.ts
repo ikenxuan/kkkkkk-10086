@@ -138,6 +138,8 @@ vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinLiveVideoUrl: vi.fn(() => 'https://example.com/live.mp4'),
   getDouyinWorkCoverUrl: vi.fn(() => 'https://example.com/cover.jpg'),
   isDouyinArticle: mocks.isDouyinArticle,
+  // 短链选址走 buildDouyinWorkShareUrl，照真实实现由另两个替身派生，用例改判型时三者不会对不上
+  isDouyinImage: vi.fn((aweme?: { images?: unknown[] }) => !mocks.isDouyinArticle() && !mocks.isDouyinVideo() && (aweme?.images?.length ?? 0) > 0),
   isDouyinVideo: mocks.isDouyinVideo,
   normalizeArticleImages: vi.fn(() => []),
   parseJsonSafely: vi.fn(() => ({}))

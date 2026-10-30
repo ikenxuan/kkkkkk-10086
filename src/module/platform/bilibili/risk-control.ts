@@ -1,5 +1,4 @@
 import util from 'node:util'
-import { generateSync } from '@ikenxuan/qrcode'
 import { registerErrorStrategy, renderErrorReport, sendErrorToAllMasters, sendErrorToMaster } from '@/module/utils/ErrorHandler/index'
 import type { ErrorHandlerContext, ErrorStrategy, ErrorStrategyResult } from '@/module/utils/ErrorHandler/types'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
@@ -17,7 +16,9 @@ const pickPayload = (value: unknown): Record<string, unknown> | undefined => {
   return isRecord(value) ? value : undefined
 }
 
-const createQrImage = (url: string): unknown => {
+// 动态引入：二维码库常驻要占十几 MB，只有卡片渲染失败退回裸二维码时才用得上
+const createQrImage = async (url: string): Promise<unknown> => {
+  const { generateSync } = await import('@ikenxuan/qrcode')
   const base64 = generateSync({
     data: url,
     size: 800,
@@ -119,13 +120,13 @@ export const bilibiliRiskControlStrategy: ErrorStrategy = {
     const card = await renderErrorReport(ctx, { isVerification: true, verificationUrl: verifyUrl })
     // 渲染失败时 renderErrorReport 返回的是纯文本（buildErrorMessage），拿它当卡片发没意义
     const cardRendered = card !== null && card !== undefined && typeof card !== 'string'
-    // 写成函数而不是三元里的数组字面量：createQrImage 要现算一张 800px 二维码，卡片渲出来时没必要白算；顺带避开 @stylistic/indent 对三元里多行数组的缩进要求
-    const buildFallbackMessage = (): unknown[] => [
+    // 写成函数而不是三元里的数组字面量：createQrImage 要加载二维码库并现算一张 800px 图，卡片渲出来时没必要白算；顺带避开 @stylistic/indent 对三元里多行数组的缩进要求
+    const buildFallbackMessage = async (): Promise<unknown[]> => [
       '检测到B站风控，请在120秒内扫码完成验证后发送验证结果链接或参数。',
-      createQrImage(verifyUrl),
+      await createQrImage(verifyUrl),
       verifyUrl
     ]
-    const message = cardRendered ? [card, verifyUrl] : buildFallbackMessage()
+    const message = cardRendered ? [card, verifyUrl] : await buildFallbackMessage()
 
     await event?.reply?.(message)
     await sendErrorToMaster(ctx, message)

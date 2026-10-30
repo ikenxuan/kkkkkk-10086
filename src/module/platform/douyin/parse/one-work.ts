@@ -14,7 +14,7 @@ import { douyinComments } from './comments'
 import { renderWorkImage } from './render'
 import { isDouyinArticle, isDouyinVideo } from '@/module/platform/douyin/work-type'
 import { buildDouyinPlayUrl, collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
-import { toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'
+import { buildDouyinWorkShareUrl, toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'
 import fs from 'fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -418,10 +418,11 @@ const pickWorkVideoSource = (ctx: DouyinOneWorkContext): void => {
  */
 const workShortUrl = (ctx: DouyinOneWorkContext): Promise<string> => {
   const aweme = ctx.VideoData.data.aweme_detail
+  // 非视频与推送侧共用一套边界：'web' 只让 buildDouyinWorkShareUrl 跳过直链那支，判不出类型的作品落到作品页而不是 /note/
   ctx.shareUrl ??= toDouyinShortUrl(ctx.isVideo
     ? buildDouyinPlayUrl(ctx.selectedVideo?.play_addr ?? aweme.video.play_addr) ||
       `https://www.douyin.com/video/${aweme.aweme_id}`
-    : `https://www.douyin.com/${ctx.isArticle ? 'article' : 'note'}/${aweme.aweme_id}`)
+    : buildDouyinWorkShareUrl(aweme, aweme.aweme_id, 'web'))
   return ctx.shareUrl
 }
 

@@ -15,6 +15,7 @@ vi.mock('../../src/module/utils/primitives/logger', () => ({
 }))
 
 const { AmagiError } = await import('../../src/module/utils/amagi/soft-error')
+const { buildAmagiRequestConfig } = await import('../../src/module/utils/amagi/amagi-client')
 const { buildDouyinWorkShareUrl, toDouyinShortUrl } = await import('../../src/module/platform/douyin/shared/share-url')
 
 const TARGET = 'https://www.douyin.com/video/work-1'
@@ -24,14 +25,31 @@ beforeEach(() => {
 })
 
 describe('toDouyinShortUrl', () => {
-  it('签发成功：返回短链，端点收到 { target } 与请求配置', async () => {
+  it('签发成功：返回短链，端点收到 { target } 与压到 5 秒的请求配置', async () => {
     mocks.fetchShortUrl.mockResolvedValueOnce({ data: { data: 'https://v.douyin.com/abc/' } })
 
     await expect(toDouyinShortUrl(TARGET)).resolves.toBe('https://v.douyin.com/abc/')
 
-    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: TARGET }, { timeout: 15000 })
+    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: TARGET }, { timeout: 5000 })
     expect(mocks.debug).not.toHaveBeenCalled()
   })
+
+  // 短链只为降二维码密度，签发挂起时不能拖着整张卡片等满配置的请求超时
+  const timeoutCases: Array<{ name: string, config: Record<string, unknown>, expected: number }> = [
+    { name: '配置 15000 压到 5000', config: { timeout: 15000 }, expected: 5000 },
+    { name: '配置 3000 比上限短，照用 3000', config: { timeout: 3000 }, expected: 3000 },
+    { name: '配置里没有 timeout 时用 5000', config: {}, expected: 5000 }
+  ]
+  for (const { name, config, expected } of timeoutCases) {
+    it(`短链超时：${name}`, async () => {
+      vi.mocked(buildAmagiRequestConfig).mockReturnValueOnce(config as never)
+      mocks.fetchShortUrl.mockResolvedValueOnce({ data: { data: 'https://v.douyin.com/abc/' } })
+
+      await toDouyinShortUrl(TARGET)
+
+      expect(mocks.fetchShortUrl.mock.calls[0]?.[1]).toMatchObject({ timeout: expected })
+    })
+  }
 
   it('抛 AmagiError：回退原链接，只打一条 debug', async () => {
     mocks.fetchShortUrl.mockRejectedValueOnce(new AmagiError({

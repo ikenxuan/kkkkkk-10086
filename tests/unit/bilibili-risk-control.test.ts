@@ -47,6 +47,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { bilibiliRiskControlStrategy } = await import('../../src/module/platform/bilibili/risk-control')
+const { generateSync } = await import('@ikenxuan/qrcode')
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -226,6 +227,7 @@ describe('bilibiliRiskControlStrategy 验证卡片', () => {
     expect(replied).toEqual([{ card: 'rendered-image' }, expect.stringContaining('challenge=challenge-1')])
     // 卡片自带二维码，不该再塞一张裸的
     expect(JSON.stringify(replied)).not.toContain('qr-base64')
+    expect(generateSync).not.toHaveBeenCalled()
   })
 
   it('渲染失败退回文字加裸二维码，而不是把「业务出错」的纯文本发出去', async () => {
@@ -239,7 +241,8 @@ describe('bilibiliRiskControlStrategy 验证卡片', () => {
 
     const replied = vi.mocked((ctx.event as { reply: ReturnType<typeof vi.fn> }).reply).mock.calls[0]?.[0]
     // 测试环境没有 segment，二维码图片段退化成 base64:// 字符串
-    expect(replied).toContain('base64://qr-base64')
+    expect(replied).toEqual([expect.stringContaining('扫码完成验证'), 'base64://qr-base64', expect.stringContaining('challenge=challenge-1')])
+    expect(generateSync).toHaveBeenCalledOnce()
     expect(JSON.stringify(replied)).not.toContain('[object Promise]')
     expect(JSON.stringify(replied)).toContain('扫码完成验证')
     expect(JSON.stringify(replied)).not.toContain('业务执行出错')

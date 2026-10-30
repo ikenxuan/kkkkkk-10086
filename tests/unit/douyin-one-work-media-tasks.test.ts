@@ -146,13 +146,18 @@ vi.mock('../../src/module/platform/douyin/parse/emoji-res', async (importOrigina
   syncDouyinEmojiResourceOnce: vi.fn(async () => null)
 }))
 
-vi.mock('../../src/module/platform/douyin/work-type', () => ({
-  getDouyinWorkCoverUrl: vi.fn(() => 'https://example.com/cover.jpg'),
-  isDouyinArticle: vi.fn(() => false),
-  isDouyinVideo: vi.fn(() => true),
-  normalizeArticleImages: vi.fn(() => []),
-  parseJsonSafely: vi.fn(() => ({}))
-}))
+// 三个判型走真实实现：shared/share-url 也引它们选二维码地址，写死返回值会让选址用例测不到判型边界
+vi.mock('../../src/module/platform/douyin/work-type', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/module/platform/douyin/work-type')>()
+  return {
+    getDouyinWorkCoverUrl: vi.fn(() => 'https://example.com/cover.jpg'),
+    isDouyinArticle: vi.fn(actual.isDouyinArticle),
+    isDouyinImage: vi.fn(actual.isDouyinImage),
+    isDouyinVideo: vi.fn(actual.isDouyinVideo),
+    normalizeArticleImages: vi.fn(() => []),
+    parseJsonSafely: vi.fn(() => ({}))
+  }
+})
 
 vi.mock('../../src/runtime/common', () => ({
   default: { makeForwardMsg: vi.fn() }
@@ -308,11 +313,47 @@ describe('Douyin one_work media tasks', () => {
 
     await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
 
-    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=video-uri' }, {})
+    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=video-uri' }, { timeout: 5000 })
     expect(mocks.renderWorkImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ shareLink: 'https://v.douyin.com/once/' }))
     const commentCall = mocks.render.mock.calls.find(([route]) => route === 'douyin/comment')
     expect(commentCall?.[1]).toMatchObject({ share_url: 'https://v.douyin.com/once/' })
   })
+
+  // 非视频作品的二维码地址与推送侧同一套边界：判不出类型且无图的作品落到作品页，不能错落到 /note/
+  const nonVideoShareCases: Array<{ name: string, detail: Record<string, unknown>, target: string }> = [
+    {
+      name: '图文 → /note/',
+      detail: { aweme_type: 68, video: undefined, images: [{ url_list: ['https://example.com/1.jpg'] }] },
+      target: 'https://www.douyin.com/note/work-1'
+    },
+    {
+      name: '文章 → /article/',
+      detail: { aweme_type: 163, video: undefined, article_info: {} },
+      target: 'https://www.douyin.com/article/work-1'
+    },
+    {
+      name: '判不出类型且无图 → /video/ 作品页',
+      detail: { aweme_type: 9999, video: undefined },
+      target: 'https://www.douyin.com/video/work-1'
+    }
+  ]
+  for (const { name, detail, target } of nonVideoShareCases) {
+    it(`评论图二维码选址：${name}`, async () => {
+      mocks.config.douyin.sendContent = ['comment']
+      mocks.config.getConfig.mockReturnValue({ sendContent: mocks.config.douyin.sendContent })
+      mocks.parseWork.mockResolvedValueOnce({ data: { aweme_detail: { ...workResponse.data.aweme_detail, ...detail } } })
+      const parser = new DouYin(
+        { reply: vi.fn().mockResolvedValue(sentOk()) },
+        { type: 'one_work', aweme_id: 'work-1', is_mp4: false },
+        {}
+      )
+
+      await parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: false })
+
+      expect(mocks.fetchShortUrl).toHaveBeenCalledOnce()
+      expect(mocks.fetchShortUrl.mock.calls[0]?.[0]).toEqual({ target })
+    })
+  }
 
   it('shares one emoji lookup between danmaku burning and comment rendering, then falls back to the original video', async () => {
     const reply = vi.fn().mockResolvedValue(sentOk())

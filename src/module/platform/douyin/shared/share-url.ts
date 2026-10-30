@@ -5,18 +5,27 @@ import type { DouyinPushConfig } from '@/types/config'
 import { buildDouyinPlayUrl, type DouyinPlayAddrLike } from './video-quality'
 import { isDouyinArticle, isDouyinImage, type DouyinAweme } from '@/module/platform/douyin/work-type'
 
+/** 短链签发的超时上限：短链只为降二维码密度，不值得让卡片等满整个请求超时 */
+const SHORT_URL_TIMEOUT_MS = 5000
+
 /**
  * 把分享链接换成抖音签发的 `v.douyin.com` 短链（二维码专用）。
  *
  * 短链由 amagi 的 `douyin.shortUrl` 端点签发：同一 target 恒得同一短码，
  * 内容比任何规范链接都短，能明显降低二维码密度。该端点免登录但仍要 `a_bogus` 签名，
- * 可能因签名或平台策略失败 —— 失败不阻塞推送与解析，回退原链接即可；风控挑战这类要等人处理的失败也不该为它挂起。
+ * 可能因签名或平台策略失败，失败就回退原链接。调用方 await 它之后才出卡片，签发挂起时卡片要跟着等：
+ * 每次尝试最多 `min(request.timeout, 5 秒)`（timeout 配成 0 时 axios 不限时，这里同样按 5 秒算），
+ * 而 amagi 传输层对超时默认再重试 3 次、退避 1/2/4 秒，所以最坏约 4×5+7=27 秒（不压超时、按默认 15 秒算是 67 秒）。
  * @param target - 待缩短的分享链接（规范链接或视频直链均可）
- * @returns 短链；签发失败时原样返回 target
+ * @returns 短链；签发失败或超时时原样返回 target
  */
 export const toDouyinShortUrl = async (target: string): Promise<string> => {
   try {
-    const result = await douyinFetcher.fetchShortUrl({ target }, buildAmagiRequestConfig())
+    const requestConfig = buildAmagiRequestConfig()
+    const result = await douyinFetcher.fetchShortUrl({ target }, {
+      ...requestConfig,
+      timeout: Math.min(requestConfig.timeout || SHORT_URL_TIMEOUT_MS, SHORT_URL_TIMEOUT_MS)
+    })
     const shortUrl = result.data?.data
     return typeof shortUrl === 'string' && shortUrl.length > 0 ? shortUrl : target
   } catch (error) {

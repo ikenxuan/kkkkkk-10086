@@ -478,7 +478,7 @@ describe('视频作品的二次解析', () => {
 
     await runWork(workDetail())
 
-    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=v-uri' }, {})
+    expect(mocks.fetchShortUrl).toHaveBeenCalledExactlyOnceWith({ target: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=v-uri' }, { timeout: 5000 })
     expect(mocks.render).toHaveBeenCalledExactlyOnceWith('douyin/dynamic', expect.objectContaining({ share_url: 'https://v.douyin.com/short/' }))
   })
 
