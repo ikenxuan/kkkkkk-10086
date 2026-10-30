@@ -36,6 +36,7 @@ import type { DouyinUserVideoListData } from '../ktr/template/douyin/user_profil
 import type { DouyinUserListData } from '../ktr/template/douyin/userlist/components/types'
 import type { DouyinVideoWorkData } from '../ktr/template/douyin/video-work/components/types'
 import type { KuaishouCommentData } from '../ktr/template/kuaishou/comment/components/types'
+import type { KuaishouQrcodeImgData } from '../ktr/template/kuaishou/qrcodeImg/components/types'
 import type { ChangelogData } from '../ktr/template/other/changelog/components/types'
 import type { ApiErrorData } from '../ktr/template/other/handlerError/components/types'
 import type { HelpData } from '../ktr/template/other/help/components/types'
@@ -49,6 +50,7 @@ import type { GlobalStatisticsData } from '../ktr/template/statistics/global/com
 import type { GroupStatisticsData } from '../ktr/template/statistics/group/components/types'
 import type { XiaohongshuCommentData } from '../ktr/template/xiaohongshu/comment/components/types'
 import type { XiaohongshuNoteInfoData } from '../ktr/template/xiaohongshu/noteInfo/components/types'
+import type { XiaohongshuQrcodeImgData } from '../ktr/template/xiaohongshu/qrcodeImg/components/types'
 import type { ReactTemplateRoute, TemplateDataMap } from '@/module/utils/react-template/types'
 import type { DataOf } from '@/template-sdk/index'
 
@@ -79,6 +81,7 @@ declare module '@/module/utils/react-template/types' {
     'douyin/userlist': DouyinUserListData
     'douyin/video-work': DouyinVideoWorkData
     'kuaishou/comment': KuaishouCommentData
+    'kuaishou/qrcodeImg': KuaishouQrcodeImgData
     'other/changelog': ChangelogData
     'other/handlerError': ApiErrorData
     'other/help': HelpData
@@ -92,6 +95,7 @@ declare module '@/module/utils/react-template/types' {
     'statistics/group': GroupStatisticsData
     'xiaohongshu/comment': XiaohongshuCommentData
     'xiaohongshu/noteInfo': XiaohongshuNoteInfoData
+    'xiaohongshu/qrcodeImg': XiaohongshuQrcodeImgData
   }
 }
 
@@ -122,6 +126,7 @@ interface TemplateDefinitionMap {
   'douyin/userlist': typeof import('../ktr/template/douyin/userlist/index').default
   'douyin/video-work': typeof import('../ktr/template/douyin/video-work/index').default
   'kuaishou/comment': typeof import('../ktr/template/kuaishou/comment/index').default
+  'kuaishou/qrcodeImg': typeof import('../ktr/template/kuaishou/qrcodeImg/index').default
   'other/changelog': typeof import('../ktr/template/other/changelog/index').default
   'other/handlerError': typeof import('../ktr/template/other/handlerError/index').default
   'other/help': typeof import('../ktr/template/other/help/index').default
@@ -135,6 +140,7 @@ interface TemplateDefinitionMap {
   'statistics/group': typeof import('../ktr/template/statistics/group/index').default
   'xiaohongshu/comment': typeof import('../ktr/template/xiaohongshu/comment/index').default
   'xiaohongshu/noteInfo': typeof import('../ktr/template/xiaohongshu/noteInfo/index').default
+  'xiaohongshu/qrcodeImg': typeof import('../ktr/template/xiaohongshu/qrcodeImg/index').default
 }
 
 /** 结构同一性而非互相可赋值：后者对 any、readonly 都会放行 */

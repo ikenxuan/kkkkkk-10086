@@ -33,6 +33,7 @@ const expectedRoutes = [
   'douyin/userlist',
   'douyin/video-work',
   'kuaishou/comment',
+  'kuaishou/qrcodeImg',
   'other/changelog',
   'other/handlerError',
   'other/help',
@@ -45,7 +46,8 @@ const expectedRoutes = [
   'statistics/global',
   'statistics/group',
   'xiaohongshu/comment',
-  'xiaohongshu/noteInfo'
+  'xiaohongshu/noteInfo',
+  'xiaohongshu/qrcodeImg'
 ] as const
 
 const templateRoot = resolve(import.meta.dirname, '..', '..', 'ktr', 'template')
@@ -69,7 +71,7 @@ const discoverTemplateRoutes = (directory: string): string[] => readdirSync(dire
 describe('React template route registry', () => {
   it('freezes the complete upstream route set in deterministic order', () => {
     expect(REACT_TEMPLATE_ROUTES).toEqual(expectedRoutes)
-    expect(REACT_TEMPLATE_ROUTES).toHaveLength(38)
+    expect(REACT_TEMPLATE_ROUTES).toHaveLength(40)
     expect([...REACT_TEMPLATE_ROUTES].sort((left, right) => left.localeCompare(right, 'en')))
       .toEqual(REACT_TEMPLATE_ROUTES)
   })
