@@ -1,5 +1,7 @@
+import type { AmagiError, ChallengeAnswer, LoginChallenge, LoginSession, Qrcode } from '@ikenxuan/amagi'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import type { AvatarTriggerEvent } from '@/module/utils/primitives/avatar'
 import { isRecord } from '@/module/utils/primitives/record'
 import type { MessageEvent } from '@/types/message'
 
@@ -89,4 +91,239 @@ export const createLoginMessageTracker = (
 export const scanWindow = (expiresInSec: number): { ms: number, expiresHint: string } => {
   const ms = expiresInSec > 0 ? Math.min(expiresInSec * 1000, LOGIN_RECALL_DEADLINE_MS) : LOGIN_RECALL_DEADLINE_MS
   return { ms, expiresHint: `此二维码 ${Math.round(ms / 1000)} 秒内有效，请及时扫码登录。` }
+}
+
+/** 扫码登录用的事件对象；头像按宿主事件真实声明过的字段取，`bot.recallMsg` 的声明见 `@/types/trss-yunzai` */
+export type LoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> & Required<Pick<MessageEvent, 'reply'>>
+
+/**
+ * 保存登录凭证。缺必需字段只告警：平台并非每次登录都把它们全下发。
+ *
+ * 写入由调用方注入，本模块因此不引 `Config` 与 utils 桶：桶的静态闭包里有
+ * `src/runtime/config.ts`，一引就让 `tests/unit/login-session.test.ts` 整文件收集失败。
+ * @param cookie 完整登录 cookie
+ * @param spec `required` 要确认下发的键；`logTag` 日志前缀，如 `[抖音登录]`；`write` 真正落盘，返回是否成功
+ * @returns 是否真的落盘；`Config.modify` 的 false 必须上抛，否则扫码白费却报成功
+ */
+export const persistLoginCookie = (cookie: string, spec: {
+  required: readonly string[]
+  logTag: string
+  write: (cookie: string) => boolean
+}): boolean => {
+  const present = new Set(cookie.split(';').map(pair => pair.split('=')[0]?.trim() ?? ''))
+  const missing = spec.required.filter(name => !present.has(name))
+  if (missing.length > 0) {
+    kkkLogger.warn(`${spec.logTag} 以下 cookie 未在本次登录中下发：${missing.join(', ')}`)
+  }
+
+  if (!spec.write(cookie)) {
+    kkkLogger.error(`${spec.logTag} 登录凭证写入 cookies.yaml 失败，本次登录态未保存`)
+    return false
+  }
+  kkkLogger.mark(`${spec.logTag} 登录凭证已保存至 cookies.yaml`)
+  return true
+}
+
+/**
+ * 没经过「已扫码」就进了二次验证时，在验证开始前撤掉二维码。
+ *
+ * 过了决策线不撤：平台多半已不让撤，`recallAll` 会把它静默丢掉、二维码留在会话里，
+ * 所以改补发一条状态说明。说明直接 `e.reply` 而不经 tracker：它是要留给用户看的，
+ * 不能被收尾那次 `recallAll` 一起撤掉。
+ * @param e 消息事件
+ * @param tracker 本轮登录的消息登记器
+ * @param qrSentAt 二维码发出的时刻（`Date.now()`）
+ */
+export const recallQrOrNotice = async (
+  e: Parameters<typeof createLoginMessageTracker>[0],
+  tracker: ReturnType<typeof createLoginMessageTracker>,
+  qrSentAt: number
+): Promise<void> => {
+  if (Date.now() - qrSentAt <= LOGIN_RECALL_DEADLINE_MS) {
+    await tracker.recallAll()
+    return
+  }
+  await e.reply('二维码已超过撤回时限，无法自动撤回，请勿再扫；正在进行验证', true)
+}
+
+/** 等用户回「已完成验证」的时限（秒），取自上游 43958528 */
+const VERIFY_INPUT_TIMEOUT = 120
+
+/** 只走人机 / 风控验证一路的扫码登录（快手、小红书），平台差异全部由这里注入 */
+export interface CaptchaQrLoginSpec {
+  /** 日志前缀，如 `[快手登录]` */
+  logTag: string
+  /** 平台名，只用来拼风控文案 */
+  platformName: string
+  /** 开一轮登录会话 */
+  openSession: () => LoginSession
+  /** 出图并返回要发的消息；出不了图时抛 */
+  renderQrcode: (qrcode: Qrcode, expiresHint: string) => Promise<unknown>
+  /** 落盘登录凭证，返回是否成功 */
+  persist: (cookie: string) => boolean
+  /** 发出提示并等用户确认完成验证；超时或没取到返回 false */
+  waitForConfirm: (prompt: string, timeoutSeconds: number) => Promise<boolean>
+  /** 人机验证提示，参数是验证页地址（可能为空串） */
+  verifyPrompt: (url: string) => string
+  /** 服务端要的不是人机验证时的提示 */
+  nonCaptchaNotice: string
+}
+
+/**
+ * 只支持人机验证的扫码登录流程，骨架与 `douyin/login.ts` 的 `dylogin` 相同。
+ *
+ * 不订阅 `session:error`：抖音订阅它是为了还原「验证码答错」，人机验证这一路没有答错的概念。
+ * @param e 消息事件
+ * @param spec 平台差异
+ * @returns 固定 true，交回命令框架
+ */
+export const runCaptchaQrLogin = async (
+  e: Parameters<typeof createLoginMessageTracker>[0],
+  spec: CaptchaQrLoginSpec
+): Promise<boolean> => {
+  const tracker = createLoginMessageTracker(e, spec.logTag)
+  /** 已扫码或已进验证，两段超时的文案看它 */
+  let scanned = false
+  /** 二维码发出时刻，判还能不能撤回 */
+  let qrSentAt = Date.now()
+  /** 终态该做什么：onState 是同步回调没法 await，统一记在这里等 watch() 退出后再跑 */
+  let settle: (() => Promise<void>) | undefined
+  const abort = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  /**
+   * 收掉登录过程里的消息后给出结论
+   * @param message 给用户的结论文案
+   */
+  const finish = async (message: string): Promise<void> => {
+    await tracker.recallAll()
+    await e.reply(message, true)
+  }
+
+  /**
+   * 验证半途退出：提示先发再连同二维码一起撤回
+   * @param message 给用户的提示文案
+   */
+  const bail = async (message: string): Promise<void> => {
+    await tracker.send(message)
+    await tracker.recallAll()
+  }
+
+  /** 等待超时。扫码前后是两段独立的窗口，文案也不同 */
+  const handleTimeout = async (): Promise<void> => {
+    await finish(scanned ? '等待手机确认超时，登录已取消' : '登录超时！二维码已失效！')
+  }
+
+  /**
+   * 记下终态处理并叫停轮询，先到的终态说话
+   * @param task watch() 退出后由外层 await 的终态处理
+   */
+  const stop = (task: () => Promise<void>): void => {
+    settle ??= task
+    abort.abort()
+  }
+
+  /**
+   * 同上，但用在 watch() 的回调里
+   * @param task 终态处理
+   * @throws LoginWatchStopped 恒抛。先 abort 是留一手：引擎万一吞了这个异常，下一轮开头的 signal 检查照样能收口
+   */
+  const stopWatch = (task: () => Promise<void>): never => {
+    stop(task)
+    throw new LoginWatchStopped(`${spec.logTag} login watch stopped`)
+  }
+
+  /**
+   * 换上下一段等待窗口
+   * @param ms 本段窗口时长（毫秒）
+   */
+  const armTimeout = (ms: number): void => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => stop(handleTimeout), ms)
+  }
+
+  /**
+   * 收口一次引擎给出的失败
+   * @param error 引擎给出的错误
+   * @throws LoginWatchStopped 恒抛
+   */
+  const handleFailure = (error: AmagiError): never => {
+    kkkLogger.warn(`${spec.logTag} 会话结束于失败态: kind=${error.kind} code=${error.code}`)
+    return stopWatch(async () => await finish(`登录未完成：${error.message}`))
+  }
+
+  try {
+    await spec.openSession().watch({
+      signal: abort.signal,
+      // 只当兜底上限：两段窗口由 armTimeout 控，不传的话引擎默认停在二维码的 expiresAt 上
+      timeoutMs: LOGIN_RECALL_DEADLINE_MS + CONFIRM_TIMEOUT,
+      onQrcode: async qrcode => {
+        const scan = scanWindow(qrcode.expiresInSec)
+        armTimeout(scan.ms)
+        kkkLogger.mark(`${spec.logTag} 二维码已获取，有效期 ${qrcode.expiresInSec} 秒`)
+        await tracker.send(await spec.renderQrcode(qrcode, scan.expiresHint))
+        qrSentAt = Date.now()
+      },
+      onScanned: async () => {
+        if (scanned) return
+        scanned = true
+        armTimeout(CONFIRM_TIMEOUT)
+        await tracker.recallAll()
+        await tracker.send('二维码已扫描，请在手机上确认登录')
+      },
+      onChallenge: async <C extends LoginChallenge>(challenge: C) => {
+        // 没经过「已扫码」直接进验证：扫码窗口不能还在计时，二维码也得在验证开始前撤掉
+        if (!scanned) {
+          scanned = true
+          armTimeout(CONFIRM_TIMEOUT)
+          await recallQrOrNotice(e, tracker, qrSentAt)
+        }
+
+        if (challenge.kind !== 'captcha') return stopWatch(async () => await bail(spec.nonCaptchaNotice))
+
+        if (!(await spec.waitForConfirm(spec.verifyPrompt(challenge.imageUrl), VERIFY_INPUT_TIMEOUT))) {
+          return stopWatch(async () => await bail('等待验证超时，登录已取消'))
+        }
+        // 平台不校验票据：验证由服务端按会话解除，answer() 只合并调用方带回的 cookie
+        // 条件类型在 C 未解析前无法证明，断言只是替编译器收口，与 douyin/login.ts 那处相同
+        return { ticket: '' } as ChallengeAnswer<C>
+      },
+      onSuccess: credential => stopWatch(async () => {
+        if (!credential.cookie) {
+          await finish('已确认登录，但服务端未下发登录凭证，请稍后重试')
+          return
+        }
+        if (!spec.persist(credential.cookie)) {
+          await finish('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录')
+          return
+        }
+        await finish('登录成功！用户登录凭证已保存至cookies.yaml')
+      }),
+      onError: error => handleFailure(error),
+      onState: state => {
+        // 循环从不读 finished，终态得自己叫停，否则会一路轮询到超时
+        if (state.phase === 'expired') stopWatch(async () => await finish('二维码已失效，请重新发起登录'))
+        if (state.phase === 'rejected') stopWatch(async () => await finish('已在手机端取消登录'))
+        if (state.phase === 'risk') {
+          kkkLogger.warn(`${spec.logTag} 命中风控: ${state.reason}`)
+          stopWatch(async () => await finish(`登录请求被${spec.platformName}风控拦截：${state.reason}\n请稍后再试`))
+        }
+        if (state.phase === 'failed') handleFailure(state.error)
+      }
+    })
+  } catch (error) {
+    // 哨兵只是用来退出轮询循环，真异常才走错误处理
+    if (!(error instanceof LoginWatchStopped)) {
+      settle ??= async () => {
+        kkkLogger.error(`${spec.logTag} 登录流程出错`, error)
+        await finish('登录过程出错，请查看控制台日志')
+      }
+    }
+  }
+
+  if (timer) clearTimeout(timer)
+  // watch() 自己跑到上限收口时 settle 还是空的，按等待超时处理
+  await (settle ?? handleTimeout)()
+
+  return true
 }

@@ -664,3 +664,52 @@ describe('登录凭证落盘', () => {
     )
   })
 })
+
+describe('未扫码直接进二次验证', () => {
+  it('要码之前先撤掉二维码，不让它在群里留到验证结束', async () => {
+    const waitForCode = codeSource('123456')
+
+    const { event } = await run([
+      { kind: 'qrcode' },
+      { kind: 'challenge', challenge: smsChallenge() },
+      { kind: 'success', cookie: FULL_COOKIE }
+    ], waitForCode)
+
+    // 事件替身在 run() 里才建，回调里摸不到它，所以按调用先后判
+    const askedAt = waitForCode.mock.invocationCallOrder[0]!
+    const recalledBefore = event.bot.recallMsg.mock.calls
+      .filter((_call, index) => event.bot.recallMsg.mock.invocationCallOrder[index]! < askedAt)
+      .map(call => call[1])
+    expect(recalledBefore).toEqual(['msg-1', 'msg-2'])
+  })
+
+  it('过了撤回决策线不再撤回，改补发一句别再扫', async () => {
+    const { event } = await run([
+      { kind: 'qrcode' },
+      { kind: 'elapse', ms: 110_001 },
+      { kind: 'challenge', challenge: smsChallenge() },
+      { kind: 'success', cookie: FULL_COOKIE }
+    ], codeSource('123456'))
+
+    expect(event.recalled).not.toContain('msg-2')
+    expect(event.reply).toHaveBeenCalledWith('二维码已超过撤回时限，无法自动撤回，请勿再扫；正在进行验证', true)
+  })
+
+  it('二维码有效期内没扫完也不会在回填验证码时被判成超时', async () => {
+    // 真实时钟等过 1 秒的扫码窗口：入口不换确认窗口的话，这段等待里定时器先响
+    const waitForCode = vi.fn(async (_prompt: string, _timeoutSeconds: number) => {
+      await new Promise(resolve => realSetTimeout(resolve, 1300))
+      return '123456'
+    })
+
+    const { event } = await run([
+      { kind: 'qrcode', expiresInSec: 1 },
+      { kind: 'challenge', challenge: smsChallenge() },
+      { kind: 'success', cookie: FULL_COOKIE }
+    ], waitForCode)
+
+    expect(event.replies.at(-1)).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
+    expect(event.replies).not.toContain('登录超时！二维码已失效！')
+    expect(event.replies).not.toContain('等待手机确认超时，登录已取消')
+  })
+})

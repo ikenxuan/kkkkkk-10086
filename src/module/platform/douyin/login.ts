@@ -7,6 +7,8 @@ import {
   createLoginMessageTracker,
   LOGIN_RECALL_DEADLINE_MS,
   LoginWatchStopped,
+  persistLoginCookie,
+  recallQrOrNotice,
   scanWindow
 } from '@/module/platform/common/login-session'
 import { readImageBytes } from '@/module/utils/render/image-payload'
@@ -58,26 +60,6 @@ export interface DouyinLoginOptions {
 }
 
 /**
- * 保存登录凭证
- * @param cookie 完整登录 cookie
- * @returns 是否真的落盘；`Config.modify` 的 false 必须上抛，否则扫码白费却报成功
- */
-const persistCookie = (cookie: string): boolean => {
-  const present = new Set(cookie.split(';').map(pair => pair.split('=')[0]?.trim() ?? ''))
-  const missing = REQUIRED_COOKIES.filter(name => !present.has(name))
-  if (missing.length > 0) {
-    kkkLogger.warn(`[抖音登录] 以下 cookie 未在本次登录中下发：${missing.join(', ')}`)
-  }
-
-  if (!Config.modify('cookies', 'douyin', cookie)) {
-    kkkLogger.error('[抖音登录] 登录凭证写入 cookies.yaml 失败，本次登录态未保存')
-    return false
-  }
-  kkkLogger.mark('[抖音登录] 登录凭证已保存至 cookies.yaml')
-  return true
-}
-
-/**
  * 抖音扫码登录
  *
  * 协议层在 `@ikenxuan/amagi` 的登录会话引擎里，这里只负责与用户的交互和终态收口，
@@ -105,6 +87,8 @@ export const dylogin = async (
   let settle: (() => Promise<void>) | undefined
   /** answer() 失败不抛，失败原因只进事件总线，答错验证码的提示靠它还原 */
   let busError: { code: string, message: string } | undefined
+  /** 二维码发出的时刻，未扫码直接进二次验证时按它判还能不能撤回 */
+  let qrSentAt = Date.now()
   const abort = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -219,6 +203,7 @@ export const dylogin = async (
         }
 
         await tracker.send(rendered)
+        qrSentAt = Date.now()
       },
       onScanned: async () => {
         if (scanned) return
@@ -228,6 +213,13 @@ export const dylogin = async (
         await tracker.send('二维码已扫码，请在手机上授权以登录')
       },
       onChallenge: async <C extends LoginChallenge>(challenge: C) => {
+        // 引擎可能跳过 onScanned 直接给挑战：这里补上扫码后的那一步，否则二维码留到验证结束、扫码窗口还会掐掉回填
+        if (!scanned) {
+          scanned = true
+          armTimeout(CONFIRM_TIMEOUT)
+          await recallQrOrNotice(e, tracker, qrSentAt)
+        }
+
         // 先确认有人能把验证码递回来：没有交互上下文时发出去的短信没人消费，白扣一次账号的发码额度
         if (typeof waitForCode !== 'function') {
           return stopWatch(async () => await bail('此次登录需要短信二次验证，但当前运行环境没有验证码输入上下文。请改用「#设置抖音ck」手动保存 ck。'))
@@ -293,7 +285,11 @@ export const dylogin = async (
           await finish('已确认登录，但服务端未下发登录凭证，请稍后重试')
           return
         }
-        if (!persistCookie(credential.cookie)) {
+        if (!persistLoginCookie(credential.cookie, {
+          required: REQUIRED_COOKIES,
+          logTag: '[抖音登录]',
+          write: value => Config.modify('cookies', 'douyin', value)
+        })) {
           await finish('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录')
           return
         }
