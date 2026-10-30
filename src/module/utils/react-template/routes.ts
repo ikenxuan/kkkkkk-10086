@@ -22,6 +22,7 @@ export const REACT_TEMPLATE_ROUTES = [
   'douyin/favorite-list',
   'douyin/image-work',
   'douyin/live',
+  'douyin/mix',
   'douyin/musicinfo',
   'douyin/qrcodeImg',
   'douyin/recommend-list',

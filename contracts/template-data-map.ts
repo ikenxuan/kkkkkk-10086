@@ -28,6 +28,7 @@ import type { DouyinDynamicData } from '../ktr/template/douyin/dynamic/component
 import type { DouyinFavoriteListData } from '../ktr/template/douyin/favorite-list/components/types'
 import type { DouyinImageWorkData } from '../ktr/template/douyin/image-work/components/types'
 import type { DouyinLiveData } from '../ktr/template/douyin/live/components/types'
+import type { DouyinMixData } from '../ktr/template/douyin/mix/components/types'
 import type { DouyinMusicInfoData } from '../ktr/template/douyin/musicinfo/components/types'
 import type { DouyinQrcodeImgData } from '../ktr/template/douyin/qrcodeImg/components/types'
 import type { DouyinRecommendListData } from '../ktr/template/douyin/recommend-list/components/types'
@@ -70,6 +71,7 @@ declare module '@/module/utils/react-template/types' {
     'douyin/favorite-list': DouyinFavoriteListData
     'douyin/image-work': DouyinImageWorkData
     'douyin/live': DouyinLiveData
+    'douyin/mix': DouyinMixData
     'douyin/musicinfo': DouyinMusicInfoData
     'douyin/qrcodeImg': DouyinQrcodeImgData
     'douyin/recommend-list': DouyinRecommendListData
@@ -112,6 +114,7 @@ interface TemplateDefinitionMap {
   'douyin/favorite-list': typeof import('../ktr/template/douyin/favorite-list/index').default
   'douyin/image-work': typeof import('../ktr/template/douyin/image-work/index').default
   'douyin/live': typeof import('../ktr/template/douyin/live/index').default
+  'douyin/mix': typeof import('../ktr/template/douyin/mix/index').default
   'douyin/musicinfo': typeof import('../ktr/template/douyin/musicinfo/index').default
   'douyin/qrcodeImg': typeof import('../ktr/template/douyin/qrcodeImg/index').default
   'douyin/recommend-list': typeof import('../ktr/template/douyin/recommend-list/index').default

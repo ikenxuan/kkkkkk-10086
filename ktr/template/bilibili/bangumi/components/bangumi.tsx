@@ -1,454 +1,573 @@
-import { Chip } from '@heroui/react'
-import { Calendar, Clock, Crown, Hash, Play, Share2, Shield, Star, Users } from 'lucide-react'
+import { format } from 'date-fns'
+import { ArrowDownWideNarrow, MousePointerClick, Timer } from 'lucide-react'
 import React from 'react'
 
+import { isDark } from '../../../../utils/theme'
+import { AmbientCover } from '../../../components/AmbientCover'
 import { DefaultLayout } from '../../../components/DefaultLayout'
-import type { PosterProps } from '../../../types/ctx'
-import { cn } from '../../../../utils/cn'
+import type { PosterContext, PosterProps } from '../../../types/ctx'
 import { EnhancedImage } from '../../components/shared'
-import type { BangumiBilibiliHeaderProps } from '../../components/types'
 import type { BangumiBilibiliData } from './types'
 
-/**
- * 格式化数字显示
- * @param num 要格式化的数字
- * @returns 格式化后的字符串
- */
-const formatNumber = (num: number): string => {
-  if (num >= 100000000) {
-    return `${(num / 100000000).toFixed(1)}亿`
+// 和抖音合集选集是兄弟模板；B 站粉在浅色主题压深一档保证眉题可读，命令 chip 用覆盆子粉保证白字对比度
+
+type BangumiEpisode = BangumiBilibiliData['Episodes'][number]
+type SelectionMode = NonNullable<BangumiBilibiliData['selectionMode']>
+type NumberedEpisode = { episode: BangumiEpisode; number: number }
+
+/** 海报每页展示的集数，和 core 的 EPISODE_SELECTION_PAGE_SIZE 保持一致 */
+const DEFAULT_POSTER_PAGE_SIZE = 15
+/** 选集有效期兜底（秒），正常由 data.timeoutSeconds 下发，和 core 的 EPISODE_SELECTION_TTL_SECONDS 保持一致 */
+const DEFAULT_TIMEOUT_SECONDS = 120
+/** QQBot 键盘每行的数字按钮数，和 core 的 EPISODE_SELECTION_BUTTONS_PER_ROW 保持一致 */
+const KEYS_PER_ROW = 5
+/** 演职员栏最多列出的「角色 声优」对数，其余折叠成「等 N 人」 */
+const CAST_LIMIT = 5
+/** B 站粉：浅色主题压深到 #E04F86（大字对比度约 3.4:1），深色主题用品牌色 #FB7299 */
+const ACCENT_TEXT = 'text-[#E04F86] dark:text-[#FB7299]'
+const ACCENT_BG = 'bg-[#E04F86] dark:bg-[#FB7299]'
+/** 命令 chip 底色：覆盆子粉，白字对比度约 4.7:1 */
+const CHIP_BG = '#CC3D72'
+/** 徽标缺色时的中性兜底 */
+const BADGE_FALLBACK = '#71717A'
+/** 网格补位块的跨列类名（Tailwind 只认静态字面量） */
+const COL_SPAN: Record<number, string> = { 1: 'col-span-1', 2: 'col-span-2', 3: 'col-span-3', 4: 'col-span-4' }
+const COPYRIGHT_LABEL: Record<string, string> = { dujia: '独家' }
+
+/** 万/亿 计数拆成数值与单位：10 亿以下的亿级两位小数，其余一位，去掉末尾 0（306.0万 → 306万）；不足 1 万原样返回 */
+const splitCount = (count: number): { value: string; unit: string } => {
+  if (count >= 1e9) return { value: `${Number((count / 1e8).toFixed(1))}`, unit: '亿' }
+  if (count >= 1e8) return { value: `${Number((count / 1e8).toFixed(2))}`, unit: '亿' }
+  if (count >= 1e4) return { value: `${Number((count / 1e4).toFixed(1))}`, unit: '万' }
+  return { value: Math.max(0, Math.round(count)).toString(), unit: '' }
+}
+
+/** 「1800.1万追番」「1158.7万系列追番」拆成数值 / 单位 / 标签；数值照抄 B 站的文本，和番剧页显示一致 */
+const parseFollowText = (text: string): { value: string; unit: string; label: string } | null => {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(万|亿)?\s*(.*)$/.exec(text || '')
+  if (!match) return null
+  return { value: match[1], unit: match[2] ?? '', label: match[3].trim() || '追番' }
+}
+
+/** 演职员表：后端给的是换行分隔的「角色：声优」「职务：人名」「其他配音演员：a、b、c」 */
+const STAFF_ROLE = /导演|监督|统筹|监制|制片|出品|编剧|原作|原著|音乐|作曲|美术|剪辑|分镜|作画|动画|总监|策划|配音指导/
+const EXTRA_CAST_ROLE = /^(其他)?(配音)?演员$|^其他配音$|^其他声优$/
+const parseCredits = (raw: string) => {
+  const cast: { role: string; actor: string }[] = []
+  const staff: { role: string; name: string }[] = []
+  const extras: string[] = []
+  for (const line of (raw || '').split(/\r?\n/)) {
+    const text = line.trim()
+    if (!text) continue
+    const index = text.search(/[：:]/)
+    if (index < 0) {
+      extras.push(
+        ...text
+          .split(/[、，,]/)
+          .map((name) => name.trim())
+          .filter(Boolean)
+      )
+      continue
+    }
+    // 全角空格对齐的角色名（「马  克」）去掉空白
+    const role = text.slice(0, index).replace(/\s+/g, '')
+    const value = text.slice(index + 1).trim()
+    if (!role || !value) continue
+    if (EXTRA_CAST_ROLE.test(role))
+      extras.push(
+        ...value
+          .split(/[、，,]/)
+          .map((name) => name.trim())
+          .filter(Boolean)
+      )
+    else if (STAFF_ROLE.test(role)) staff.push({ role, name: value })
+    else cast.push({ role, actor: value })
   }
-  if (num >= 10000) {
-    return `${(num / 10000).toFixed(1)}万`
-  }
-  return num.toString()
+  const voiceCount = new Set([...cast.map((item) => item.actor), ...extras]).size
+  return { cast, staff, extras, voiceCount }
 }
 
-/**
- * 格式化日期部分
- * @param timestamp 时间戳
- * @returns 包含月份和日期的对象
- */
-const formatDateParts = (timestamp: number): { month: string; day: string } => {
-  const date = new Date(timestamp * 1000)
-  const month = date.toLocaleDateString('zh-CN', { month: 'short' })
-  const day = date.getDate().toString().padStart(2, '0')
-  return { month, day }
+/** 发布日期统一写成 2026.10.24，等宽数字列对齐，跨年也不歧义 */
+const formatPubDate = (seconds: number): string => (seconds > 0 ? format(new Date(seconds * 1000), 'yyyy.MM.dd') : '')
+
+/** 按展示顺序（最新在前）写区间；只有一集时写「第 a 集」 */
+const formatEpisodeRange = (first: number, last: number): string => (first === last ? `第 ${first} 集` : `第 ${first}–${last} 集`)
+
+/** 标题按字数分档：短标题撑满版面，长标题收字号换行 */
+const getTitleClassName = (length: number): string => {
+  if (length <= 6) return 'text-[132px] leading-[1.05]'
+  if (length <= 10) return 'text-[112px] leading-[1.08]'
+  if (length <= 16) return 'text-[96px] leading-[1.1] line-clamp-2'
+  if (length <= 24) return 'text-[80px] leading-[1.14] line-clamp-2'
+  return 'text-[68px] leading-[1.18] line-clamp-3'
 }
 
-/**
- * 格式化完整日期时间
- * @param timestamp 时间戳
- * @returns 格式化的日期时间字符串
- */
-const formatDateTime = (timestamp: number): string => {
-  const date = new Date(timestamp * 1000)
-  return date.toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-}
+/** 巨型区间数字的字宽系数（字号的倍数，含 -0.04em 字距），按 tabular 数字和短横线的实测宽度取上限 */
+const RANGE_NUMERAL_ADVANCE = 0.56
 
-/**
- * B站番剧头部组件
- * @param props 头部组件属性
- */
-const BangumiBilibiliHeader: React.FC<BangumiBilibiliHeaderProps> = (props) => {
-  // 处理演员数据
-  const actorList = props.actors ? props.actors.split(/[,，、\s]+/).filter((actor) => actor.trim()) : []
+/** 目录页巨型区间数字的字号：按左栏内容宽度和字符数反推，最大 184px，4 位集号的长区间也不会溢出 */
+const getRangeNumeralSize = (length: number, compact: boolean): number =>
+  Math.min(184, Math.floor((compact ? 448 : 520) / (Math.max(length, 1) * RANGE_NUMERAL_ADVANCE)))
+
+/** 背景：封面弥散 + 离散噪点，与兄弟模板同一套图层 */
+const PosterBackground: React.FC<{ src: string; ctx: PosterContext }> = ({ src, ctx }) => (
+  <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
+    <AmbientCover src={src} ctx={ctx} />
+    <div className="absolute inset-0 opacity-[0.35] mix-blend-overlay dark:mix-blend-soft-light">
+      <svg className="h-full w-full" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <filter id="bangumiNoise">
+            <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" stitchTiles="stitch" />
+            <feColorMatrix type="saturate" values="0" />
+            <feComponentTransfer>
+              <feFuncR type="discrete" tableValues="0 1" />
+              <feFuncG type="discrete" tableValues="0 1" />
+              <feFuncB type="discrete" tableValues="0 1" />
+            </feComponentTransfer>
+            <feComponentTransfer>
+              <feFuncA type="linear" slope="2" intercept="-0.5" />
+            </feComponentTransfer>
+          </filter>
+        </defs>
+        <rect width="100%" height="100%" filter="url(#bangumiNoise)" fill="white" />
+      </svg>
+    </div>
+  </div>
+)
+
+/** 刊头：栏目名 + 平台 logo，下压一条粗线 */
+const Masthead: React.FC<{ label: string; ctx: PosterContext }> = ({ label, ctx }) => (
+  <header className="flex items-center justify-between border-b-4 border-foreground pb-7">
+    <div className="flex items-center gap-5 text-[26px] font-bold tracking-[0.32em] text-foreground">
+      <span className={`h-5 w-5 ${ACCENT_BG}`} />
+      <span>{label}</span>
+    </div>
+    <img src={isDark(ctx) ? '/image/bilibili/bilibili-light.png' : '/image/bilibili/bilibili.png'} alt="哔哩哔哩" className="h-14 w-auto" />
+  </header>
+)
+
+/** 眉题：强调色小号粗体，用细点分隔 */
+const Kicker: React.FC<{ items: string[] }> = ({ items }) => (
+  <div className={`flex flex-wrap items-center gap-x-4 text-[30px] font-bold ${ACCENT_TEXT}`}>
+    {items.map((item, index) => (
+      <React.Fragment key={`${index}-${item}`}>
+        {index > 0 && <span className="text-muted">·</span>}
+        <span>{item}</span>
+      </React.Fragment>
+    ))}
+  </div>
+)
+
+/** 数据栏：四格细线分隔，小标签 + 粗体大数字 + 小单位 */
+const Ledger: React.FC<{ items: { label: string; value: string; unit: string }[] }> = ({ items }) => (
+  <div className="grid grid-cols-4 border-t-2 border-foreground">
+    {items.map((item, index) => (
+      <div key={item.label} className={index === 0 ? 'pt-6 pr-6' : 'border-l border-foreground/15 pt-6 pr-4 pl-6'}>
+        <div className="text-[24px] font-medium text-foreground/65">{item.label}</div>
+        <div className="mt-1 flex items-baseline gap-1.5 text-foreground">
+          <span className="text-[60px] leading-none font-black tabular-nums">{item.value}</span>
+          {item.unit && <span className="text-[26px] font-bold">{item.unit}</span>}
+        </div>
+      </div>
+    ))}
+  </div>
+)
+
+/** 演职员栏的一行：左侧小标签，右侧内容 */
+const CreditRow: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+  <div className="flex gap-6">
+    <dt className="w-16 shrink-0 pt-0.5 text-[24px] font-bold text-foreground/65">{label}</dt>
+    <dd className="min-w-0 flex-1 text-[26px] leading-[1.55] text-foreground">{children}</dd>
+  </div>
+)
+
+/** 专题 hero：左封面，右眉题 / 大标题 / 类型 / 简介 / 演职员栏 */
+const Hero: React.FC<{ data: BangumiBilibiliData }> = ({ data }) => {
+  const credits = parseCredits(data.Actors)
+  const shownCast = credits.cast.slice(0, CAST_LIMIT)
+  const shownExtras = shownCast.length > 0 ? [] : credits.extras.slice(0, CAST_LIMIT)
+  const shownCount = shownCast.length + shownExtras.length
+  const statusParts = (data.newEP?.desc || '')
+    .split(/[,，]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const copyright = COPYRIGHT_LABEL[data.Copyright]
+  const kicker = ['番剧', ...(copyright ? [copyright] : []), ...statusParts]
 
   return (
-    <div className="overflow-hidden relative rounded-6xl">
-      <div className="flex relative z-10 gap-25 p-25">
-        <div className="flex flex-col shrink-0 gap-20">
-          {/* 封面 */}
-          <div className="overflow-hidden rounded-4xl w-120 h-160">
-            <EnhancedImage src={props.mainCover} alt={props.title} className="object-cover w-full h-full select-text" />
+    <div className="flex items-stretch gap-16">
+      {/* 封面随右栏拉伸到同高；最小高度保证 3:4 竖版海报的基本比例 */}
+      <div className="relative min-h-146.75 w-110 shrink-0 overflow-hidden rounded-8xl bg-surface-secondary shadow-2xl shadow-black/20">
+        <div className="absolute inset-0">
+          <EnhancedImage src={data.mainCover} alt={data.Title} className="h-full w-full object-cover" />
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Kicker items={kicker} />
+        <h1 className={`mt-5 font-black tracking-tight text-balance text-foreground ${getTitleClassName(data.Title.length)}`}>
+          {data.Title}
+        </h1>
+        {data.Styles.length > 0 && <div className="mt-3 text-[30px] font-medium text-foreground/70">{data.Styles.join(' / ')}</div>}
+        {data.Evaluate && <p className="mt-5 line-clamp-3 text-[30px] leading-[1.55] font-light text-foreground/80">{data.Evaluate}</p>}
+        {(shownCount > 0 || credits.staff.length > 0) && (
+          <div className="mt-auto pt-8">
+            <dl className="flex flex-col gap-2.5 border-t border-foreground/15 pt-6">
+              {shownCount > 0 && (
+                <CreditRow label="声优">
+                  <span className="flex flex-wrap gap-x-7">
+                    {shownCast.map((item) => (
+                      <span key={`${item.role}-${item.actor}`}>
+                        <span className="text-foreground/60">{item.role}</span> <span className="font-bold">{item.actor}</span>
+                      </span>
+                    ))}
+                    {shownExtras.length > 0 && <span className="font-bold">{shownExtras.join('、')}</span>}
+                    {credits.voiceCount > shownCount && <span className="text-foreground/60">等 {credits.voiceCount} 人</span>}
+                  </span>
+                </CreditRow>
+              )}
+              {credits.staff.length > 0 && (
+                <CreditRow label="制作">
+                  <span className="flex flex-wrap gap-x-7">
+                    {credits.staff.slice(0, 3).map((item) => (
+                      <span key={`${item.role}-${item.name}`}>
+                        <span className="text-foreground/60">{item.role}</span> <span className="font-bold">{item.name}</span>
+                      </span>
+                    ))}
+                  </span>
+                </CreditRow>
+              )}
+            </dl>
           </div>
-          {/* UP主信息 */}
-          {props.upInfo && (
-            <div className="flex gap-12 items-center mt-15">
-              <div className="relative">
-                <EnhancedImage
-                  className="w-28 h-28 rounded-full select-text"
-                  src={`https://images.weserv.nl/?url=${encodeURIComponent(props.upInfo.avatar)}`}
-                  alt={props.upInfo.uname}
-                />
-                {props.upInfo.avatar_subscript_url && (
-                  <EnhancedImage
-                    className="absolute -right-1 -bottom-1 w-8 h-8 select-text"
-                    src={props.upInfo.avatar_subscript_url}
-                    alt="头像角标"
-                  />
-                )}
-                {/* 挂件 */}
-                {props.upInfo.pendant?.image && (
-                  <EnhancedImage
-                    className="absolute inset-0 w-full h-full transform select-text scale-160"
-                    src={props.upInfo.pendant.image}
-                    alt={props.upInfo.pendant.name || '挂件'}
-                  />
-                )}
-              </div>
+        )}
+      </div>
+    </div>
+  )
+}
 
-              <div className="flex flex-col gap-4">
-                <div className="flex gap-3 items-center">
-                  <div
-                    className="text-4xl font-medium select-text"
-                    style={{
-                      color: props.upInfo.vip_status === 1 ? props.upInfo.nickname_color || '#FB7299' : '#EDEDED'
-                    }}
-                  >
-                    {props.upInfo.uname}
-                  </div>
+/** 可执行命令：统一实心高对比 chip */
+const CommandChip: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <span
+    className="inline-flex h-15 items-center rounded-2xl px-6 text-[30px] font-bold whitespace-nowrap text-white shadow-lg shadow-black/15"
+    style={{ backgroundColor: CHIP_BG }}
+  >
+    {children}
+  </span>
+)
 
-                  {props.upInfo.verify_type > 0 && (
-                    <div className="flex items-center">
-                      {props.upInfo.verify_type === 1 ? (
-                        <Shield width={20} className="text-warning" />
-                      ) : (
-                        <Crown width={20} className="text-accent" />
-                      )}
-                    </div>
-                  )}
+/** 有效期说明：两种模式共用；主句加粗，补充说明降一档。只有一页时没有翻页，不提重新计时 */
+const ValidityNote: React.FC<{ seconds: number; pageCount: number }> = ({ seconds, pageCount }) => (
+  <div className="flex items-start gap-3 text-[26px] leading-snug">
+    <Timer className="mt-0.5 h-7 w-7 shrink-0 text-foreground/70" strokeWidth={2.2} />
+    <div>
+      <div className="font-bold text-foreground">
+        {seconds} 秒内有效{pageCount > 1 && '，翻页重新计时'}
+      </div>
+      <div className="mt-0.5 text-foreground/65">过期请重新发送原链接</div>
+    </div>
+  </div>
+)
 
-                  {props.upInfo.vip_status === 1 && props.upInfo.vip_label?.text && (
-                    <Chip
-                      size="sm"
-                      className="px-2 py-1 text-xs select-text"
-                      style={{
-                        backgroundColor: props.upInfo.vip_label.bg_color || '#FB7299',
-                        color: props.upInfo.vip_label.text_color || '#FFFFFF',
-                        borderColor: props.upInfo.vip_label.border_color || 'transparent'
-                      }}
-                    >
-                      {props.upInfo.vip_label.text}
-                    </Chip>
-                  )}
-                </div>
+/** 文字命令模式：只列出当前页真正能用的命令；后端也认纯数字集号，用本页第一集举例 */
+const TextGuide: React.FC<{ first: number; page: number; pageCount: number; seconds: number }> = ({ first, page, pageCount, seconds }) => (
+  <div className="flex flex-col gap-5">
+    <div className="text-[34px] font-black text-foreground">回复文字选集</div>
+    <div className="flex items-center gap-5">
+      <span className="w-19 shrink-0 text-[28px] font-bold text-foreground">选集</span>
+      <span className="text-[26px] text-foreground/65">发送</span>
+      <CommandChip>第?集</CommandChip>
+      <span className="text-[26px] text-foreground/65">也可只发集号，如 {first}</span>
+    </div>
+    {pageCount > 1 ? (
+      <div className="flex items-center gap-5">
+        <span className="w-19 shrink-0 text-[28px] font-bold text-foreground">翻页</span>
+        <span className="text-[26px] text-foreground/65">发送</span>
+        <div className="flex flex-wrap gap-3">
+          {page > 1 && <CommandChip>上一页</CommandChip>}
+          {page < pageCount && <CommandChip>下一页</CommandChip>}
+          <CommandChip>第?页</CommandChip>
+        </div>
+      </div>
+    ) : (
+      <div className="flex items-center gap-5">
+        <span className="w-19 shrink-0 text-[28px] font-bold text-foreground">翻页</span>
+        <span className="text-[26px] text-foreground/65">只有这一页，无需翻页</span>
+      </div>
+    )}
+    <ValidityNote seconds={seconds} pageCount={pageCount} />
+  </div>
+)
 
-                {/* 粉丝数和关注状态 */}
-                <div className="flex gap-6 items-center text-3xl select-text text-foreground">
-                  <Users size={30} />
-                  <span>{formatNumber(props.upInfo.follower)}粉丝</span>
+/** 键盘示意里的一枚按钮：数字键与「跳转」是蓝框键（style 1），翻页是灰框键；small 给 4 位集号用 */
+const SketchKey: React.FC<{ children: React.ReactNode; quiet?: boolean; small?: boolean }> = ({ children, quiet, small }) => (
+  <span
+    className={
+      quiet
+        ? 'flex h-11 flex-1 items-center justify-center rounded-lg border-2 border-foreground/20 text-[24px] font-bold text-foreground/60'
+        : `flex h-11 flex-1 items-center justify-center rounded-lg border-2 border-foreground/45 font-bold text-foreground tabular-nums ${small ? 'text-[20px]' : 'text-[24px]'}`
+    }
+  >
+    {children}
+  </span>
+)
 
-                  {/* 关注状态 */}
-                  {props.upInfo.is_follow === 1 && (
-                    <Chip size="sm" color="accent" variant="soft" className="text-xs select-text">
-                      已关注
-                    </Chip>
-                  )}
-                </div>
+/** 按钮模式的键盘示意：只画本页真实存在的按钮，排布与 QQBot 键盘一致；宽度固定，4 位集号收小字号，左侧说明不被挤到换行 */
+const KeySketch: React.FC<{ numbers: number[]; page: number; pageCount: number }> = ({ numbers, page, pageCount }) => {
+  const rows: number[][] = []
+  for (let index = 0; index < numbers.length; index += KEYS_PER_ROW) rows.push(numbers.slice(index, index + KEYS_PER_ROW))
+  const navigation = [page > 1 ? '上一页' : '', page < pageCount ? '下一页' : ''].filter(Boolean)
+  const small = numbers.some((number) => number >= 1000)
 
-                <div className="flex gap-2 items-center text-2xl select-text text-foreground/70">
-                  <Hash size={20} />
-                  <span>UID: {props.upInfo.mid}</span>
-                </div>
-              </div>
-            </div>
+  return (
+    <div className="flex w-82.5 shrink-0 flex-col gap-1.5 self-start rounded-3xl border border-foreground/10 bg-surface/60 p-3">
+      {pageCount > 1 && <SketchKey>跳转到第x页</SketchKey>}
+      {rows.map((row) => (
+        <div key={row[0]} className="flex gap-1.5">
+          {row.map((number) => (
+            <SketchKey key={number} small={small}>
+              {number}
+            </SketchKey>
+          ))}
+        </div>
+      ))}
+      {navigation.length > 0 && (
+        <div className="flex gap-1.5">
+          {navigation.map((label) => (
+            <SketchKey key={label} quiet>
+              {label}
+            </SketchKey>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 按钮模式：引导点按钮，不出现任何手打命令 */
+const ButtonGuide: React.FC<{ numbers: number[]; page: number; pageCount: number; seconds: number }> = ({
+  numbers,
+  page,
+  pageCount,
+  seconds
+}) => (
+  <div className="flex gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-4">
+      <div className="flex items-center gap-3 text-[34px] font-black text-foreground">
+        <MousePointerClick className={`h-9 w-9 shrink-0 ${ACCENT_TEXT}`} strokeWidth={2.4} />
+        <span>点击下方按钮选集</span>
+      </div>
+      <ul className="flex flex-col gap-2 text-[26px] leading-snug text-foreground/80">
+        <li>数字键即集号，点一下直接解析</li>
+        {pageCount > 1 && <li>「跳转到第x页」补上页码再发送</li>}
+      </ul>
+      <ValidityNote seconds={seconds} pageCount={pageCount} />
+    </div>
+    <KeySketch numbers={numbers} page={page} pageCount={pageCount} />
+  </div>
+)
+
+/** 目录页开篇：章节线 + 巨型区间数字 + 操作说明 */
+const Contents: React.FC<{ items: NumberedEpisode[]; page: number; pageCount: number; mode: SelectionMode; seconds: number }> = ({
+  items,
+  page,
+  pageCount,
+  mode,
+  seconds
+}) => {
+  const first = items[0]?.number ?? 0
+  const last = items[items.length - 1]?.number ?? 0
+  const numeral = first === last ? `${first}` : `${first}–${last}`
+  const compact = mode === 'button'
+
+  return (
+    <section>
+      <div className="flex items-end justify-between border-t-4 border-foreground pt-7">
+        <div className="flex items-baseline gap-5">
+          <span className={`h-6 w-6 self-center ${ACCENT_BG}`} />
+          <h2 className="text-[72px] leading-none font-black text-foreground">选集</h2>
+          <span className="text-[24px] font-bold tracking-[0.3em] text-foreground/55">CONTENTS</span>
+        </div>
+        <div className="text-[40px] font-bold text-foreground tabular-nums">
+          第 {page} / {pageCount} 页
+        </div>
+      </div>
+      <div className="mt-8 flex items-stretch">
+        <div className={compact ? 'w-120 shrink-0 pr-8' : 'w-140 shrink-0 pr-10'}>
+          <div
+            className="leading-[0.84] font-light tracking-[-0.04em] whitespace-nowrap text-foreground tabular-nums"
+            style={{ fontSize: getRangeNumeralSize(numeral.length, compact) }}
+          >
+            {numeral}
+          </div>
+          <div className="mt-6 text-[30px] leading-snug font-bold text-foreground">{formatEpisodeRange(first, last)}</div>
+          <div className="mt-1 flex items-center gap-2.5 text-[28px] font-bold text-foreground">
+            <ArrowDownWideNarrow className={`h-8 w-8 shrink-0 ${ACCENT_TEXT}`} strokeWidth={2.4} />
+            <span>最新在前</span>
+          </div>
+        </div>
+        <div className="min-w-0 flex-1 border-l border-foreground/15 pl-10">
+          {mode === 'button' ? (
+            <ButtonGuide numbers={items.map((item) => item.number)} page={page} pageCount={pageCount} seconds={seconds} />
+          ) : (
+            <TextGuide first={first} page={page} pageCount={pageCount} seconds={seconds} />
           )}
-          {/** TIP */}
-          <div className="flex text-3xl select-text text-foreground">
-            <span>提示：请在120秒内发送</span>
-            <span className="inline-flex items-center rounded-xl bg-danger/12 px-4 py-1.5 text-[0.95em] font-semibold text-danger">
-              第 ？ 集
-            </span>
-            <span>选择集数</span>
-          </div>
-        </div>
-
-        <div className="flex flex-col flex-1 justify-between text-foreground">
-          <div>
-            <div className="mb-8 text-8xl font-bold leading-tight select-text">{props.title}</div>
-            {props.subtitle && <div className="mb-12 text-4xl select-text text-foreground">{props.subtitle}</div>}
-
-            {/* 风格标签 */}
-            {props.styles && props.styles.length > 0 && (
-              <div className="flex flex-wrap gap-8 mb-12">
-                {props.styles.map((style, index) => (
-                  <Chip
-                    key={index}
-                    size="lg"
-                    className="w-32 h-12 rounded-xl bg-surface-secondary px-4 py-2 text-3xl text-foreground backdrop-blur-sm select-text"
-                  >
-                    {style}
-                  </Chip>
-                ))}
-              </div>
-            )}
-
-            {/* CV信息 */}
-            {actorList.length > 0 && (
-              <div className="mb-12">
-                <div className="flex gap-6 items-center mb-6 text-3xl select-text text-foreground">
-                  <Users size={30} />
-                  <span>声优阵容</span>
-                </div>
-                <div className="flex flex-wrap gap-8">
-                  {actorList.slice(0, 6).map((actor, index) => (
-                    <div key={index} className="text-3xl select-text text-foreground">
-                      {actor}
-                    </div>
-                  ))}
-                  {actorList.length > 6 && <div className="text-3xl select-text text-foreground">等{actorList.length}人</div>}
-                </div>
-              </div>
-            )}
-
-            {/* 评价信息 */}
-            {props.evaluate && (
-              <div className="mb-12">
-                <div className="flex gap-6 items-center mb-6 text-3xl select-text text-foreground">
-                  <Star size={30} />
-                  <span>评价</span>
-                </div>
-                <div className="text-3xl leading-relaxed select-text text-foreground">{props.evaluate}</div>
-              </div>
-            )}
-          </div>
-
-          {/* 统计信息 */}
-          <div className="grid grid-cols-4 gap-16">
-            <div className="items-center min-w-0">
-              <div className="flex items-baseline">
-                <span className="text-4xl font-bold select-text text-foreground">{formatNumber(props.stat.views).slice(0, -1)}</span>
-                <span className="text-xl font-bold select-text text-foreground">{formatNumber(props.stat.views).slice(-1)}</span>
-              </div>
-              <span className="text-2xl whitespace-nowrap select-text">播放</span>
-            </div>
-
-            <div className="items-center min-w-0">
-              <div className="flex items-baseline">
-                <span className="text-4xl font-bold select-text text-foreground">{formatNumber(props.stat.favorites).slice(0, -1)}</span>
-                <span className="text-xl font-bold select-text text-foreground">{formatNumber(props.stat.favorites).slice(-1)}</span>
-              </div>
-              <span className="text-2xl whitespace-nowrap select-text">收藏</span>
-            </div>
-
-            <div className="items-center min-w-0">
-              <div className="flex items-baseline">
-                <span className="text-4xl font-bold select-text text-foreground">{formatNumber(props.stat.danmakus).slice(0, -1)}</span>
-                <span className="text-xl font-bold select-text text-foreground">{formatNumber(props.stat.danmakus).slice(-1)}</span>
-              </div>
-              <span className="text-2xl whitespace-nowrap select-text">弹幕</span>
-            </div>
-
-            <div className="items-center min-w-0">
-              <div className="flex items-baseline">
-                <span className="text-4xl font-bold select-text text-foreground">{formatNumber(props.stat.coins).slice(0, -1)}</span>
-                <span className="text-xl font-bold select-text text-foreground">{formatNumber(props.stat.coins).slice(-1)}</span>
-              </div>
-              <span className="text-2xl whitespace-nowrap select-text">投币</span>
-            </div>
-          </div>
         </div>
       </div>
-    </div>
+    </section>
   )
 }
 
-/**
- * B站番剧剧集列表组件
- * @param props 剧集列表组件属性
- */
-const BangumiBilibiliEpisodes: React.FC<BangumiBilibiliData> = (props) => {
-  // 按发布时间倒序排序
-  const sortedEpisodes = [...props.Episodes].sort((a, b) => b.pub_time - a.pub_time)
+/** 集号栏：按本页最大位数取宽度，同一页标题左缘对齐；4 位集号降字号，不挤占标题 */
+const NUMBER_COLUMN_CLASS = [
+  'min-w-14 text-[80px]',
+  'min-w-26 text-[80px]',
+  'min-w-37.5 text-[80px]',
+  'min-w-37 text-[60px]'
+] as const
 
-  // 按日期分组剧集
-  const groupedEpisodes = sortedEpisodes.reduce(
-    (groups, episode) => {
-      const date = new Date(episode.pub_time * 1000)
-      const dateKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-
-      if (!groups[dateKey]) {
-        groups[dateKey] = []
-      }
-      groups[dateKey].push(episode)
-      return groups
-    },
-    {} as Record<string, typeof sortedEpisodes>
-  )
-
-  const dateKeys = Object.keys(groupedEpisodes).sort((a, b) => b.localeCompare(a))
-
-  const flattenedEpisodes: Array<{
-    episode: (typeof sortedEpisodes)[0]
-    isFirstOfDate: boolean
-    isLastOfDate: boolean
-    isLastOfAll: boolean
-    dateKey: string
-    episodesInSameDate: number
-  }> = []
-
-  dateKeys.forEach((dateIndex) => {
-    const episodesInDate = groupedEpisodes[dateIndex]
-    episodesInDate.forEach((episode, episodeIndex) => {
-      flattenedEpisodes.push({
-        episode,
-        isFirstOfDate: episodeIndex === 0,
-        isLastOfDate: episodeIndex === episodesInDate.length - 1,
-        isLastOfAll: false,
-        dateKey: dateIndex,
-        episodesInSameDate: episodesInDate.length
-      })
-    })
-  })
-
-  if (flattenedEpisodes.length > 0) {
-    flattenedEpisodes[flattenedEpisodes.length - 1].isLastOfAll = true
-  }
+/** 选集单元：封面右上角是 B 站徽标，下方大集号在左，标题两行 + 日期作说明文字 */
+const BangumiCell: React.FC<{ item: NumberedEpisode; dark: boolean; numberClassName: string }> = ({ item, dark, numberClassName }) => {
+  const { episode, number } = item
+  // 后端把空徽标映射成「限免」，这里再兜一层 badge_info.text
+  const badge = episode.badge || episode.badge_info?.text || ''
+  const badgeColor =
+    (dark ? episode.badge_info?.bg_color_night || episode.badge_info?.bg_color : episode.badge_info?.bg_color) || BADGE_FALLBACK
 
   return (
-    <div className="px-10">
-      {/* 剧集标题 */}
-      <div className="flex gap-8 items-center mb-20 text-5xl font-bold select-text text-foreground">
-        <Play size={46} />
-        <span>剧集列表</span>
-        <Chip size="lg" color="danger" variant="soft" className="h-18 px-4 py-2 text-4xl select-text">
-          共{sortedEpisodes.length}集
-        </Chip>
+    <div className="min-w-0">
+      <div className="relative aspect-video overflow-hidden rounded-3xl bg-surface-secondary shadow-lg shadow-black/10">
+        <EnhancedImage src={episode.cover} alt={episode.long_title || `第 ${number} 集`} className="h-full w-full object-cover" />
+        {badge && (
+          <span
+            className="absolute top-4 right-4 rounded-xl px-3.5 py-1 text-[24px] leading-normal font-bold text-white shadow-md shadow-black/20"
+            style={{ backgroundColor: badgeColor }}
+          >
+            {badge}
+          </span>
+        )}
       </div>
-
-      {/* 时间线剧集列表 */}
-      <div>
-        {flattenedEpisodes.map((item) => {
-          const { episode, isFirstOfDate, isLastOfAll, episodesInSameDate, isLastOfDate } = item
-          const { month, day } = formatDateParts(episode.pub_time)
-          const episodeNumber = sortedEpisodes.findIndex((e) => e.bvid === episode.bvid)
-          const actualEpisodeNumber = sortedEpisodes.length - episodeNumber
-
-          return (
-            <div key={episode.bvid} className="flex gap-15">
-              <div className="flex flex-col shrink-0 items-center w-20">
-                {isFirstOfDate ? (
-                  // 日期节点
-                  <>
-                    <div className="text-4xl select-text text-foreground">{month}</div>
-                    <div className="flex justify-center items-center text-7xl font-bold select-text text-foreground">{day}</div>
-                    {!isLastOfAll && <div className={cn('mt-8 w-1 bg-divider', episodesInSameDate > 1 ? 'h-110' : 'h-95')} />}
-                  </>
-                ) : (
-                  // 普通节点
-                  <>
-                    <div className="w-1 h-10 bg-divider" />
-                    <div className="my-2 w-4 h-4 rounded-full bg-divider" />
-                    {(!isLastOfAll || episodesInSameDate > 1) && <div className={cn('w-1 bg-divider', isLastOfDate ? 'h-110' : 'h-130')} />}
-                  </>
-                )}
-              </div>
-
-              {/* 剧集内容 */}
-              <div className={cn('flex-1 min-w-0', !isLastOfAll && isLastOfDate && 'mb-20')}>
-                {/* UP主信息和第x集 */}
-                <div className="flex justify-between items-center mb-10">
-                  {/* UP主信息 */}
-                  <div className="flex shrink-0 gap-8 items-center">
-                    <div className="relative">
-                      <EnhancedImage
-                        className="w-32 h-32 rounded-full select-text"
-                        src={`https://images.weserv.nl/?url=${encodeURIComponent(props.UPInfo ? props.UPInfo.avatar : props.mainCover)}`}
-                        alt={''}
-                      />
-                    </div>
-                    <div className="flex flex-col gap-6">
-                      <div className="text-4xl font-bold select-text text-foreground/80">
-                        {props.UPInfo ? props.UPInfo.uname : props.Title}
-                      </div>
-                      <div className="flex gap-4 items-center text-3xl select-text text-foreground/70">
-                        <Calendar size={30} />
-                        <span>发布了内容</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 第x集标题 */}
-                  <div className="shrink-0 pr-20">
-                    <div className="text-5xl font-semibold select-text text-foreground/70">第{actualEpisodeNumber}集</div>
-                  </div>
-                </div>
-                {/* 剧集卡片 */}
-                <div className="overflow-hidden shadow-large bg-surface rounded-4xl">
-                  <div className="flex gap-12 p-12">
-                    {/* 剧集封面 */}
-                    <div className="relative shrink-0">
-                      <div className="overflow-hidden relative h-64 rounded-3xl w-md">
-                        <EnhancedImage
-                          src={episode.cover}
-                          alt={`第${actualEpisodeNumber}集 ${episode.long_title}`}
-                          className="object-cover w-full h-full select-text"
-                        />
-                        {episode.badge && (
-                          <Chip
-                            size="lg"
-                            className="absolute top-6 right-8 rounded-2xl py-1 text-lg font-medium select-text scale-150"
-                            style={{
-                              backgroundColor: episode.badge_info?.bg_color || '#FB7299',
-                              color: '#FFFFFF'
-                            }}
-                          >
-                            {episode.badge_info?.text || episode.badge}
-                          </Chip>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* 剧集信息 */}
-                    <div className="flex flex-col flex-1 justify-center h-64">
-                      <div className="mb-8 text-5xl font-semibold select-text text-foreground line-clamp-2">{episode.long_title}</div>
-
-                      <div className="space-y-4 text-4xl">
-                        <div className="flex gap-6 items-center select-text text-foreground/70">
-                          <Hash size={36} />
-                          <span className="truncate">{episode.bvid}</span>
-                        </div>
-
-                        <div className="flex gap-6 items-center select-text text-foreground/70">
-                          <Clock size={36} />
-                          <span className="whitespace-nowrap">{formatDateTime(episode.pub_time)}</span>
-                        </div>
-
-                        <div className="flex gap-6 items-center select-text text-foreground/70">
-                          <Share2 size={36} />
-                          <span className="truncate">{episode.link}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )
-        })}
+      <div className="mt-4 flex gap-4">
+        <span className={`shrink-0 leading-[0.9] font-black tracking-tight text-foreground tabular-nums ${numberClassName}`}>{number}</span>
+        <div className="min-w-0 flex-1 pt-0.5">
+          <div className="line-clamp-2 text-[30px] leading-tight font-bold text-foreground">{episode.long_title || `第 ${number} 集`}</div>
+          <div className="mt-1 font-mono text-[26px] leading-tight text-foreground/65">{formatPubDate(episode.pub_time)}</div>
+        </div>
       </div>
     </div>
   )
 }
+
+/** 最后一页不满一行时的收尾块：说明最新剧集在哪一页，并给出往回翻的方式 */
+const EndCard: React.FC<{ span: number; listed: number; pageCount: number; mode: SelectionMode }> = ({ span, listed, pageCount, mode }) => (
+  <div className={`${COL_SPAN[span] ?? 'col-span-1'} flex flex-col self-stretch rounded-3xl bg-foreground/5 p-9 ring-1 ring-foreground/10`}>
+    <div className="flex items-center gap-4 text-[40px] leading-tight font-black text-foreground">
+      <span className={`h-5 w-5 shrink-0 ${ACCENT_BG}`} />
+      <span>{pageCount > 1 ? '已是最后一页' : '只有这一页'}</span>
+    </div>
+    <p className="mt-4 text-[28px] leading-normal text-foreground/75">{pageCount > 1 ? '最新的剧集在第 1 页' : `共 ${listed} 集`}</p>
+    {pageCount > 1 && (
+      <div className="mt-auto flex flex-wrap items-center gap-3 pt-8 text-[28px] text-foreground/70">
+        {mode === 'button' ? (
+          <span>点键盘「上一页」往回翻</span>
+        ) : (
+          <>
+            <span>发送</span>
+            <CommandChip>上一页</CommandChip>
+            <span>往回翻</span>
+          </>
+        )}
+      </div>
+    )}
+  </div>
+)
+
+/** 选集网格：3 列，标题两行可读；最后一页不满一行时补收尾块 */
+const EpisodeGrid: React.FC<{
+  items: NumberedEpisode[]
+  dark: boolean
+  isLastPage: boolean
+  pageCount: number
+  listed: number
+  mode: SelectionMode
+}> = ({ items, dark, isLastPage, pageCount, listed, mode }) => {
+  const columns = 3
+  const remainder = items.length % columns
+  const fill = isLastPage && remainder > 0 ? columns - remainder : 0
+  const digits = Math.max(1, ...items.map((item) => `${item.number}`.length))
+  const numberClassName = NUMBER_COLUMN_CLASS[Math.min(digits, 4) - 1]
+
+  return (
+    <div className="grid grid-cols-3 gap-x-10 gap-y-11">
+      {items.map((item) => (
+        <BangumiCell key={`${item.number}-${item.episode.bvid}`} item={item} dark={dark} numberClassName={numberClassName} />
+      ))}
+      {fill > 0 && <EndCard span={fill} listed={listed} pageCount={pageCount} mode={mode} />}
+    </div>
+  )
+}
+
+/** 版权栏：左侧列出数量、UP 主与 season 号，右侧生成时间 */
+const Colophon: React.FC<{ notes: string[] }> = ({ notes }) => (
+  <footer className="flex items-start justify-between gap-10 border-t border-foreground/15 pt-7 text-[24px] leading-relaxed text-foreground/65">
+    <div className="min-w-0">{notes.join(' · ')}</div>
+    <div className="shrink-0 select-text">图片生成于: {format(new Date(), 'yyyy-MM-dd HH:mm:ss')}</div>
+  </footer>
+)
 
 export const BangumiBilibili: React.FC<PosterProps<BangumiBilibiliData>> = React.memo((props) => {
-  return (
-    <DefaultLayout ctx={props.ctx}>
-      <div className="p-4">
-        {/* 头部区域 */}
-        <BangumiBilibiliHeader
-          title={props.data.Title}
-          mainCover={props.data.mainCover}
-          evaluate={props.data.Evaluate}
-          actors={props.data.Actors}
-          styles={props.data.Styles}
-          subtitle={props.data.subtitle}
-          upInfo={props.data.UPInfo}
-          stat={props.data.Stat}
-          copyright={props.data.Copyright}
-          seasonID={props.data.seasonID}
-        />
+  const { data, ctx } = props
+  const dark = isDark(ctx)
+  const total = data.length > 0 ? data.length : data.Episodes.length
+  // Episodes 已是最新在前；缺集号时按倒序位置推算（第 0 项是最新一集）
+  const numbered: NumberedEpisode[] = data.Episodes.map((episode, index) => ({ episode, number: episode.episode ?? total - index }))
+  const pageSize = Math.max(1, data.posterPageSize ?? DEFAULT_POSTER_PAGE_SIZE)
+  const pageCount = Math.max(1, Math.ceil(numbered.length / pageSize))
+  const page = Math.min(Math.max(1, data.posterPage ?? 1), pageCount)
+  const visible = numbered.slice((page - 1) * pageSize, page * pageSize)
+  const mode: SelectionMode = data.selectionMode ?? 'text'
+  const seconds = data.timeoutSeconds && data.timeoutSeconds > 0 ? data.timeoutSeconds : DEFAULT_TIMEOUT_SECONDS
 
-        {/* 剧集列表区域 */}
-        <BangumiBilibiliEpisodes {...props.data} />
-      </div>
+  // 数据栏只放计数。更新进度已在眉题（newEP.desc）里；B 站的「第 N 话」不算预告/特别篇，和海报按位置编的集号会差一两集，不放进来
+  const follow = parseFollowText(data.Stat.follow_text) ?? { ...splitCount(data.Stat.favorites), label: '追番' }
+  const ledger = [
+    { label: '播放', ...splitCount(data.Stat.views) },
+    { label: follow.label, value: follow.value, unit: follow.unit },
+    { label: '弹幕', ...splitCount(data.Stat.danmakus) },
+    { label: '投币', ...splitCount(data.Stat.coins) }
+  ]
+  const notes = [
+    `已列出 ${numbered.length} 集`,
+    `UP 主 ${data.UPInfo.uname} · 粉丝 ${Object.values(splitCount(data.UPInfo.follower)).join('')}`,
+    ...(data.seasonID ? [`ss${data.seasonID}`] : [])
+  ]
+
+  return (
+    <DefaultLayout ctx={props.ctx} className="relative overflow-hidden">
+      <PosterBackground src={data.mainCover} ctx={ctx} />
+      <section className="relative z-10 px-20 pt-18">
+        <Masthead label="BILIBILI BANGUMI · EPISODE GUIDE" ctx={ctx} />
+        <div className="mt-12">
+          <Hero data={data} />
+        </div>
+        <div className="mt-12">
+          <Ledger items={ledger} />
+        </div>
+        <div className="mt-16">
+          <Contents items={visible} page={page} pageCount={pageCount} mode={mode} seconds={seconds} />
+        </div>
+        <div className="mt-12">
+          <EpisodeGrid
+            items={visible}
+            dark={dark}
+            isLastPage={page === pageCount}
+            pageCount={pageCount}
+            listed={numbered.length}
+            mode={mode}
+          />
+        </div>
+        <div className="mt-14">
+          <Colophon notes={notes} />
+        </div>
+      </section>
     </DefaultLayout>
   )
 })

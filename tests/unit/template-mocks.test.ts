@@ -141,8 +141,10 @@ const dynamicTypeNotDrawn = '上游 db1a3fc2 同名模板也不画 dynamicTYPE�
 /** 已归因、允许不出现的字符串；每条写清模板为什么不画它，模板改了就该回来删 */
 const textExemptions: Record<string, Array<{ strings: string[], reason: string }>> = {
   'bilibili/bangumi': [
-    { strings: ['912.3万追番', '9876追番'], reason: 'Stat.follow_text 在全 ktr 零引用' },
-    { strings: ['限免'], reason: '徽标优先画 badge_info.text（「限时免费」），badge 只在它缺席时兜底' }
+    { strings: ['912.3万追番', '9876追番', '1158.7万系列追番'], reason: 'follow_text 拆成标签与「数值 + 单位」上下两行画，原串不连续出现' },
+    { strings: ['限时免费'], reason: '徽标优先画 badge，badge_info.text 只在 badge 为空时兜底' },
+    { strings: ['已完结, 全28话', '连载中, 更新至第3话', '已完结, 全45话'], reason: 'subtitle 在模板零引用；newEP.desc 按逗号拆成眉题的几段、用「·」隔开画，原串不连续出现' },
+    { strings: ['年度大会员'], reason: 'UPInfo 只画 uname 与 follower，vip_label 在模板零引用' }
   ],
   'bilibili/comment': [{ strings: ['动态分享链接'], reason: 'shareurl 在全 ktr 零引用' }],
   'bilibili/dynamic/DYNAMIC_TYPE_ARTICLE': [

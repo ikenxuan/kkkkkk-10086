@@ -36,8 +36,10 @@ export const buildBangumiPayload = (result: BangumiInfoData) => {
     },
     // 契约把 UPInfo 写成必填，模板消费处都带守卫；如实透传，用断言对上契约
     UPInfo: result.up_info as NonNullable<BangumiInfoData['up_info']>,
-    Episodes: (result.episodes ?? []).map(episode => ({
-      // 模板拿 bvid 当 key 并用它算集数，取不到时退回仍唯一的 ep_id
+    // 接口按集数升序返回，模板要最新在前；集号先按原序钉死，倒序后才不会被推算反
+    Episodes: (result.episodes ?? []).map((episode, index) => ({
+      episode: index + 1,
+      // 模板拿 bvid 当 key，取不到时退回仍唯一的 ep_id
       bvid: episode.bvid || String(episode.ep_id),
       cover: episode.cover ?? '',
       link: episode.link || episode.short_link || '',
@@ -49,7 +51,7 @@ export const buildBangumiPayload = (result: BangumiInfoData) => {
         bg_color_night: episode.badge_info?.bg_color_night ?? '',
         text: episode.badge_info?.text ?? episode.badge ?? ''
       }
-    })),
+    })).reverse(),
     length: (result.episodes ?? []).length
   }
 }
