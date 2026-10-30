@@ -31,6 +31,16 @@ export const toRulePermission = (value: string | undefined): PluginRule['permiss
 }
 
 /**
+ * 扫码登录的 `loginPerm` 换成宿主档位：映射同 {@link toRulePermission}，没配或认不出时收紧到 `master`。
+ *
+ * 登录会覆盖主人的 cookie，拼错一个字母就落 `all` 等于谁都能扫码换号，代价比推送大得多；落 `master` 也正是这个字段被读取之前的行为。
+ * @param value 锅巴里存的取值，可能没配
+ * @returns 宿主 rule 的 permission
+ */
+export const toLoginPermission = (value: string | undefined): PluginRule['permission'] =>
+  value === 'all' || toRulePermission(value) !== 'all' ? toRulePermission(value) : 'master'
+
+/**
  * 群主 / 群管理员档的命令在私聊里拦下非主人。
  *
  * 宿主 `filtPermission` 只在 `e.isGroup` 时查 owner / admin，私聊一律放行，不拦就等于谁私聊都能执行。

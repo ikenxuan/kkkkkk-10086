@@ -54,8 +54,6 @@ vi.mock('../../src/module/utils/index', () => ({
   Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
   Common: { tempDri: { images: '', video: '' } }
 }))
-vi.mock('../../src/module/platform/bilibili/login', () => ({ bilibiliLogin: vi.fn() }))
-vi.mock('../../src/module/platform/douyin/login', () => ({ dylogin: vi.fn() }))
 
 /** Yunzai `plugin` 基类的最小替身：把构造参数原样挂到实例上 */
 class PluginDouble {
@@ -96,7 +94,8 @@ describe('rule[]', () => {
     expect(instance.name).toBe('kkkkkk-10086-设置')
     expect(instance.rule.filter(rule => String(rule.reg).startsWith('/^#kkk设置')).map(rule => [rule.fnc, rule.permission])).toEqual([
       ['ConfigSetting', 'master'],
-      ['index_Settings', 'master']
+      ['index_Settings', 'master'],
+      ['settingNotFound', 'master']
     ])
     expect(instance.rule[0]?.reg).toBe(SETTING_COMMAND_REGEX)
   })

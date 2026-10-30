@@ -16,7 +16,7 @@ import { SETTING_ICONS } from '../../ktr/template/other/settings/components/sett
 import type { SettingsData } from '../../ktr/template/other/settings/components/types'
 import { findSettingItem, SETTING_GROUPS, SETTING_ITEMS, UNRESOLVED_SETTING_FIELDS } from '../../src/module/settings/catalog'
 import type { SettingFile } from '../../src/module/settings/catalog'
-import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX } from '../../src/module/settings/command'
+import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX, SETTING_FALLBACK_REGEX } from '../../src/module/settings/command'
 import type { ConfigReader } from '../../src/module/settings/command'
 import type { PluginConfigMap } from '../../src/types/config'
 
@@ -242,14 +242,16 @@ describe('遮挡检查（按契约基线里的全部 rule[]）', () => {
   it.each([
     ['#kkk设置推送机器人 123456', 'push.changeBotID'],
     ['#kkk设置推送机器人123456', 'push.changeBotID'],
-    ['#kkk设置抖音ck', 'admin.setdyck'],
-    ['#kkk设置B站ck', 'admin.setbilick'],
-    ['#kkk设置 b站ck', 'admin.setbilick'],
-    ['#kkk设置快手ck', 'admin.setksck'],
-    ['#kkk设置小红书ck', 'admin.setxhsck'],
+    ['#kkk设置抖音ck', 'cookie.setCookie'],
+    ['#kkk设置B站ck', 'cookie.setCookie'],
+    ['#kkk设置 b站ck', 'cookie.setCookie'],
+    ['#kkk设置快手ck', 'cookie.setCookie'],
+    ['#kkk设置小红书ck', 'cookie.setCookie'],
     ['#设置抖音推送 123456', 'push.setdyPush'],
     ['#设置B站推送 UID:123', 'push.setbiliPush'],
-    ['#kkk设置', 'admin.index_Settings']
+    ['#kkk设置', 'admin.index_Settings'],
+    ['#kkk设置不存在的项 开启', 'admin.settingNotFound'],
+    ['#kkk设置深色主题深色', 'admin.settingNotFound']
   ])('%s 只去 %s', (message, target) => {
     expect(matchedRules(message)).toEqual([target])
   })
@@ -259,6 +261,16 @@ describe('遮挡检查（按契约基线里的全部 rule[]）', () => {
       const sample = item.kind === 'switch' ? '开启' : item.kind === 'number' ? String(item.min ?? 0) : item.options?.[0]?.label ?? ''
       for (const name of item.matchNames) {
         expect(matchedRules(`#kkk设置${name}${sample}`), name).toEqual(['admin.ConfigSetting'])
+      }
+    }
+  })
+
+  it('每个项名样例都不中设置兜底', () => {
+    for (const item of SETTING_ITEMS) {
+      const sample = item.kind === 'switch' ? '开启' : item.kind === 'number' ? String(item.min ?? 0) : item.options?.[0]?.label ?? ''
+      for (const name of item.matchNames) {
+        expect(SETTING_FALLBACK_REGEX.test(`#kkk设置${name}${sample}`), name).toBe(false)
+        expect(SETTING_FALLBACK_REGEX.test(`#kkk设置 ${name}`), name).toBe(false)
       }
     }
   })

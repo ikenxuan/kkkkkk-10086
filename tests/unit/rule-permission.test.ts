@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { rejectGroupRoleInPrivate, toRulePermission } from '../../src/module/utils/host/rule-permission'
+import { rejectGroupRoleInPrivate, toLoginPermission, toRulePermission } from '../../src/module/utils/host/rule-permission'
 
 describe('toRulePermission：锅巴取值落到宿主 rule.permission', () => {
   it.each([
@@ -21,6 +21,24 @@ describe('toRulePermission：锅巴取值落到宿主 rule.permission', () => {
     [' master', 'all']
   ] as const)('%j → %s', (value, expected) => {
     expect(toRulePermission(value)).toBe(expected)
+  })
+})
+
+describe('toLoginPermission：扫码登录认不出的取值收紧到主人', () => {
+  it.each([
+    ['all', 'all'],
+    ['master', 'master'],
+    ['admin', 'master'],
+    ['group.owner', 'owner'],
+    ['group.admin', 'admin'],
+    // 与 toRulePermission 一致：落 master 的话 rejectGroupRoleInPrivate 却把它当群主档，两边自相矛盾
+    ['owner', 'owner'],
+    [undefined, 'master'],
+    ['', 'master'],
+    ['Master', 'master'],
+    ['groupadmin', 'master']
+  ] as const)('%j → %s', (value, expected) => {
+    expect(toLoginPermission(value)).toBe(expected)
   })
 })
 

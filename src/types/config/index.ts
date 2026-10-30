@@ -8,7 +8,7 @@ import type { RequestConfig } from './request'
 import type { UploadConfig } from './upload'
 import type { XiaohongshuConfig } from './xiaohongshu'
 
-export type { DanmakuFontSize, VerticalMode, VideoCodec, VideoQuality } from '@/types/platform'
+export type { DanmakuFontSize, PermissionValue, VerticalMode, VideoCodec, VideoQuality } from '@/types/platform'
 export type { AmbientCoverConfig, AppConfig, UpdateNotifyChannel } from './app'
 export type {
   BilibiliCdnMode,

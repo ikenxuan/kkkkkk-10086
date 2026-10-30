@@ -2,6 +2,9 @@ import type { UploadConfig } from './config'
 
 export type Platform = 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'
 
+/** 锅巴权限单选的取值，与 `guoba/shared.ts` 的 `permissionOptions` 一致 */
+export type PermissionValue = 'all' | 'admin' | 'master' | 'group.owner' | 'group.admin'
+
 export type VideoQuality = '540p' | '720p' | '1080p' | '2k' | '4k' | 'adapt'
 
 export type DanmakuFontSize = 'small' | 'medium' | 'large'

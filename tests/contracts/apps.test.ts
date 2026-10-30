@@ -106,7 +106,7 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
-vi.mock('../../src/module/platform/bilibili/login', () => ({ bilibiliLogin: vi.fn() }))
+vi.mock('../../src/module/platform/bilibili/login', () => ({ bilibiliLogin: vi.fn(), bilibiliRefreshLogin: vi.fn() }))
 
 vi.mock('../../src/module/platform/douyin/index', () => ({
   DouYin: class {},
@@ -150,6 +150,7 @@ globalThis.logger = {
 // 要求 app 文件有且仅有一个具名导出。
 const appModules = {
   admin: await import('../../src/apps/admin'),
+  cookie: await import('../../src/apps/cookie'),
   help: await import('../../src/apps/help'),
   push: await import('../../src/apps/push'),
   qrlogin: await import('../../src/apps/qrlogin'),
@@ -162,6 +163,7 @@ const appModules = {
 /** 文件名 → 导出类。文件名即 Yunzai 的注册名，顺序也是契约的一部分。 */
 const apps = {
   admin: appModules.admin.kkkAdmin,
+  cookie: appModules.cookie.kkkCookie,
   help: appModules.help.kkkHelp,
   push: appModules.push.kkkPush,
   qrlogin: appModules.qrlogin.kkkQrLogin,

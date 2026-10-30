@@ -217,9 +217,9 @@ const HELP_SAMPLES: Array<[title: string, message: string, handler: string]> = [
   ['#设置抖音推送 + 抖音号', '#设置抖音推送 123456789', 'push.setdyPush'],
   ['#设置B站推送 + UP主UID', '#设置B站推送 UID:12345', 'push.setbiliPush'],
   ['#kkk设置推送机器人 + Bot ID', '#kkk设置推送机器人 123456', 'push.changeBotID'],
-  ['#抖音登录', '#抖音登录', 'admin.dylogin'],
-  ['#B站登录', '#B站登录', 'admin.Blogin'],
-  ['#B站登录', '#b站扫码登录', 'admin.Blogin'],
+  ['#抖音登录', '#抖音登录', 'cookie.loginDouyin'],
+  ['#B站登录', '#B站登录', 'cookie.loginBilibili'],
+  ['#B站登录', '#b站扫码登录', 'cookie.loginBilibili'],
   ['#kkk登录', '#kkk登录', 'qrlogin.appLogin'],
   ['#kkk设置 + 项名 + 值', '#kkk设置渲染精度 120', 'admin.ConfigSetting'],
   ['#kkk设置 + 项名 + 值', '#kkk设置', 'admin.index_Settings'],
@@ -241,9 +241,9 @@ const PROMPT_SAMPLES: Record<string, [message: string, handler: string]> = {
   '#设置抖音推送 + 抖音号': ['#设置抖音推送 123456789', 'push.setdyPush'],
   '#设置B站推送 + 用户UID': ['#设置B站推送 12345', 'push.setbiliPush'],
   '#设置B站推送 + UP主UID': ['#设置B站推送 UID:12345', 'push.setbiliPush'],
-  '#设置抖音ck': ['#设置抖音ck', 'admin.setdyck'],
-  '#设置B站ck': ['#设置B站ck', 'admin.setbilick'],
-  '#B站登录': ['#B站登录', 'admin.Blogin']
+  '#设置抖音ck': ['#设置抖音ck', 'cookie.setCookie'],
+  '#设置B站ck': ['#设置B站ck', 'cookie.setCookie'],
+  '#B站登录': ['#B站登录', 'cookie.loginBilibili']
 }
 
 /** 帮助与提示文案都没写、但 `rule[]` 公开着的命令 */
@@ -253,9 +253,11 @@ const EXTRA_SAMPLES: Array<[message: string, handler: string, sender?: Sender]> 
   ['#kkk检查更新', 'update.checkUpdate'],
   ['#kkk删除缓存', 'admin.deltemp'],
   ['#kkk重载', 'admin.hotReload'],
-  ['#kkk设置快手ck', 'admin.setksck'],
-  ['#kkk设置小红书ck', 'admin.setxhsck'],
-  ['#kkk设置 b站ck', 'admin.setbilick'],
+  ['#kkk设置快手ck', 'cookie.setCookie'],
+  ['#kkk设置小红书ck', 'cookie.setCookie'],
+  ['#kkk设置 b站ck', 'cookie.setCookie'],
+  ['#B站续期', 'cookie.refreshBilibili'],
+  ['#kkk设置不存在的项 开启', 'admin.settingNotFound'],
   // testPush.ts 的 HELP 文案；带链接的两条同时命中 tools 的平台规则，见 OVERLAPS
   ['#测试抖音作品推送', 'testPush.testDouyinPush'],
   [`#测试抖音作品推送 ${DOUYIN_VIDEO}`, 'testPush.testDouyinPush'],
@@ -412,14 +414,16 @@ describe('派发顺序（按生产优先级，不按基线替身）', () => {
   })
 
   it('生产派发顺序：push、testPush、tools 同为 -Infinity，按文件名入队，其后按数字升序、平局按文件名', () => {
-    expect(appOrder(CHAIN)).toEqual(['push', 'testPush', 'tools', 'admin', 'qrlogin', 'update', 'help', 'statistics'])
+    expect(appOrder(CHAIN)).toEqual(['push', 'testPush', 'tools', 'admin', 'cookie', 'qrlogin', 'update', 'help', 'statistics'])
   })
 
   it('换成基线替身值排序，app 次序就不同：用哪套优先级真会改结论', () => {
     const standIn = buildChain(app => Number(baseline[app]?.priority))
-    expect(appOrder(standIn)).toEqual(['admin', 'qrlogin', 'push', 'testPush', 'tools', 'update', 'help', 'statistics'])
+    expect(appOrder(standIn)).toEqual(['admin', 'cookie', 'qrlogin', 'push', 'testPush', 'tools', 'update', 'help', 'statistics'])
     const production = appOrder(CHAIN)
     expect(production.indexOf('tools')).toBeLessThan(production.indexOf('admin'))
+    // admin 先于 push 时设置兜底照样不遮 #kkk设置推送机器人：两条正则结构互斥，不靠次序
+    expect(dispatch('#kkk设置推送机器人 1', MASTER, standIn)).toMatchObject({ hits: ['push.changeBotID'], handler: 'push.changeBotID' })
   })
 
   it('模型的前提：权限只有 master / all / 不设，规则上没有单独的 event', () => {

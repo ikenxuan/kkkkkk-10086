@@ -34,21 +34,33 @@ export type SettingCommand = ParsedSetting | InvalidSetting
 
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** 全部项名（含别名）的正则分支；按长度降序，`抖音推送画质` 才不会被 `抖音推送` 抢先吃掉前缀 */
+const ITEM_NAME_PATTERN = SETTING_ITEMS
+  .flatMap(item => item.matchNames)
+  .sort((left, right) => right.length - left.length)
+  .map(escapeRegex)
+  .join('|')
+
 /**
  * `#kkk设置<项><值>` 的正则。
  *
- * 项名按长度降序排进分支，`抖音推送画质` 才不会被 `抖音推送` 抢先吃掉前缀。
- * 不写成 `#kkk设置(.+?)(值)` 那种通配：admin 的 priority（100）比 push（500）小，
- * 通配会让这条规则先于 `#kkk设置推送机器人` 命中，把那条命令整个遮掉。
+ * 项名分支见 {@link ITEM_NAME_PATTERN}。
+ * 不写成 `#kkk设置(.+?)(值)` 那种通配：出厂 `defaulttool` 开着时 push 是 `-Infinity`、先于 admin，
+ * 关掉后 admin（100）又先于 push（500）；后一种情况下通配会让这条规则先于 `#kkk设置推送机器人` 命中，把那条命令整个遮掉。
  * 值部分收 `.*`（含空）而不是分类型写死，这样 `#kkk设置抖音推送` 也能进 handler，
  * 回一句「可选 开启 / 关闭」而不是整条命令没反应。
  */
-export const SETTING_COMMAND_REGEX = new RegExp(
-  `^#kkk设置\\s*(${SETTING_ITEMS
-    .flatMap(item => item.matchNames)
-    .sort((left, right) => right.length - left.length)
-    .map(escapeRegex)
-    .join('|')})\\s*(.*)$`,
+export const SETTING_COMMAND_REGEX = new RegExp(`^#kkk设置\\s*(${ITEM_NAME_PATTERN})\\s*(.*)$`, 'i')
+
+/**
+ * `#kkk设置<认不出的项>` 的兜底正则，回一句「找不到这个设置项」而不是静默。
+ *
+ * 与 ConfigSetting、`push.changeBotID`、`cookie.setCookie`、`admin.index_Settings` 结构互斥，不靠派发次序：
+ * 三个前瞻依次排除项名、推送机器人、四条 ck，`\s*\S` 排除只有 `#kkk设置` 或只跟空白的情况。
+ * 次序随 `defaulttool` 翻转（见 {@link SETTING_COMMAND_REGEX}），靠次序的话总有一种配置会遮掉别人。
+ */
+export const SETTING_FALLBACK_REGEX = new RegExp(
+  `^#kkk设置(?!\\s*(?:${ITEM_NAME_PATTERN}))(?!\\s*推送机器人)(?!\\s*(?:抖音|[Bb]站|快手|小红书)ck$)\\s*\\S.*$`,
   'i'
 )
 

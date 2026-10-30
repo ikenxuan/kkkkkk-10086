@@ -1,4 +1,4 @@
-import type { DanmakuFontSize, VerticalMode, VideoCodec } from '@/types/platform'
+import type { DanmakuFontSize, PermissionValue, VerticalMode, VideoCodec } from '@/types/platform'
 
 /** 推送解析的动态类型：AV 视频动态，DRAW 图文动态，ARTICLE 文章动态 */
 export type BilibiliDynamicType = 'DYNAMIC_TYPE_AV' | 'DYNAMIC_TYPE_DRAW' | 'DYNAMIC_TYPE_ARTICLE'
@@ -58,7 +58,8 @@ export interface BilibiliConfig {
   videoQuality?: number
   /** 自动画质下的视频体积上限，单位 MB，仅 videoQuality 为 0 时生效；0 表示不设限，只受 upload.filelimit 约束 */
   maxAutoVideoSize?: number
-  loginPerm?: string
+  /** 谁可以触发扫码登录与续期；没配或认不出时只许主人 */
+  loginPerm?: PermissionValue
   imageLayout?: 'vertical' | 'waterfall' | 'grid' | 'auto'
   videoInfoMode?: 'text' | 'image'
   /** 视频简介显示的内容：cover 封面、title 标题、author 作者、stats 统计信息、desc 简介；数组为空则不显示 */

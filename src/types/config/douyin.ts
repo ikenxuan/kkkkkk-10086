@@ -1,4 +1,4 @@
-import type { DanmakuFontSize, VerticalMode, VideoCodec, VideoQuality } from '@/types/platform'
+import type { DanmakuFontSize, PermissionValue, VerticalMode, VideoCodec, VideoQuality } from '@/types/platform'
 
 export interface DouyinPushConfig {
   switch?: boolean
@@ -49,7 +49,8 @@ export interface DouyinConfig {
   videoQuality?: VideoQuality
   /** 自动画质模式下的视频体积上限，单位 MB，仅 videoQuality 为 adapt 时生效；0 表示不设限，只受 upload.filelimit 约束 */
   maxAutoVideoSize?: number
-  loginPerm?: string
+  /** 谁可以触发扫码登录；没配或认不出时只许主人 */
+  loginPerm?: PermissionValue
   videoInfoMode?: 'text' | 'image'
   displayContent?: Array<'cover' | 'title' | 'author' | 'stats'>
   burnDanmaku?: boolean

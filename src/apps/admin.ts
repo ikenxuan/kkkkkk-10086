@@ -1,7 +1,5 @@
-import { Config, Version, Common, Render } from '@/module/utils/index'
-import { bilibiliLogin } from '@/module/platform/bilibili/login'
-import { dylogin } from '@/module/platform/douyin/login'
-import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX } from '@/module/settings/command'
+import { Config, Common, Render } from '@/module/utils/index'
+import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX, SETTING_FALLBACK_REGEX } from '@/module/settings/command'
 import fs from 'fs'
 import type { PluginTask } from 'trss-yunzai'
 import type { ConfigReader } from '@/module/settings/command'
@@ -28,36 +26,6 @@ export class kkkAdmin extends plugin<'message'> {
           permission: 'master'
         },
         {
-          reg: /^#?(kkk)?\s*设置抖音ck$/i,
-          fnc: 'setdyck',
-          permission: 'master'
-        },
-        {
-          reg: /^#?(kkk)?\s*设置\s*([Bb]站)ck$/i,
-          fnc: 'setbilick',
-          permission: 'master'
-        },
-        {
-          reg: /^#?(kkk)?\s*设置快手ck$/i,
-          fnc: 'setksck',
-          permission: 'master'
-        },
-        {
-          reg: /^#?(kkk)?\s*设置小红书ck$/i,
-          fnc: 'setxhsck',
-          permission: 'master'
-        },
-        {
-          reg: /^#?(kkk)?\s*[Bb]站\s*(扫码)?\s*登录$/i,
-          fnc: 'Blogin',
-          permission: 'master'
-        },
-        {
-          reg: /^#?(kkk)?\s*抖音(扫码)?\s*登录$/i,
-          fnc: 'dylogin',
-          permission: 'master'
-        },
-        {
           reg: /^#?kkk删除缓存$/,
           fnc: 'deltemp',
           permission: 'master'
@@ -65,6 +33,11 @@ export class kkkAdmin extends plugin<'message'> {
         {
           reg: /^#?kkk重载$/,
           fnc: 'hotReload',
+          permission: 'master'
+        },
+        {
+          reg: SETTING_FALLBACK_REGEX,
+          fnc: 'settingNotFound',
           permission: 'master'
         }
       ]
@@ -171,74 +144,8 @@ export class kkkAdmin extends plugin<'message'> {
     return true
   }
 
-  async Blogin (e: CommandEvent): Promise<boolean> {
-    // 形参把 reply 声明为必填，命令事件上必然带 reply
-    await bilibiliLogin(e as Parameters<typeof bilibiliLogin>[0])
-    return true
-  }
-
-  async dylogin (e: CommandEvent): Promise<boolean> {
-    await dylogin(e as Parameters<typeof dylogin>[0], {
-      // 等待秒数由 dylogin 给，它把同一个数字写进了提示文案
-      waitForCode: async (prompt, timeoutSeconds) => {
-        await this.reply(prompt, true)
-        const ctx = await this.awaitContext(false, timeoutSeconds, '验证码输入超时，登录失败')
-        return ctx?.msg || ''
-      }
-    })
-    return true
-  }
-
-  setdyck (): boolean {
-    this.setContext('savedyck')
-    this.reply('请在120秒内发送抖音ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies', true)
-    return true
-  }
-
-  savedyck (): boolean {
-    Config.modify('cookies', 'douyin', String(this.e.msg))
-    this.reply('设置成功！')
-    this.finish('savedyck')
-    return true
-  }
-
-  setbilick (): boolean {
-    this.setContext('savebilick')
-    this.reply('请在120秒内发送B站ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies')
-    return true
-  }
-
-  savebilick (): boolean {
-    Config.modify('cookies', 'bilibili', String(this.e.msg))
-    this.reply('设置成功！')
-    this.finish('savebilick')
-    return true
-  }
-
-  setksck (): boolean {
-    this.setContext('saveksck')
-    const img = `${Version}/plugins/kkkkkk-10086/resources/image/pic1.png`
-    this.reply(['请发送快手ck\n', '教程：https://docs.qq.com/doc/DRExRWUh1a3l4bnlI\n', segment.image(img)])
-    return true
-  }
-
-  saveksck (): boolean {
-    Config.modify('cookies', 'kuaishou', String(this.e.msg))
-    this.reply('设置成功！')
-    this.finish('saveksck')
-    return true
-  }
-
-  setxhsck (): boolean {
-    this.setContext('savexhsck')
-    this.reply('请在120秒内发送小红书ck')
-    return true
-  }
-
-  savexhsck (): boolean {
-    Config.modify('cookies', 'xiaohongshu', String(this.e.msg))
-    this.reply('设置成功！')
-    this.finish('savexhsck')
+  async settingNotFound (e: CommandEvent): Promise<boolean> {
+    await e.reply!('找不到这个设置项，发送 #kkk设置 查看全部可设置项')
     return true
   }
 }
