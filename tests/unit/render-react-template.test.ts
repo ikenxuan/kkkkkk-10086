@@ -231,6 +231,19 @@ describe('Render React template routing', () => {
     expect(cleanupMock).toHaveBeenCalledTimes(1)
   })
 
+  it('still returns the capture and only warns when removing the temp directory fails', async () => {
+    resolveReactTemplateRouteMock.mockReturnValue('other/help')
+    renderReactTemplateMock.mockResolvedValue(renderedTemplate())
+    cleanupMock.mockRejectedValue(new Error('EBUSY'))
+    vi.mocked(logger.warn).mockClear()
+
+    const result = await Render('other/help')
+
+    expect(result).toEqual([{ type: 'image', file: 'single-rendered' }])
+    expect(cleanupMock).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(logger.warn).mock.calls.some(args => args.join(' ').includes('EBUSY'))).toBe(true)
+  })
+
   it('returns false without any legacy fallback when a React capture fails', async () => {
     resolveReactTemplateRouteMock.mockReturnValue('other/help')
     renderReactTemplateMock.mockResolvedValue(renderedTemplate())

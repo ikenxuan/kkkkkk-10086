@@ -1,12 +1,46 @@
 import { Config, Common, Render } from '@/module/utils/index'
 import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX, SETTING_FALLBACK_REGEX } from '@/module/settings/command'
-import fs from 'fs'
 import type { PluginTask } from 'trss-yunzai'
 import type { ConfigReader } from '@/module/settings/command'
 import type { CommandEvent } from '@/types/message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { sweepDirectory } from '@/module/utils/media/cache-sweep'
+import { resolveImageSendMode } from '@/module/utils/media/image-helper'
+import { sweepStaleRenderDirs } from '@/module/utils/react-template/registry'
+import { DEFAULT_DANMAKU_TEMP_DIR } from '@/module/platform/douyin/parse/danmaku-ass'
 
 const readConfig: ConfigReader = file => Config[file]
+
+const MINUTE = 60 * 1000
+
+/**
+ * 清 video、danmaku（可选 images）里超龄的文件和 ktr 渲染残留，最后打一条汇总日志。
+ *
+ * 有失败时汇总打 warn：默认日志级别看不到 debug，手动命令回复里的「详见日志」要能在 warn 里找到东西。
+ * @param olderThanMs video、danmaku、images 的保留窗口，mtime 落在窗口内的文件留着
+ * @param includeImages 是否连 images 一起清；手动命令不清，`removeCache` 关闭时那里存着抖音图集归档
+ * @returns 三类目录相加的删除数、跳过数、失败数（ktr 一个目录算 1 个）
+ */
+const sweepCacheDirs = async (olderThanMs: number, includeImages: boolean): Promise<{ removed: number, skipped: number, failed: number }> => {
+  const dirs = [Common.tempDri.video, ...includeImages ? [Common.tempDri.images] : [], DEFAULT_DANMAKU_TEMP_DIR]
+  const results = []
+  for (const dir of dirs) results.push(await sweepDirectory(dir, { olderThanMs }))
+  results.push({ skipped: 0, ...await sweepStaleRenderDirs(60 * MINUTE) })
+
+  const total = { removed: 0, skipped: 0, failed: 0 }
+  for (const result of results) {
+    total.removed += result.removed
+    total.skipped += result.skipped
+    total.failed += result.failed
+  }
+  const firstFailure = results.find(result => result.firstFailure)?.firstFailure
+  if (firstFailure) {
+    kkkLogger.warn(`[缓存清理] 删除 ${total.removed} 项，${total.failed} 项删除失败，第一个失败：${firstFailure.code} ${firstFailure.path}`)
+  } else {
+    kkkLogger.debug(`[缓存清理] 删除 ${total.removed} 项，跳过 ${total.skipped} 个仍在保留期内的文件`)
+  }
+  return total
+}
 
 export class kkkAdmin extends plugin<'message'> {
   constructor () {
@@ -47,10 +81,10 @@ export class kkkAdmin extends plugin<'message'> {
     this.task = task
     if (Config.app.removeCache) {
       task.push({
-        cron: '0 0 4 * * *',
+        cron: '0 */30 * * * *',
         name: '[kkkkkk-10086] 视频缓存自动删除',
-        fnc: async () => { await this.deltemp() },
-        log: true
+        fnc: async () => { await sweepCacheDirs(120 * MINUTE, resolveImageSendMode() !== 'url') },
+        log: false
       })
     }
   }
@@ -94,10 +128,28 @@ export class kkkAdmin extends plugin<'message'> {
     return true
   }
 
-  async deltemp (): Promise<boolean> {
-    await removeAllFiles(Common.tempDri.video)
-      .then(() => kkkLogger.warn(Common.tempDri.video + '所有文件已删除'))
-      .catch((err: unknown) => kkkLogger.error('删除文件时出错:', err))
+  /**
+   * `#kkk删除缓存`：清 video、danmaku 与 ktr 残留，跳过 10 分钟内改过的文件（可能正在下载或上传）。
+   *
+   * 不清 images：`removeCache` 关闭时抖音图集与 BGM 长期存在那里。处理结果一律回复，返回 false 会交给后面的插件、用户什么都看不到。
+   * @param e 触发命令的事件
+   * @returns 恒为 true
+   */
+  async deltemp (e: CommandEvent): Promise<boolean> {
+    try {
+      const { removed, skipped, failed } = await sweepCacheDirs(10 * MINUTE, false)
+      kkkLogger.warn(Common.tempDri.video + '所有文件已删除')
+      if (removed + skipped + failed === 0) {
+        await e.reply!('没有需要删除的缓存文件')
+        return true
+      }
+      const skippedNote = skipped > 0 ? `，跳过 ${skipped} 个 10 分钟内仍在使用的文件` : ''
+      const failedNote = failed > 0 ? `，${failed} 个删除失败（详见日志）` : ''
+      await e.reply!(`已删除 ${removed} 个缓存文件${skippedNote}${failedNote}`)
+    } catch (err: unknown) {
+      kkkLogger.error('删除文件时出错:', err)
+      await e.reply!('删除缓存时出错，详见日志')
+    }
     return true
   }
 
@@ -148,26 +200,4 @@ export class kkkAdmin extends plugin<'message'> {
     await e.reply!('找不到这个设置项，发送 #kkk设置 查看全部可设置项')
     return true
   }
-}
-
-function removeAllFiles (directory: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (!fs.existsSync(directory)) {
-      resolve()
-      return
-    }
-    fs.readdir(directory, (err, files) => {
-      if (err) {
-        reject(err)
-        return
-      }
-      const deletePromises = files.map(file => {
-        const filePath = `${directory}/${file}`
-        return new Promise<void>((resolve, reject) => {
-          fs.unlink(filePath, err => err ? reject(err) : resolve())
-        })
-      })
-      Promise.all(deletePromises).then(() => resolve()).catch(reject)
-    })
-  })
 }

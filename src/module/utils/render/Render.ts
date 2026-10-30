@@ -158,7 +158,10 @@ export const Render = async <R extends ReactTemplateRoute> (
       screenshotData
     )
   } finally {
-    await rendered.cleanup()
+    await rendered.cleanup().catch((error: unknown) => {
+      // 图已经截好，删不掉临时目录只记一笔，残留由定时清扫兜底
+      kkkLogger.warn(`[Render] 删除渲染临时目录失败（${rendered.htmlPath}）：${getErrorMessage(error)}`)
+    })
   }
 
   await logImageStats(images)

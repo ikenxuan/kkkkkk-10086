@@ -1,10 +1,12 @@
 import { existsSync, statSync } from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { RenderContext } from '@/template-sdk/index'
 import { PluginPath, TempPath } from '@/dir'
+import { errorCode } from '@/module/utils/media/cache-sweep'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { templateFonts } from '@/module/utils/render/template-fonts'
 import { resolveReactTemplateRoute } from './routes'
@@ -79,9 +81,56 @@ const getStandaloneModule = (): Promise<StandaloneModule> => {
   return standaloneModulePromise
 }
 
+/** `renderOutputRoot` 是宿主共用的 temp/html，只认这个前缀，别的插件的目录不碰 */
+const RENDER_DIR_PREFIX = 'kkkkkk-10086-ktr-'
+let swept = false
+
+interface RenderDirSweepResult { removed: number, failed: number, firstFailure?: { code: string, path: string } }
+
+/**
+ * 删掉超龄的 ktr 渲染目录：进程在截图途中退出时，`cleanup` 来不及跑，目录就一直留着。
+ *
+ * 活着的渲染目录只存在一次截图的时长（秒级），按 mtime 超龄判残留就够，不用维护活目录集合。
+ * @param maxAgeMs mtime 早于这么久以前的目录算残留
+ * @returns 删掉的目录数、删除失败数，以及第一个失败的错误码与路径；根目录不存在时为 0/0
+ */
+export const sweepStaleRenderDirs = async (maxAgeMs: number): Promise<RenderDirSweepResult> => {
+  const result: RenderDirSweepResult = { removed: 0, failed: 0 }
+  let entries
+  try {
+    entries = await readdir(renderOutputRoot, { withFileTypes: true })
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return result
+    throw error
+  }
+
+  const threshold = Date.now() - maxAgeMs
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(RENDER_DIR_PREFIX)) continue
+    const dir = join(renderOutputRoot, entry.name)
+    try {
+      if ((await lstat(dir)).mtimeMs >= threshold) continue
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+      result.removed++
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') continue
+      result.failed++
+      result.firstFailure ??= { code: errorCode(error), path: dir }
+    }
+  }
+  return result
+}
+
 const createRenderOutputDir = async (): Promise<string> => {
   await mkdir(renderOutputRoot, { recursive: true })
-  return await mkdtemp(join(renderOutputRoot, 'kkkkkk-10086-ktr-'))
+  if (!swept) {
+    swept = true
+    // 不 await：清残留不该拖慢这一次截图
+    sweepStaleRenderDirs(60 * 60 * 1000).catch((error: unknown) => {
+      kkkLogger.debug(`[Render] 清理 ktr 残留目录失败：${getErrorMessage(error)}`)
+    })
+  }
+  return await mkdtemp(join(renderOutputRoot, RENDER_DIR_PREFIX))
 }
 
 export interface RenderReactTemplateResult {
@@ -100,10 +149,11 @@ export const renderReactTemplate = async (
 
   const outputDir = await createRenderOutputDir()
   let cleaned = false
+  // rm 成功后才置位：失败时留给下一次调用重试，否则目录就永久留在 temp/html 里
   const cleanup = async (): Promise<void> => {
     if (cleaned) return
+    await rm(outputDir, { recursive: true, force: true, maxRetries: 3 })
     cleaned = true
-    await rm(outputDir, { recursive: true, force: true })
   }
 
   try {
@@ -121,7 +171,10 @@ export const renderReactTemplate = async (
     }
     return { route, htmlPath: result.htmlPath, cleanup }
   } catch (error) {
-    await cleanup()
+    // 清理失败不能盖掉渲染错误，调用方要看的是后者
+    await cleanup().catch((cleanupError: unknown) => {
+      kkkLogger.warn(`[Render] 渲染失败后清理临时目录失败（${outputDir}）：${getErrorMessage(cleanupError)}`)
+    })
     throw error
   }
 }

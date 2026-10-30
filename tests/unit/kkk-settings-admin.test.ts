@@ -54,6 +54,11 @@ vi.mock('../../src/module/utils/index', () => ({
   Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
   Common: { tempDri: { images: '', video: '' } }
 }))
+// 缓存清理那几个模块不走上面的桶，直接引会把真 Common 与它的依赖链一起求值
+vi.mock('../../src/module/utils/media/cache-sweep', () => ({ sweepDirectory: vi.fn() }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ resolveImageSendMode: vi.fn(() => 'url') }))
+vi.mock('../../src/module/utils/react-template/registry', () => ({ sweepStaleRenderDirs: vi.fn(async () => ({ removed: 0, failed: 0 })) }))
+vi.mock('../../src/module/platform/douyin/parse/danmaku-ass', () => ({ DEFAULT_DANMAKU_TEMP_DIR: '' }))
 
 /** Yunzai `plugin` 基类的最小替身：把构造参数原样挂到实例上 */
 class PluginDouble {

@@ -64,6 +64,9 @@ const scheduleImageDelete = (filePath: string): void => {
   }, 10 * 60 * 1000)
 }
 
+/** 图片发送方式：`upload` 节优先，`app` 节是旧位置，都没配按 `url` */
+export const resolveImageSendMode = () => Config.upload?.imageSendMode || Config.app?.imageSendMode || 'url'
+
 export const processImageUrl = async (
   imageUrl: string,
   title: string,
@@ -71,7 +74,7 @@ export const processImageUrl = async (
   headers: AxiosRequestConfig['headers'] = {}
 ): Promise<string> => {
   if (!imageUrl) return imageUrl
-  const mode = Config.upload?.imageSendMode || Config.app?.imageSendMode || 'url'
+  const mode = resolveImageSendMode()
   if (mode === 'url' || imageUrl.startsWith('base64://') || imageUrl.startsWith('file://')) return imageUrl
 
   try {

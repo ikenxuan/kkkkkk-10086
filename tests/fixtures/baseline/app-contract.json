@@ -40,8 +40,8 @@
     "task": [
       {
         "name": "[kkkkkk-10086] 视频缓存自动删除",
-        "cron": "0 0 4 * * *",
-        "log": true,
+        "cron": "0 */30 * * * *",
+        "log": false,
         "fnc": "function"
       }
     ]
