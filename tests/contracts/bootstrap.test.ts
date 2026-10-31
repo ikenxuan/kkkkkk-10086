@@ -25,7 +25,11 @@ const state = vi.hoisted(() => ({
   /** loadApps 要返回的失败清单 */
   failedFiles: [] as FailedFile[],
   /** 启动步骤的实际发生顺序 */
-  calls: [] as string[]
+  calls: [] as string[],
+  /** 直播预览模块求值期抛错，模拟它闭包里的 sharp 等原生依赖加载失败 */
+  livePreviewImportFails: false,
+  /** server 模块求值期抛错 */
+  serverImportFails: false
 }))
 
 const spies = vi.hoisted(() => ({
@@ -53,17 +57,37 @@ vi.mock('../../src/module/loader/host-loader-patch', () => ({
   })
 }))
 
+// resetModules 之后 vitest 仍复用工厂上次的返回值，要让开关生效得在用例里 vi.doMock 重新登记同一个工厂
+const factories = vi.hoisted(() => ({
+  livePreview: () => {
+    if (state.livePreviewImportFails) throw new Error('sharp gone')
+    return {
+      restoreLivePreviewQueue: spies.restoreLivePreviewQueue.mockImplementation(async () => {
+        state.calls.push('livePreview')
+        return 0
+      })
+    }
+  },
+  server: () => {
+    if (state.serverImportFails) throw new Error('sharp gone')
+    // 工厂只在模块第一次被真正导入时求值，因此这里可以当作“是否导入过”的探针
+    state.serverModuleLoaded = true
+    return {
+      startPluginServer: spies.startPluginServer.mockImplementation(() => {
+        state.calls.push('server')
+      }),
+      // 入口把它登记成热重载的 disposer，mock 漏了这个导出会让整条 bootstrap 断在解构上
+      stopPluginServer: spies.stopPluginServer
+    }
+  }
+}))
+
 /*
   直播预览的重启恢复。这个替身不只是为了挡掉 db / FFmpeg 那条重依赖链，
   也是顺序断言的一部分：恢复出来的项会立刻录制并**主动**发消息，而主动发消息要
   `Bot[self_id]` 已经就位，所以它必须排在 apps 之后。
 */
-vi.mock('../../src/module/platform/live/preview', () => ({
-  restoreLivePreviewQueue: spies.restoreLivePreviewQueue.mockImplementation(async () => {
-    state.calls.push('livePreview')
-    return 0
-  })
-}))
+vi.mock('../../src/module/platform/live/preview', factories.livePreview)
 
 vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
@@ -81,17 +105,7 @@ vi.mock('../../src/module/loader/index', () => ({
   })
 }))
 
-vi.mock('../../src/module/server/index', () => {
-  // 工厂只在模块第一次被真正导入时求值，因此这里可以当作“是否导入过”的探针
-  state.serverModuleLoaded = true
-  return {
-    startPluginServer: spies.startPluginServer.mockImplementation(() => {
-      state.calls.push('server')
-    }),
-    // 入口把它登记成热重载的 disposer，mock 漏了这个导出会让整条 bootstrap 断在解构上
-    stopPluginServer: spies.stopPluginServer
-  }
-})
+vi.mock('../../src/module/server/index', factories.server)
 
 vi.mock('../../src/module/utils/config/Config', () => ({
   default: {
@@ -118,6 +132,8 @@ describe('plugin bootstrap', () => {
     state.serverModuleLoaded = false
     state.failedFiles = []
     state.calls.length = 0
+    state.livePreviewImportFails = false
+    state.serverImportFails = false
   })
 
   it('initialises the database, then the directories, then the loader patch, then the apps', async () => {
@@ -157,5 +173,29 @@ describe('plugin bootstrap', () => {
     // 一个 app 坏掉不能拖垮整个插件，只记日志
     expect(loggerSpies.error).toHaveBeenCalledWith('载入插件错误：broken.js', error)
     expect(state.calls).toContain('apps')
+  })
+
+  it('keeps the loaded apps when the live preview module fails to import', async () => {
+    state.livePreviewImportFails = true
+    vi.doMock('../../src/module/platform/live/preview', factories.livePreview)
+
+    const entry = await import('../../src/index')
+
+    expect(Object.keys(entry.apps)).toEqual(['admin'])
+    expect(loggerSpies.error.mock.calls.some(call => String(call[0]).includes('[直播预览]'))).toBe(true)
+    expect(state.calls).not.toContain('livePreview')
+  })
+
+  it('keeps the loaded apps when the API server module fails to import', async () => {
+    state.apiServer = true
+    state.serverImportFails = true
+    vi.doMock('../../src/module/server/index', factories.server)
+
+    const entry = await import('../../src/index')
+
+    expect(Object.keys(entry.apps)).toEqual(['admin'])
+    expect(loggerSpies.error.mock.calls.some(call => String(call[0]).includes('[API 服务]'))).toBe(true)
+    expect(state.calls).not.toContain('server')
+    expect(spies.startPluginServer).not.toHaveBeenCalled()
   })
 })

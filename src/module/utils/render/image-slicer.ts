@@ -1,8 +1,7 @@
-import sharp from 'sharp'
-
 import { readImageBytes, replaceImageBytes, type ImageMessage } from './image-payload'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
 
 /**
  * 超高成图的分片。
@@ -22,7 +21,7 @@ import { kkkLogger } from '@/module/utils/primitives/logger'
  *
  * @param image 单张成图消息段
  * @param maxHeight 每片的最大高度；小于等于 0 视为不限制
- * @returns 切好的消息段数组；不需要切、或者切失败时原样返回单元素数组
+ * @returns 切好的消息段数组；不需要切、sharp 不可用、或者切失败时原样返回单元素数组
  */
 export const sliceTallImage = async (image: ImageMessage, maxHeight: number): Promise<ImageMessage[]> => {
   if (!Number.isFinite(maxHeight) || maxHeight <= 0) return [image]
@@ -31,8 +30,14 @@ export const sliceTallImage = async (image: ImageMessage, maxHeight: number): Pr
   if (!bytes) return [image]
 
   try {
-    const { height = 0, width = 0 } = await sharp(bytes).metadata()
+    const size = await readImageSize(bytes)
+    if (!size) return [image]
+    const { height = 0, width = 0 } = size
     if (!height || !width || height <= maxHeight) return [image]
+
+    // 确定要切了才加载 sharp，不超高的 PNG 成图全程不碰它
+    const sharp = await loadSharp()
+    if (!sharp) return [image]
 
     // 向上取整，保证每片都不超过 maxHeight（宿主用的是 Math.round，四舍五入到下时最后一片会比 pageHeight 高出一截）
     const count = Math.ceil(height / maxHeight)

@@ -57,9 +57,14 @@ for (const { file, error } of failedFiles) {
 }
 
 // 必须排在 apps 与建目录之后：恢复出来的项会立刻录制并主动发消息，要 `Bot[self_id]` 就位、要往 tempDri.video 落盘
-const { restoreLivePreviewQueue } = await import('@/module/platform/live/preview')
-// 不 await：账本里可能有二十个房间，逐个录是分钟级的，会把插件加载卡死在启动阶段
-restoreLivePreviewQueue().catch(error => kkkLogger.error('[直播预览] 队列恢复失败', error))
+try {
+  const { restoreLivePreviewQueue } = await import('@/module/platform/live/preview')
+  // 不 await：账本里可能有二十个房间，逐个录是分钟级的，会把插件加载卡死在启动阶段
+  restoreLivePreviewQueue().catch(error => kkkLogger.error('[直播预览] 队列恢复失败', error))
+} catch (error) {
+  // 预览模块闭包里有 db、FFmpeg、Render（含 sharp），任一个求值期抛错都不该拖垮已经载好的 apps
+  kkkLogger.error('[直播预览] 模块加载失败，本次不恢复预览队列', error)
+}
 
 export { apps }
 
@@ -78,8 +83,13 @@ if (currentGeneration() === 0) {
 }
 
 if (Config.app.APIServer) {
-  const { startPluginServer, stopPluginServer } = await import('@/module/server/index')
-  startPluginServer()
-  // `serverInstance` 是模块级的，新代拿到的是 null，不关掉旧代的监听就会撞 EADDRINUSE
-  registerDisposer('pluginServer', () => stopPluginServer())
+  // 模块求值期抛错会让 index.js 整个 reject，已经载好的 apps 跟着丢掉
+  try {
+    const { startPluginServer, stopPluginServer } = await import('@/module/server/index')
+    startPluginServer()
+    // `serverInstance` 是模块级的，新代拿到的是 null，不关掉旧代的监听就会撞 EADDRINUSE
+    registerDisposer('pluginServer', () => stopPluginServer())
+  } catch (error) {
+    kkkLogger.error('[API 服务] 模块加载失败，本次不启动 API 服务', error)
+  }
 }

@@ -1,10 +1,8 @@
-import sharp from 'sharp'
 import { isRecord } from '@/module/utils/primitives/record'
+import { hasPngSignature, loadSharp } from '@/module/utils/media/sharp-loader'
 
 type ScreenshotRecord = Record<string, unknown>
 type ScreenshotValue = ScreenshotRecord | Uint8Array | string
-
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 const toBuffer = (value: unknown): Buffer | null => {
   if (Buffer.isBuffer(value)) return value
@@ -117,7 +115,10 @@ export const ensureImageSegment = <T extends ScreenshotValue> (image: T): T => {
  */
 export const convertScreenshotToPng = async <T extends ScreenshotValue> (image: T): Promise<T> => {
   const input = toBuffer(getPayload(image))
-  if (!input || input.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return image
+  if (!input || hasPngSignature(input)) return image
+  // 签名早返回之后才加载：宿主单页截图本来就给 PNG，这条常见路径不该触发 sharp 加载
+  const sharp = await loadSharp()
+  if (!sharp) return image
   try {
     const output = await sharp(input).png().toBuffer()
     return setPayload(image, output)

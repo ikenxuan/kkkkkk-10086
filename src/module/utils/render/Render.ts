@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import sharp from 'sharp'
 import puppeteer from '@/runtime/puppeteer'
 import { getBuildMetadata } from '@/module/tooling/build-metadata'
 import { sliceTallImage } from './image-slicer'
@@ -12,6 +11,7 @@ import Version from '@/module/utils/diagnostics/Version'
 import { readImageBytes, type ImageMessage } from './image-payload'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { readImageSize } from '@/module/utils/media/sharp-loader'
 import { getUpdateState } from '@/module/utils/diagnostics/update-check'
 // 只为副作用：import 即给 richtext 注册 Unicode emoji 图源解析器，见 ./emojiAssets
 import './emoji-assets'
@@ -56,10 +56,10 @@ const captureImages = async (
 }
 
 /**
- * 尺寸走 sharp 而不是上游那样手读 PNG 头的魔数偏移：手读只认 png，
- * 以后这条线上换了编码就会静默读成 unknown。
+ * 尺寸先读 PNG 头，非 PNG 或头校验不过才回落 sharp：每次渲染都走这里，PNG 成图读 33 字节头就不用加载 sharp；
+ * 换了编码也不会静默读成 unknown，因为非 PNG 交给 sharp 去认。
  *
- * 一条日志不值一次渲染失败：读不到字节跳过那一片，sharp 抛错则整条日志不打。
+ * 一条日志不值一次渲染失败：读不到字节或 sharp 不可用时跳过那一片，sharp 抛错则整条日志不打。
  *
  * @param images 成图消息段；`false`（截图失败）时什么都不打
  */
@@ -70,7 +70,9 @@ const logImageStats = async (images: ImageMessage[] | false): Promise<void> => {
     for (const [index, image] of images.entries()) {
       const bytes = readImageBytes(image)
       if (!bytes) continue
-      const { format, width, height } = await sharp(bytes).metadata()
+      const size = await readImageSize(bytes)
+      if (!size) continue
+      const { format, width, height } = size
       const sizeMb = (bytes.length / (1024 * 1024)).toFixed(3)
       const dimensions = width && height ? `${width}x${height}` : 'unknown'
       lines.push(`  [${index + 1}] 类型: ${format ?? 'unknown'}, 大小: ${sizeMb}MB, 尺寸: ${dimensions}`)

@@ -12,6 +12,7 @@ import { SUPPORTED_PLATFORM_REGISTRY, buildPlatformRoutePattern } from '@/module
 import { isRecord } from '@/module/utils/primitives/record'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
+import { loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
 
 interface VideoPreview {
   /** 对外寻址用的随机令牌：预览页、视频流、SSE 都只认它；磁盘文件名可被枚举或泄露（作品标题、日志），不作寻址句柄 */
@@ -172,14 +173,16 @@ class Tools {
    * 原图直接解码扫码要吃掉两三百 MB，先把长边缩到 `QR_SCAN_MAX_EDGE`；不回退扫原图，否则低配机器照样被大图压垮。
    * @param buffer 原图
    * @param source 日志里的来源描述
-   * @returns 可交给扫码的图片；sharp 不可用或解不了这张图时为 `null`，调用方应跳过识别
+   * @returns 可交给扫码的图片：头校验通过且不超上限时原样返回；要缩图时 sharp 不可用或解不了这张图为 `null`，调用方应跳过识别
    */
   private async shrinkForQrScan (buffer: Buffer, source: string): Promise<Buffer | null> {
     try {
-      const { default: sharp } = await import('sharp')
-      const { width = 0, height = 0 } = await sharp(buffer).metadata()
+      const size = await readImageSize(buffer)
+      if (!size) return null
       // 不超上限就原样交出去，省掉一次约 200 ms 的转码
-      if (Math.max(width, height) <= QR_SCAN_MAX_EDGE) return buffer
+      if (Math.max(size.width ?? 0, size.height ?? 0) <= QR_SCAN_MAX_EDGE) return buffer
+      const sharp = await loadSharp()
+      if (!sharp) return null
       // png 无损，避免对已压缩过的图再做一次有损压缩
       return await sharp(buffer).resize(QR_SCAN_MAX_EDGE, QR_SCAN_MAX_EDGE, { fit: 'inside' }).png().toBuffer()
     } catch (error: unknown) {
