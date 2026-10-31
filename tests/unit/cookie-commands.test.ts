@@ -17,11 +17,15 @@ const doubles = vi.hoisted(() => {
       modify,
       app: { removeCache: false },
       bilibili: {} as { loginPerm?: string },
-      douyin: {} as { loginPerm?: string }
+      douyin: {} as { loginPerm?: string },
+      kuaishou: {} as { loginPerm?: string },
+      xiaohongshu: {} as { loginPerm?: string }
     },
     bilibiliLogin: vi.fn(async (_e: unknown) => undefined),
     bilibiliRefreshLogin: vi.fn(async (_e: unknown) => undefined),
     dylogin: vi.fn(async (_e: unknown, _options: unknown) => undefined),
+    kuaishouLogin: vi.fn(async (_e: unknown, _options: unknown) => true),
+    xiaohongshuLogin: vi.fn(async (_e: unknown, _options: unknown) => true),
     image: vi.fn((file: unknown) => ({ type: 'image', file }))
   }
 })
@@ -37,6 +41,8 @@ vi.mock('../../src/module/platform/bilibili/login', () => ({
   bilibiliRefreshLogin: doubles.bilibiliRefreshLogin
 }))
 vi.mock('../../src/module/platform/douyin/login', () => ({ dylogin: doubles.dylogin }))
+vi.mock('../../src/module/platform/kuaishou/login', () => ({ kuaishouLogin: doubles.kuaishouLogin }))
+vi.mock('../../src/module/platform/xiaohongshu/login', () => ({ xiaohongshuLogin: doubles.xiaohongshuLogin }))
 
 Object.assign(globalThis, {
   plugin: PluginContextDouble as unknown as typeof plugin,
@@ -70,10 +76,11 @@ const createEvent = (msg: unknown, extra: Record<string, unknown> = {}): Context
 /**
  * 照宿主 deal() 的 rule 循环派一条消息：每条消息新建实例，第一条命中的 rule 调它的 fnc。
  * @param e 消息事件
+ * @param overrides 挂到实例上的额外成员；替身基类没有 `awaitContext`，要用的用例从这里补
  * @returns 命中的 rule 与 handler 返回值；没有命中时 rule 为 undefined
  */
-const dispatchRule = async (e: ContextEvent): Promise<{ rule: Rule | undefined, result: unknown }> => {
-  const app = Object.assign(newApp(), { e })
+const dispatchRule = async (e: ContextEvent, overrides: Record<string, unknown> = {}): Promise<{ rule: Rule | undefined, result: unknown }> => {
+  const app = Object.assign(newApp(), { e }, overrides)
   const rule = app.rule.find(item => item.reg.test(String(e.msg)))
   if (!rule) return { rule, result: undefined }
   const handler = app[rule.fnc] as (e: ContextEvent) => unknown
@@ -101,9 +108,13 @@ beforeEach(() => {
   doubles.modify.mockReset().mockReturnValue(true)
   doubles.config.bilibili = {}
   doubles.config.douyin = {}
+  doubles.config.kuaishou = {}
+  doubles.config.xiaohongshu = {}
   doubles.bilibiliLogin.mockClear()
   doubles.bilibiliRefreshLogin.mockClear()
   doubles.dylogin.mockClear()
+  doubles.kuaishouLogin.mockClear()
+  doubles.xiaohongshuLogin.mockClear()
   doubles.image.mockClear()
 })
 
@@ -143,6 +154,13 @@ describe('#设置xxck：录入提示与写入', () => {
       ['cookies', 'douyin', 'fake-douyin'],
       ['cookies', 'xiaohongshu', 'fake-xiaohongshu']
     ])
+  })
+
+  it('先发 #设置抖音ck 再发 #设置B站ck：同名 saveCookie 盖掉旧上下文，ck 只写进 B站', async () => {
+    await dispatchRule(createEvent('#设置抖音ck'))
+    await dispatchRule(createEvent('#设置B站ck'))
+    await dispatchWithContext(AppUnderTest, createEvent('fake-cookie'))
+    expect(doubles.modify.mock.calls).toEqual([['cookies', 'bilibili', 'fake-cookie']])
   })
 
   it('现状缺陷，CK-FIX 修：modify 返回 false 仍回设置成功', async () => {
@@ -231,7 +249,9 @@ describe('登录命令的权限：rule.permission 是 getter，每次现读 logi
   it.each([
     ['loginBilibili', 'bilibili'],
     ['loginDouyin', 'douyin'],
-    ['refreshBilibili', 'bilibili']
+    ['refreshBilibili', 'bilibili'],
+    ['loginKuaishou', 'kuaishou'],
+    ['loginXiaohongshu', 'xiaohongshu']
   ] as const)('%s 读 %s.loginPerm，不重建实例也跟着变', (fnc, platform) => {
     const rule = ruleOf(fnc)
     expect(rule, fnc).toBeDefined()
@@ -295,5 +315,47 @@ describe('B站登录态续期', () => {
 
   it('#B站登录 不命中续期', () => {
     expect(ruleOf('refreshBilibili')?.reg.test('#B站登录')).toBe(false)
+  })
+})
+
+describe.each([
+  { command: '#快手登录', fnc: 'loginKuaishou', platform: 'kuaishou', login: doubles.kuaishouLogin },
+  { command: '#小红书扫码登录', fnc: 'loginXiaohongshu', platform: 'xiaohongshu', login: doubles.xiaohongshuLogin }
+] as const)('$command', ({ command, fnc, platform, login }) => {
+  /** 取登录函数收到的 waitForConfirm */
+  const waitForConfirmOf = (): (prompt: string, timeoutSeconds: number) => Promise<boolean> =>
+    (login.mock.calls[0]![1] as { waitForConfirm: (prompt: string, timeoutSeconds: number) => Promise<boolean> }).waitForConfirm
+
+  it('group.admin 档私聊非主人：回一句、不调登录', async () => {
+    doubles.config[platform] = { loginPerm: 'group.admin' }
+    const e = createEvent(command, { isPrivate: true, isMaster: false })
+    await expect(dispatchRule(e)).resolves.toMatchObject({ rule: { fnc }, result: true })
+    expect(e.reply).toHaveBeenCalledExactlyOnceWith('暂无权限，该命令只能在群聊中使用')
+    expect(login).not.toHaveBeenCalled()
+  })
+
+  it('主人调到登录函数，原事件原样传入，options.waitForConfirm 是函数', async () => {
+    const e = createEvent(command)
+    await expect(dispatchRule(e)).resolves.toMatchObject({ rule: { fnc }, result: true })
+    expect(login).toHaveBeenCalledOnce()
+    expect(login.mock.calls[0]![0]).toBe(e)
+    expect(waitForConfirmOf()).toBeTypeOf('function')
+  })
+
+  it('主人调到登录函数后，验证提示发了出去', async () => {
+    const awaitContext = vi.fn(async () => false)
+    const e = createEvent(command)
+    await dispatchRule(e, { awaitContext })
+    await waitForConfirmOf()('x', 1)
+    expect(e.reply).toHaveBeenCalledExactlyOnceWith('x', true, {})
+    expect(awaitContext).toHaveBeenCalledExactlyOnceWith(false, 1)
+  })
+
+  it.each([
+    ['awaitContext 返回 false → false', false, false],
+    ['awaitContext 返回事件对象 → true', { msg: '已完成' }, true]
+  ] as const)('%s', async (_name, resolved, expected) => {
+    await dispatchRule(createEvent(command), { awaitContext: vi.fn(async () => resolved) })
+    await expect(waitForConfirmOf()('x', 1)).resolves.toBe(expected)
   })
 })

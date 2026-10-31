@@ -17,3 +17,6 @@ videoQuality: 4k
 
 # 视频体积上限，自动画质模式下可接受的最大视频大小（单位：MB）
 maxAutoVideoSize: 50
+
+# 谁可以触发扫码登录
+loginPerm: master

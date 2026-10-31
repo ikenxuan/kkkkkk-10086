@@ -257,6 +257,8 @@ const EXTRA_SAMPLES: Array<[message: string, handler: string, sender?: Sender]> 
   ['#kkk设置小红书ck', 'cookie.setCookie'],
   ['#kkk设置 b站ck', 'cookie.setCookie'],
   ['#B站续期', 'cookie.refreshBilibili'],
+  ['#快手登录', 'cookie.loginKuaishou'],
+  ['#小红书扫码登录', 'cookie.loginXiaohongshu'],
   ['#kkk设置不存在的项 开启', 'admin.settingNotFound'],
   // testPush.ts 的 HELP 文案；带链接的两条同时命中 tools 的平台规则，见 OVERLAPS
   ['#测试抖音作品推送', 'testPush.testDouyinPush'],

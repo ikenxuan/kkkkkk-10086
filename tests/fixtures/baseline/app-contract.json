@@ -76,6 +76,18 @@
         "regType": "RegExp",
         "fnc": "refreshBilibili",
         "permission": "master"
+      },
+      {
+        "reg": "/^#?(kkk)?\\s*快手(扫码)?\\s*登录$/i",
+        "regType": "RegExp",
+        "fnc": "loginKuaishou",
+        "permission": "master"
+      },
+      {
+        "reg": "/^#?(kkk)?\\s*小红书(扫码)?\\s*登录$/i",
+        "regType": "RegExp",
+        "fnc": "loginXiaohongshu",
+        "permission": "master"
       }
     ],
     "task": []

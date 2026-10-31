@@ -1,4 +1,4 @@
-import type { VideoQuality } from '@/types/platform'
+import type { PermissionValue, VideoQuality } from '@/types/platform'
 
 export interface XiaohongshuConfig {
   switch?: boolean
@@ -8,4 +8,6 @@ export interface XiaohongshuConfig {
   videoQuality?: VideoQuality
   /** 自动画质模式下的视频体积上限，单位 MB */
   maxAutoVideoSize?: number
+  /** 谁可以触发扫码登录；没配或认不出时只许主人 */
+  loginPerm?: PermissionValue
 }

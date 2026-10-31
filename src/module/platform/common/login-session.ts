@@ -170,7 +170,8 @@ export interface CaptchaQrLoginSpec {
 }
 
 /**
- * 只支持人机验证的扫码登录流程，骨架与 `douyin/login.ts` 的 `dylogin` 相同。
+ * 只支持人机验证的扫码登录流程。扫码窗口自己计时；确认阶段照上游 43958528 不另设定时器，
+ * 只受 watch() 的 `timeoutMs` 约束，这点与 `douyin/login.ts` 的 `dylogin` 分段计时不同。
  *
  * 不订阅 `session:error`：抖音订阅它是为了还原「验证码答错」，人机验证这一路没有答错的概念。
  * @param e 消息事件
@@ -182,7 +183,7 @@ export const runCaptchaQrLogin = async (
   spec: CaptchaQrLoginSpec
 ): Promise<boolean> => {
   const tracker = createLoginMessageTracker(e, spec.logTag)
-  /** 已扫码或已进验证，两段超时的文案看它 */
+  /** 已扫码或已进验证；决定 handleTimeout 的文案，以及引擎截止报的 COOKIE_EXPIRED 是否换算成确认超时 */
   let scanned = false
   /** 二维码发出时刻，判还能不能撤回 */
   let qrSentAt = Date.now()
@@ -190,12 +191,16 @@ export const runCaptchaQrLogin = async (
   let settle: (() => Promise<void>) | undefined
   const abort = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  /** 扫码窗口到点时当场发起的撤回：在途的 long-poll 最多 hold 60 秒，等 watch() 返回再撤就过了决策线 */
+  let pendingRecall: Promise<void> | undefined
 
   /**
    * 收掉登录过程里的消息后给出结论
    * @param message 给用户的结论文案
    */
   const finish = async (message: string): Promise<void> => {
+    await pendingRecall
+    // 再撤一次兜住到点之后才登记的消息（如二维码图到点后才发出）；recallAll 先摘表，不会双撤
     await tracker.recallAll()
     await e.reply(message, true)
   }
@@ -209,7 +214,7 @@ export const runCaptchaQrLogin = async (
     await tracker.recallAll()
   }
 
-  /** 等待超时。扫码前后是两段独立的窗口，文案也不同 */
+  /** 等待超时。扫码前由扫码定时器触发，扫码后由引擎到总上限报 COOKIE_EXPIRED 换算而来，文案按 scanned 分 */
   const handleTimeout = async (): Promise<void> => {
     await finish(scanned ? '等待手机确认超时，登录已取消' : '登录超时！二维码已失效！')
   }
@@ -234,12 +239,11 @@ export const runCaptchaQrLogin = async (
   }
 
   /**
-   * 换上下一段等待窗口
-   * @param ms 本段窗口时长（毫秒）
+   * 风控拦截的结论，onState 的 risk 终态与 onError 的 risk 错误共用这一句
+   * @param reason 服务端给出的拦截原因
    */
-  const armTimeout = (ms: number): void => {
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(() => stop(handleTimeout), ms)
+  const finishRisk = async (reason: string): Promise<void> => {
+    await finish(`登录请求被${spec.platformName}风控拦截：${reason}\n请稍后再试`)
   }
 
   /**
@@ -248,34 +252,44 @@ export const runCaptchaQrLogin = async (
    * @throws LoginWatchStopped 恒抛
    */
   const handleFailure = (error: AmagiError): never => {
-    kkkLogger.warn(`${spec.logTag} 会话结束于失败态: kind=${error.kind} code=${error.code}`)
+    // 叫停后引擎下一轮开头必报 INTERNAL_ERROR，结论已被先到的终态占住，这时打 warn 只会让超时看着像引擎故障
+    if (!abort.signal.aborted) kkkLogger.warn(`${spec.logTag} 会话结束于失败态: kind=${error.kind} code=${error.code}`)
+    if (error.kind === 'risk') return stopWatch(async () => await finishRisk(error.message))
+    if (scanned && error.code === 'COOKIE_EXPIRED') return stopWatch(handleTimeout)
     return stopWatch(async () => await finish(`登录未完成：${error.message}`))
   }
 
   try {
     await spec.openSession().watch({
       signal: abort.signal,
-      // 只当兜底上限：两段窗口由 armTimeout 控，不传的话引擎默认停在二维码的 expiresAt 上
+      // 确认阶段的总上限就是它：扫码后只清掉扫码定时器，不另设窗口；不传的话引擎默认停在二维码的 expiresAt 上
       timeoutMs: LOGIN_RECALL_DEADLINE_MS + CONFIRM_TIMEOUT,
       onQrcode: async qrcode => {
         const scan = scanWindow(qrcode.expiresInSec)
-        armTimeout(scan.ms)
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => {
+          pendingRecall = tracker.recallAll()
+          stop(handleTimeout)
+        }, scan.ms)
         kkkLogger.mark(`${spec.logTag} 二维码已获取，有效期 ${qrcode.expiresInSec} 秒`)
         await tracker.send(await spec.renderQrcode(qrcode, scan.expiresHint))
         qrSentAt = Date.now()
       },
       onScanned: async () => {
-        if (scanned) return
+        // 叫停后在途那一轮带回的扫码不算数：结论已定，再提示「请确认」只会误导
+        if (scanned || abort.signal.aborted) return
         scanned = true
-        armTimeout(CONFIRM_TIMEOUT)
+        if (timer) clearTimeout(timer)
         await tracker.recallAll()
         await tracker.send('二维码已扫描，请在手机上确认登录')
       },
       onChallenge: async <C extends LoginChallenge>(challenge: C) => {
+        // 同上，已判死的会话不能再让用户去验证；settle 已被占住，这里的 task 不会生效
+        if (abort.signal.aborted) return stopWatch(handleTimeout)
         // 没经过「已扫码」直接进验证：扫码窗口不能还在计时，二维码也得在验证开始前撤掉
         if (!scanned) {
           scanned = true
-          armTimeout(CONFIRM_TIMEOUT)
+          if (timer) clearTimeout(timer)
           await recallQrOrNotice(e, tracker, qrSentAt)
         }
 
@@ -288,17 +302,22 @@ export const runCaptchaQrLogin = async (
         // 条件类型在 C 未解析前无法证明，断言只是替编译器收口，与 douyin/login.ts 那处相同
         return { ticket: '' } as ChallengeAnswer<C>
       },
-      onSuccess: credential => stopWatch(async () => {
-        if (!credential.cookie) {
-          await finish('已确认登录，但服务端未下发登录凭证，请稍后重试')
-          return
+      onSuccess: credential => {
+        const task = async (): Promise<void> => {
+          if (!credential.cookie) {
+            await finish('已确认登录，但服务端未下发登录凭证，请稍后重试')
+            return
+          }
+          if (!spec.persist(credential.cookie)) {
+            await finish('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录')
+            return
+          }
+          await finish('登录成功！用户登录凭证已保存至cookies.yaml')
         }
-        if (!spec.persist(credential.cookie)) {
-          await finish('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录')
-          return
-        }
-        await finish('登录成功！用户登录凭证已保存至cookies.yaml')
-      }),
+        // 照上游成功覆盖超时：其余终态都抛哨兵跳出循环，能抢在 success 前占住 settle 的只有扫码定时器
+        settle = task
+        return stopWatch(task)
+      },
       onError: error => handleFailure(error),
       onState: state => {
         // 循环从不读 finished，终态得自己叫停，否则会一路轮询到超时
@@ -306,7 +325,7 @@ export const runCaptchaQrLogin = async (
         if (state.phase === 'rejected') stopWatch(async () => await finish('已在手机端取消登录'))
         if (state.phase === 'risk') {
           kkkLogger.warn(`${spec.logTag} 命中风控: ${state.reason}`)
-          stopWatch(async () => await finish(`登录请求被${spec.platformName}风控拦截：${state.reason}\n请稍后再试`))
+          stopWatch(async () => await finishRisk(state.reason))
         }
         if (state.phase === 'failed') handleFailure(state.error)
       }
@@ -322,7 +341,7 @@ export const runCaptchaQrLogin = async (
   }
 
   if (timer) clearTimeout(timer)
-  // watch() 自己跑到上限收口时 settle 还是空的，按等待超时处理
+  // 引擎截止与取消都经 onError 收口，只有 watch() 不经任何回调直接返回时 settle 才是空的，按等待超时处理
   await (settle ?? handleTimeout)()
 
   return true

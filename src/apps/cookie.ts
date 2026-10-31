@@ -1,6 +1,8 @@
 import { Config, Version } from '@/module/utils/index'
 import { bilibiliLogin, bilibiliRefreshLogin } from '@/module/platform/bilibili/login'
 import { dylogin } from '@/module/platform/douyin/login'
+import { kuaishouLogin } from '@/module/platform/kuaishou/login'
+import { xiaohongshuLogin } from '@/module/platform/xiaohongshu/login'
 import { rejectGroupRoleInPrivate, toLoginPermission } from '@/module/utils/host/rule-permission'
 import type { CookiesConfig } from '@/types/config'
 import type { CommandEvent } from '@/types/message'
@@ -18,7 +20,7 @@ interface CookieTarget {
   prompt: () => Parameters<plugin['reply']>[0]
 }
 
-/** 平台标签（捕获组 trim + 小写）→ 录入目标，提示文案逐字照搬原四个 setXXck */
+/** 平台标签（捕获组 trim + 小写）→ 录入目标 */
 const COOKIE_TARGETS: Record<string, CookieTarget> = {
   抖音: { key: 'douyin', quote: true, prompt: () => '请在120秒内发送抖音ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies' },
   b站: { key: 'bilibili', prompt: () => '请在120秒内发送B站ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies' },
@@ -57,6 +59,16 @@ export class kkkCookie extends plugin<'message'> {
           reg: /^#?(kkk)?\s*[Bb]站\s*(登录态)?\s*(续期|刷新)$/i,
           fnc: 'refreshBilibili',
           get permission () { return toLoginPermission(Config.bilibili.loginPerm) }
+        },
+        {
+          reg: /^#?(kkk)?\s*快手(扫码)?\s*登录$/i,
+          fnc: 'loginKuaishou',
+          get permission () { return toLoginPermission(Config.kuaishou.loginPerm) }
+        },
+        {
+          reg: /^#?(kkk)?\s*小红书(扫码)?\s*登录$/i,
+          fnc: 'loginXiaohongshu',
+          get permission () { return toLoginPermission(Config.xiaohongshu.loginPerm) }
         }
       ]
     })
@@ -102,5 +114,34 @@ export class kkkCookie extends plugin<'message'> {
     if (await rejectGroupRoleInPrivate(e, Config.bilibili.loginPerm)) return true
     await bilibiliRefreshLogin(e as Parameters<typeof bilibiliRefreshLogin>[0])
     return true
+  }
+
+  async loginKuaishou (e: CommandEvent): Promise<boolean> {
+    if (await rejectGroupRoleInPrivate(e, Config.kuaishou.loginPerm)) return true
+    await kuaishouLogin(e as Parameters<typeof kuaishouLogin>[0], {
+      waitForConfirm: (prompt, timeoutSeconds) => this.confirmByReply(prompt, timeoutSeconds)
+    })
+    return true
+  }
+
+  async loginXiaohongshu (e: CommandEvent): Promise<boolean> {
+    if (await rejectGroupRoleInPrivate(e, Config.xiaohongshu.loginPerm)) return true
+    await xiaohongshuLogin(e as Parameters<typeof xiaohongshuLogin>[0], {
+      waitForConfirm: (prompt, timeoutSeconds) => this.confirmByReply(prompt, timeoutSeconds)
+    })
+    return true
+  }
+
+  /**
+   * 发出验证提示，等同一用户回任意一条消息当作「已完成」。
+   * 不传超时文案：宿主 setContext 有 resolve 时不发它，超时提示由登录流程拿到 false 后自己回
+   * @param prompt 验证提示
+   * @param timeoutSeconds 等待秒数
+   * @returns 等到回复为 true，超时或被同名上下文顶掉为 false
+   */
+  private async confirmByReply (prompt: string, timeoutSeconds: number): Promise<boolean> {
+    await this.reply(prompt, true)
+    const ctx = await this.awaitContext(false, timeoutSeconds)
+    return Boolean(ctx)
   }
 }

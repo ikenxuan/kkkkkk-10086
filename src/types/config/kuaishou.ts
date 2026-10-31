@@ -1,3 +1,5 @@
+import type { PermissionValue } from '@/types/platform'
+
 export interface KuaishouConfig {
   kuaishoutool?: boolean
   switch?: boolean
@@ -13,4 +15,6 @@ export interface KuaishouConfig {
    * 主备吞吐只差约 15%，没有排序空间。见 `module/utils/Network/CdnProbe.ts`。
    */
   kuaishouCdnProbe?: boolean
+  /** 谁可以触发扫码登录；没配或认不出时只许主人 */
+  loginPerm?: PermissionValue
 }

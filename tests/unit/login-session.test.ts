@@ -14,8 +14,8 @@ import {
 /**
  * `platform/common/login-session.ts` 的护栏：扫码登录发出的消息怎么登记、什么时候还能撤回。
  *
- * 撤回决策线按发出时刻的墙钟算，所以只拨 `Date.now()`，不上假时钟：模块里没有定时器，
- * 假时钟只会把 reply / recallMsg 这两个 Promise 的调度一起搅进来。
+ * 撤回决策线按发出时刻的墙钟算，所以只拨 `Date.now()`，不上假时钟：唯一的扫码定时器由 setTimeout spy
+ * 记下、用 `fire` 步骤手动触发，假时钟只会把 reply / recallMsg 这两个 Promise 的调度一起搅进来。
  */
 
 globalThis.logger = {
@@ -34,8 +34,9 @@ let now = T0
 /**
  * 回复与撤回都记账的事件替身
  * @param replyResult 每次 reply 的返回值，缺省按序号给 `{ message_id: 'msg-N' }`
+ * @param recallGate 给了就让每次 recallMsg 记账后等它放行才返回，用来卡住撤回
  */
-const createEvent = (replyResult?: (n: number) => unknown) => {
+const createEvent = (replyResult?: (n: number) => unknown, recallGate?: Promise<void>) => {
   const recalled: unknown[] = []
   let n = 0
   return {
@@ -48,6 +49,7 @@ const createEvent = (replyResult?: (n: number) => unknown) => {
     bot: {
       recallMsg: vi.fn().mockImplementation(async (_event: unknown, id: unknown) => {
         recalled.push(id)
+        if (recallGate) await recallGate
       })
     }
   }
@@ -252,8 +254,12 @@ describe('recallQrOrNotice', () => {
     expect(e.bot.recallMsg).not.toHaveBeenCalled()
   })
 })
-/** 引擎替身依次做的一件事；`waitAbort` 用真实时钟等 signal 被叫停，`fire` 手动触发最后一段等待窗口 */
-type CaptchaStep = { kind: 'qrcode', expiresInSec?: number } | { kind: 'scanned' } | { kind: 'challenge', challenge: LoginChallenge } | { kind: 'state', state: LoginState } | { kind: 'success', cookie: string } | { kind: 'error', error: AmagiError } | { kind: 'elapse', ms: number } | { kind: 'waitAbort' } | { kind: 'fire' }
+/**
+ * 引擎替身依次做的一件事；`waitAbort` 用真实时钟等 signal 被叫停，`fire` 手动触发扫码定时器，
+ * `hold` 用真实时钟停 `ms` 毫秒、被叫停就提前结束，`gate` 停到 `release` 兑现，
+ * `inFlight` 是叫停前就已发出的那一轮：不查 signal，照样派发里面那一步（引擎在 pollOnce 返回后不再查 signal）
+ */
+type CaptchaStep = { kind: 'qrcode', expiresInSec?: number } | { kind: 'scanned' } | { kind: 'challenge', challenge: LoginChallenge } | { kind: 'state', state: LoginState } | { kind: 'success', cookie: string } | { kind: 'error', error: AmagiError } | { kind: 'elapse', ms: number } | { kind: 'waitAbort' } | { kind: 'fire' } | { kind: 'hold', ms: number } | { kind: 'gate', release: Promise<void> } | { kind: 'inFlight', step: CaptchaStep }
 
 /** 先抓住真的 setTimeout：轮询等待不能被下面记窗口的 spy 记进去 */
 const realSetTimeout = globalThis.setTimeout
@@ -271,21 +277,21 @@ const waitUntil = async (condition: () => boolean, limitMs = 5_000): Promise<voi
   }
 }
 
-/** 源码排过的等待窗口，`fire` 步骤触发最后一段 */
+/** 源码排过的定时器，`fire` 步骤触发最后一个 */
 const windows: Array<{ ms: number, fire: () => void }> = []
 
 /**
- * 脚本化的登录会话替身：每步之间查 signal、回调抛出原样外抛，语义同 douyin-login.test.ts 的那份
+ * 脚本化的登录会话替身：每步之间查 signal（`inFlight` 除外）、回调抛出原样外抛，语义同 douyin-login.test.ts 的那份
  * @param script 引擎依次要做的事
  */
 const createSessionDouble = (script: CaptchaStep[]) => {
   const executed: CaptchaStep['kind'][] = []
   const answers: unknown[] = []
   let options: WatchOptions | undefined
+  let returned = false
   const watch: LoginSession['watch'] = async (watchOptions = {}) => {
     options = watchOptions
-    for (const step of script) {
-      if (watchOptions.signal?.aborted) break
+    const run = async (step: CaptchaStep): Promise<void> => {
       executed.push(step.kind)
       if (step.kind === 'qrcode') {
         const expiresInSec = step.expiresInSec ?? 60
@@ -299,14 +305,33 @@ const createSessionDouble = (script: CaptchaStep[]) => {
       if (step.kind === 'elapse') now += step.ms
       if (step.kind === 'waitAbort') await waitUntil(() => watchOptions.signal?.aborted === true)
       if (step.kind === 'fire') windows[windows.length - 1]?.fire()
+      if (step.kind === 'hold') {
+        const { ms } = step
+        const started = performance.now()
+        await waitUntil(() => watchOptions.signal?.aborted === true || performance.now() - started > ms)
+      }
+      if (step.kind === 'gate') await step.release
+      if (step.kind === 'inFlight') await run(step.step)
     }
-    return { ok: true, credential: { cookie: '' } }
+    try {
+      for (const step of script) {
+        if (step.kind !== 'inFlight' && watchOptions.signal?.aborted) break
+        await run(step)
+      }
+      return { ok: true, credential: { cookie: '' } }
+    } finally {
+      returned = true
+    }
   }
   return {
     executed,
     answers,
     get options (): WatchOptions | undefined {
       return options
+    },
+    /** watch() 已经返回或抛出 */
+    get returned (): boolean {
+      return returned
     },
     // 源码只用 watch 一个方法；补齐 LoginSession 的其余成员只会让替身更难读
     session: { watch } as LoginSession
@@ -316,14 +341,18 @@ const createSessionDouble = (script: CaptchaStep[]) => {
 const CAPTCHA: LoginChallenge = { kind: 'captcha', imageUrl: 'https://example.com/verify', payload: {} }
 const SMS: LoginChallenge = { kind: 'sms', maskedMobile: '138****0000', availableWays: [], sendCode: async () => ({ ok: true, retryAfterSec: 60 }) }
 const NETWORK_ERROR: AmagiError = { kind: 'network', code: 'NETWORK_ERROR', message: '连接被重置', retryable: true }
+/** 引擎到 timeoutMs 截止时报的错，文案照 amagi 7.0.0-beta.10 原文 */
+const DEADLINE_ERROR: AmagiError = { kind: 'auth', code: 'COOKIE_EXPIRED', message: '二维码已过期，请重新开始', retryable: false }
+/** signal 被叫停后引擎下一轮开头报的错 */
+const CANCELLED_ERROR: AmagiError = { kind: 'internal', code: 'INTERNAL_ERROR', message: '登录会话已取消', retryable: false }
 
 /**
  * 按脚本跑一次 captcha 扫码登录
  * @param script 引擎替身依次要做的事
  * @param overrides 要替换的 spec 成员
+ * @param e 事件替身，要中途观察撤回或卡住 recallMsg 时由用例自己造
  */
-const runCaptcha = async (script: CaptchaStep[], overrides: Partial<CaptchaQrLoginSpec> = {}) => {
-  const e = createEvent()
+const runCaptcha = async (script: CaptchaStep[], overrides: Partial<CaptchaQrLoginSpec> = {}, e = createEvent()) => {
   const double = createSessionDouble(script)
   const spec = {
     logTag: '[测试登录]',
@@ -464,12 +493,19 @@ describe('runCaptchaQrLogin', () => {
     expect(e.recalled).toEqual(['msg-1'])
   })
 
-  it('扫码后换成确认窗口，到点按确认超时收口', async () => {
-    const { last, e } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'scanned' }, { kind: 'fire' }, { kind: 'success', cookie: 'a=1' }])
+  it('扫码后引擎到总上限报 COOKIE_EXPIRED，按确认超时收口', async () => {
+    const { last, e, double } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'scanned' }, { kind: 'error', error: DEADLINE_ERROR }, { kind: 'success', cookie: 'a=1' }])
 
-    expect(windows[windows.length - 1]?.ms).toBe(180_000)
     expect(last).toBe('等待手机确认超时，登录已取消')
     expect(e.recalled).toEqual(['msg-1', 'msg-2'])
+    expect(double.executed).toEqual(['qrcode', 'scanned', 'error'])
+    expect(logged('warn')).toEqual(['[测试登录] 会话结束于失败态: kind=auth code=COOKIE_EXPIRED'])
+  })
+
+  it('没扫码时引擎报 COOKIE_EXPIRED 不换算成超时文案', async () => {
+    const { last } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'error', error: DEADLINE_ERROR }])
+
+    expect(last).toBe('登录未完成：二维码已过期，请重新开始')
   })
 
   it('不经 onScanned 直接进验证：问用户之前就撤掉二维码', async () => {
@@ -493,7 +529,7 @@ describe('runCaptchaQrLogin', () => {
 
     expect(waitForConfirm).toHaveBeenCalledTimes(1)
     expect(recalledWhenAsked).toEqual(['msg-1'])
-    expect(windows[windows.length - 1]?.ms).toBe(180_000)
+    expect(windows).toHaveLength(1)
   })
 
   it('不经 onScanned 直接进验证且二维码已过决策线：补发状态说明，不撤二维码，说明也不被收尾撤掉', async () => {
@@ -524,5 +560,93 @@ describe('runCaptchaQrLogin', () => {
     expect(last).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
     expect(replies).not.toContain('登录超时！二维码已失效！')
     expect(replies).not.toContain('等待手机确认超时，登录已取消')
+    expect(windows).toHaveLength(1)
+  })
+
+  it('扫码后只清掉扫码定时器、不另设窗口：确认等过二维码有效期也照样登录成功', async () => {
+    const { last, replies } = await runCaptcha([{ kind: 'qrcode', expiresInSec: 1 }, { kind: 'scanned' }, { kind: 'hold', ms: 1_300 }, { kind: 'success', cookie: 'a=1' }])
+
+    expect(last).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
+    expect(replies).not.toContain('登录超时！二维码已失效！')
+    expect(replies).not.toContain('等待手机确认超时，登录已取消')
+    expect(windows).toHaveLength(1)
+  })
+
+  it('扫码窗口到点当场撤回二维码，不等在途的轮询返回', async () => {
+    const e = createEvent()
+    const release = Promise.withResolvers<void>()
+    const double = createSessionDouble([{ kind: 'qrcode' }, { kind: 'fire' }, { kind: 'inFlight', step: { kind: 'gate', release: release.promise } }])
+    const run = runCaptcha([], { openSession: () => double.session }, e)
+
+    await waitUntil(() => double.executed.includes('gate'))
+    expect(double.returned).toBe(false)
+    expect(e.recalled).toEqual(['msg-1'])
+
+    release.resolve()
+    const { last } = await run
+    expect(last).toBe('登录超时！二维码已失效！')
+  })
+
+  it('到点那次撤回完成之前不发结论', async () => {
+    const gate = Promise.withResolvers<void>()
+    const e = createEvent(undefined, gate.promise)
+    const double = createSessionDouble([{ kind: 'qrcode' }, { kind: 'fire' }])
+    const run = runCaptcha([], { openSession: () => double.session }, e)
+
+    await waitUntil(() => double.returned)
+    expect(e.recalled).toEqual(['msg-1'])
+    expect(e.reply).toHaveBeenCalledTimes(1)
+
+    gate.resolve()
+    const { last } = await run
+    expect(last).toBe('登录超时！二维码已失效！')
+    expect(e.reply).toHaveBeenCalledTimes(2)
+  })
+
+  it('叫停后引擎报的 INTERNAL_ERROR 不打失败态 warn，结论仍是超时', async () => {
+    const { last } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'fire' }, { kind: 'inFlight', step: { kind: 'error', error: CANCELLED_ERROR } }])
+
+    expect(last).toBe('登录超时！二维码已失效！')
+    expect(logged('warn')).toEqual([])
+  })
+
+  it('onError 报风控时回风控文案，warn 照打', async () => {
+    const { last } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'error', error: { kind: 'risk', code: 'CAPTCHA_REQUIRED', message: '检测到异常请求', retryable: false } }])
+
+    expect(last).toBe('登录请求被测试平台风控拦截：检测到异常请求\n请稍后再试')
+    expect(logged('warn')).toEqual(['[测试登录] 会话结束于失败态: kind=risk code=CAPTCHA_REQUIRED'])
+  })
+
+  it('叫停后在途那一轮带回扫码：不提示确认，仍按二维码失效收口', async () => {
+    const { last, replies } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'fire' }, { kind: 'inFlight', step: { kind: 'scanned' } }])
+
+    expect(last).toBe('登录超时！二维码已失效！')
+    expect(replies).not.toContain('二维码已扫描，请在手机上确认登录')
+  })
+
+  it('叫停后在途那一轮带回人机验证：不让用户去验证，仍按二维码失效收口', async () => {
+    const waitForConfirm = vi.fn(async (_prompt: string, _timeoutSeconds: number) => true)
+    const { last } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'fire' }, { kind: 'inFlight', step: { kind: 'challenge', challenge: CAPTCHA } }], { waitForConfirm })
+
+    expect(waitForConfirm).not.toHaveBeenCalled()
+    expect(last).toBe('登录超时！二维码已失效！')
+  })
+
+  it('扫码窗口到点后在途那一轮带回登录成功：成功覆盖超时，照样落盘，到点那次撤回完成才回成功', async () => {
+    const gate = Promise.withResolvers<void>()
+    const e = createEvent(undefined, gate.promise)
+    const double = createSessionDouble([{ kind: 'qrcode' }, { kind: 'fire' }, { kind: 'inFlight', step: { kind: 'success', cookie: 'a=1' } }])
+    const run = runCaptcha([], { openSession: () => double.session }, e)
+
+    await waitUntil(() => double.returned)
+    expect(e.recalled).toEqual(['msg-1'])
+    expect(e.reply).toHaveBeenCalledTimes(1)
+
+    gate.resolve()
+    const { last, replies, spec } = await run
+    expect(spec.persist).toHaveBeenCalledTimes(1)
+    expect(spec.persist).toHaveBeenCalledWith('a=1')
+    expect(last).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
+    expect(replies.some(reply => String(reply).includes('登录超时'))).toBe(false)
   })
 })

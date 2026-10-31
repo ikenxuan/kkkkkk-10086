@@ -118,6 +118,8 @@ vi.mock('../../src/module/platform/douyin/index', () => ({
 // Config，而真的 Config 要读宿主的 lib/config。
 vi.mock('../../src/module/platform/live/record', () => ({ recordLiveRoom: vi.fn() }))
 vi.mock('../../src/module/platform/douyin/login', () => ({ dylogin: vi.fn() }))
+vi.mock('../../src/module/platform/kuaishou/login', () => ({ kuaishouLogin: vi.fn() }))
+vi.mock('../../src/module/platform/xiaohongshu/login', () => ({ xiaohongshuLogin: vi.fn() }))
 vi.mock('../../src/module/platform/douyin/push/push-preview', () => ({ DouyinPushPreview: class {} }))
 
 vi.mock('../../src/module/platform/kuaishou/index', () => ({
