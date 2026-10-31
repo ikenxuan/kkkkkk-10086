@@ -184,3 +184,21 @@ export const bilibiliBangumiSingle: BangumiBilibiliData = {
   Episodes: bilibiliBangumiBasic.Episodes.slice(5),
   length: 1
 }
+
+// 版权番剧没有 UPInfo：页脚取 Staff 里的制作公司（「动画制作」压过「制作」）再接系列追番数
+export const bilibiliBangumiNoUp: BangumiBilibiliData = {
+  ...bilibiliBangumiBasic,
+  Title: 'Charlotte',
+  seasonID: 2572,
+  UPInfo: undefined,
+  Staff: '原作：麻枝准\n监督：浅井义之\n制作：Aniplex\n动画制作：P.A.WORKS',
+  Stat: { ...bilibiliBangumiBasic.Stat, follow_text: '665.9万系列追番' }
+}
+
+// 没有 UPInfo、Staff 里也没有制作行：页脚只剩系列追番数兜底
+export const bilibiliBangumiNoUpNoMaker: BangumiBilibiliData = {
+  ...bilibiliBangumiNoUp,
+  Title: '蜡笔小新',
+  seasonID: 0,
+  Staff: '脚本：桜井正明\n导演：ムトウユージ\n原作：臼井儀人'
+}

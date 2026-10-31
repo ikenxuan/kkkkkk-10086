@@ -260,12 +260,12 @@ export interface BangumiInfoData {
   styles?: string[]
   subtitle?: string
   /**
-   * pgc 接口对自制/独播番剧给 `up_info`，外购番剧可能整个缺失。
-   * 契约把 UPInfo 写成必填，但模板两处消费都带守卫
-   * （`props.upInfo && …` 和 `props.UPInfo ? … : props.mainCover`），
-   * 所以真缺了只是不显示这一块，不会炸。
+   * pgc 接口对自制/独播番剧给 `up_info`，部分版权番剧（如 ss2572）整个缺失。
+   * 契约里 UPInfo 是可选的，模板缺它时页脚改用 `staff` 里的制作公司与 `follow_text` 兜底。
    */
   up_info?: BangumiUpInfo
+  /** 制作人员（多行「职务：名字」）；actors 只列声优的番剧，制作公司只在这里 */
+  staff?: string
 }
 
 export interface BangumiInfoResponse {

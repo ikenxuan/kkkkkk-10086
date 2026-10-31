@@ -16,4 +16,19 @@ describe('buildBangumiPayload', () => {
   it('没有剧集时给空数组', () => {
     expect(buildBangumiPayload({} as unknown as BangumiInfoData).Episodes).toEqual([])
   })
+
+  // 版权番剧（如 ss2572）不返回 up_info，模板靠 Staff 里的制作公司兜底页脚
+  it('up_info 缺失时 UPInfo 为 undefined，staff 透传进 Staff', () => {
+    const staff = '原作：麻枝准\n动画制作：P.A.WORKS'
+    const payload = buildBangumiPayload({ episodes: [episode(1)], staff } as unknown as BangumiInfoData)
+    expect(payload.UPInfo).toBeUndefined()
+    expect(payload.Staff).toBe(staff)
+  })
+
+  it('有 up_info 时原样透传，没有 staff 时 Staff 为 undefined', () => {
+    const upInfo = { uname: '哔哩哔哩番剧', follower: 1 }
+    const payload = buildBangumiPayload({ episodes: [], up_info: upInfo } as unknown as BangumiInfoData)
+    expect(payload.UPInfo).toBe(upInfo)
+    expect(payload.Staff).toBeUndefined()
+  })
 })

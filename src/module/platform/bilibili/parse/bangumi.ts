@@ -34,8 +34,8 @@ export const buildBangumiPayload = (result: BangumiInfoData) => {
       views: stat.views ?? 0,
       vt: stat.vt ?? 0
     },
-    // 契约把 UPInfo 写成必填，模板消费处都带守卫；如实透传，用断言对上契约
-    UPInfo: result.up_info as NonNullable<BangumiInfoData['up_info']>,
+    UPInfo: result.up_info,
+    Staff: result.staff,
     // 接口按集数升序返回，模板要最新在前；集号先按原序钉死，倒序后才不会被推算反
     Episodes: (result.episodes ?? []).map((episode, index) => ({
       episode: index + 1,
