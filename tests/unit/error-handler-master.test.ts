@@ -36,7 +36,7 @@ vi.mock('../../src/module/utils/config/Config', () => ({ default: appConfigMock 
 // handler 经 ErrorHandler/render 引 Render，那条链会顶层 await 宿主 lib/puppeteer；用例断言的卡片内容也是这里给的 'card'
 vi.mock('../../src/module/utils/ErrorHandler/render', () => ({ renderErrorReport: vi.fn(async () => 'card') }))
 
-const { hasErrorReportTarget, sendErrorToAllMasters, sendErrorToMaster, sendErrorToTrigger, sendErrorToTriggerAsFallback } = await import('../../src/module/utils/ErrorHandler/sender')
+const { hasErrorReportTarget, resolveFirstMaster, sendErrorToAllMasters, sendErrorToMaster, sendErrorToTrigger, sendErrorToTriggerAsFallback } = await import('../../src/module/utils/ErrorHandler/sender')
 const { wrapWithErrorHandler } = await import('../../src/module/utils/ErrorHandler/handler')
 
 /** 造一个带 self_id 的最小事件；`ctx.event` 只需要被 getBotId 认出来 */
@@ -141,6 +141,26 @@ describe('hasErrorReportTarget', () => {
     cfgMock.master = [MASTER_ID]
     cfgMock.masterQQ = []
     expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
+  })
+})
+
+describe('resolveFirstMaster', () => {
+  it('事件带 self_id 且该 Bot 登记了主人：返回 Bot 与第一个主人', () => {
+    expect(resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({ botId: BOT_REGISTERED, master: MASTER_ID })
+  })
+
+  it('该 Bot 没登记主人：undefined，不退化去读 masterQQ', () => {
+    expect(resolveFirstMaster({ self_id: BOT_UNREGISTERED } as never)).toBeUndefined()
+  })
+
+  it('推送路径（无事件）从 pushlist 推出 Bot', () => {
+    appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED_2)
+    expect(resolveFirstMaster(undefined, 'douyin')).toEqual({ botId: BOT_REGISTERED_2, master: MASTER_ID })
+  })
+
+  it('不看 errorLogSendTo：错误卡片关掉了也照样找得到主人', () => {
+    appConfigMock.app.errorLogSendTo = []
+    expect(resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({ botId: BOT_REGISTERED, master: MASTER_ID })
   })
 })
 

@@ -1,5 +1,6 @@
 /** 作品二维码里放什么地址：解析与推送两侧都要，PLATFORM_LAYER 只许两边共引 shared/，所以不放 push/ */
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { DouyinPushConfig } from '@/types/config'
 import { buildDouyinPlayUrl, type DouyinPlayAddrLike } from './video-quality'
@@ -16,16 +17,17 @@ const SHORT_URL_TIMEOUT_MS = 5000
  * 可能因签名或平台策略失败，失败就回退原链接。调用方 await 它之后才出卡片，签发挂起时卡片要跟着等：
  * 每次尝试最多 `min(request.timeout, 5 秒)`（timeout 配成 0 时 axios 不限时，这里同样按 5 秒算），
  * 而 amagi 传输层对超时默认再重试 3 次、退避 1/2/4 秒，所以最坏约 4×5+7=27 秒（不压超时、按默认 15 秒算是 67 秒）。
+ * 短链可有可无，撞风控直接回退原链接，不占验证单飞位，也不让整条解析为它等 110 秒。
  * @param target - 待缩短的分享链接（规范链接或视频直链均可）
  * @returns 短链；签发失败或超时时原样返回 target
  */
 export const toDouyinShortUrl = async (target: string): Promise<string> => {
   try {
     const requestConfig = buildAmagiRequestConfig()
-    const result = await douyinFetcher.fetchShortUrl({ target }, {
+    const result = await runWithRiskChallengeHandler(undefined, () => douyinFetcher.fetchShortUrl({ target }, {
       ...requestConfig,
       timeout: Math.min(requestConfig.timeout || SHORT_URL_TIMEOUT_MS, SHORT_URL_TIMEOUT_MS)
-    })
+    }))
     const shortUrl = result.data?.data
     return typeof shortUrl === 'string' && shortUrl.length > 0 ? shortUrl : target
   } catch (error) {

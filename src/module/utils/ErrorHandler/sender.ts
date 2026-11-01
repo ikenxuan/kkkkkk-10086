@@ -62,7 +62,29 @@ const getMasterList = (botId?: MessageId): string[] => {
   return []
 }
 
-const sendPrivate = async (botId: MessageId, userId: string, message: unknown): Promise<boolean> => {
+/**
+ * 找「这次该私聊哪个主人」：目标 Bot 与它主人表里的第一个人。
+ *
+ * 不读 `errorLogSendTo`：那份配置管的是错误卡片发给谁，风控验证码不论它怎么配都只发第一个主人。
+ * @param event 触发事件；定时推送为 undefined
+ * @param platform 业务所属平台，只有推送路径用得上
+ * @returns 取不到 Bot 或该 Bot 没登记主人时为 undefined
+ */
+export const resolveFirstMaster = (event?: MessageEvent, platform?: Platform): { botId: MessageId, master: string } | undefined => {
+  const botId = getBotId(event, platform)
+  const master = getMasterList(botId)[0]
+  if (!master || !botId) return undefined
+  return { botId, master }
+}
+
+/**
+ * 私聊一个人。发送异常不在这里接，由调用方各自记日志。
+ * @param botId 发送用的 Bot
+ * @param userId 收件人
+ * @param message 消息
+ * @returns 真送达时为 true，判据是 {@link wasMessageSent}
+ */
+export const sendPrivate = async (botId: MessageId, userId: string, message: unknown): Promise<boolean> => {
   const bot = botId ? Bot?.[botId] : undefined
   const friend = bot?.pickFriend?.(userId)
   if (!friend?.sendMsg) return false
@@ -133,12 +155,11 @@ export const sendErrorToMaster = async (ctx: ErrorHandlerContext, message: unkno
   // 两项都勾时让给 allMasters：它遍历的整张表里本来就有 [0]，否则第一个主人会收到两张一模一样的卡
   if (Config.app.errorLogSendTo.includes('allMasters')) return false
 
-  const botId = getBotId(ctx.event, ctx.options.platform)
-  const master = getMasterList(botId)[0]
-  if (!master || !botId) return false
+  const target = resolveFirstMaster(ctx.event, ctx.options.platform)
+  if (!target) return false
 
   try {
-    return await sendPrivate(botId, master, message)
+    return await sendPrivate(target.botId, target.master, message)
   } catch (error: unknown) {
     kkkLogger.error(`[ErrorHandler] 发送错误消息给主人失败: ${getErrorMessage(error)}`)
     return false

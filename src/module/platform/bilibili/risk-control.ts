@@ -4,6 +4,7 @@ import type { ErrorHandlerContext, ErrorStrategy, ErrorStrategyResult } from '@/
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { isRecord, readPath, readString } from '@/module/utils/primitives/record'
+import { createQrImage } from '@/module/utils/render/qr-image'
 import { readRiskVoucher } from './risk-voucher'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -14,20 +15,6 @@ const pickPayload = (value: unknown): Record<string, unknown> | undefined => {
   const data = readPath(value, ['data'])
   if (isRecord(data)) return data
   return isRecord(value) ? value : undefined
-}
-
-// 动态引入：二维码库常驻要占十几 MB，只有卡片渲染失败退回裸二维码时才用得上
-const createQrImage = async (url: string): Promise<unknown> => {
-  const { generateSync } = await import('@ikenxuan/qrcode')
-  const base64 = generateSync({
-    data: url,
-    size: 800,
-    dotsOptions: { dotType: 'rounded', color: 'rgba(0, 0, 0, 0.85)' },
-    cornersSquareOptions: { cornerType: 'extra-rounded', color: 'rgba(0, 0, 0, 0.85)' },
-    cornersDotOptions: { cornerType: 'dot', color: 'rgba(0, 0, 0, 0.85)' },
-    backgroundOptions: { transparent: false, color: '#ffffff' }
-  }, 'webp', 'base64')
-  return globalThis.segment?.image ? globalThis.segment.image(`base64://${base64}`) : `base64://${base64}`
 }
 
 /** csrf 校验失败：ck 本身已经不可用，重试验证码没有意义 */

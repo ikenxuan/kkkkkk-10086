@@ -1,4 +1,5 @@
 import type { MessageEvent } from '@/types/message'
+import { runWithRiskChallengeHandler, type RiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { EmojiReactionManager } from '@/module/utils/host/emoji-reaction'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { getAdapterInfo } from './adapter'
@@ -83,9 +84,20 @@ export const wrapWithErrorHandler = <TResult>(fn: BusinessHandler<TResult>, opti
     }
 
     const logContext = createLogContext()
+    // 定时推送没有事件，找不到该私聊谁，撞风控照常出错误卡片；risk-verify 动态引入，免得 Render 进 ErrorHandler 的静态图
+    let riskHandler: RiskChallengeHandler | undefined
+    if (event) {
+      riskHandler = (failure, probe) => import('@/module/utils/ErrorHandler/risk-verify').then(
+        ({ handleRiskChallenge }) => handleRiskChallenge(event, failure, probe),
+        (error: unknown) => {
+          kkkLogger.warn(`[ErrorHandler] 风控验证模块加载失败，本次不做自动验证: ${getErrorMessage(error)}`)
+          return false
+        }
+      )
+    }
 
     try {
-      const result = await logContext.run(() => fn(event, next))
+      const result = await logContext.run(() => runWithRiskChallengeHandler(riskHandler, () => fn(event, next)))
       if (emojiManager) {
         // 成功路径也必须清 processingTimer：否则 100ms 就跑完的解析仍会在 1.5s 后补一个「处理中」，再等 replace 内部那 2s 才撤掉，用户看到的是「已经发完了，表情又转起来」
         if (processingTimer) clearTimeout(processingTimer)

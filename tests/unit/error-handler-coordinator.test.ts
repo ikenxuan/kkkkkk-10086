@@ -35,6 +35,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { wrapWithErrorHandler } = await import('../../src/module/utils/ErrorHandler/handler')
+const { currentRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -89,5 +90,29 @@ describe('wrapWithErrorHandler coordinated mode', () => {
     await wrapped({ reply: vi.fn(async () => undefined) } as never)
 
     expect(sendErrorToTriggerAsFallbackMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('风控挑战钩子只在有事件时装上', () => {
+  // 只读钩子、不调用它，所以不会触发 risk-verify 的动态加载
+  const readHandlerInside = () => {
+    let seen: unknown = 'not-run'
+    const wrapped = wrapWithErrorHandler(() => {
+      seen = currentRiskChallengeHandler()
+      return 'ok'
+    }, { businessName: 'risk hook', emojiReaction: false })
+    return { wrapped, seen: () => seen }
+  }
+
+  it('带事件调用时，fn 内读到的是函数', async () => {
+    const { wrapped, seen } = readHandlerInside()
+    await wrapped({ reply: vi.fn(async () => undefined) } as never)
+    expect(typeof seen()).toBe('function')
+  })
+
+  it('handler(undefined)（定时推送）时是 undefined', async () => {
+    const { wrapped, seen } = readHandlerInside()
+    await wrapped(undefined)
+    expect(seen()).toBeUndefined()
   })
 })

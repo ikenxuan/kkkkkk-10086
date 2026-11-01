@@ -621,3 +621,153 @@ describe('-352 记下风控信封的形状', () => {
     expect((error as InstanceType<typeof AmagiError>).code).toBe(-352)
   })
 })
+
+describe('风控挑战钩子接线', () => {
+  const { runWithRiskChallengeHandler } = softErrorModule
+  const CHALLENGE_URL = 'https://verify.example.invalid/x'
+  const douyinMeta = { platform: 'douyin', methodType: 'videoWork' }
+
+  /** 带 challenge 的抖音风控失败 */
+  const riskEnvelope = () => ({
+    ...v7FailureEnvelope({ kind: 'risk', code: 'RISK_CONTROL', message: '触发风控', challenge: { url: CHALLENGE_URL } }),
+    meta: douyinMeta
+  })
+
+  /** 与首次可区分的非风控失败（过码期间作品被删） */
+  const deletedEnvelope = () => ({
+    ...v7FailureEnvelope({ kind: 'not_found', code: 'DELETED', message: '作品已删除' }),
+    meta: douyinMeta
+  })
+
+  /** 放行：handler 调一次 probe，把它的结论当自己的结论 */
+  const probeOnce = async (_failure: unknown, probe: () => Promise<boolean>): Promise<boolean> => await probe()
+
+  it('无 challenge 的失败：handler 零调用，抛的就是首次的 AmagiError', async () => {
+    const handler = vi.fn(async () => true)
+    const inner = vi.fn(async () => ({ ...v7FailureEnvelope({ kind: 'risk', code: 'RISK_CONTROL' }), meta: douyinMeta }))
+    const client = wrapAmagiClient({ f: inner })
+
+    const error = await runWithRiskChallengeHandler(handler, () => client.f()).catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(AmagiError)
+    expect(handler).not.toHaveBeenCalled()
+    expect(inner).toHaveBeenCalledTimes(1)
+  })
+
+  it('handler 调一次 probe 放行后返回 true：原方法共调 3 次，返回第三次的成功结果', async () => {
+    const third = successEnvelope({ id: 'third' })
+    const inner = vi.fn()
+      .mockResolvedValueOnce(riskEnvelope())
+      .mockResolvedValueOnce(successEnvelope({ id: 'probe' }))
+      .mockResolvedValueOnce(third)
+    const handler = vi.fn(probeOnce)
+    const client = wrapAmagiClient({ f: inner })
+
+    await expect(runWithRiskChallengeHandler(handler, () => client.f('aweme-1'))).resolves.toBe(third)
+
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(inner).toHaveBeenCalledTimes(3)
+    // 重放用的是同一组参数
+    expect(inner.mock.calls).toEqual([['aweme-1'], ['aweme-1'], ['aweme-1']])
+  })
+
+  it('probe 仍撞风控时返回 false', async () => {
+    const inner = vi.fn().mockResolvedValueOnce(riskEnvelope()).mockResolvedValueOnce(riskEnvelope())
+    const probeResults: boolean[] = []
+    const handler = vi.fn(async (_failure: unknown, probe: () => Promise<boolean>) => {
+      probeResults.push(await probe())
+      return false
+    })
+    const client = wrapAmagiClient({ f: inner })
+
+    await expect(runWithRiskChallengeHandler(handler, () => client.f())).rejects.toBeInstanceOf(AmagiError)
+
+    expect(probeResults).toEqual([false])
+  })
+
+  it('handler 返回 false：抛首次的 AmagiError，原方法只调 1 次', async () => {
+    const inner = vi.fn(async () => riskEnvelope())
+    let seen: unknown
+    const handler = vi.fn(async (failure: unknown) => {
+      seen = failure
+      return false
+    })
+    const client = wrapAmagiClient({ f: inner })
+
+    const error = await runWithRiskChallengeHandler(handler, () => client.f()).catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(AmagiError)
+    expect(error).toBe(seen)
+    expect(inner).toHaveBeenCalledTimes(1)
+  })
+
+  it('probe 那次是非风控失败：probe 抛出那次的 AmagiError，并原样冒到调用方', async () => {
+    const inner = vi.fn().mockResolvedValueOnce(riskEnvelope()).mockResolvedValueOnce(deletedEnvelope())
+    let probeError: unknown
+    const handler = vi.fn(async (_failure: unknown, probe: () => Promise<boolean>) => {
+      try {
+        return await probe()
+      } catch (error) {
+        probeError = error
+        throw error
+      }
+    })
+    const client = wrapAmagiClient({ f: inner })
+
+    const error = await runWithRiskChallengeHandler(handler, () => client.f()).catch((err: unknown) => err)
+
+    expect(probeError).toBeInstanceOf(AmagiError)
+    expect((probeError as InstanceType<typeof AmagiError>).reason).toBe('作品已删除')
+    expect(error).toBe(probeError)
+    expect(inner).toHaveBeenCalledTimes(2)
+  })
+
+  it('放行后那次重放仍失败：抛重放那次的 AmagiError', async () => {
+    const inner = vi.fn()
+      .mockResolvedValueOnce(riskEnvelope())
+      .mockResolvedValueOnce(successEnvelope(null))
+      .mockResolvedValueOnce(deletedEnvelope())
+    const client = wrapAmagiClient({ f: inner })
+
+    const error = await runWithRiskChallengeHandler(probeOnce, () => client.f()).catch((err: unknown) => err)
+
+    expect((error as InstanceType<typeof AmagiError>).reason).toBe('作品已删除')
+  })
+
+  it('不进 run（没有 store）：行为同现状，直接抛、只调 1 次', async () => {
+    const inner = vi.fn(async () => riskEnvelope())
+    const client = wrapAmagiClient({ f: inner })
+
+    const error = await client.f().catch((err: unknown) => err)
+
+    expect((error as InstanceType<typeof AmagiError>).reason).toBe('触发风控')
+    expect(inner).toHaveBeenCalledTimes(1)
+  })
+
+  it('runWithRiskChallengeHandler(undefined) 内同上，且盖住外层装的 handler', async () => {
+    const outer = vi.fn(async () => true)
+    const inner = vi.fn(async () => riskEnvelope())
+    const client = wrapAmagiClient({ f: inner })
+
+    const error = await runWithRiskChallengeHandler(outer, () => runWithRiskChallengeHandler(undefined, () => client.f()))
+      .catch((err: unknown) => err)
+
+    expect((error as InstanceType<typeof AmagiError>).reason).toBe('触发风控')
+    expect(outer).not.toHaveBeenCalled()
+    expect(inner).toHaveBeenCalledTimes(1)
+  })
+
+  it('handler 收到的 failure 带 meta.platform 与 challenge.url', async () => {
+    let seen: InstanceType<typeof AmagiError> | undefined
+    const handler = vi.fn(async (failure: InstanceType<typeof AmagiError>) => {
+      seen = failure
+      return false
+    })
+    const client = wrapAmagiClient({ f: async () => riskEnvelope() })
+
+    await runWithRiskChallengeHandler(handler, () => client.f()).catch(() => undefined)
+
+    expect(seen?.envelope.meta?.platform).toBe('douyin')
+    expect(seen?.rawError.challenge?.url).toBe(CHALLENGE_URL)
+  })
+})

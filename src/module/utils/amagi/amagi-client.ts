@@ -11,7 +11,7 @@ import type {
 } from '@ikenxuan/amagi'
 import type { ResolvedProxy } from '@/types/config'
 import { registerDisposer } from '@/module/hot-reload/index'
-import { AmagiError } from './soft-error'
+import { AmagiError, currentRiskChallengeHandler } from './soft-error'
 import type { AmagiFailureEnvelope } from './soft-error'
 import { buildSharedUserAgentHeader } from './amagi-user-agent'
 import Config, { resolveProxy } from '@/module/utils/config/Config'
@@ -159,10 +159,27 @@ export const wrapAmagiClient = <T extends object> (client: T): T => {
 
         if (typeof value === 'function') {
           return async (...args: unknown[]): Promise<unknown> => {
-            // apply 到原始 target 而不是代理，避免方法内部的 this 调用被二次包装
-            const result: unknown = await (value as (...a: unknown[]) => unknown).apply(obj, args)
+            // apply 到原始 target 而不是代理，避免方法内部的 this 调用被二次包装；风控探针与放行后的重放走同一个 call
+            const call = (): unknown => (value as (...a: unknown[]) => unknown).apply(obj, args)
+            const result: unknown = await call()
             if (!isResultEnvelope(result) || result.success === true) return result
-            throw toAmagiError(result)
+            const failure = toAmagiError(result)
+            const handler = currentRiskChallengeHandler()
+            if (!failure.rawError.challenge?.url || !handler) throw failure
+
+            const probe = async (): Promise<boolean> => {
+              const replayed = await call()
+              if (!isResultEnvelope(replayed) || replayed.success === true) return true
+              const probeFailure = toAmagiError(replayed)
+              if (probeFailure.rawError.challenge?.url) return false
+              throw probeFailure
+            }
+            if (!await handler(failure, probe)) throw failure
+
+            // 照上游再重放一次而不复用 probe 那次的结果：放行一次共 3 次请求
+            const replayed = await call()
+            if (!isResultEnvelope(replayed) || replayed.success === true) return replayed
+            throw toAmagiError(replayed)
           }
         }
 

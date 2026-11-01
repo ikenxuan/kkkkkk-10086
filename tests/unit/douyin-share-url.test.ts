@@ -14,7 +14,7 @@ vi.mock('../../src/module/utils/primitives/logger', () => ({
   kkkLogger: { debug: mocks.debug, info: vi.fn(), warn: vi.fn(), error: vi.fn(), mark: vi.fn() }
 }))
 
-const { AmagiError } = await import('../../src/module/utils/amagi/soft-error')
+const { AmagiError, currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
 const { buildAmagiRequestConfig } = await import('../../src/module/utils/amagi/amagi-client')
 const { buildDouyinWorkShareUrl, toDouyinShortUrl } = await import('../../src/module/platform/douyin/shared/share-url')
 
@@ -62,6 +62,18 @@ describe('toDouyinShortUrl', () => {
 
     expect(mocks.debug).toHaveBeenCalledOnce()
     expect(mocks.debug.mock.calls[0]?.[0]).toMatch(/^\[抖音短链\] 签发失败，二维码回退原链接：/)
+  })
+
+  it('短链签发不走风控验证：外层装了处理器，签发时读到的也是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    mocks.fetchShortUrl.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { data: 'https://v.douyin.com/abc/' } }
+    })
+
+    await runWithRiskChallengeHandler(async () => true, () => toDouyinShortUrl(TARGET))
+
+    expect(seen).toBeUndefined()
   })
 
   const fallbackCases: Array<{ name: string, response: unknown }> = [

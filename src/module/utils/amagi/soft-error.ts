@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AmagiError as AmagiErrorContract, AmagiFailure, AmagiMeta } from '@ikenxuan/amagi'
 
 import { isRecord } from '@/module/utils/primitives/record'
@@ -97,6 +98,33 @@ export class AmagiError extends Error {
     this.envelope = envelope
   }
 }
+
+/**
+ * 带风控挑战（`rawError.challenge.url`）的失败交给谁处理。
+ * @param failure 首次失败
+ * @param probe 用同一方法、同一参数重放一次：已放行为 true，仍被风控拦为 false，其它失败直接抛
+ * @returns 已放行时为 true，调用方据此再重放一次取正常结果
+ */
+export type RiskChallengeHandler = (failure: AmagiError, probe: () => Promise<boolean>) => Promise<boolean>
+
+const riskChallengeStorage = new AsyncLocalStorage<RiskChallengeHandler | undefined>()
+
+/**
+ * 在 `fn` 的异步链里装上风控挑战处理器；传 undefined 表示这条链撞风控直接抛，不等验证。
+ *
+ * 钩子放这里而不放 amagi-client：ErrorHandler 只引 soft-error，改引 amagi-client 会把 fetcher、`amagi:eventBridge` 与真实 Config 拖进它的静态图。
+ * @param handler 处理器；undefined 会盖住外层装的那个
+ * @param fn 在这个上下文里执行的函数
+ * @returns `fn` 的返回值
+ */
+export const runWithRiskChallengeHandler = <T> (handler: RiskChallengeHandler | undefined, fn: () => T): T =>
+  riskChallengeStorage.run(handler, fn)
+
+/**
+ * 读当前异步链上的风控挑战处理器。
+ * @returns 处理器；不在 {@link runWithRiskChallengeHandler} 里时为 undefined
+ */
+export const currentRiskChallengeHandler = (): RiskChallengeHandler | undefined => riskChallengeStorage.getStore()
 
 /**
  * 「业务上的正常拒绝」白名单，按平台分。只收有一手依据（amagi 源码、上游 karin-plugin-kkk、官方文档）的码：错放行会把真故障吞成静默无反应。

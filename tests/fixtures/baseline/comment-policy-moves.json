@@ -240,7 +240,8 @@
     { "from": { "file": "src/module/platform/bilibili/login.ts", "key": "VariableDeclaration:getMessageId#1" }, "to": { "file": "src/module/platform/common/login-session.ts", "key": "VariableDeclaration:getMessageId#1" }, "reason": "登录会话的消息与时限收进 platform/common/login-session，供四平台扫码登录共用" },
     { "from": { "file": "src/module/platform/douyin/login.ts", "key": "VariableDeclaration:createMessageTracker#1" }, "to": { "file": "src/module/platform/common/login-session.ts", "key": "VariableDeclaration:createLoginMessageTracker#1" }, "reason": "登录会话的消息与时限收进 platform/common/login-session，供四平台扫码登录共用" },
     { "from": { "file": "src/module/platform/douyin/login.ts", "key": "VariableDeclaration:SCAN_TIMEOUT#1" }, "to": { "file": "src/module/platform/common/login-session.ts", "key": "VariableDeclaration:LOGIN_RECALL_DEADLINE_MS#1" }, "reason": "登录会话的消息与时限收进 platform/common/login-session，供四平台扫码登录共用" },
-    { "from": { "file": "src/module/platform/douyin/login.ts", "key": "VariableDeclaration:CONFIRM_TIMEOUT#1" }, "to": { "file": "src/module/platform/common/login-session.ts", "key": "VariableDeclaration:CONFIRM_TIMEOUT#1" }, "reason": "登录会话的消息与时限收进 platform/common/login-session，供四平台扫码登录共用" }
+    { "from": { "file": "src/module/platform/douyin/login.ts", "key": "VariableDeclaration:CONFIRM_TIMEOUT#1" }, "to": { "file": "src/module/platform/common/login-session.ts", "key": "VariableDeclaration:CONFIRM_TIMEOUT#1" }, "reason": "登录会话的消息与时限收进 platform/common/login-session，供四平台扫码登录共用" },
+    { "from": { "file": "src/module/platform/bilibili/risk-control.ts", "key": "VariableDeclaration:createQrImage#1" }, "to": { "file": "src/module/utils/render/qr-image.ts", "key": "VariableDeclaration:createQrImage#1" }, "reason": "裸二维码兜底收进 utils/render/qr-image，B站 -352 手填验证与 ErrorHandler/risk-verify 共用" }
   ],
   "commentMoves": []
 }
