@@ -279,3 +279,11 @@ export const runtimePreview: RuntimeReportData = {
   ...runtimeStable,
   identity: { ...runtimeStable.identity, releaseType: 'Preview' }
 }
+
+const { releaseType: _stableReleaseType, ...identityWithoutChannel } = runtimeStable.identity
+
+// 渠道未知：git 与构建元数据都读不出分支，页头不画徽章，右侧只剩空位
+export const runtimeChannelUnknown: RuntimeReportData = {
+  ...runtimeStable,
+  identity: identityWithoutChannel
+}

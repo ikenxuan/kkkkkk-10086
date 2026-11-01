@@ -144,7 +144,7 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
     localVersion: result.localVersion,
     remoteVersion,
     lagVersionCount: result.lagVersionCount,
-    // 不用 getReleaseChannel()：它见本地改动就降成 Dev，而「更新频道」说的是要拉的那条远端分支
+    // 订阅要一个确定的渠道，分支未知也得落到 Dev，所以用 resolveChannel 而不是 getReleaseChannel()
     channel: resolveChannel(getInstallState().branch)
   })
   if (!img) {

@@ -24,7 +24,7 @@ interface DefaultLayoutProps {
 }
 
 /** 发布通道徽章文案，页脚与 `#kkk版本` 共用；键随 ctx 的 releaseType 联合走，漏一个分支就编不过 */
-export const RELEASE_TYPE_LABEL: Record<NonNullable<PosterContext['version']>['releaseType'], string> = {
+export const RELEASE_TYPE_LABEL: Record<NonNullable<NonNullable<PosterContext['version']>['releaseType']>, string> = {
   Stable: '正式版',
   Preview: '预览版',
   Dev: '开发版'
@@ -76,24 +76,24 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
             </div>
 
             <div className="flex flex-col items-start opacity-90">
-              <div className="flex items-center mb-1 space-x-2 text-sm font-bold tracking-widest uppercase text-foreground/80">
-                {version.hasUpdate && <CircleFadingArrowUp strokeWidth={3} className="w-4 h-4 text-success" />}
-                {!version.hasUpdate && version.releaseType === 'Stable' && <CircleCheckBig strokeWidth={3} className="w-4 h-4" />}
-                {!version.hasUpdate && version.releaseType === 'Preview' && (
-                  <TriangleAlert strokeWidth={3} className="w-4 h-4 text-warning" />
-                )}
-                {!version.hasUpdate && version.releaseType !== 'Stable' && version.releaseType !== 'Preview' && (
-                  <Info strokeWidth={3} className="w-4 h-4" />
-                )}
-                <span
-                  className={cn(
-                    version.hasUpdate && 'text-success',
-                    !version.hasUpdate && version.releaseType === 'Preview' && 'text-warning'
+              {(version.hasUpdate || version.releaseType) && (
+                <div className="flex items-center mb-1 space-x-2 text-sm font-bold tracking-widest uppercase text-foreground/80">
+                  {version.hasUpdate && <CircleFadingArrowUp strokeWidth={3} className="w-4 h-4 text-success" />}
+                  {!version.hasUpdate && version.releaseType === 'Stable' && <CircleCheckBig strokeWidth={3} className="w-4 h-4" />}
+                  {!version.hasUpdate && version.releaseType === 'Preview' && (
+                    <TriangleAlert strokeWidth={3} className="w-4 h-4 text-warning" />
                   )}
-                >
-                  {version.hasUpdate ? '有可用更新' : RELEASE_TYPE_LABEL[version.releaseType]}
-                </span>
-              </div>
+                  {!version.hasUpdate && version.releaseType === 'Dev' && <Info strokeWidth={3} className="w-4 h-4" />}
+                  <span
+                    className={cn(
+                      version.hasUpdate && 'text-success',
+                      !version.hasUpdate && version.releaseType === 'Preview' && 'text-warning'
+                    )}
+                  >
+                    {version.hasUpdate ? '有可用更新' : version.releaseType && RELEASE_TYPE_LABEL[version.releaseType]}
+                  </span>
+                </div>
+              )}
               {/* tabular-nums 在当前这两套字体下是零变化（页脚字号字重下数字本就等宽），留着是为了换字体时版本号不会因数字宽度不一而在相邻渲染间左右抖 */}
               <span
                 className={cn(

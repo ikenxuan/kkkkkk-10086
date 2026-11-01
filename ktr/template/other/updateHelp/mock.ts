@@ -8,7 +8,7 @@
  * `checkedAt` 是**已经格式化好的展示文本**（`zh-CN` + `hour12:false` 的 Intl 输出形状），
  * 不是 ISO 串也不是毫秒数：模板拿到就直接排版，不做二次解析。
  *
- * 每条的 `releaseType` 都和 `install.branch` 自洽（`resolveChannel` 的映射）——
+ * 每条的 `releaseType` 都和 `install.branch` 自洽（`getReleaseChannel` 的映射，分支为 null 时不带 `releaseType`）——
  * 编一个分支叫 master 却标成开发版的组合，面板上看不出异常，却会让人按错的前提读排版。
  *
  * 刻意不用上游的 `defineMock`、导出名带 `otherUpdateHelp` 前缀，原因同
@@ -42,7 +42,7 @@ export const otherUpdateHelpPreview: UpdateHelpData = {
 }
 
 /**
- * 开发线：工作区脏 + 有未推送的提交，于是通道被降级成 `Dev`。
+ * 开发线：dev 分支本身就是 `Dev`，再叠上工作区脏与未推送的提交。
  *
  * 远端给 `unknown`：这一组要看的正是「从没查过」时右侧那个占位符 `—` 和左边
  * 「尚无检查记录」同时出现的排版。
@@ -68,15 +68,31 @@ export const otherUpdateHelpDevDirty: UpdateHelpData = {
  *
  * `release-channel.ts:131` 在这条路上把 `dirty` / `ahead` 都写成 `null`，分支再读不到
  * 就全线兜底 —— 「安装来源」四行里有三行是占位文案，是这一段排版的最坏情况。
+ * 分支读不到时渠道也缺席，徽章不显示。
  */
 export const otherUpdateHelpArchive: UpdateHelpData = {
   currentVersion: '2.40.0',
-  releaseType: 'Dev',
   install: {
     branch: null,
     dirty: null,
     ahead: null,
     source: 'metadata'
+  },
+  remote: {
+    status: 'latest',
+    version: '2.40.0',
+    checkedAt: '2026/10/14 23:58:01'
+  }
+}
+
+// git 安装但分支读不到（分离 HEAD 且没有 upstream 与构建元数据）：干净度测得出、渠道缺席，徽章不显示
+export const otherUpdateHelpChannelUnknown: UpdateHelpData = {
+  currentVersion: '2.40.0',
+  install: {
+    branch: null,
+    dirty: false,
+    ahead: null,
+    source: 'git'
   },
   remote: {
     status: 'latest',

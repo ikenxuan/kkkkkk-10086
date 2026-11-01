@@ -69,14 +69,14 @@ describe('git 安装的发布渠道', () => {
   it.each([
     { name: '干净 master 保持 Stable', branch: 'master', status: '', ahead: '0', dirty: false, count: 0, expected: 'Stable' },
     { name: '干净 preview 保持 Preview', branch: 'preview', status: '', ahead: '0', dirty: false, count: 0, expected: 'Preview' },
-    { name: 'master 已跟踪文件有改动时降级 Dev', branch: 'master', status: ' M src/index.ts\n', ahead: '0', dirty: true, count: 0, expected: 'Dev' },
-    { name: 'preview 已跟踪文件有改动时降级 Dev', branch: 'preview', status: ' M src/index.ts\n', ahead: '0', dirty: true, count: 0, expected: 'Dev' },
-    { name: 'master 脏状态探测失败时降级 Dev', branch: 'master', status: null, ahead: '0', dirty: null, count: 0, expected: 'Dev' },
-    { name: 'preview 脏状态探测失败时降级 Dev', branch: 'preview', status: null, ahead: '0', dirty: null, count: 0, expected: 'Dev' },
-    { name: 'master 有未推送提交时降级 Dev', branch: 'master', status: '', ahead: '2', dirty: false, count: 2, expected: 'Dev' },
-    { name: 'preview 有未推送提交时降级 Dev', branch: 'preview', status: '', ahead: '1', dirty: false, count: 1, expected: 'Dev' },
-    { name: 'master 领先提交数探测失败时降级 Dev', branch: 'master', status: '', ahead: null, dirty: false, count: null, expected: 'Dev' },
-    { name: 'preview 领先提交数探测失败时降级 Dev', branch: 'preview', status: '', ahead: null, dirty: false, count: null, expected: 'Dev' }
+    { name: 'master 已跟踪文件有改动时仍是 Stable，脏由页脚后缀表达', branch: 'master', status: ' M src/index.ts\n', ahead: '0', dirty: true, count: 0, expected: 'Stable' },
+    { name: 'preview 已跟踪文件有改动时仍是 Preview，脏由页脚后缀表达', branch: 'preview', status: ' M src/index.ts\n', ahead: '0', dirty: true, count: 0, expected: 'Preview' },
+    { name: 'master 脏状态探测失败时仍是 Stable', branch: 'master', status: null, ahead: '0', dirty: null, count: 0, expected: 'Stable' },
+    { name: 'preview 脏状态探测失败时仍是 Preview', branch: 'preview', status: null, ahead: '0', dirty: null, count: 0, expected: 'Preview' },
+    { name: 'master 有未推送提交时仍是 Stable，领先数由页脚后缀表达', branch: 'master', status: '', ahead: '2', dirty: false, count: 2, expected: 'Stable' },
+    { name: 'preview 有未推送提交时仍是 Preview，领先数由页脚后缀表达', branch: 'preview', status: '', ahead: '1', dirty: false, count: 1, expected: 'Preview' },
+    { name: 'master 领先提交数探测失败时仍是 Stable', branch: 'master', status: '', ahead: null, dirty: false, count: null, expected: 'Stable' },
+    { name: 'preview 领先提交数探测失败时仍是 Preview', branch: 'preview', status: '', ahead: null, dirty: false, count: null, expected: 'Preview' }
   ])('$name', ({ branch, status, ahead, dirty, count, expected }) => {
     gitOutput.set('rev-parse --abbrev-ref --symbolic-full-name @{upstream}', `origin/${branch}`)
     gitOutput.set('rev-parse --abbrev-ref HEAD', branch)
@@ -86,6 +86,14 @@ describe('git 安装的发布渠道', () => {
     expect(channel.getInstallState()).toEqual({ branch, dirty, ahead: count, source: 'git' })
     expect(channel.getReleaseChannel()).toBe(expected)
   })
+
+  it('git 安装但分支读不到（无 upstream、分离 HEAD、无构建元数据）时渠道缺席', () => {
+    gitOutput.set('rev-parse --abbrev-ref --symbolic-full-name @{upstream}', null)
+    gitOutput.set('rev-parse --abbrev-ref HEAD', 'HEAD')
+
+    expect(channel.getInstallState()).toEqual({ branch: null, dirty: false, ahead: null, source: 'git' })
+    expect(channel.getReleaseChannel()).toBeUndefined()
+  })
 })
 
 describe('元数据安装的发布渠道', () => {
@@ -94,8 +102,8 @@ describe('元数据安装的发布渠道', () => {
     { name: 'preview 元数据即使无法探测干净度也保持 Preview', bakedBranch: 'preview', branch: 'preview', expected: 'Preview' },
     { name: 'dev 元数据保持 Dev', bakedBranch: 'dev', branch: 'dev', expected: 'Dev' },
     { name: '未知分支元数据归为 Dev', bakedBranch: 'feature/cleanup', branch: 'feature/cleanup', expected: 'Dev' },
-    { name: '构建时未识别分支归为 Dev', bakedBranch: 'unknown', branch: null, expected: 'Dev' },
-    { name: '缺少构建元数据归为 Dev', bakedBranch: null, branch: null, expected: 'Dev' }
+    { name: '构建时未识别分支时渠道缺席', bakedBranch: 'unknown', branch: null, expected: undefined },
+    { name: '缺少构建元数据时渠道缺席', bakedBranch: null, branch: null, expected: undefined }
   ])('$name', ({ bakedBranch, branch, expected }) => {
     doubles.existsSync.mockReturnValue(false)
     doubles.getBuildMetadata.mockReturnValue(bakedBranch === null ? null : { ...bakedMetadata, branch: bakedBranch })

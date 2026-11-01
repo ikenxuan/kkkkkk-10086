@@ -51,7 +51,7 @@ vi.mock('../../src/module/utils/diagnostics/update-check', () => ({
   getUpdateState: doubles.getUpdateState
 }))
 
-// getReleaseChannel 也要替：真的那份会去探本机 .git，脏工作区直接降成 Dev，结论随跑测机器变
+// getReleaseChannel 也要替：真的那份会去探本机 .git，结论随跑测机器的分支变
 vi.mock('../../src/module/tooling/release-channel', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/module/tooling/release-channel')>(),
   getInstallState: doubles.getInstallState,

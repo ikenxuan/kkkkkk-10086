@@ -13,7 +13,8 @@ export interface RuntimeReportData {
     pluginName: string
     pluginVersion: string
     karinVersion: string
-    releaseType: 'Stable' | 'Preview' | 'Dev'
+    /** 缺席表示探测不出安装来源，不显示徽章 */
+    releaseType?: 'Stable' | 'Preview' | 'Dev'
     requiredNodeVersion: string
     requiredKarinVersion: string
   }

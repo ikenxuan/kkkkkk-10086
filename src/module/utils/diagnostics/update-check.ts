@@ -362,7 +362,7 @@ export const checkRemoteVersion = async (subscribed: readonly UpdateNotifyChanne
     if (!remoteVersion) return unknown('远端 package.json 里没有 version')
 
     const hasUpdate = isSemverGreater(remoteVersion, localVersion)
-    // 不用 getReleaseChannel()：它见本地改动就降成 Dev，而这里要的是跟踪的那条远端分支
+    // 订阅要一个确定的渠道，分支未知也得落到 Dev，所以用 resolveChannel 而不是 getReleaseChannel()
     const own = OWN_KEY[resolveChannel(install.branch)]
     const extras = subscribed.filter(channel => channel !== own)
 

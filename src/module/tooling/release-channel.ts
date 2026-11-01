@@ -158,14 +158,13 @@ export const resolveChannel = (branch: string | null): ReleaseChannel => {
 /**
  * 当前安装的发布通道，供页脚与运行时信息展示。
  *
- * 工作区脏或本地有未推送的提交时一律降级为 `Dev`：此时跑的是本地改动，
- * 哪怕分支叫 master 也不等于那个已发布的稳定版，标成 Stable 会让错误报告失去意义。
+ * 只看安装来源（分支）：工作区脏与未推送的提交由页脚在版本号后单独作 `-dirty` / `-N` 后缀
+ * （`ktr/template/components/DefaultLayout.tsx`），不折进通道里。
+ * 订阅与更新检查要一个确定的通道，分支未知也得落到 `Dev`，那条路走 `resolveChannel`。
+ *
+ * @returns 分支读不到时为 `undefined`，页脚与诊断卡据此不显示徽章
  */
-export const getReleaseChannel = (): ReleaseChannel => {
-  const state = getInstallState()
-
-  // 探测失败（null）不等于干净，证明不了就降级 Dev：宁可少标一个 Stable，也不要把本地改动标成稳定版。
-  if (state.source === 'git' && (state.dirty !== false || state.ahead !== 0)) return 'Dev'
-
-  return resolveChannel(state.branch)
+export const getReleaseChannel = (): ReleaseChannel | undefined => {
+  const { branch } = getInstallState()
+  return branch === null ? undefined : resolveChannel(branch)
 }
