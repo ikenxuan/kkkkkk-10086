@@ -190,7 +190,9 @@ export class BilibiliDBBase {
         bilibiliUserHostMid INTEGER,
         FOREIGN KEY (bilibiliUserHostMid) REFERENCES BilibiliUsers(host_mid),
         UNIQUE(host_mid, tag)
-      )`
+      )`,
+
+      'CREATE TABLE IF NOT EXISTS CardTitleCaches (title TEXT PRIMARY KEY, bvid TEXT NOT NULL, expiresAt INTEGER NOT NULL)'
     ]
     for (const query of queries) {
       await this.runQuery(query)
@@ -266,6 +268,28 @@ export class BilibiliDBBase {
         }
       })
     })
+  }
+
+  /**
+   * 读卡片标题反查到的 BV 号。
+   * @param title 归一化后的卡片标题
+   * @param now 当前时间戳（毫秒）
+   * @returns 未过期的 BV 号；没有或已过期时 undefined
+   */
+  async getCardTitleCache (title: string, now = Date.now()): Promise<string | undefined> {
+    const row = await this.getQuery<{ bvid: string }>('SELECT bvid FROM CardTitleCaches WHERE title = ? AND expiresAt > ?', [title, now])
+    return row?.bvid
+  }
+
+  /**
+   * 写卡片标题反查结果，保留 1 天；过期行只在写入时顺手清掉，表不会无限长。
+   * @param title 归一化后的卡片标题
+   * @param bvid 反查到的 BV 号
+   * @param now 当前时间戳（毫秒）
+   */
+  async putCardTitleCache (title: string, bvid: string, now = Date.now()): Promise<void> {
+    await this.runQuery('DELETE FROM CardTitleCaches WHERE expiresAt <= ?', [now])
+    await this.runQuery('INSERT OR REPLACE INTO CardTitleCaches (title, bvid, expiresAt) VALUES (?, ?, ?)', [title, bvid, now + 86_400_000])
   }
 
   async getOrCreateBot (botId: string): Promise<BotRow> {

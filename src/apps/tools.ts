@@ -42,6 +42,9 @@ import { isRecord } from '@/module/utils/primitives/record'
 import { getConfigValue, isDefaultTool, isVideoToolEnabled } from '@/module/utils/config/app-config'
 import { registerDisposer } from '@/module/hot-reload/index'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { readBilibiliMiniappTitle } from '@/module/utils/host/qq-card'
+import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
+import { resolveCardTitle, type CardCandidate } from '@/module/platform/bilibili/parse/card-search'
 
 interface PlatformConfig {
   reg: RegExp
@@ -87,11 +90,11 @@ interface PlatformParser {
 
 /**
  * 待选集的上下文名，也是宿主回调的方法名（`loader.js:246` 按 `stateArr` 里的键调同名方法）。
- * 两个平台共用一个 type：一个人同一时刻只会有一份待选集，宿主对同 type 再设会清掉旧的。
+ * 番剧、抖音主页、B站卡片候选共用一个 type：一个人同一时刻只会有一份待选集，宿主对同 type 再设会清掉旧的。
  */
 const SELECTION_CONTEXT = 'kkkSelection'
 
-type PendingSelection = { platform: 'bilibili', iddata: BilibiliIdData } | { platform: 'douyin', videos: DouyinSelectionVideo[] }
+type PendingSelection = { platform: 'bilibili', iddata: BilibiliIdData } | { platform: 'douyin', videos: DouyinSelectionVideo[] } | { platform: 'bili-card', items: CardCandidate[], options: ParseOptions }
 
 // 键用 setContext 存进宿主 stateArr 的那个原事件对象，蹭宿主超时回收、不用自己计时；热重载后本表为空而 stateArr 还在，处理器要 finish 掉那种孤儿上下文。
 const pendingSelections = new WeakMap<object, PendingSelection>()
@@ -111,6 +114,8 @@ class PendingSelectionOffer {
 
 const BILIBILI_EPISODE_PATTERN = /^#?第(\d{1,3})集$/
 const DOUYIN_INDEX_PATTERN = /^#?(\d{1,2})$/
+/** B站卡片候选的等待秒数，与抖音主页选集同值 */
+const CARD_SELECTION_TTL_SECONDS = 120
 
 const configuredParseConcurrency = Number(Config.app.parseConcurrency)
 const parseCoordinator = new ParseCoordinator({
@@ -339,6 +344,8 @@ export class kkkTools extends plugin<'message'> {
         { reg: /^#?kkk录直播(?![一-龥])/, fnc: 'recordLive' },
         // 关键字后面不能紧跟汉字：这条规则没有结尾锚点，少了否定断言 `#kkk解析统计` 会被一起吃掉 —— 本 app 比 statistics 先派发，而 prefix() 无论有没有匹配到平台都返回 true，统计卡片就永远出不来。
         { reg: /^#?(解析|kkk解析|弹幕解析)(?![一-龥])/, fnc: 'prefix' },
+        // 排在平台规则前：快手 routeHint 不锚定，卡片正文出现两次「快手」就会先被它接走；读不到卡片时返回 false，平台规则照旧有机会
+        ...(isVideoToolEnabled(Config.app) ? [{ reg: /^\[卡片消息\]/, fnc: 'qqbotBiliCard' }] : []),
         ...generateRules(),
         ...(isVideoToolEnabled(Config.app) ? [{ reg: /^(\[图片\])?$/, fnc: 'imageQrCode' }] : []),
         // 必须有 `^`：本 app 在「默认解析」开启时是 -Infinity，比任何插件都先派发，而 uploadRecord 不像 imageQrCode 那样不认就 `return false` 交还派发权——它直接去请求音乐数据并回「获取音乐数据失败」，没有锚点时任何一条正文里带 `BGM123` 的消息都会被截走并收到这句报错。
@@ -359,10 +366,10 @@ export class kkkTools extends plugin<'message'> {
     const replyText = await Common.getReplyMessage(createMessageEventView(e, originalMsg))
 
     // 派发器返回 false 就是「没认出可解析的链接」，必须回一句：无条件 return true 会让 QQBot 上的引用解析表现成「机器人没反应」而不是报错。
-    const dispatched = await this.dispatchLinks(e, replyText, {
-      forceBurnDanmaku: /^#?弹幕解析/.test(originalMsg)
-    })
+    const options = { forceBurnDanmaku: /^#?弹幕解析/.test(originalMsg) }
+    const dispatched = await this.dispatchLinks(e, replyText, options)
     if (!dispatched) {
+      if (await this.resolveBiliCard(e, options)) return true
       await e.reply?.('没找到可解析的链接，请引用一条含链接的消息后再发送「#解析」')
     }
     return true
@@ -383,7 +390,72 @@ export class kkkTools extends plugin<'message'> {
     const originalMsg = e.msg || ''
     const msg = await Common.getReplyMessage(createMessageEventView(e, originalMsg))
     if (!msg || msg === originalMsg) return false
-    return await this.dispatchLinks(e, msg)
+    if (await this.dispatchLinks(e, msg)) return true
+    return await this.resolveBiliCard(e)
+  }
+
+  /**
+   * 私聊直接发来的 QQBot B站小程序卡片：卡片里没有链接，只能按标题反查。
+   *
+   * 只认私聊：群里的卡片走「引用卡片 + @bot 发 #解析」那条路（prefix / imageQrCode）。
+   * @param e 事件对象
+   * @returns 读到B站卡片并已回复时 true；总开关关着、不是私聊或读不到卡片时 false，交还宿主
+   */
+  async qqbotBiliCard (e: CommandEvent): Promise<boolean> {
+    // 同 imageQrCode：总开关运行时关掉要立即交还宿主
+    if (!isVideoToolEnabled(Config.app) || !e.isPrivate) return false
+    if (await this.resolveBiliCard(e)) return true
+    // 直发卡片的 ark_data 位置没有实物，真机抓样只列键名、不打任何值
+    if (resolveBotAdapter(e) === 'QQBot' && String(e.msg ?? '').includes('哔哩哔哩')) {
+      const raw: unknown = Reflect.get(e, 'raw')
+      kkkLogger.debug(`[B站卡片] 读不到 ark_data，事件键：${Object.keys(e).join(',')}；raw 键：${isRecord(raw) ? Object.keys(raw).join(',') : typeof raw}`)
+    }
+    return false
+  }
+
+  /**
+   * 按 QQBot 小程序卡片的标题反查B站视频：唯一命中就当链接派发，多条就列候选等用户回序号。
+   * @param e 事件对象
+   * @param options 透传给B站解析器的开关（`#弹幕解析` 的烧弹幕）
+   * @returns 读到B站卡片并已处理时 true；读不到卡片或B站平台开关关着时 false
+   */
+  private async resolveBiliCard (e: CommandEvent, options: ParseOptions = {}): Promise<boolean> {
+    const card = readBilibiliMiniappTitle(e)
+    if (!card) return false
+    // 与 dispatchLinks 同一判据：只看平台开关，总开关由各入口自己判
+    if (SUPPORTED_PLATFORM_REGISTRY.find(registration => registration.platform === 'bilibili')?.isEnabled() !== true) return false
+    kkkLogger.debug(`[B站卡片] 从 ${card.from} 读到卡片，按标题搜索`)
+
+    const result = await resolveCardTitle(card.title)
+    switch (result.kind) {
+      case 'matched':
+        await this.dispatchLinks(e, `https://www.bilibili.com/video/${result.bvid}`, options)
+        return true
+      case 'candidates': {
+        const hint = e.isGroup
+          ? `${CARD_SELECTION_TTL_SECONDS} 秒内@我回复序号选择，仅发起人可操作：`
+          : `${CARD_SELECTION_TTL_SECONDS} 秒内回复序号选择：`
+        const lines = result.items.map((item, index) => `${index + 1}. ${item.title}（${item.author}）`)
+        await e.reply?.([`B站卡片「${card.title}」找到多个可能的视频，${hint}`, ...lines].join('\n'))
+        this.registerPendingSelection(new PendingSelectionOffer(CARD_SELECTION_TTL_SECONDS, { platform: 'bili-card', items: result.items, options }))
+        return true
+      }
+      case 'none':
+        await e.reply?.(`没有在B站搜到「${card.title}」，可以直接发视频链接解析`)
+        return true
+      case 'no-cookie':
+        await e.reply?.('B站ck未配置，无法按卡片标题搜索视频，可尝试【#B站登录】以配置ck，或直接发视频链接')
+        return true
+      case 'throttled':
+        await e.reply?.('B站卡片搜索太频繁，请稍后再试')
+        return true
+      case 'risk':
+        await e.reply?.('B站搜索被风控拦截（412），请稍后再试，或直接发视频链接')
+        return true
+      case 'failed':
+        await e.reply?.('B站卡片搜索失败，请稍后再试，或直接发视频链接')
+        return true
+    }
   }
 
   /**
@@ -609,6 +681,20 @@ export class kkkTools extends plugin<'message'> {
       if (!episode) return 'continue'
       // 番剧命中不 finish：卡片承诺「60 秒内」可以连续选好几集，交给宿主超时自然清掉；同一集连点两次由 runCoordinatedParse 的指纹去重兜着。
       return await this.selectBilibiliEpisode(e, pending.iddata, episode)
+    }
+
+    // 与抖音那支同四步但不共用：noUncheckedIndexedAccess 下共用尾段取出的元素是两种类型的并集，按 platform 收窄不了
+    if (pending.platform === 'bili-card') {
+      const index = msg.match(DOUYIN_INDEX_PATTERN)?.[1]
+      if (!index) return 'continue'
+      const item = pending.items[Number(index) - 1]
+      if (!item) {
+        await e.reply?.(`请输入 1~${pending.items.length} 之间的序号`)
+        return true
+      }
+      this.finish(SELECTION_CONTEXT)
+      pendingSelections.delete(original)
+      return await this.dispatchLinks(e, `https://www.bilibili.com/video/${item.bvid}`, pending.options)
     }
 
     const picked = msg.match(DOUYIN_INDEX_PATTERN)?.[1]

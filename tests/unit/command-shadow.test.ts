@@ -108,6 +108,8 @@ interface Sender {
   isMaster: boolean
   /** `Common.getReplyMessage` 从引用或二维码里取出的文本；没有引用时它原样返回 msg，imageQrCode 无引用信号也 false */
   resolved?: string
+  /** 事件上带着服务端下发的 B站小程序 `ark_data`；手打的卡片文字没有它 */
+  arkCard?: boolean
 }
 
 const MASTER: Sender = { isMaster: true }
@@ -129,6 +131,8 @@ const HANDS_OFF: Record<string, (msg: string, sender: Sender) => boolean> = {
   'tools.bilibili': hasNoLink,
   'tools.kuaishou': hasNoLink,
   'tools.xiaohongshu': hasNoLink,
+  // tools.ts qqbotBiliCard：只认服务端下发的 ark_data，手打的卡片文字读不到卡片，纯文本永远交出去
+  'tools.qqbotBiliCard': (_msg, sender) => sender.arkCard !== true,
   // tools.ts imageQrCode：无引用信号、取不到新文本或文本没变就 false，变了再交给 dispatchLinks
   'tools.imageQrCode': (msg, sender) => {
     const resolved = sender.resolved ?? msg
@@ -266,7 +270,9 @@ const EXTRA_SAMPLES: Array<[message: string, handler: string, sender?: Sender]> 
   [`#测试抖音直播状态推送 ${DOUYIN_LIVE}`, 'testPush.testDouyinPush'],
   ['#BGM7123456789012345678', 'tools.uploadRecord'],
   // 引用了一条带链接的消息、自己没打字：宿主的 msg 是空串
-  ['', 'tools.imageQrCode', { isMaster: true, resolved: DOUYIN_VIDEO }]
+  ['', 'tools.imageQrCode', { isMaster: true, resolved: DOUYIN_VIDEO }],
+  // QQBot 私聊直接发B站小程序卡片：宿主的 msg 是卡片 content 拼成的文本
+  ['[卡片消息] 小程序\n摘要: 示例视频标题甲\nsource: 哔哩哔哩', 'tools.qqbotBiliCard', { isMaster: true, arkCard: true }]
 ]
 
 const POSITIVE: Array<{ message: string, handler: string, sender: Sender }> = [
@@ -412,7 +418,7 @@ describe('派发顺序（按生产优先级，不按基线替身）', () => {
       const config = YAML.parse(readRepoFile(`config/default_config/${platform}.yaml`)) as { switch?: boolean }
       expect(config.switch, platform).toBe(true)
     }
-    expect(baseline.tools?.rule.map(rule => rule.fnc)).toEqual(['recordLive', 'prefix', 'douyin', 'bilibili', 'kuaishou', 'xiaohongshu', 'imageQrCode', 'uploadRecord'])
+    expect(baseline.tools?.rule.map(rule => rule.fnc)).toEqual(['recordLive', 'prefix', 'qqbotBiliCard', 'douyin', 'bilibili', 'kuaishou', 'xiaohongshu', 'imageQrCode', 'uploadRecord'])
   })
 
   it('生产派发顺序：push、testPush、tools 同为 -Infinity，按文件名入队，其后按数字升序、平局按文件名', () => {
@@ -523,6 +529,17 @@ describe('反例：会匹配空串的 imageQrCode', () => {
 
   it('空串但引用里没有链接（二维码不是平台链接、或引用的是普通文字）也交还宿主', () => {
     expect(dispatch('', { isMaster: true, resolved: '今天天气不错' })).toMatchObject({ handler: null, passed: ['tools.imageQrCode'] })
+  })
+})
+
+describe('反例：私聊直发卡片的 qqbotBiliCard', () => {
+  it('手打的 B站卡片文字：卡片规则先于快手 routeHint 试，读不到 ark_data 交出去，整条链交还宿主', () => {
+    expect(dispatch('[卡片消息] 小程序\n摘要: 快手达人合集 快手\nsource: 哔哩哔哩')).toEqual({
+      hits: ['tools.qqbotBiliCard', 'tools.kuaishou'],
+      passed: ['tools.qqbotBiliCard', 'tools.kuaishou'],
+      handler: null,
+      denied: null
+    })
   })
 })
 

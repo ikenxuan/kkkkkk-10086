@@ -247,6 +247,12 @@
         "permission": null
       },
       {
+        "reg": "/^\\[卡片消息\\]/",
+        "regType": "RegExp",
+        "fnc": "qqbotBiliCard",
+        "permission": null
+      },
+      {
         "reg": "/(?:douyin\\.com|iesdouyin\\.com|webcast\\.amemv\\.com|aweme\\.snssdk\\.com)/i",
         "regType": "RegExp",
         "fnc": "douyin",

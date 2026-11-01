@@ -8,6 +8,8 @@ import type { getDouyinID } from '../../src/module/platform/douyin/getid'
 import type { GetKuaishouID } from '../../src/module/platform/kuaishou/getid'
 import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 import type HostCommon from '../../src/module/utils/host/Common'
+import type { resolveCardTitle } from '../../src/module/platform/bilibili/parse/card-search'
+import type { readBilibiliMiniappTitle } from '../../src/module/utils/host/qq-card'
 
 const getKuaishouIDMock = vi.hoisted(() => vi.fn<typeof GetKuaishouID>())
 const getKuaishouDataMock = vi.hoisted(() => vi.fn())
@@ -26,6 +28,8 @@ const getReplyMessageMock = vi.hoisted(() => vi.fn<typeof HostCommon.getReplyMes
 const hasQuoteSignalMock = vi.hoisted(() => vi.fn<typeof HostCommon.hasQuoteSignal>())
 const qrScanMock = vi.hoisted(() => vi.fn<(imageData: Uint8Array) => Promise<string | null>>())
 const imageFetchMock = vi.hoisted(() => vi.fn<() => Promise<Buffer>>())
+const resolveCardTitleMock = vi.hoisted(() => vi.fn<typeof resolveCardTitle>())
+const readTitleMock = vi.hoisted(() => vi.fn<typeof readBilibiliMiniappTitle>())
 
 /**
  * 四个平台解析器实例暴露给统计埋点的 `workType`。
@@ -115,6 +119,10 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
+// 卡片兜底只证 tools 这一层怎么接结果；搜索与读卡片各有自己的单测
+vi.mock('../../src/module/platform/bilibili/parse/card-search', () => ({ resolveCardTitle: resolveCardTitleMock }))
+vi.mock('../../src/module/utils/host/qq-card', () => ({ readBilibiliMiniappTitle: readTitleMock }))
+
 vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   Xiaohongshu: vi.fn(function () {
     return { parse: xiaohongshuResourcesMock, get workType () { return workTypeRefs.xiaohongshu } }
@@ -195,6 +203,8 @@ beforeEach(() => {
   workTypeRefs.xiaohongshu = undefined
   recordLiveRoomMock.mockReset()
   recordLiveRoomMock.mockResolvedValue(true)
+  resolveCardTitleMock.mockReset()
+  readTitleMock.mockReset()
 })
 
 afterEach(() => {
@@ -810,5 +820,270 @@ describe('kkkTools「#解析」带图', () => {
 
       expect(getBilibiliIDMock).toHaveBeenCalledWith(QR_LINK)
     })
+  })
+})
+
+/**
+ * QQBot 上的 B站小程序卡片没有 jump_url，只能按标题反查。
+ * 读卡片与搜索都替身掉：`readTitleMock` 回什么就当事件上读到了什么卡片，这里只证 tools 怎么接 `resolveCardTitle` 的结论。
+ */
+describe('kkkTools B站卡片兜底', () => {
+  const CARD_TITLE = '示例视频标题甲'
+  const CARD_TEXT = '[卡片消息] 小程序\n摘要: 示例视频标题甲\nsource: 哔哩哔哩'
+  const MATCHED_BVID = 'BV1xx411c7mD'
+  const CANDIDATES = [
+    { bvid: 'BV1xx411c7mA', title: '示例视频标题甲', author: '示例UP主甲' },
+    { bvid: 'BV1xx411c7mB', title: '示例视频标题甲', author: '示例UP主乙' }
+  ]
+  const NOT_FOUND = '没找到可解析的链接，请引用一条含链接的消息后再发送「#解析」'
+  const videoUrl = (bvid: string): string => `https://www.bilibili.com/video/${bvid}`
+  /** 宿主私聊事件不挂 group_id；留着它会被 kkkSelection 的跨群判断拿去比对 */
+  const privateEvent = (userId: string, msg: string) => ({ msg, user_id: userId, self_id: 'bot', isPrivate: true, isGroup: false, reply: vi.fn() })
+  const groupEvent = (userId: string, msg: string) => ({ ...createEvent(userId), msg, isGroup: true, isPrivate: false })
+  const appFor = (event: object): InstanceType<typeof ToolsApp> => Object.assign(new ToolsApp(), { e: event })
+
+  beforeEach(() => {
+    getReplyMessageMock.mockReset()
+    hasQuoteSignalMock.mockReset()
+    getReplyMessageMock.mockResolvedValue('引用的正文里没有链接')
+    hasQuoteSignalMock.mockReturnValue(true)
+    readTitleMock.mockReturnValue({ title: CARD_TITLE, from: 'msg_elements' })
+    resolveCardTitleMock.mockResolvedValue({ kind: 'matched', bvid: MATCHED_BVID })
+  })
+
+  afterEach(() => {
+    getReplyMessageMock.mockReset()
+    hasQuoteSignalMock.mockReset()
+  })
+
+  it('T1 #解析 引用的卡片标题唯一命中：按 BV 链接走B站解析，不回「没找到」', async () => {
+    const event = { ...createEvent('card-t1'), msg: '#解析' }
+
+    await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+    expect(resolveCardTitleMock).toHaveBeenCalledExactlyOnceWith(CARD_TITLE)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(MATCHED_BVID))
+    expect(event.reply).not.toHaveBeenCalled()
+  })
+
+  it.each([['#弹幕解析', true], ['#解析', false]] as const)('T1b %s：唯一命中与候选选中两条路都把 forceBurnDanmaku=%s 带到B站解析器', async (command, burn) => {
+    const direct = { ...createEvent('card-t1b-direct'), msg: command }
+    await createApp(direct).prefix(direct)
+
+    resolveCardTitleMock.mockResolvedValueOnce({ kind: 'candidates', items: CANDIDATES })
+    const owner = { ...createEvent('card-t1b-pick'), msg: command }
+    await createApp(owner).prefix(owner)
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('card-t1b-pick'), msg: '2' })).resolves.toBe(true)
+
+    expect(getBilibiliIDMock.mock.calls.map(call => call[0])).toEqual([videoUrl(MATCHED_BVID), videoUrl(CANDIDATES[1]!.bvid)])
+    expect(vi.mocked(parserConstructors.bilibili).mock.calls.map(call => call[2]?.forceBurnDanmaku)).toEqual([burn, burn])
+  })
+
+  it('T2 读不到卡片：照旧回「没找到可解析的链接…」', async () => {
+    readTitleMock.mockReturnValue(undefined)
+    const event = { ...createEvent('card-t2'), msg: '#解析' }
+
+    await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+    expect(resolveCardTitleMock).not.toHaveBeenCalled()
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith(NOT_FOUND)
+  })
+
+  it('T3 多个候选：回序号列表，同一人回「2」解析第 2 条并结束选集，再回「1」不再进选集', async () => {
+    resolveCardTitleMock.mockResolvedValue({ kind: 'candidates', items: CANDIDATES })
+    const owner = { ...createEvent('card-t3'), msg: '#解析' }
+
+    await createApp(owner).prefix(owner)
+
+    const listing = String(owner.reply.mock.calls[0]?.[0])
+    expect(listing).toContain('1. 示例视频标题甲（示例UP主甲）')
+    expect(listing).toContain('2. 示例视频标题甲（示例UP主乙）')
+    expect(getBilibiliIDMock).not.toHaveBeenCalled()
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('card-t3'), msg: '2' })).resolves.toBe(true)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(CANDIDATES[1]!.bvid))
+    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('card-t3'), msg: '1' })).resolves.toBeUndefined()
+    expect(getBilibiliIDMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('T3b 只认发起人：同群别人回序号静默交还宿主，发起人的候选留着照常能选', async () => {
+    resolveCardTitleMock.mockResolvedValue({ kind: 'candidates', items: CANDIDATES })
+    const owner = groupEvent('card-owner', '#解析')
+    await createApp(owner).prefix(owner)
+
+    const other = groupEvent('other-user', '2')
+    await expect(dispatchWithContext(ToolsApp, other)).resolves.toBeUndefined()
+    expect(getBilibiliIDMock).not.toHaveBeenCalled()
+    expect(other.reply).not.toHaveBeenCalled()
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+
+    await expect(dispatchWithContext(ToolsApp, groupEvent('card-owner', '2'))).resolves.toBe(true)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(CANDIDATES[1]!.bvid))
+  })
+
+  it('T3c 候选提示：群聊要 @我 且只认发起人，私聊两句都不带，都写明 120 秒', async () => {
+    resolveCardTitleMock.mockResolvedValue({ kind: 'candidates', items: CANDIDATES })
+    const inGroup = groupEvent('card-t3c-group', '#解析')
+    const inPrivate = privateEvent('card-t3c-private', '#解析')
+
+    await appFor(inGroup).prefix(inGroup)
+    await appFor(inPrivate).prefix(inPrivate)
+
+    const groupText = String(inGroup.reply.mock.calls[0]?.[0])
+    const privateText = String(inPrivate.reply.mock.calls[0]?.[0])
+    expect(groupText).toContain('@我')
+    expect(groupText).toContain('仅发起人可操作')
+    expect(privateText).not.toContain('@我')
+    expect(privateText).not.toContain('仅发起人可操作')
+    expect(groupText).toContain('120 秒内')
+    expect(privateText).toContain('120 秒内')
+  })
+
+  it('T4 候选里序号越界：回提示、吞掉消息、候选留着', async () => {
+    resolveCardTitleMock.mockResolvedValue({ kind: 'candidates', items: CANDIDATES })
+    const owner = { ...createEvent('card-t4'), msg: '#解析' }
+    await createApp(owner).prefix(owner)
+    const pick = { ...createEvent('card-t4'), msg: '9' }
+
+    await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
+
+    expect(pick.reply).toHaveBeenCalledExactlyOnceWith('请输入 1~2 之间的序号')
+    expect(getBilibiliIDMock).not.toHaveBeenCalled()
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+  })
+
+  it('T5 候选里发的不是序号：continue 放行，候选留着', async () => {
+    resolveCardTitleMock.mockResolvedValue({ kind: 'candidates', items: CANDIDATES })
+    const owner = { ...createEvent('card-t5'), msg: '#解析' }
+    await createApp(owner).prefix(owner)
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('card-t5'), msg: '哈哈' })).resolves.toBe('continue')
+
+    expect(getBilibiliIDMock).not.toHaveBeenCalled()
+    expect(createApp(owner).getContext('kkkSelection')).toBe(owner)
+  })
+
+  describe('T6 私聊直接发卡片（qqbotBiliCard）', () => {
+    it('私聊 + 读到卡片：按标题反查并解析', async () => {
+      const event = privateEvent('card-t6', CARD_TEXT)
+
+      await expect(appFor(event).qqbotBiliCard(event)).resolves.toBe(true)
+
+      expect(resolveCardTitleMock).toHaveBeenCalledExactlyOnceWith(CARD_TITLE)
+      expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(MATCHED_BVID))
+    })
+
+    it.each([
+      ['群聊 + 读到卡片', () => groupEvent('card-t6-group', CARD_TEXT), true],
+      ['私聊 + 读不到卡片', () => privateEvent('card-t6-none', CARD_TEXT), false]
+    ] as const)('%s：交还宿主，不搜不回', async (_label, build, hasCard) => {
+      if (!hasCard) readTitleMock.mockReturnValue(undefined)
+      const event = build()
+
+      await expect(appFor(event).qqbotBiliCard(event)).resolves.toBe(false)
+
+      expect(resolveCardTitleMock).not.toHaveBeenCalled()
+      expect(event.reply).not.toHaveBeenCalled()
+    })
+
+    it('私聊 + 读到卡片，但总开关运行时被关掉：交还宿主，不搜不回', async () => {
+      config.app.videoTool = false
+      try {
+        const event = privateEvent('card-t6-off', CARD_TEXT)
+
+        await expect(appFor(event).qqbotBiliCard(event)).resolves.toBe(false)
+
+        expect(resolveCardTitleMock).not.toHaveBeenCalled()
+        expect(event.reply).not.toHaveBeenCalled()
+      } finally {
+        config.app.videoTool = true
+      }
+    })
+  })
+
+  it('T7 B站平台开关关着：不搜，#解析 照旧回「没找到…」', async () => {
+    config.bilibili.switch = false
+    try {
+      const event = { ...createEvent('card-t7'), msg: '#解析' }
+
+      await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+      expect(resolveCardTitleMock).not.toHaveBeenCalled()
+      expect(event.reply).toHaveBeenCalledExactlyOnceWith(NOT_FOUND)
+    } finally {
+      config.bilibili.switch = true
+    }
+  })
+
+  it('T7b 总开关关着、B站平台开关开着：#解析 是显式命令，卡片兜底照常搜', async () => {
+    config.app.videoTool = false
+    try {
+      const event = { ...createEvent('card-t7b'), msg: '#解析' }
+
+      await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+      expect(resolveCardTitleMock).toHaveBeenCalledExactlyOnceWith(CARD_TITLE)
+      expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(MATCHED_BVID))
+    } finally {
+      config.app.videoTool = true
+    }
+  })
+
+  it('T7c 总开关关着、只引用卡片不打字（imageQrCode）：首行闸门交还宿主，不搜', async () => {
+    getReplyMessageMock.mockResolvedValue(CARD_TEXT)
+    config.app.videoTool = false
+    try {
+      const event = { ...createEvent('card-t7c'), msg: '' }
+
+      await expect(createApp(event).imageQrCode(event)).resolves.toBe(false)
+
+      expect(resolveCardTitleMock).not.toHaveBeenCalled()
+    } finally {
+      config.app.videoTool = true
+    }
+  })
+
+  it('T8 没配 B站 ck：提示去 #B站登录', async () => {
+    resolveCardTitleMock.mockResolvedValue({ kind: 'no-cookie' })
+    const event = { ...createEvent('card-t8'), msg: '#解析' }
+
+    await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+    expect(String(event.reply.mock.calls[0]?.[0])).toContain('#B站登录')
+    expect(getBilibiliIDMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['none', 'throttled', 'risk', 'failed'] as const)('%s：只回一句，不解析、不留选集', async kind => {
+    resolveCardTitleMock.mockResolvedValue({ kind })
+    const event = { ...createEvent(`card-${kind}`), msg: '#解析' }
+
+    await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+    expect(event.reply).toHaveBeenCalledTimes(1)
+    expect(event.reply).not.toHaveBeenCalledWith(NOT_FOUND)
+    expect(getBilibiliIDMock).not.toHaveBeenCalled()
+    expect(createApp(event).getContext('kkkSelection')).toBeUndefined()
+  })
+
+  it('T9 只引用卡片不打字（imageQrCode）：引用正文没链接时按卡片标题解析', async () => {
+    getReplyMessageMock.mockResolvedValue(CARD_TEXT)
+    const event = { ...createEvent('card-t9'), msg: '' }
+
+    await expect(createApp(event).imageQrCode(event)).resolves.toBe(true)
+
+    expect(resolveCardTitleMock).toHaveBeenCalledExactlyOnceWith(CARD_TITLE)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(MATCHED_BVID))
+  })
+
+  it('T10 引用正文本身有链接：只解析链接，不反查卡片', async () => {
+    getReplyMessageMock.mockResolvedValue(`看这个 ${videoUrl('BV1xx411c7mZ')}`)
+    const event = { ...createEvent('card-t10'), msg: '#解析' }
+
+    await expect(createApp(event).prefix(event)).resolves.toBe(true)
+
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl('BV1xx411c7mZ'))
+    expect(resolveCardTitleMock).not.toHaveBeenCalled()
   })
 })

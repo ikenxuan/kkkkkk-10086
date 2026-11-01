@@ -403,6 +403,36 @@ describe('BilibiliDBBase', () => {
       filterTags: ['广告']
     })
   })
+
+  it('stores and reads the card title cache before it expires', async () => {
+    const { db } = await createBilibiliDB()
+    const now = 1_700_000_000_000
+
+    await db.putCardTitleCache('示例视频标题甲', 'BV1xx411c7mD', now)
+
+    expect(await db.getCardTitleCache('示例视频标题甲', now)).toBe('BV1xx411c7mD')
+    expect(await db.getCardTitleCache('示例视频标题甲', now + 86_400_000 - 1)).toBe('BV1xx411c7mD')
+    expect(await db.getCardTitleCache('示例视频标题乙', now)).toBeUndefined()
+  })
+
+  it('treats the card title cache as expired once its TTL elapsed', async () => {
+    const { db } = await createBilibiliDB()
+    const now = 1_700_000_000_000
+    await db.putCardTitleCache('示例视频标题甲', 'BV1xx411c7mD', now)
+
+    expect(await db.getCardTitleCache('示例视频标题甲', now + 86_400_001)).toBeUndefined()
+  })
+
+  it('prunes expired card title rows on the next write', async () => {
+    const { db } = await createBilibiliDB()
+    const now = 1_700_000_000_000
+    await db.putCardTitleCache('示例视频标题甲', 'BV1xx411c7mD', now)
+
+    await db.putCardTitleCache('示例视频标题乙', 'BV2xx411c7mE', now + 86_400_000 + 1)
+
+    expect(await db.allQuery('SELECT COUNT(*) AS n FROM CardTitleCaches')).toEqual([{ n: 1 }])
+    expect(await db.getCardTitleCache('示例视频标题乙', now + 86_400_000 + 1)).toBe('BV2xx411c7mE')
+  })
 })
 
 describe('syncConfigSubscriptions 的空配置清理', () => {

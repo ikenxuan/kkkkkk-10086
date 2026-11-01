@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url)
 let wbiSign: AmagiWbiSignModule['wbi_sign'] | undefined
 
 /** amagi 的 package exports 在 Vite 下解析失败，沿用 Base.ts 的 CommonJS 兜底 */
-const getWbiSign = (): AmagiWbiSignModule['wbi_sign'] => {
+export const getWbiSign = (): AmagiWbiSignModule['wbi_sign'] => {
   wbiSign ??= (require('@ikenxuan/amagi') as AmagiWbiSignModule).wbi_sign
   return wbiSign
 }
