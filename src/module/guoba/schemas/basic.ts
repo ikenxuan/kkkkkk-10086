@@ -30,7 +30,7 @@ export const basic: GuobaSchema[] = [
     option('正式版（master）', 'stable'),
     option('预览版（preview）', 'rc'),
     option('测试版（dev 源码，需自行构建）', 'beta')
-  ], '当前安装的分支总会检查，这里选的是另外还要提醒的渠道。留空只提醒当前分支；需「自动检查更新」开启', true),
+  ], '当前安装的分支总会检查（本地版没有对应渠道，只查这里选的），这里选的是另外还要提醒的渠道。留空只提醒当前分支；需「自动检查更新」开启', true),
   sw('app.sendforwardmsg', '发送合并转发消息', '发送合并转发消息，可能多用于抖音解析'),
   sw('app.fakeForward', '伪造合并转发消息', '开启后使用触发者身份展示转发'),
   select('app.errorLogSendTo', '错误日志接收者', [

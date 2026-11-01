@@ -41,11 +41,12 @@ vi.mock('../../src/module/utils/index', () => ({
   Render: doubles.render
 }))
 
-// 结论里 lagVersionCount / crossChannel 是必填的：各用例只摆自己关心的字段，其余在这里补默认值
+// 结论里 lagVersionCount / crossChannel / channel 是必填的：各用例只摆自己关心的字段，其余在这里补默认值
 vi.mock('../../src/module/utils/diagnostics/update-check', () => ({
   checkRemoteVersion: async (...args: unknown[]) => ({
     lagVersionCount: 0,
     crossChannel: [],
+    channel: 'Stable',
     ...await doubles.checkRemoteVersion(...args)
   }),
   getUpdateState: doubles.getUpdateState
@@ -223,9 +224,9 @@ describe('定时任务的提醒条件', () => {
 })
 
 describe('提醒消息的形状', () => {
-  const notice = async (): Promise<unknown[]> => {
+  const notice = async (extra: Record<string, unknown> = {}): Promise<unknown[]> => {
     doubles.checkRemoteVersion.mockResolvedValue({
-      status: 'update', localVersion: '2.41.0', remoteVersion: '2.42.0'
+      status: 'update', localVersion: '2.41.0', remoteVersion: '2.42.0', ...extra
     })
     const app = new KkkUpdate()
     await (tasksOf(app)[0]?.fnc as () => Promise<void>)()
@@ -287,14 +288,15 @@ describe('提醒消息的形状', () => {
     expect(String(params.markdown)).toContain('feat: 新东西')
   })
 
+  // 缓存的分支故意与结论里的渠道对不上：卡片只认本轮检查判出的渠道，回头自己按缓存再算一遍就会红
   it.each([
-    ['master', 'Stable'],
-    ['preview', 'Preview'],
-    ['feature/x', 'Dev']
-  ])('页脚「更新频道」按跟踪分支 %s 取 %s', async (branch, channel) => {
+    ['preview', 'Stable'],
+    ['feature/x', 'Preview'],
+    ['master', 'Dev']
+  ])('页脚「更新频道」取本轮检查判出的渠道，不看缓存分支 %s（结论 %s）', async (branch, channel) => {
     doubles.getInstallState.mockReturnValue({ branch, dirty: false, ahead: 0, source: 'git' })
 
-    await notice()
+    await notice({ channel })
 
     const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
     expect(params.channel).toBe(channel)
@@ -303,7 +305,7 @@ describe('提醒消息的形状', () => {
   it('本地有改动也不把「更新频道」降成 Dev：要拉的仍是那条远端分支', async () => {
     doubles.getInstallState.mockReturnValue({ branch: 'preview', dirty: true, ahead: 3, source: 'git' })
 
-    await notice()
+    await notice({ channel: 'Preview' })
 
     const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
     expect(params.channel).toBe('Preview')
@@ -467,6 +469,20 @@ describe('#kkk更新帮助', () => {
     }
   })
 
+  it.each([
+    ['没有远端版本', { hasUpdate: false, remoteVersion: null, checkedAt: 1760000000000 }],
+    ['还留着旧的远端版本', { hasUpdate: true, remoteVersion: '2.42.0', checkedAt: 1760000000000 }]
+  ])('本地版的远端状态填 local，不印「尚未检查」（%s）', async (_name, state) => {
+    doubles.getReleaseChannel.mockReturnValue('Local')
+    doubles.getInstallState.mockReturnValue({ branch: null, dirty: false, ahead: null, source: 'git' })
+    doubles.getUpdateState.mockReturnValue(state)
+
+    await new KkkUpdate().updateHelp(event(true).e)
+
+    const params = doubles.render.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(params).toMatchObject({ releaseType: 'Local', install: { branch: null }, remote: { status: 'local' } })
+  })
+
   it('面板透传渠道判定结果', async () => {
     doubles.getReleaseChannel.mockReturnValue('Dev')
 
@@ -604,6 +620,38 @@ describe('跨渠道提醒（#kkk检查更新）', () => {
     expect(String(reply.mock.calls[1]?.[0])).toContain('正式版（master）：2.42.0')
   })
 
+  it('本地版：第一条回复说明没有渠道可比，不说「已是最新」，跨渠道照常跟在后面', async () => {
+    doubles.getInstallState.mockReturnValue({ branch: null, dirty: false, ahead: null, source: 'git' })
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: null,
+      channel: 'Local',
+      crossChannel: [{ channel: 'stable', version: '2.42.0', status: 'update' }]
+    })
+    const { e, reply } = event()
+
+    expect(await new KkkUpdate().checkUpdate(e)).toBe(true)
+
+    expect(reply).toHaveBeenCalledTimes(2)
+    expect(reply.mock.calls[0]?.[0]).toBe('当前是本地版（读不到安装分支），没有对应的发布渠道可比，只检查额外订阅的渠道')
+    expect(String(reply.mock.calls[1]?.[0])).toContain('正式版（master）：2.42.0')
+  })
+
+  it('本地版查不了远端时把原因追加在说明后面', async () => {
+    doubles.checkRemoteVersion.mockResolvedValue({
+      status: 'latest', localVersion: '2.41.0', remoteVersion: null, channel: 'Local', crossChannelError: '没有可查询的远端'
+    })
+    const { e, reply } = event()
+
+    await new KkkUpdate().checkUpdate(e)
+
+    expect(reply.mock.calls.map(call => call[0])).toEqual([
+      '当前是本地版（读不到安装分支），没有对应的发布渠道可比，只检查额外订阅的渠道',
+      '其他渠道的版本查询失败（没有可查询的远端）'
+    ])
+  })
+
   it('订阅非空但 ls-remote 失败时追加一句', async () => {
     config.app = { updateCheck: true, UpdateNotifyChannels: ['rc'] }
     doubles.checkRemoteVersion.mockResolvedValue({
@@ -637,7 +685,7 @@ describe('跨渠道提醒（#kkk检查更新）', () => {
     await new KkkUpdate().checkUpdate(e)
 
     const lines = String(reply.mock.calls[1]?.[0]).split('\n')
-    expect(lines[0]).toBe('其他分支有新版本（当前安装 未知分支：2.41.0）')
+    expect(lines[0]).toBe('其他分支有新版本（当前安装 本地版（无分支）：2.41.0）')
     expect(lines[1]).toBe('· 预览版（preview）：2.42.1-rc.3')
     expect(lines[2]).toBe('· 测试版（dev 源码分支，需自行构建）：2.43.0-beta.1')
     expect(lines).toContain('git checkout -B preview origin/preview')

@@ -56,7 +56,7 @@ interface UpdateStateFile {
    * 而 `db/` 那层是解析分支才动态 import 的重依赖。
    */
   locks?: UpdateLocks
-  /** 旧版的单把锁，只读不写；{@link checkRemoteVersion} 把它迁到当前渠道 */
+  /** 旧版的单把锁，只读；{@link checkRemoteVersion} 把它迁到当前渠道，Local 时原样写回，留给回到正式渠道时迁移 */
   lockedVersion?: string | null
 }
 
@@ -100,10 +100,15 @@ export interface UpdateCheckResult {
   crossChannel: CrossChannelUpdate[]
   /** 有额外订阅、但 tag 查询失败时的原因 */
   crossChannelError?: string
+  /** 本轮判出的自家渠道；读不到安装分支时为 `Local` */
+  channel: ReleaseChannel
 }
 
-/** 发布渠道 → 订阅键：preview 产物盖 `-rc.N`，dev 的预发布号是 `-beta.N` */
-const OWN_KEY: Record<ReleaseChannel, UpdateNotifyChannel> = { Stable: 'stable', Preview: 'rc', Dev: 'beta' }
+/** 发布渠道 → 订阅键：preview 产物盖 `-rc.N`，dev 的预发布号是 `-beta.N`；Local 没有自家渠道，不补假键 */
+const OWN_KEY: Record<Exclude<ReleaseChannel, 'Local'>, UpdateNotifyChannel> = { Stable: 'stable', Preview: 'rc', Dev: 'beta' }
+
+/** ls-remote 失败时给调用方的原因，git remote 与仓库地址两种查法共用 */
+const LS_REMOTE_FAILED = 'git ls-remote 失败，网络或凭据问题'
 
 /**
  * 算 lag 时每条线认哪几组 tag。
@@ -295,17 +300,30 @@ export const getUpdateState = (): UpdateState => {
  *
  * @param args git 参数
  * @param timeout 超时毫秒数
+ * @param env 合并到 `process.env` 上的额外环境变量（不是替换，否则 PATH 一丢 git 就找不到）；不传时继承父进程
  * @returns 去掉首尾空白的 stdout；命令失败或超时时为 `null`
  */
-const runGit = (args: string[], timeout: number): Promise<string | null> =>
+const runGit = (args: string[], timeout: number, env?: NodeJS.ProcessEnv): Promise<string | null> =>
   new Promise(resolve => {
     execFile(
       'git',
       args,
-      { cwd: PluginPath, encoding: 'utf8', timeout, maxBuffer: 1024 * 1024 },
+      { cwd: PluginPath, encoding: 'utf8', timeout, maxBuffer: 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) },
       (error, stdout) => { resolve(error ? null : stdout.trim()) }
     )
   })
+
+/**
+ * 一组 tag 里最新、且严格比 `floor` 新的那个。
+ *
+ * @param versions 同一渠道的版本号
+ * @param floor 下限版本
+ * @returns 找不到时为 `null`
+ */
+const newestAbove = (versions: readonly string[], floor: string): string | null => {
+  const newest = versions.reduce<string | null>((max, version) => (max === null || isSemverGreater(version, max) ? version : max), null)
+  return newest && isSemverGreater(newest, floor) ? newest : null
+}
 
 const readRemoteVersion = (raw: string): string | null => {
   try {
@@ -319,6 +337,74 @@ const readRemoteVersion = (raw: string): string | null => {
 let checking = false
 
 /**
+ * 判这个版本这一轮该不该提醒，该提醒就上锁。
+ *
+ * @param locks 本轮的锁，原地修改
+ * @param channel 渠道
+ * @param version 该渠道上查到的新版本
+ * @returns 锁住的版本不比它旧时为 `locked`
+ */
+const settleLock = (locks: UpdateLocks, channel: UpdateNotifyChannel, version: string): 'update' | 'locked' => {
+  const lockedVersion = locks[channel]
+  if (lockedVersion && !isSemverGreater(version, lockedVersion)) return 'locked'
+  locks[channel] = version
+  return 'update'
+}
+
+/**
+ * 本地版（读不到安装分支）的检查：没有自家渠道可比，只看额外订阅的渠道的 tag。
+ *
+ * 订阅为空时不发任何请求，但照样写状态文件：页脚的 hasUpdate 只拿文件里的 remoteVersion 现算，
+ * 不清掉的话，换成本地版之前留下的远端版本会让页脚一直亮「有可用更新」。
+ * lag 恒为 0：没有自家那条线，`LAG_LINE` 无从取。
+ *
+ * @param localVersion 当前 `package.json` 的版本
+ * @param subscribed 额外订阅的渠道
+ * @param source 安装来源：git 安装查 git remote，压缩包查 `package.json` 的 repository
+ * @returns 这一轮的结论，status 恒为 `latest`
+ */
+const checkLocal = async (localVersion: string, subscribed: readonly UpdateNotifyChannel[], source: 'git' | 'metadata'): Promise<UpdateCheckResult> => {
+  let rawTags: string | null = null
+  let crossChannelError: string | undefined
+  if (subscribed.length > 0) {
+    if (source === 'git') {
+      const remotes = (await runGit(['remote'], GIT_TIMEOUT_MS))?.split('\n').map(line => line.trim()).filter(Boolean) ?? []
+      const remote = remotes.includes('origin') ? 'origin' : remotes[0]
+      if (!remote) crossChannelError = '没有可查询的远端'
+      else rawTags = await runGit(['ls-remote', '--tags', '--refs', remote], FETCH_TIMEOUT_MS)
+    } else {
+      const url = Version.repository
+      if (!url?.startsWith('https://')) crossChannelError = 'package.json 里没有可用的 https 仓库地址'
+      // 地址来自随包文件而不是用户配的 remote：清掉凭据助手并禁止终端提问，私有或失效的仓库只会失败，不会弹窗或挂起
+      else rawTags = await runGit(['-c', 'credential.helper=', 'ls-remote', '--tags', '--refs', url], FETCH_TIMEOUT_MS, { GIT_TERMINAL_PROMPT: '0' })
+    }
+    if (!crossChannelError && rawTags === null) crossChannelError = LS_REMOTE_FAILED
+  }
+  const tags = rawTags === null ? null : groupTags(rawTags)
+
+  const previous = readStateFile()
+  const locks: UpdateLocks = { ...previous?.locks }
+  const crossChannel: CrossChannelUpdate[] = []
+  for (const channel of UPDATE_NOTIFY_CHANNELS) {
+    if (!tags || !subscribed.includes(channel)) continue
+    const newest = newestAbove(tags[channel], localVersion)
+    if (newest) crossChannel.push({ channel, version: newest, status: settleLock(locks, channel, newest) })
+  }
+
+  // remoteVersion 显式不写：清掉正式渠道年代的旧值；旧单锁原样写回，回到正式渠道时还能迁移
+  writeStateFile({ remoteVersion: undefined, localVersion, checkedAt: Date.now(), locks, lockedVersion: previous?.lockedVersion ?? null })
+  return {
+    status: 'latest',
+    localVersion,
+    remoteVersion: null,
+    lagVersionCount: 0,
+    crossChannel,
+    ...(crossChannelError ? { crossChannelError } : {}),
+    channel: 'Local'
+  }
+}
+
+/**
  * 查远端版本并把结论写进状态文件。定时任务和 `#kkk检查更新` 都走它。
  *
  * 提醒锁语义照上游 `packages/core/src/apps/update.ts`：同一个远端版本只提醒一次，
@@ -327,43 +413,57 @@ let checking = false
  * 自家渠道比跟踪分支的 `package.json`，那就是 `#kkk更新` 实际会拉到的东西；
  * 额外订阅的渠道比远端 tag，只有比本地和自家远端都新才算，自家分支能拿到的就不劝人换分支。
  *
+ * 读不到安装分支（本地版）时没有自家渠道，转给 {@link checkLocal} 只查额外订阅。
+ *
  * @param subscribed 额外订阅的渠道；自家渠道总会检查，列进来也只算一次
  * @returns 这一轮的结论；`unknown` 的 reason 里带着测不出来的原因
  */
 export const checkRemoteVersion = async (subscribed: readonly UpdateNotifyChannel[] = []): Promise<UpdateCheckResult> => {
   const localVersion = Version.version
-  const unknown = (reason: string): UpdateCheckResult =>
-    ({ status: 'unknown', localVersion, remoteVersion: null, reason, lagVersionCount: 0, crossChannel: [] })
+  const unknown = (reason: string, channel: ReleaseChannel): UpdateCheckResult =>
+    ({ status: 'unknown', localVersion, remoteVersion: null, reason, lagVersionCount: 0, crossChannel: [], channel })
 
   // 网络那一跳最长 FETCH_TIMEOUT_MS，定时任务撞上没跑完的一轮时不要再叠一次 fetch
-  if (checking) return unknown('上一轮更新检测还没结束')
+  if (checking) return unknown('上一轮更新检测还没结束', resolveChannel(getInstallState().branch))
   checking = true
 
   try {
     const install = getInstallState()
     // 压缩包安装时 git 探测回答的是宿主 Yunzai 仓库的状态，跟插件版本无关；判据借 getInstallState 的 source，它为 'metadata' 正是 release-channel 里没导出的 ownsGitRepo() 为 false
-    if (install.source !== 'git') return unknown('不是 git 安装，测不出远端版本')
+    if (install.source !== 'git') {
+      return install.branch === null
+        ? await checkLocal(localVersion, subscribed, install.source)
+        : unknown('不是 git 安装，测不出远端版本', resolveChannel(install.branch))
+    }
 
     const upstream = await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], GIT_TIMEOUT_MS)
-    if (!upstream) return unknown('当前分支没有配 upstream，无从取远端版本')
+    if (!upstream) {
+      // install.branch 是缓存，切分支后到重启前会判错一轮，可以接受
+      return install.branch === null
+        ? await checkLocal(localVersion, subscribed, install.source)
+        : unknown('当前分支没有配 upstream，无从取远端版本', resolveChannel(install.branch))
+    }
     const slash = upstream.indexOf('/')
-    if (slash <= 0) return unknown(`认不出 upstream 的形状：${upstream}`)
+    if (slash <= 0) return unknown(`认不出 upstream 的形状：${upstream}`, resolveChannel(install.branch))
     const remote = upstream.slice(0, slash)
     const branch = upstream.slice(slash + 1)
+    // 自家渠道按当轮的 upstream 判，不读 install.branch 的缓存：切过分支没重启时缓存是旧的
+    const channel = resolveChannel(branch)
+    // 非空分支名永远判不出 Local，只有 `origin/` 这种空分支名会进来；同时把 channel 收窄成 OWN_KEY 的键
+    if (channel === 'Local') return unknown(`认不出 upstream 的形状：${upstream}`, channel)
+    const own = OWN_KEY[channel]
 
     // 只 fetch 跟踪的那一条分支且绝不带 --depth：在完整克隆上传 --depth 会把仓库改成浅克隆，连 `#更新日志` 依赖的 git log 一起废掉；fetch 本身不动 HEAD、不动工作区
     if (await runGit(['fetch', '--quiet', remote, branch], FETCH_TIMEOUT_MS) === null) {
-      return unknown('git fetch 失败（网络或凭据问题）')
+      return unknown('git fetch 失败（网络或凭据问题）', channel)
     }
 
     const raw = await runGit(['show', `${upstream}:package.json`], GIT_TIMEOUT_MS)
-    if (!raw) return unknown('读不到远端 package.json')
+    if (!raw) return unknown('读不到远端 package.json', channel)
     const remoteVersion = readRemoteVersion(raw)
-    if (!remoteVersion) return unknown('远端 package.json 里没有 version')
+    if (!remoteVersion) return unknown('远端 package.json 里没有 version', channel)
 
     const hasUpdate = isSemverGreater(remoteVersion, localVersion)
-    // 订阅要一个确定的渠道，分支未知也得落到 Dev，所以用 resolveChannel 而不是 getReleaseChannel()
-    const own = OWN_KEY[resolveChannel(install.branch)]
     const extras = subscribed.filter(channel => channel !== own)
 
     // 订阅为空且已是最新的默认用户不多发任何网络请求；ls-remote 只读远端 ref，不动对象库，上面禁浅克隆那条约束不受影响
@@ -382,21 +482,14 @@ export const checkRemoteVersion = async (subscribed: readonly UpdateNotifyChanne
       if (lockedVersion && !isSemverGreater(lockedVersion, localVersion)) delete locks[channel]
     }
 
-    const settle = (channel: UpdateNotifyChannel, version: string): 'update' | 'locked' => {
-      const lockedVersion = locks[channel]
-      if (lockedVersion && !isSemverGreater(version, lockedVersion)) return 'locked'
-      locks[channel] = version
-      return 'update'
-    }
-
-    const status: UpdateCheckStatus = hasUpdate ? settle(own, remoteVersion) : 'latest'
+    const status: UpdateCheckStatus = hasUpdate ? settleLock(locks, own, remoteVersion) : 'latest'
 
     const crossChannel: CrossChannelUpdate[] = []
     for (const channel of UPDATE_NOTIFY_CHANNELS) {
       if (!tags || !extras.includes(channel)) continue
-      const newest = tags[channel].reduce<string | null>((max, version) => (max === null || isSemverGreater(version, max) ? version : max), null)
-      if (newest && isSemverGreater(newest, localVersion) && isSemverGreater(newest, remoteVersion)) {
-        crossChannel.push({ channel, version: newest, status: settle(channel, newest) })
+      const newest = newestAbove(tags[channel], localVersion)
+      if (newest && isSemverGreater(newest, remoteVersion)) {
+        crossChannel.push({ channel, version: newest, status: settleLock(locks, channel, newest) })
       }
     }
 
@@ -413,7 +506,8 @@ export const checkRemoteVersion = async (subscribed: readonly UpdateNotifyChanne
       remoteVersion,
       lagVersionCount,
       crossChannel,
-      ...(extras.length > 0 && tags === null ? { crossChannelError: 'git ls-remote 失败，网络或凭据问题' } : {})
+      ...(extras.length > 0 && tags === null ? { crossChannelError: LS_REMOTE_FAILED } : {}),
+      channel
     }
   } finally {
     checking = false

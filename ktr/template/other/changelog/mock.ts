@@ -33,3 +33,9 @@ export const otherChangelogUpdateTip: ChangelogData = {
   localVersion: '2.39.3',
   remoteVersion: '2.40.0'
 }
+
+// 本地版的提醒卡：页脚「更新频道」印本地版；buildTime 生产不传，这里同样不填
+export const otherChangelogUpdateTipLocal: ChangelogData = {
+  ...otherChangelogUpdateTip,
+  channel: 'Local'
+}

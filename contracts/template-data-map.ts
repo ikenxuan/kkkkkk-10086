@@ -49,6 +49,7 @@ import type { VerifyQrData } from '../ktr/template/other/verifyQr/components/typ
 import type { VersionWarningData } from '../ktr/template/other/version_warning/components/types'
 import type { GlobalStatisticsData } from '../ktr/template/statistics/global/components/types'
 import type { GroupStatisticsData } from '../ktr/template/statistics/group/components/types'
+import type { PosterContext } from '../ktr/template/types/ctx'
 import type { XiaohongshuCommentData } from '../ktr/template/xiaohongshu/comment/components/types'
 import type { XiaohongshuNoteInfoData } from '../ktr/template/xiaohongshu/noteInfo/components/types'
 import type { XiaohongshuQrcodeImgData } from '../ktr/template/xiaohongshu/qrcodeImg/components/types'
@@ -160,7 +161,7 @@ type DriftedRoutes = {
 
 /**
  * 路由名的权威来源是 `REACT_TEMPLATE_ROUTES`（`Render()` 收窄用的就是它），不取自上面两张表自身。
- * `additional` 刻意写成必填可空，放宽成可选不会触发任何调用点诊断，只能靠这里钉住。
+ * `additional` 刻意写成必填可空，放宽成可选不会触发任何调用点诊断，只能靠这里钉住；releaseType 同理（channel-local）。
  */
 export type TemplateDataMapChecks = [
   ExpectNever<Exclude<ReactTemplateRoute, keyof TemplateDataMap>>,
@@ -168,5 +169,8 @@ export type TemplateDataMapChecks = [
   ExpectNever<Exclude<ReactTemplateRoute, keyof TemplateDefinitionMap>>,
   ExpectNever<Exclude<keyof TemplateDefinitionMap, ReactTemplateRoute>>,
   ExpectNever<DriftedRoutes>,
-  ExpectNever<{} extends Pick<BilibiliDynamicData, 'additional'> ? 'additional' : never>
+  ExpectNever<{} extends Pick<BilibiliDynamicData, 'additional'> ? 'additional' : never>,
+  ExpectNever<{} extends Pick<NonNullable<PosterContext['version']>, 'releaseType'> ? 'ctx.releaseType' : never>,
+  ExpectNever<{} extends Pick<RuntimeReportData['identity'], 'releaseType'> ? 'runtime.releaseType' : never>,
+  ExpectNever<{} extends Pick<UpdateHelpData, 'releaseType'> ? 'updateHelp.releaseType' : never>
 ]

@@ -30,8 +30,8 @@ export interface PosterContext extends RenderContext {
     commitsAhead?: number
     /** 安装目录里已跟踪文件有未提交的改动，页脚追加 `-dirty` */
     dirty?: boolean
-    /** 发布类型：由安装目录跟踪的远程分支推导（release/master→Stable，preview→Preview，其余→Dev）；缺席表示探测不出安装来源，不显示徽章 */
-    releaseType?: 'Stable' | 'Preview' | 'Dev'
+    /** 发布类型：由安装目录跟踪的远程分支推导（release/master→Stable，preview→Preview，其余→Dev）；读不到分支时为 `Local` */
+    releaseType: 'Stable' | 'Preview' | 'Dev' | 'Local'
     /** 驱动框架 */
     poweredBy: string
     /** 框架版本 */

@@ -13,8 +13,8 @@ export interface RuntimeReportData {
     pluginName: string
     pluginVersion: string
     karinVersion: string
-    /** 缺席表示探测不出安装来源，不显示徽章 */
-    releaseType?: 'Stable' | 'Preview' | 'Dev'
+    /** 读不到分支时为 `Local` */
+    releaseType: 'Stable' | 'Preview' | 'Dev' | 'Local'
     requiredNodeVersion: string
     requiredKarinVersion: string
   }

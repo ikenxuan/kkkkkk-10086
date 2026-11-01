@@ -6,8 +6,9 @@
  * - `update`：远端版本高于当前安装版本
  * - `latest`：远端不比本地新
  * - `unknown`：从没查过远端，或状态文件读不出来
+ * - `local`：本地版没有对应的发布渠道，不比对远端版本
  */
-export type UpdateRemoteStatus = 'update' | 'latest' | 'unknown'
+export type UpdateRemoteStatus = 'update' | 'latest' | 'unknown' | 'local'
 
 /**
  * 更新渠道面板数据。
@@ -19,8 +20,8 @@ export type UpdateRemoteStatus = 'update' | 'latest' | 'unknown'
 export interface UpdateHelpData {
   /** 当前安装的版本号 */
   currentVersion: string
-  /** 发布通道，取值与 core 的 `ReleaseChannel` 一致；显示名由 `RELEASE_TYPE_LABEL` 映射；缺席表示探测不出安装来源，不显示徽章 */
-  releaseType?: 'Stable' | 'Preview' | 'Dev'
+  /** 发布通道，取值与 core 的 `ReleaseChannel` 一致；显示名由 `RELEASE_TYPE_LABEL` 映射；读不到分支时为 `Local` */
+  releaseType: 'Stable' | 'Preview' | 'Dev' | 'Local'
   /** 安装目录的 git 状态，说明通道是怎么判出来的 */
   install: {
     /** 跟踪的远程分支名；判断不出来时为 `null` */

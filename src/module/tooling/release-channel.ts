@@ -10,8 +10,10 @@ import { getBuildMetadata } from './build-metadata'
  *
  * 不能用「版本号里有没有 `-`」来判断：dev 的 package.json 在 beta 期间带 `-beta.N`、在正式版合并提交上不带，
  * preview 的 `-rc.N` 只盖在推送产物上。同一条线时有时无，真正区分安装来源的只有分支。
+ *
+ * `Local`：没有分支可认（本地构建、分离 HEAD），不对应任何发布渠道。
  */
-export type ReleaseChannel = 'Stable' | 'Preview' | 'Dev'
+export type ReleaseChannel = 'Stable' | 'Preview' | 'Dev' | 'Local'
 
 /**
  * 分支 → 发布通道。
@@ -147,9 +149,10 @@ export const getInstallState = (): InstallState => {
 
 /**
  * 认不出来的分支（fork、feature 分支）一律算 `Dev`：它定义上就不是已发布的版本。
+ * `null` 与空串都是「没有分支名」，判 `Local`。
  */
 export const resolveChannel = (branch: string | null): ReleaseChannel => {
-  if (!branch) return 'Dev'
+  if (!branch) return 'Local'
   const key = branch.toLowerCase()
   // 必须走 hasOwn：名叫 `constructor` 的分支会索引到 Object.prototype.constructor 拿回一个函数，`?? 'Dev'` 拦不住它。
   return Object.hasOwn(CHANNEL_BY_BRANCH, key) ? CHANNEL_BY_BRANCH[key]! : 'Dev'
@@ -160,11 +163,8 @@ export const resolveChannel = (branch: string | null): ReleaseChannel => {
  *
  * 只看安装来源（分支）：工作区脏与未推送的提交由页脚在版本号后单独作 `-dirty` / `-N` 后缀
  * （`ktr/template/components/DefaultLayout.tsx`），不折进通道里。
- * 订阅与更新检查要一个确定的通道，分支未知也得落到 `Dev`，那条路走 `resolveChannel`。
+ * 更新检查不走这里：它按当轮读到的 upstream 判渠道，见 `update-check.ts`。
  *
- * @returns 分支读不到时为 `undefined`，页脚与诊断卡据此不显示徽章
+ * @returns 分支读不到时为 `'Local'`
  */
-export const getReleaseChannel = (): ReleaseChannel | undefined => {
-  const { branch } = getInstallState()
-  return branch === null ? undefined : resolveChannel(branch)
-}
+export const getReleaseChannel = (): ReleaseChannel => resolveChannel(getInstallState().branch)

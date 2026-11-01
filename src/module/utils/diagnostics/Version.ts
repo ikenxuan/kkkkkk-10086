@@ -5,6 +5,8 @@ import { isRecord } from '@/module/utils/primitives/record'
 
 interface PackageMetadata {
   version: string
+  /** `repository` 字段的地址，接受字符串或 `{ url }` 两种写法；缺席或形状不对时为 `null` */
+  repository: string | null
 }
 
 const hostPackageJson = readPackageMetadata(join(ClientPath, 'package.json'))
@@ -21,6 +23,10 @@ export default {
   get version (): string {
     return readPackageMetadata(join(PluginPath, 'package.json')).version
   },
+  /** 每次都重读 `package.json`，与 `version` 同理 */
+  get repository (): string | null {
+    return readPackageMetadata(join(PluginPath, 'package.json')).repository
+  },
   pluginName,
   pluginPath,
   get BotName (): 'Miao-Yunzai' | 'TRSS-Yunzai' {
@@ -34,5 +40,6 @@ function readPackageMetadata (file: string): PackageMetadata {
   if (!isRecord(value) || typeof value.version !== 'string') {
     throw new TypeError(`package.json version is invalid: ${file}`)
   }
-  return { version: value.version }
+  const repo = isRecord(value.repository) ? value.repository.url : value.repository
+  return { version: value.version, repository: typeof repo === 'string' && repo ? repo : null }
 }

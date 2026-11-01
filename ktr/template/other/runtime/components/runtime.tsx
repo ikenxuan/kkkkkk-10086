@@ -149,8 +149,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
   const cdn = data.concurrency.cdn
   const parse = data.concurrency.parse
   const configHealth = data.configHealth
-  const releaseType = data.identity.releaseType
-  const releaseLabel = releaseType && (RELEASE_TYPE_LABEL[releaseType] ?? releaseType)
+  const releaseLabel = RELEASE_TYPE_LABEL[data.identity.releaseType]
   // 本仓 karinVersion 是「宿主名 + 宿主版本」而非纯版本号（上游 Karin 是），前缀 v 会粘成 vTRSS-Yunzai，所以原样印
   const hostVersion = data.identity.karinVersion
   const buildStatus =
@@ -297,14 +296,12 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
             {/* 列宽按内容收缩，截图克隆舍入宽度后会折行，所以禁止换行 */}
             <span className="whitespace-nowrap text-[30px] font-bold tracking-[0.28em] text-foreground/44">运行诊断 · RUNTIME REPORT</span>
           </div>
-          {releaseLabel && (
-            <span
-              className="whitespace-nowrap rounded-full px-7 py-2.5 text-[28px] font-bold tracking-[0.14em]"
-              style={{ background: palette.tagBg, color: palette.tagText }}
-            >
-              {releaseLabel}
-            </span>
-          )}
+          <span
+            className="whitespace-nowrap rounded-full px-7 py-2.5 text-[28px] font-bold tracking-[0.14em]"
+            style={{ background: palette.tagBg, color: palette.tagText }}
+          >
+            {releaseLabel}
+          </span>
         </header>
 
         <section className="relative mt-24">

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 
 import { PluginPath } from '@/dir'
-import { getInstallState, getReleaseChannel, resolveChannel } from '@/module/tooling/release-channel'
+import { getInstallState, getReleaseChannel } from '@/module/tooling/release-channel'
 import { Config, Render } from '@/module/utils/index'
 import { getUpdateNotifyChannels } from '@/module/utils/config/app-config'
 import { kkkLogger } from '@/module/utils/primitives/logger'
@@ -144,8 +144,7 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
     localVersion: result.localVersion,
     remoteVersion,
     lagVersionCount: result.lagVersionCount,
-    // 订阅要一个确定的渠道，分支未知也得落到 Dev，所以用 resolveChannel 而不是 getReleaseChannel()
-    channel: resolveChannel(getInstallState().branch)
+    channel: result.channel
   })
   if (!img) {
     kkkLogger.warn('[更新检测] 更新日志卡片渲染失败，只发送文字提醒')
@@ -169,7 +168,7 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
 const buildCrossChannelNotice = (localVersion: string, updates: CrossChannelUpdate[]): string => {
   const target = CHANNEL_TEXT[updates[0]?.channel ?? 'stable'].branch
   return [
-    `其他分支有新版本（当前安装 ${getInstallState().branch ?? '未知分支'}：${localVersion}）`,
+    `其他分支有新版本（当前安装 ${getInstallState().branch ?? '本地版（无分支）'}：${localVersion}）`,
     ...updates.map(({ channel, version }) => channel === 'beta'
       ? `· ${CHANNEL_TEXT.beta.label}（dev 源码分支，需自行构建）：${version}`
       : `· ${CHANNEL_TEXT[channel].label}（${CHANNEL_TEXT[channel].branch}）：${version}`),
@@ -194,12 +193,14 @@ const buildCrossChannelNotice = (localVersion: string, updates: CrossChannelUpda
 const buildUpdateHelpData = () => {
   const install = getInstallState()
   const remote = getUpdateState()
-  const status: 'update' | 'latest' | 'unknown' = remote.remoteVersion === null
-    ? 'unknown'
-    : remote.hasUpdate ? 'update' : 'latest'
+  const releaseType = getReleaseChannel()
+  // 本地版的状态文件里本来就没有 remoteVersion，按「尚未检查」印会让检查过的用户也一直看到这句
+  const status: 'update' | 'latest' | 'unknown' | 'local' = releaseType === 'Local'
+    ? 'local'
+    : remote.remoteVersion === null ? 'unknown' : remote.hasUpdate ? 'update' : 'latest'
   return {
     currentVersion: Version.version,
-    releaseType: getReleaseChannel(),
+    releaseType,
     install: {
       branch: install.branch,
       dirty: install.dirty,
@@ -316,7 +317,9 @@ export class kkkUpdate extends plugin<'message'> {
     if (result.status === 'update' || result.status === 'locked') {
       await e.reply!(await buildUpdateNotice(result))
     } else if (result.status === 'latest') {
-      await e.reply!(`当前已是最新版本 ${result.localVersion}`)
+      await e.reply!(result.channel === 'Local'
+        ? '当前是本地版（读不到安装分支），没有对应的发布渠道可比，只检查额外订阅的渠道'
+        : `当前已是最新版本 ${result.localVersion}`)
     } else {
       await e.reply!(`检查更新失败：${result.reason ?? '未知原因'}`)
     }

@@ -69,7 +69,8 @@ export const UpdateHelp: React.FC<PosterProps<UpdateHelpData>> = (props) => {
   const remoteView = {
     update: { dot: palette.success, text: '有新版本可更新' },
     latest: { dot: palette.faint, text: '已是最新' },
-    unknown: { dot: palette.faint, text: '尚未检查过远端' }
+    unknown: { dot: palette.faint, text: '尚未检查过远端' },
+    local: { dot: palette.faint, text: '本地版不比对远端版本' }
   }[data.remote.status]
 
   // null 不等于「干净 / 与远端一致」，三种取值各自成行：把探测失败并进「干净」会把本地改动说成稳定版
@@ -137,14 +138,12 @@ export const UpdateHelp: React.FC<PosterProps<UpdateHelpData>> = (props) => {
             <span className="h-3 w-3 rounded-full" style={{ background: palette.accentText }} />
             <span className="whitespace-nowrap text-[24px] font-bold tracking-[0.28em] text-foreground/44">更新面板 · UPDATE PANEL</span>
           </div>
-          {data.releaseType && (
-            <span
-              className="whitespace-nowrap rounded-full border px-6 py-2 text-[22px] font-bold tracking-[0.14em]"
-              style={{ borderColor: palette.pillBorder, background: palette.pillBg, color: palette.pillText }}
-            >
-              {RELEASE_TYPE_LABEL[data.releaseType]}
-            </span>
-          )}
+          <span
+            className="whitespace-nowrap rounded-full border px-6 py-2 text-[22px] font-bold tracking-[0.14em]"
+            style={{ borderColor: palette.pillBorder, background: palette.pillBg, color: palette.pillText }}
+          >
+            {RELEASE_TYPE_LABEL[data.releaseType]}
+          </span>
         </header>
 
         {/* Hero：左主标题、右当前安装版本 */}
@@ -252,7 +251,7 @@ export const UpdateHelp: React.FC<PosterProps<UpdateHelpData>> = (props) => {
 
           <div className="mt-16 flex flex-col gap-2 whitespace-nowrap font-mono text-[22px] font-semibold text-foreground/28">
             <span>本面板不联网，远端版本取自上一次 #kkk检查更新 的结果</span>
-            <span>发布通道只看跟踪分支；工作区改动与未推送的提交记在页脚版本号的后缀上</span>
+            <span>发布通道只看跟踪分支，读不到分支时为本地版；工作区改动与未推送的提交记在页脚版本号的后缀上</span>
           </div>
         </section>
       </main>

@@ -87,12 +87,12 @@ describe('git 安装的发布渠道', () => {
     expect(channel.getReleaseChannel()).toBe(expected)
   })
 
-  it('git 安装但分支读不到（无 upstream、分离 HEAD、无构建元数据）时渠道缺席', () => {
+  it('git 安装但分支读不到（无 upstream、分离 HEAD、无构建元数据）时为本地版', () => {
     gitOutput.set('rev-parse --abbrev-ref --symbolic-full-name @{upstream}', null)
     gitOutput.set('rev-parse --abbrev-ref HEAD', 'HEAD')
 
     expect(channel.getInstallState()).toEqual({ branch: null, dirty: false, ahead: null, source: 'git' })
-    expect(channel.getReleaseChannel()).toBeUndefined()
+    expect(channel.getReleaseChannel()).toBe('Local')
   })
 })
 
@@ -102,8 +102,8 @@ describe('元数据安装的发布渠道', () => {
     { name: 'preview 元数据即使无法探测干净度也保持 Preview', bakedBranch: 'preview', branch: 'preview', expected: 'Preview' },
     { name: 'dev 元数据保持 Dev', bakedBranch: 'dev', branch: 'dev', expected: 'Dev' },
     { name: '未知分支元数据归为 Dev', bakedBranch: 'feature/cleanup', branch: 'feature/cleanup', expected: 'Dev' },
-    { name: '构建时未识别分支时渠道缺席', bakedBranch: 'unknown', branch: null, expected: undefined },
-    { name: '缺少构建元数据时渠道缺席', bakedBranch: null, branch: null, expected: undefined }
+    { name: '构建时未识别分支时为本地版', bakedBranch: 'unknown', branch: null, expected: 'Local' },
+    { name: '缺少构建元数据时为本地版', bakedBranch: null, branch: null, expected: 'Local' }
   ])('$name', ({ bakedBranch, branch, expected }) => {
     doubles.existsSync.mockReturnValue(false)
     doubles.getBuildMetadata.mockReturnValue(bakedBranch === null ? null : { ...bakedMetadata, branch: bakedBranch })
@@ -128,12 +128,29 @@ describe('resolveChannel 的分支归一化与守卫', () => {
     { branch: 'DeV', expected: 'Dev' },
     { branch: 'feature/cleanup', expected: 'Dev' },
     { branch: 'unknown', expected: 'Dev' },
-    { branch: '', expected: 'Dev' },
-    { branch: null, expected: 'Dev' },
+    { branch: '', expected: 'Local' },
+    { branch: null, expected: 'Local' },
     { branch: 'constructor', expected: 'Dev' },
     { branch: 'ConStructor', expected: 'Dev' },
     { branch: '__proto__', expected: 'Dev' }
   ])('分支 $branch 解析为 $expected', ({ branch, expected }) => {
     expect(channel.resolveChannel(branch)).toBe(expected)
+  })
+})
+
+describe('getReleaseChannel 与 resolveChannel 同口径', () => {
+  // 期望值写字面量：两边各自算对才绿，不能只比两者相等（一起错也相等）
+  it.each<{ name: string, upstream: string | null, head: string, expected: ReleaseChannel }>([
+    { name: '跟踪 master', upstream: 'origin/master', head: 'master', expected: 'Stable' },
+    { name: '跟踪 preview', upstream: 'origin/preview', head: 'preview', expected: 'Preview' },
+    { name: '跟踪 fork 分支', upstream: 'fork/feature/x', head: 'feature/x', expected: 'Dev' },
+    { name: '分离 HEAD 且没有 upstream', upstream: null, head: 'HEAD', expected: 'Local' }
+  ])('$name 时两者都是 $expected', ({ upstream, head, expected }) => {
+    gitOutput.set('rev-parse --abbrev-ref --symbolic-full-name @{upstream}', upstream)
+    gitOutput.set('rev-parse --abbrev-ref HEAD', head)
+    if (upstream) gitOutput.set(`rev-list --count ${upstream}..HEAD`, '0')
+
+    expect(channel.getReleaseChannel()).toBe(expected)
+    expect(channel.resolveChannel(channel.getInstallState().branch)).toBe(expected)
   })
 })

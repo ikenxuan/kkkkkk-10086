@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import fs from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { UpdateNotifyChannel } from '../../src/types/config'
+
 /**
  * `utils/diagnostics/update-check.ts` 的行为护栏。
  *
@@ -27,8 +29,8 @@ vi.mock('node:child_process', () => ({
   execFile: childProcessMock.execFile
 }))
 
-// 状态文件的落点由 DataPath 决定，指到临时目录，别污染真的 data/
-const dirMock = vi.hoisted(() => ({ DataPath: '', PluginPath: 'C:/yunzai/plugins/kkkkkk-10086' }))
+// 状态文件的落点由 DataPath 决定，指到临时目录，别污染真的 data/；ClientPath 只给 `{ url }` 那条用例里真的 Version 求值用
+const dirMock = vi.hoisted(() => ({ DataPath: '', PluginPath: 'C:/yunzai/plugins/kkkkkk-10086', ClientPath: '' }))
 
 vi.mock('../../src/dir', () => dirMock)
 
@@ -42,12 +44,20 @@ vi.mock('../../src/module/tooling/release-channel', async importOriginal => ({
   getInstallState: releaseChannelMock.getInstallState
 }))
 
-// Version.version 真去读 package.json（还有宿主根那份），这里按用例需要摆本地版本号
-const versionMock = vi.hoisted(() => ({ value: '2.41.0' }))
+// Version.version 真去读 package.json（还有宿主根那份），这里按用例需要摆本地版本号；repository 记读取次数，压缩包本地版要断言订阅为空时没读它
+const versionMock = vi.hoisted(() => ({
+  value: '2.41.0',
+  repository: (): string | null => null,
+  repositoryReads: 0
+}))
 
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
     get version () { return versionMock.value },
+    get repository () {
+      versionMock.repositoryReads++
+      return versionMock.repository()
+    },
     pluginName: 'kkkkkk-10086',
     pluginPath: 'C:/yunzai/plugins/kkkkkk-10086',
     BotName: 'TRSS-Yunzai',
@@ -88,7 +98,7 @@ const readState = (): Record<string, unknown> =>
  * 按 git 参数摆好每条命令的结果。
  *
  * `null` 表示那条命令失败（execFile 回调收到 error），被测代码据此降级。
- * 匹配只看参数首词加特征：`fetch` / `rev-parse` / `show` / `ls-remote` 四条就够。
+ * 匹配看参数首词：`fetch` / `rev-parse` / `show` / `remote`；`ls-remote` 按包含判，压缩包那条前面带着 `-c credential.helper=`。
  * `lsRemote` 不传时那条命令也按失败处理，跨渠道发现为空、lag 退回保底值。
  */
 const stubGit = (responses: {
@@ -96,6 +106,7 @@ const stubGit = (responses: {
   fetch?: string | null
   show?: string | null
   lsRemote?: string | null
+  remote?: string | null
 }): void => {
   childProcessMock.execFile.mockImplementation((
     _file: string,
@@ -107,7 +118,8 @@ const stubGit = (responses: {
       if (args[0] === 'rev-parse') return responses.upstream
       if (args[0] === 'fetch') return responses.fetch
       if (args[0] === 'show') return responses.show
-      if (args[0] === 'ls-remote') return responses.lsRemote
+      if (args[0] === 'remote') return responses.remote
+      if (args.includes('ls-remote')) return responses.lsRemote
       return null
     }
     const value = pick()
@@ -149,12 +161,15 @@ beforeEach(() => {
     branch: 'master', dirty: false, ahead: 0, source: 'git'
   })
   versionMock.value = '2.41.0'
+  versionMock.repository = () => null
+  versionMock.repositoryReads = 0
   resetUpdateStateCache()
   fs.rmSync(join(tempRoot, 'update-check'), { recursive: true, force: true })
 })
 
 afterEach(() => {
   resetUpdateStateCache()
+  vi.unstubAllEnvs()
 })
 
 describe('isSemverGreater', () => {
@@ -264,7 +279,7 @@ describe('checkRemoteVersion', () => {
 
     // ls-remote 没摆（按失败处理）：跨渠道为空、lag 只剩远端自己那 1 个；订阅为空所以不报 crossChannelError
     expect(result).toEqual({
-      status: 'update', localVersion: '2.41.0', remoteVersion: '2.42.0', lagVersionCount: 1, crossChannel: []
+      status: 'update', localVersion: '2.41.0', remoteVersion: '2.42.0', lagVersionCount: 1, crossChannel: [], channel: 'Stable'
     })
     expect(readState()).toMatchObject({
       remoteVersion: '2.42.0',
@@ -664,5 +679,215 @@ describe('checkRemoteVersion 的 lagVersionCount', () => {
     stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0'), lsRemote: tagList(...TAGS) })
 
     expect((await checkRemoteVersion(['rc'])).lagVersionCount).toBe(0)
+  })
+})
+
+/** 每次 execFile 收到的 git 参数 */
+const gitArgs = (): string[][] => childProcessMock.execFile.mock.calls.map(call => call[1] as string[])
+
+/** 读不到安装分支的那种安装：git 克隆在分离 HEAD 上，或压缩包没烘分支 */
+const installLocal = (source: 'git' | 'metadata'): void => {
+  releaseChannelMock.getInstallState.mockReturnValue({ branch: null, dirty: source === 'git' ? false : null, ahead: null, source })
+}
+
+describe('checkRemoteVersion 的本地版（git 安装）', () => {
+  it('订阅为空：只起 rev-parse 一个 git 进程，照样写状态文件且不带 remoteVersion', async () => {
+    installLocal('git')
+    stubGit({ upstream: null, remote: 'origin', lsRemote: tagList('2.42.0') })
+
+    const result = await checkRemoteVersion()
+
+    expect(gitArgs()).toEqual([['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']])
+    expect(result).toEqual({ status: 'latest', localVersion: '2.41.0', remoteVersion: null, lagVersionCount: 0, crossChannel: [], channel: 'Local' })
+    expect(fs.existsSync(statePath())).toBe(true)
+    expect(readState()).not.toHaveProperty('remoteVersion')
+    expect(readState()).toMatchObject({ localVersion: '2.41.0', locks: {} })
+  })
+
+  it('订阅 stable：ls-remote 打 origin，tag 只和本地比，lag 恒为 0', async () => {
+    installLocal('git')
+    stubGit({ upstream: null, remote: 'gitee\norigin', lsRemote: tagList('2.40.0', '2.42.0', '2.42.1-rc.3') })
+
+    const result = await checkRemoteVersion(['stable'])
+
+    expect(gitArgs()).toContainEqual(['ls-remote', '--tags', '--refs', 'origin'])
+    expect(gitArgs().map(args => args[0])).not.toContain('fetch')
+    expect(gitArgs().map(args => args[0])).not.toContain('show')
+    expect(result).toEqual({
+      status: 'latest',
+      localVersion: '2.41.0',
+      remoteVersion: null,
+      lagVersionCount: 0,
+      crossChannel: [{ channel: 'stable', version: '2.42.0', status: 'update' }],
+      channel: 'Local'
+    })
+    expect(readState().locks).toEqual({ stable: '2.42.0' })
+  })
+
+  it('remote 列表里没有 origin 时取第一行', async () => {
+    installLocal('git')
+    stubGit({ upstream: null, remote: 'gitee\nfork', lsRemote: '' })
+
+    await checkRemoteVersion(['stable'])
+
+    expect(gitArgs()).toContainEqual(['ls-remote', '--tags', '--refs', 'gitee'])
+  })
+
+  it('ls-remote 不改环境变量：remote 是用户自己配的', async () => {
+    installLocal('git')
+    stubGit({ upstream: null, remote: 'origin', lsRemote: '' })
+
+    await checkRemoteVersion(['stable'])
+
+    const call = childProcessMock.execFile.mock.calls.find(item => (item[1] as string[]).includes('ls-remote'))
+    expect(call?.[2]).not.toHaveProperty('env')
+  })
+
+  it.each([
+    ['remote 列表为空', '', '没有可查询的远端'],
+    ['git remote 失败', null, '没有可查询的远端'],
+    ['ls-remote 失败', 'origin', 'git ls-remote 失败，网络或凭据问题']
+  ] as Array<[string, string | null, string]>)('有订阅但%s：给 crossChannelError，status 仍是 latest', async (_name, remote, error) => {
+    installLocal('git')
+    stubGit({ upstream: null, remote, lsRemote: null })
+
+    const result = await checkRemoteVersion(['stable'])
+
+    expect(result).toMatchObject({ status: 'latest', crossChannel: [], crossChannelError: error, channel: 'Local' })
+    expect(readState()).not.toHaveProperty('remoteVersion')
+  })
+})
+
+describe('checkRemoteVersion 的本地版（压缩包安装）', () => {
+  it('订阅为空：一个 git 进程都不起、不读 repository，照样写状态文件且不带 remoteVersion', async () => {
+    installLocal('metadata')
+    versionMock.repository = () => 'https://github.com/OduckO/kkkkkk-10086.git'
+    // 摆好 ls-remote 的结果：真去查了也会立刻返回，断言报的是「起了进程」而不是超时
+    stubGit({ lsRemote: tagList('2.42.0') })
+
+    const result = await checkRemoteVersion()
+
+    expect(childProcessMock.execFile).not.toHaveBeenCalled()
+    expect(versionMock.repositoryReads).toBe(0)
+    expect(result).toMatchObject({ status: 'latest', remoteVersion: null, lagVersionCount: 0, crossChannel: [], channel: 'Local' })
+    expect(fs.existsSync(statePath())).toBe(true)
+    expect(readState()).not.toHaveProperty('remoteVersion')
+  })
+
+  it('订阅 stable：按仓库地址 ls-remote，清掉凭据助手、禁止终端提问，环境变量是合并不是替换', async () => {
+    installLocal('metadata')
+    versionMock.repository = () => 'https://github.com/OduckO/kkkkkk-10086.git'
+    vi.stubEnv('KKK_PROBE', '1')
+    stubGit({ lsRemote: tagList('2.42.0') })
+
+    const result = await checkRemoteVersion(['stable'])
+
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1)
+    const [, args, options] = childProcessMock.execFile.mock.calls[0] as [string, string[], { env?: Record<string, string | undefined>, timeout?: number }]
+    expect(args).toEqual(['-c', 'credential.helper=', 'ls-remote', '--tags', '--refs', 'https://github.com/OduckO/kkkkkk-10086.git'])
+    expect(options.env?.GIT_TERMINAL_PROMPT).toBe('0')
+    // 替换掉 process.env 的话 PATH 也一起没了；Windows 上键名是 Path，所以拿自己塞的探针变量判
+    expect(options.env?.KKK_PROBE).toBe('1')
+    expect(options.timeout).toBe(30_000)
+    expect(result).toMatchObject({ status: 'latest', crossChannel: [{ channel: 'stable', version: '2.42.0', status: 'update' }], channel: 'Local' })
+    expect(result).not.toHaveProperty('crossChannelError')
+  })
+
+  it.each([
+    ['ssh 地址', 'git@github.com:OduckO/kkkkkk-10086.git'],
+    ['http 地址', 'http://github.com/OduckO/kkkkkk-10086.git'],
+    ['缺 repository 字段', null]
+  ] as Array<[string, string | null]>)('repository 是%s时不起 git，给 crossChannelError', async (_name, repository) => {
+    installLocal('metadata')
+    versionMock.repository = () => repository
+    stubGit({ lsRemote: '' })
+
+    const result = await checkRemoteVersion(['stable'])
+
+    expect(childProcessMock.execFile).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ status: 'latest', crossChannel: [], crossChannelError: 'package.json 里没有可用的 https 仓库地址', channel: 'Local' })
+  })
+
+  it('repository 写成 `{ url }` 也认（走真的 Version 读 package.json）', async () => {
+    const pkgRoot = join(tempRoot, 'pkg-url-shape')
+    fs.mkdirSync(pkgRoot, { recursive: true })
+    fs.writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({
+      name: 'kkkkkk-10086',
+      version: '2.41.0',
+      repository: { type: 'git', url: 'https://github.com/OduckO/kkkkkk-10086.git' }
+    }), 'utf8')
+    const savedPluginPath = dirMock.PluginPath
+    dirMock.PluginPath = pkgRoot
+    dirMock.ClientPath = pkgRoot
+    let repository: string | null
+    try {
+      const real = await vi.importActual<typeof import('../../src/module/utils/diagnostics/Version')>('../../src/module/utils/diagnostics/Version')
+      repository = real.default.repository
+    } finally {
+      dirMock.PluginPath = savedPluginPath
+    }
+    versionMock.repository = () => repository
+    installLocal('metadata')
+    stubGit({ lsRemote: '' })
+
+    const result = await checkRemoteVersion(['stable'])
+
+    expect(repository).toBe('https://github.com/OduckO/kkkkkk-10086.git')
+    expect(gitArgs()).toEqual([['-c', 'credential.helper=', 'ls-remote', '--tags', '--refs', 'https://github.com/OduckO/kkkkkk-10086.git']])
+    expect(result).not.toHaveProperty('crossChannelError')
+  })
+})
+
+describe('checkRemoteVersion 的本地版：锁与旧值', () => {
+  it.each([
+    ['订阅为空', []],
+    ['订阅 stable', ['stable']]
+  ] as Array<[string, UpdateNotifyChannel[]]>)('%s：旧单锁原样写回，旧 remoteVersion 清掉，页脚熄灭', async (_name, subscribed) => {
+    writeState({ remoteVersion: '2.42.0', localVersion: '2.41.0', checkedAt: 1, lockedVersion: '2.41.0' })
+    installLocal('git')
+    stubGit({ upstream: null, remote: 'origin', lsRemote: tagList('2.41.0') })
+    // 复现前提：换成本地版之前留下的远端版本让页脚亮着
+    expect(getUpdateState().hasUpdate).toBe(true)
+
+    await checkRemoteVersion(subscribed)
+
+    resetUpdateStateCache()
+    expect(readState().lockedVersion).toBe('2.41.0')
+    expect(readState()).not.toHaveProperty('remoteVersion')
+    expect(getUpdateState().hasUpdate).toBe(false)
+  })
+})
+
+describe('checkRemoteVersion 按当轮 upstream 判自家渠道', () => {
+  it('缓存说 master、当轮 upstream 是 origin/preview：按 rc 算', async () => {
+    installOn('master')
+    versionMock.value = '2.41.1-rc.16'
+    stubGit({ upstream: 'origin/preview', fetch: '', show: remotePkg('2.41.1-rc.17') })
+
+    const result = await checkRemoteVersion()
+
+    expect(result).toMatchObject({ status: 'update', remoteVersion: '2.41.1-rc.17', channel: 'Preview' })
+    expect(readState().locks).toEqual({ rc: '2.41.1-rc.17' })
+  })
+
+  it('缓存的分支是 null、当轮读到 origin/master：照常 fetch，按 Stable 算，不走本地版', async () => {
+    installLocal('git')
+    stubGit({ upstream: 'origin/master', fetch: '', show: remotePkg('2.42.0') })
+
+    const result = await checkRemoteVersion()
+
+    expect(gitArgs()).toContainEqual(['fetch', '--quiet', 'origin', 'master'])
+    expect(result).toMatchObject({ status: 'update', remoteVersion: '2.42.0', channel: 'Stable' })
+    expect(readState()).toMatchObject({ remoteVersion: '2.42.0', locks: { stable: '2.42.0' } })
+  })
+
+  it('upstream 是 `origin/`（分支名为空）时报 unknown，不 fetch', async () => {
+    stubGit({ upstream: 'origin/', fetch: '', show: remotePkg('2.42.0') })
+
+    const result = await checkRemoteVersion()
+
+    expect(result).toMatchObject({ status: 'unknown', reason: '认不出 upstream 的形状：origin/', channel: 'Local' })
+    expect(gitArgs()).toHaveLength(1)
+    expect(fs.existsSync(statePath())).toBe(false)
   })
 })

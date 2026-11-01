@@ -8,7 +8,7 @@
  * `checkedAt` 是**已经格式化好的展示文本**（`zh-CN` + `hour12:false` 的 Intl 输出形状），
  * 不是 ISO 串也不是毫秒数：模板拿到就直接排版，不做二次解析。
  *
- * 每条的 `releaseType` 都和 `install.branch` 自洽（`getReleaseChannel` 的映射，分支为 null 时不带 `releaseType`）——
+ * 每条的 `releaseType` 都和 `install.branch` 自洽（`getReleaseChannel` 的映射，分支为 null 时是 `Local`）——
  * 编一个分支叫 master 却标成开发版的组合，面板上看不出异常，却会让人按错的前提读排版。
  *
  * 刻意不用上游的 `defineMock`、导出名带 `otherUpdateHelp` 前缀，原因同
@@ -68,10 +68,11 @@ export const otherUpdateHelpDevDirty: UpdateHelpData = {
  *
  * `release-channel.ts:131` 在这条路上把 `dirty` / `ahead` 都写成 `null`，分支再读不到
  * 就全线兜底 —— 「安装来源」四行里有三行是占位文案，是这一段排版的最坏情况。
- * 分支读不到时渠道也缺席，徽章不显示。
+ * 分支读不到时渠道是本地版，远端状态走 `local`，不比对远端版本。
  */
 export const otherUpdateHelpArchive: UpdateHelpData = {
   currentVersion: '2.40.0',
+  releaseType: 'Local',
   install: {
     branch: null,
     dirty: null,
@@ -79,15 +80,16 @@ export const otherUpdateHelpArchive: UpdateHelpData = {
     source: 'metadata'
   },
   remote: {
-    status: 'latest',
-    version: '2.40.0',
+    status: 'local',
+    version: null,
     checkedAt: '2026/10/14 23:58:01'
   }
 }
 
-// git 安装但分支读不到（分离 HEAD 且没有 upstream 与构建元数据）：干净度测得出、渠道缺席，徽章不显示
+// git 安装但分支读不到（分离 HEAD 且没有 upstream 与构建元数据）：干净度测得出，渠道是本地版
 export const otherUpdateHelpChannelUnknown: UpdateHelpData = {
   currentVersion: '2.40.0',
+  releaseType: 'Local',
   install: {
     branch: null,
     dirty: false,
@@ -95,8 +97,8 @@ export const otherUpdateHelpChannelUnknown: UpdateHelpData = {
     source: 'git'
   },
   remote: {
-    status: 'latest',
-    version: '2.40.0',
+    status: 'local',
+    version: null,
     checkedAt: '2026/10/14 23:58:01'
   }
 }
