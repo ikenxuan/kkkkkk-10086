@@ -1,5 +1,5 @@
 /* eslint-disable indent */
-import { Base, Render, Config, Networks, mergeFile, Common, baseHeaders, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent } from '@/module/utils/index'
+import { Base, Render, Config, Networks, mergeFile, Common, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent } from '@/module/utils/index'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { burnDanmaku } from '@/module/platform/common/danmaku'
 import { checkCk, genParams } from '@/module/platform/bilibili/gen-params'
@@ -456,44 +456,35 @@ export class Bilibili extends Base {
   }
 
   /**
+   * 按 6 分钟一段并发取 protobuf 分段弹幕；时长缺失或为 0 时只取第一段（上游此时一段都不取）。
    * @param cid - 视频 cid
    * @param duration - 视频时长，单位秒
-   * @returns 弹幕列表；进度超过 duration 的条目已丢弃，取数失败返回空数组
+   * @returns 弹幕列表；进度超过 duration 的条目已丢弃，单段失败只丢那一段，整体失败返回空数组
    */
   async fetchVideoDanmakuList (cid: number | string, duration: number): Promise<BilibiliDanmakuItem[]> {
     try {
       if (!cid) return []
-      const xml = await new Networks({
-        url: `https://comment.bilibili.com/${cid}.xml`,
-        headers: {
-          ...baseHeaders,
-          Referer: `https://www.bilibili.com/video/${cid}`,
-          Cookie: Config.cookies.bilibili || ''
-        }
-      }).getData()
+      const segmentCount = duration > 0 ? Math.ceil(duration / 360) : 1
+      const segments = await Promise.all(Array.from({ length: segmentCount }, (_, i) =>
+        this.amagi.bilibili.fetchVideoDanmaku({ cid: Number(cid), segment_index: i + 1 }, buildAmagiRequestConfig())
+          .then(res => res.data.elems ?? [])
+          .catch(() => [])
+      ))
 
-      const text = typeof xml === 'string' ? xml : String(xml)
       const list: BilibiliDanmakuItem[] = []
-      const regex = /<d\s+p="([^"]+)">([\s\S]*?)<\/d>/g
-      let match
-      while ((match = regex.exec(text))) {
-        const p = (match[1] || '').split(',')
-        const seconds = Number(p[0] || 0)
-        if (duration && seconds > duration) continue
+      for (const elem of segments.flat()) {
+        const progress = Math.max(0, Number(elem.progress) || 0)
+        if (duration && progress > duration * 1000) continue
+        // protobuf 解码开了 defaults，缺的 mode / fontsize 会是 0，所以用 ||；颜色 0 是真黑色，只补缺键
         list.push({
-          progress: Math.max(0, seconds * 1000),
-          mode: Number(p[1] || 1),
-          fontsize: Number(p[2] || 25),
-          color: Number(p[3] || 16777215),
-          content: (match[2] || '')
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&amp;/g, '&')
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
+          progress,
+          mode: Number(elem.mode || 1),
+          fontsize: Number(elem.fontsize || 25),
+          color: Number(elem.color ?? 16777215),
+          content: String(elem.content ?? '')
         })
       }
-      kkkLogger.debug(`[B站] 获取到 ${list.length} 条弹幕`)
+      kkkLogger.debug(`[B站] 获取到 ${list.length} 条弹幕（${segmentCount} 个分段）`)
       return list
     } catch (error) {
       kkkLogger.warn('[B站] 获取弹幕失败，将发送原视频', error)
