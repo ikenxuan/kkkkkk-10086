@@ -12,7 +12,7 @@ import { SUPPORTED_PLATFORM_REGISTRY, buildPlatformRoutePattern } from '@/module
 import { isRecord } from '@/module/utils/primitives/record'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
-import { loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
+import { QR_SCAN_MAX_EDGE, loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
 
 interface VideoPreview {
   /** 对外寻址用的随机令牌：预览页、视频流、SSE 都只认它；磁盘文件名可被枚举或泄露（作品标题、日志），不作寻址句柄 */
@@ -28,8 +28,6 @@ interface VideoPreview {
 // 与宿主 rule[] 同一套路由粗筛，平台开关不在这里看：引用/二维码只判「像不像可解析内容」，真正的判定在解析入口
 const supportedLinkPatterns = SUPPORTED_PLATFORM_REGISTRY.map(buildPlatformRoutePattern)
 const hasSupportedLink = (text: string): boolean => supportedLinkPatterns.some(pattern => pattern.test(text))
-/** 扫码前的长边上限：再缩到 1024 时 400 px 的码就认不出了 */
-const QR_SCAN_MAX_EDGE = 1600
 
 /**
  * 判断 URL 是否可安全拉取：仅允许 http(s)，且主机不是本机/内网地址。

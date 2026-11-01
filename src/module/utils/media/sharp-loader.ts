@@ -8,6 +8,8 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 /** 签名 8 + IHDR 长度 4 + 类型 4 + 内容 13 + CRC 4 */
 const PNG_HEADER_LENGTH = 33
 const MAX_PNG_DIMENSION = 2 ** 31 - 1
+/** 扫码前的长边上限：再缩到 1024 时 400 px 的码就认不出了 */
+export const QR_SCAN_MAX_EDGE = 1600
 
 let pending: Promise<typeof Sharp | null> | undefined
 
@@ -25,7 +27,7 @@ export const loadSharp = (): Promise<typeof Sharp | null> => {
     try {
       return (await import('sharp')).default
     } catch (error: unknown) {
-      kkkLogger.warn(`[sharp] 加载失败，本次运行内依赖 sharp 的图片处理（长图分片、格式转换、大图二维码识别等）停用，图片照常整张发送：${getErrorMessage(error)}`)
+      kkkLogger.warn(`[sharp] 加载失败，本次运行内长图分片、JPEG 转 PNG、非 PNG 成图的尺寸日志与非 PNG 或超过 ${QR_SCAN_MAX_EDGE} 像素图片的二维码识别停用，图片照常整张发送：${getErrorMessage(error)}`)
       return null
     }
   })()
