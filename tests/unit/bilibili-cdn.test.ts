@@ -150,6 +150,7 @@ const HOST_CLASSIFICATION = [
   { host: 'upos-tf-all-tx.bilivideo.com', pcdn: false, provincial: false, upos: true },
   { host: 'cn-hk-eq-bcache-01.bilivideo.com', pcdn: false, provincial: true, upos: false },
   { host: 'xy118x112x24x18xy.mcdn.bilivideo.cn', pcdn: true, provincial: false, upos: false },
+  { host: 'xy183x59x212x21xy.mcdn.bilivideo.com', pcdn: true, provincial: false, upos: false },
   { host: '443-915-1740.szbdyd.com', pcdn: true, provincial: false, upos: false },
   { host: 'upos-sz-mirrorali.bilivideo.com', pcdn: false, provincial: false, upos: true },
   { host: 'cn-hbyc-cmcc-01-05.bilivideo.com', pcdn: false, provincial: true, upos: false },
@@ -181,6 +182,12 @@ describe('isBilibiliPcdnUrl', () => {
   it('认出两个 PCDN 域', () => {
     expect(isBilibiliPcdnUrl(mcdn())).toBe(true)
     expect(isBilibiliPcdnUrl(szbdyd('upos-sz-mirrorhwo1.bilivideo.com'))).toBe(true)
+  })
+
+  it('mcdn 的 .com 后缀同样是 PCDN（上游 1c64ace1 / #370）', () => {
+    expect(isBilibiliPcdnUrl('https://xy1x2x3x4xy.mcdn.bilivideo.com:4483/upgcxcode/x.m4s')).toBe(true)
+    // 点边界：`notmcdn.bilivideo.com` 是另一个域
+    expect(isBilibiliPcdnUrl('https://notmcdn.bilivideo.com/x.m4s')).toBe(false)
   })
 
   it('公网镜像和省级节点都不算 PCDN', () => {
@@ -578,6 +585,12 @@ describe('pickBilibiliStreamUrl', () => {
     expect(pickBilibiliStreamUrl({ base_url: mcdn(), backup_url: [backup] })).toBe(backup)
   })
 
+  it('base_url 指到 mcdn.bilivideo.com 时同样挑 backup_url 里的 upos 直连', () => {
+    const backup = upos('bd')
+
+    expect(pickBilibiliStreamUrl({ base_url: onHost('xy1x2x3x4xy.mcdn.bilivideo.com'), backup_url: [backup] })).toBe(backup)
+  })
+
   it('裸 IP / gotcha 节点同样算 PCDN，不会被当成直连地址挑走', () => {
     const backup = upos('bd')
 
@@ -623,6 +636,14 @@ describe('collectBilibiliStreamUrls', () => {
     expect(result[0]).toBe(upos('cos'))
     expect(result).toContain(mcdn())
     expect(result[result.length - 1]).toBe(mcdn())
+  })
+
+  it('auto：mcdn.bilivideo.com 与 .cn 一样垫底，upos 直连排第一', () => {
+    const pcdnCom = onHost('xy1x2x3x4xy.mcdn.bilivideo.com')
+    const result = collectBilibiliStreamUrls({ base_url: pcdnCom, backup_url: [upos('cos')] })
+
+    expect(result[0]).toBe(upos('cos'))
+    expect(result[result.length - 1]).toBe(pcdnCom)
   })
 
   it('origin：一个字都不改，只去重', () => {

@@ -120,7 +120,7 @@ export const bilibili: GuobaSchema[] = [
     option('自动', 'auto'),
     option('只用接口原地址', 'origin'),
     option('强制改写到镜像站', 'mirror')
-  ], '决定要不要把播放地址的主机名改写到公网 upos 镜像站。改写只换主机名，路径与鉴权参数原样保留（B站 的签名按路径签发，跨镜像站通用）。auto：接口给的地址优先，只在它指向 PCDN（mcdn.bilivideo.cn / szbdyd.com）时才补上改写地址当备用；origin：一个字都不改；mirror：一律先试镜像站，接口原地址退居备用。挂代理或在境外机器上跑的话 PCDN 域名解析不出来（getaddrinfo ENOTFOUND），选 mirror；本来就国内直连、PCDN 反而更快的环境选 origin'),
+  ], '决定要不要把播放地址的主机名改写到公网 upos 镜像站。改写只换主机名，路径与鉴权参数原样保留（B站 的签名按路径签发，跨镜像站通用）。auto：接口给的地址优先，只在它指向 PCDN（mcdn.bilivideo.cn / mcdn.bilivideo.com / szbdyd.com）时才补上改写地址当备用；origin：一个字都不改；mirror：一律先试镜像站，接口原地址退居备用。挂代理或在境外机器上跑的话 PCDN 域名解析不出来（getaddrinfo ENOTFOUND），选 mirror；本来就国内直连、PCDN 反而更快的环境选 origin'),
   sw('bilibili.bilibiliCdnProbe', 'CDN 测速自动选路', '下载前实测各候选地址再挑快的那个。测的是「首字节 + 一小段实际传输」而不是 ping：被限速的节点握手往往很快，只有真拉一段数据才分得出 0.1MB/s 和 10MB/s。每个地址最多 5 秒、只下 64KB，多个地址并发测，所以总耗时约等于最慢那个；结果按主机名缓存 10 分钟，接下来十分钟内的其它作品都直接复用。默认开：关掉之后「随机撞到被限速的节点」只能靠一次真实失败换来经验，而那次失败在用户那边就是一次解析失败。代价是碰到没测过的主机时多等最多 5 秒，同一台主机只付一次'),
   ...danmakuSchemas('bilibili'),
 

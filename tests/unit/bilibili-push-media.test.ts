@@ -68,6 +68,8 @@ const mocks = vi.hoisted(() => ({
   getBilibiliDash: vi.fn(),
   dedupeBilibiliVideoStreams: vi.fn(),
   collectBilibiliStreamUrls: vi.fn(),
+  pickBilibiliStreamUrl: vi.fn(),
+  pickFirstBilibiliStreamUrl: vi.fn(),
   bilibiliProcessVideos: vi.fn(),
   getvideosize: vi.fn(),
   /** 阶段一 AV 的视频详情走模块级 fetcher（匿名取数），与阶段二的 io.amagi 不是同一个入口 */
@@ -123,7 +125,9 @@ vi.mock('../../src/module/platform/bilibili/shared/stream', () => ({
   getBilibiliDash: mocks.getBilibiliDash,
   getBilibiliPayload: mocks.getBilibiliPayload,
   dedupeBilibiliVideoStreams: mocks.dedupeBilibiliVideoStreams,
-  collectBilibiliStreamUrls: mocks.collectBilibiliStreamUrls
+  collectBilibiliStreamUrls: mocks.collectBilibiliStreamUrls,
+  pickBilibiliStreamUrl: mocks.pickBilibiliStreamUrl,
+  pickFirstBilibiliStreamUrl: mocks.pickFirstBilibiliStreamUrl
 }))
 
 vi.mock('../../src/module/platform/bilibili/shared/video-quality', () => ({
@@ -392,6 +396,9 @@ beforeEach(() => {
   mocks.dedupeBilibiliVideoStreams.mockImplementation((streams: unknown[]) => streams ?? [])
   // 默认原样透传 base_url；候选重排的用例自己改写
   mocks.collectBilibiliStreamUrls.mockImplementation((stream?: { base_url?: string }) => stream?.base_url ? [stream.base_url] : [])
+  // 标记值而非真实挑选逻辑：断言要分得清探测地址来自 pick* 还是裸读 base_url
+  mocks.pickBilibiliStreamUrl.mockReturnValue('picked-video')
+  mocks.pickFirstBilibiliStreamUrl.mockReturnValue('picked-audio')
   mocks.bilibiliProcessVideos.mockResolvedValue({
     videoList: [{ id: 80, base_url: 'https://cdn.example.com/v-picked.m4s' }],
     accept_description: ['高清 1080P'],
@@ -449,13 +456,15 @@ describe('B站视频动态的二次解析', () => {
         maxAutoVideoSize: 0
       },
       [{ id: 80, base_url: 'https://cdn.example.com/v-raw.m4s' }],
-      'https://cdn.example.com/a.m4s'
+      'picked-audio'
     )
-    expect(mocks.getvideosize).toHaveBeenCalledExactlyOnceWith(
-      'https://cdn.example.com/v-picked.m4s',
-      'https://cdn.example.com/a.m4s',
-      STAGE1_BVID
-    )
+    // 探测地址走 pick*：裸 base_url 可能是代理下解析不了的 PCDN，探测失败会被记成 0 而绕过 filelimit
+    expect(mocks.getvideosize).toHaveBeenCalledExactlyOnceWith('picked-video', 'picked-audio', STAGE1_BVID)
+    expect(mocks.pickBilibiliStreamUrl).toHaveBeenCalledExactlyOnceWith({ id: 80, base_url: 'https://cdn.example.com/v-picked.m4s' })
+    // 整个 audio 数组交给 pickFirst，由它逐路挑，而不是只看 [0]；只挑一次，否则 PCDN 告警会打两遍
+    const dash = mocks.getBilibiliDash.mock.results[0]?.value as { audio: unknown[] }
+    expect(mocks.pickFirstBilibiliStreamUrl).toHaveBeenCalledOnce()
+    expect(mocks.pickFirstBilibiliStreamUrl.mock.calls[0]?.[0]).toBe(dash.audio)
 
     expect(mocks.downloadFile).toHaveBeenCalledTimes(2)
     // 候选与 resource 键的形状都对齐解析侧 downloadMergedStream：`bili:<bvid>:video` / `:audio`

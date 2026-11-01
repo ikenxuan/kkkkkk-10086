@@ -99,7 +99,7 @@ videoCodec: h265
 
 # CDN 选择策略，可选值：auto / origin / mirror
 #
-# auto    默认。接口给的地址能用就用，只在它指到 PCDN（mcdn.bilivideo.cn / szbdyd.com）
+# auto    默认。接口给的地址能用就用，只在它指到 PCDN（mcdn.bilivideo.cn / mcdn.bilivideo.com / szbdyd.com）
 #         时才改写成公网镜像站。PCDN 的域名把节点 IP 编进了主机名，只在国内走运营商
 #         DNS 时解析得出来，挂代理或境外机器上一律 getaddrinfo ENOENT。
 # origin  完全信接口给的地址，一个字都不改。适合本来就在国内直连、PCDN 反而更快的环境。

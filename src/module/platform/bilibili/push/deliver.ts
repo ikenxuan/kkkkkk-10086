@@ -3,7 +3,7 @@ import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext
 import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardOriginalContent } from '@/module/platform/bilibili/shared/dynamic-info'
 import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bilibili/shared/dynamic-payload'
 import { bilibiliCdnHeaders } from '@/module/platform/bilibili/shared/cdn'
-import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliDash, getBilibiliPayload } from '@/module/platform/bilibili/shared/stream'
+import { collectBilibiliStreamUrls, dedupeBilibiliVideoStreams, getBilibiliDash, getBilibiliPayload, pickBilibiliStreamUrl, pickFirstBilibiliStreamUrl } from '@/module/platform/bilibili/shared/stream'
 import { bilibiliProcessVideos, getvideosize } from '@/module/platform/bilibili/shared/video-quality'
 import {
   applyBilibiliEmojiTable,
@@ -493,17 +493,18 @@ const parseDynamicMedia = async (
           const playUrlDash = getBilibiliDash(playUrlData)
           const simplify = dedupeBilibiliVideoStreams(playUrlDash.video)
           playUrlDash.video = simplify
+          const audioUrl = pickFirstBilibiliStreamUrl(playUrlDash.audio)
           const correctList = await bilibiliProcessVideos({
             accept_description: playUrlPayload.accept_description ?? [],
             bvid: ctx.dycrad.bvid,
             qn: Config.bilibili.push.pushVideoQuality,
             maxAutoVideoSize: Config.bilibili.push.pushMaxAutoVideoSize
-          }, simplify, playUrlDash.audio?.[0]?.base_url || '')
+          }, simplify, audioUrl)
           playUrlDash.video = correctList.videoList
           playUrlPayload.accept_description = correctList.accept_description
           videoSize = await getvideosize(
-            correctList.videoList?.[0]?.base_url || '',
-            playUrlDash.audio?.[0]?.base_url || '',
+            pickBilibiliStreamUrl(correctList.videoList?.[0]),
+            audioUrl,
             ctx.dycrad.bvid || ''
           )
           if ((Config.upload.usefilelimit && Number(videoSize) > Number(Config.upload.filelimit)) && !Config.upload.compress) {

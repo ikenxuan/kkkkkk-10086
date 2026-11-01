@@ -23,8 +23,8 @@ export const BILIBILI_UPOS_MIRRORS: readonly string[] = Object.freeze([
   upos('08c')
 ])
 
-/** PCDN 专用域：节点 IP 编进域名，只在国内运营商 DNS 下解析得出来。`szbdyd.com` 是本仓独有的一条，上游只拦 mcdn */
-const PCDN_HOST = /(^|\.)(mcdn\.bilivideo\.cn|szbdyd\.com)$/i
+/** PCDN 专用域（mcdn 的 .cn / .com 与 szbdyd.com）：节点 IP 编进域名，只在国内运营商 DNS 下解析得出来；上游自 `1c64ace1` 起也拦这三个 */
+const PCDN_HOST = /(^|\.)(mcdn\.bilivideo\.(cn|com)|szbdyd\.com)$/i
 
 /** `pcdn` / `gotcha` 落在主机名任何位置都算：`d1--cn-gotcha204.bilivideo.com` 不在点边界上，按后缀匹配会漏掉 */
 const PCDN_KEYWORD_HOST = /pcdn|gotcha/i
@@ -41,7 +41,7 @@ const PROVINCIAL_HOST = /^cn(-[a-z]+){2}(-\d{2}){2}\.bilivideo\.com$/i
 /** bcache 边缘节点（`cn-hk-eq-bcache-01.bilivideo.com`）：公网可达，排序上与省级节点同级 */
 const BCACHE_HOST = /^cn(-[a-z]+)+-bcache(-\d+)?\.bilivideo\.com$/i
 
-/** 这个地址是否指向 PCDN：两个专用域、主机名里带 `pcdn`/`gotcha`、或整条主机名就是裸 IP。 */
+/** 这个地址是否指向 PCDN：`PCDN_HOST` 的专用域、主机名里带 `pcdn`/`gotcha`、或整条主机名就是裸 IP。 */
 export const isBilibiliPcdnUrl = (url: string): boolean => {
   try {
     const { hostname } = new URL(url)
