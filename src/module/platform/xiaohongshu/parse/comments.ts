@@ -246,12 +246,18 @@ export const buildNoteStatistics = (interactInfo: Record<string, unknown> | unde
   }
 }
 
+/** 楼中楼条目：子评论接口比一级评论多带一个 `target_comment`（这条回复回的是谁） */
+export type XiaohongshuReply = XiaohongshuComment & {
+  target_comment?: { id?: string, user_info?: XiaohongshuUserInfo }
+}
+
 /**
  * 置顶优先 + 截到调用点给的条数，给渲染 payload 定评论顺序。
  *
  * 顺手把 `show_tags` 归一成 `string[]`，排序里的 `includes` 和模板契约的 `string[]` 才有意义。
+ * 导出给 `sendComment`：子评论请求只对这里留下的一级评论发，两边必须是同一份截断。
  */
-const sortAndLimitComments = (
+export const sortAndLimitComments = (
   comments: XiaohongshuComment[] | undefined,
   limit: number
 ): Array<XiaohongshuComment & { show_tags: string[] }> =>
@@ -259,6 +265,38 @@ const sortAndLimitComments = (
     .map(comment => ({ ...comment, show_tags: normalizeTagNames(comment.show_tags) }))
     .sort((a, b) => Number(b.show_tags.includes('user_top')) - Number(a.show_tags.includes('user_top')))
     .slice(0, limit)
+
+/**
+ * 合并预览与接口取回的子评论：预览在前，新增的追加在后。
+ *
+ * 两类重复按 id 排除：同一条一级评论自带的预览；本次渲染的一级评论 —— 楼中楼偶尔会把同一条评论也挂在顶层，两处都画就重复了。
+ * @param preview 一级评论响应自带的子评论
+ * @param fetched 子评论接口取回的列表
+ * @param topLevelIds 本次渲染的一级评论 id
+ * @returns 去重后的子评论列表，不截断
+ */
+export const mergeSubComments = (
+  preview: XiaohongshuReply[],
+  fetched: XiaohongshuReply[],
+  topLevelIds: ReadonlySet<string>
+): XiaohongshuReply[] => {
+  const seen = new Set<string>([...topLevelIds, ...preview.flatMap(item => item.id ? [item.id] : [])])
+  const merged = [...preview]
+  for (const item of fetched) {
+    if (!item.id || seen.has(item.id)) continue
+    seen.add(item.id)
+    merged.push(item)
+  }
+  return merged
+}
+
+/** 调用点取回的楼中楼，见 {@link buildRenderComments} 的 `subReplies` */
+export interface FetchedSubReplies {
+  /** 一级评论 id → 子评论接口取回的列表；只登记取回了内容的那几条，没登记的照旧只画预览（最多 3 条，且不超过配置条数） */
+  byCommentId: ReadonlyMap<string, XiaohongshuReply[]>
+  /** 合并后最多画几条，即 `xiaohongshuSubCommentLimit()` */
+  limit: number
+}
 
 /**
  * 评论列表 → `xiaohongshu/comment` 契约的 `CommentsData`。
@@ -272,16 +310,30 @@ const sortAndLimitComments = (
  * @param emojiData 表情表，来自 {@link buildXiaohongshuEmojiList}
  * @param noteId 笔记 ID，用于补齐评论上缺失的 `note_id`
  * @param limit 保留几条，由调用点用 `xiaohongshuCommentLimit()` 算好传进来 —— 取数条数和「要不要建评论支线」的判断必须是同一个值，这里再读一次配置就可能和那边对不上
+ * @param subReplies 调用点取回的楼中楼；缺省时每条一级评论只画响应自带的预览
+ * @param subCommentLimit 楼中楼条数配置，即 `xiaohongshuSubCommentLimit()`；没取回楼中楼时预览也截到它（最多 3 条），配 0 就不画
  */
 export const buildRenderComments = (
   comments: XiaohongshuComment[] | undefined,
   emojiData: XiaohongshuEmoji[],
   noteId: string,
-  limit: number
+  limit: number,
+  subReplies?: FetchedSubReplies,
+  subCommentLimit = 3
 ) => {
   const pickId = (item: XiaohongshuComment): string =>
     item.id || item.comment_id || `${item.user_info?.user_id || 'user'}-${item.create_time || Date.now()}`
-  return sortAndLimitComments(comments, limit)
+  const ordered = sortAndLimitComments(comments, limit)
+  const topLevelIds = new Set(ordered.flatMap(comment => comment.id ? [comment.id] : []))
+  const pickReplies = (comment: XiaohongshuComment): XiaohongshuReply[] => {
+    const preview: XiaohongshuReply[] = Array.isArray(comment.sub_comments) ? comment.sub_comments : []
+    const fetched = comment.id ? subReplies?.byCommentId.get(comment.id) : undefined
+    // 合并后必须截到配置条数：接口按页给，预览 2 + 回 10 只重 1 条就是 11 条，比用户配的多
+    if (subReplies && fetched) return mergeSubComments(preview, fetched, topLevelIds).slice(0, subReplies.limit)
+    // 配置写的是「最多显示几条」，所以闸门没开时预览也得受它管；负数截成 0，免得 slice 从尾部丢
+    return preview.slice(0, Math.min(3, Math.max(0, subCommentLimit)))
+  }
+  return ordered
     .map(comment => ({
       id: pickId(comment),
       note_id: comment.note_id || noteId,
@@ -301,7 +353,7 @@ export const buildRenderComments = (
       pictures: (Array.isArray(comment.pictures) ? comment.pictures : [])
         .map(picture => normalizeCommentPicture(picture))
         .filter(picture => picture.url_default),
-      sub_comments: (Array.isArray(comment.sub_comments) ? comment.sub_comments : []).slice(0, 3).map(item => ({
+      sub_comments: pickReplies(comment).map(item => ({
         id: pickId(item),
         note_id: item.note_id || comment.note_id || noteId,
         user_info: normalizeUser(item.user_info),
@@ -317,7 +369,10 @@ export const buildRenderComments = (
         // 子评论的 pictures 契约是裸 URL 数组，跟父级那个对象数组不一样
         pictures: (Array.isArray(item.pictures) ? item.pictures : [])
           .map(picture => pickPictureUrl(picture))
-          .filter(Boolean)
+          .filter(Boolean),
+        target_comment: item.target_comment?.id
+          ? { id: item.target_comment.id, user_info: normalizeUser(item.target_comment.user_info) }
+          : undefined
       }))
     }))
 }

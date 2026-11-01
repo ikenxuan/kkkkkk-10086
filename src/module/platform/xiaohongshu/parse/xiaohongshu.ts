@@ -18,9 +18,12 @@ import {
   buildRenderComments,
   buildXiaohongshuEmojiList,
   buildXiaohongshuRichText,
-  formatTime
+  formatTime,
+  sortAndLimitComments,
+  type FetchedSubReplies,
+  type XiaohongshuReply
 } from './comments'
-import { xiaohongshuCommentLimit } from '@/module/platform/common/comment-limit'
+import { xiaohongshuCommentLimit, xiaohongshuSubCommentLimit } from '@/module/platform/common/comment-limit'
 import type { FileInfo } from '@/types/platform'
 import type { ParseWorkType } from '@/types/database'
 import type {
@@ -44,6 +47,7 @@ import {
 import { reportMedia } from '@/module/utils/statistics/media-metrics'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { isRecord } from '@/module/utils/primitives/record'
 
 /** 笔记卡片中被解析逻辑读取的字段 */
 interface XiaohongshuNoteCard {
@@ -135,6 +139,96 @@ export const fetchConfiguredNoteComments = async (
     // 端点的 zod 把 number 卡在 500，超了整条评论支线会被 PARAM_INVALID 打掉，不如截到上限还能出图
     number: Math.min(500, limit)
   })
+
+export interface NoteSubCommentsResponse {
+  data?: {
+    data?: {
+      /** amagi 生成类型把 at_users / pictures / show_tags 放宽成 unknown[]，赋不进 XiaohongshuReply[]，消费处逐条 isRecord 收窄 */
+      comments?: unknown[]
+      cursor?: string
+      has_more?: boolean
+    }
+  }
+}
+
+export interface XiaohongshuSubCommentRequest {
+  note_id: string
+  root_comment_id: string
+  xsec_token: string
+  /** 目标条数；接口文档写的是 `num`，端点 zod 只认 `number`，`num` 由 build 自己转 */
+  number: number
+}
+
+export type XiaohongshuSubCommentFetcher = (
+  options: XiaohongshuSubCommentRequest
+) => Promise<NoteSubCommentsResponse>
+
+/** 一次最多同时打几条一级评论的子评论请求（上游同值） */
+const SUB_COMMENT_BATCH = 5
+
+/**
+ * 取一条一级评论下的楼中楼。
+ *
+ * 失败只吞这一条并记 debug：评论图是尽力而为的展示，一条楼中楼取不到不该带崩整张图。
+ * `sub_comment_count` 不是正数（含缺失、非数字）就不请求，`<= 0` 判不住 NaN。
+ * @param comment 一级评论
+ * @param note 笔记 ID 与 xsec_token
+ * @param limit 目标条数，由调用点用 `xiaohongshuSubCommentLimit()` 算好传进来
+ * @param fetchSubComments 可注入的取数函数，默认走模块级 fetcher
+ * @returns 接口取回的子评论；失败或不用请求时为空数组
+ */
+export const fetchNoteSubComments = async (
+  comment: XiaohongshuComment,
+  note: XiaohongshuNoteId,
+  limit: number,
+  fetchSubComments: XiaohongshuSubCommentFetcher = async options => {
+    // 同 fetchConfiguredNoteComments：先落无标注 const，才真拿 amagi 的返回类型校验 NoteSubCommentsResponse
+    const result = await xiaohongshuFetcher.fetchSubComments(options, buildAmagiRequestConfig())
+    return result
+  }
+): Promise<XiaohongshuReply[]> => {
+  if (!comment.id || !(Number(comment.sub_comment_count) > 0)) return []
+  try {
+    const response = await fetchSubComments({
+      note_id: note.note_id,
+      root_comment_id: comment.id,
+      xsec_token: note.xsec_token || '',
+      // 端点 zod 把 number 卡在 500，与一级评论同一道上限
+      number: Math.min(500, limit)
+    })
+    const fetched = response?.data?.data?.comments
+    return Array.isArray(fetched) ? fetched.filter(isRecord) : []
+  } catch (error) {
+    kkkLogger.debug(`[xiaohongshu] 取子评论失败（${comment.id}）: ${error}`)
+    return []
+  }
+}
+
+/**
+ * 给最终会渲染的一级评论取楼中楼，每批 {@link SUB_COMMENT_BATCH} 条并发。
+ *
+ * 闸门：`subCommentLimit > 2`（预览本来就每条最多 2 条，≤2 请求回来也不会多）且配了小红书 ck（游客拿不到二级评论）。
+ * @param comments 已经 `sortAndLimitComments` 截好的一级评论
+ * @param note 笔记 ID 与 xsec_token
+ * @param fetchSubComments 可注入的取数函数，透传给 {@link fetchNoteSubComments}
+ * @returns 闸门没开时为 undefined，`buildRenderComments` 照旧只画预览
+ */
+export const fetchRenderedSubReplies = async (
+  comments: XiaohongshuComment[],
+  note: XiaohongshuNoteId,
+  fetchSubComments?: XiaohongshuSubCommentFetcher
+): Promise<FetchedSubReplies | undefined> => {
+  const limit = xiaohongshuSubCommentLimit()
+  if (!(limit > 2 && Config.cookies.xiaohongshu !== '')) return undefined
+  const byCommentId = new Map<string, XiaohongshuReply[]>()
+  for (let index = 0; index < comments.length; index += SUB_COMMENT_BATCH) {
+    await Promise.all(comments.slice(index, index + SUB_COMMENT_BATCH).map(async comment => {
+      const fetched = await fetchNoteSubComments(comment, note, limit, fetchSubComments)
+      if (comment.id && fetched.length > 0) byCommentId.set(comment.id, fetched)
+    }))
+  }
+  return { byCommentId, limit }
+}
 
 const collectVideoStreams = (streamData: XiaohongshuStreamData | undefined): XiaohongshuLiveVideo[] => {
   // 顺序即兼容性优先级，EF4-EF7 是小红书自有编码标签，排在标准编码之后
@@ -291,8 +385,11 @@ export class Xiaohongshu extends Base {
           await this.e!.reply!('这个笔记没有评论 ~')
           return
         }
+        // 先截再取楼中楼：子评论请求只对最终会渲染的一级评论发
+        const ordered = sortAndLimitComments(comments, commentLimit)
+        const subReplies = await fetchRenderedSubReplies(ordered, data)
         // 分页取数为了凑够 numcomment 条会多抓一整页，comments 里往往比实际渲染的多；CommentLength 是模板头部那句「评论数量：N条」，要跟真正渲染出来的卡片数一致，所以取切片后的长度而不是 comments.length 这个取数过程的中间量
-        const renderComments = buildRenderComments(comments, emojiData, card.note_id || data.note_id, commentLimit)
+        const renderComments = buildRenderComments(ordered, emojiData, card.note_id || data.note_id, commentLimit, subReplies, xiaohongshuSubCommentLimit())
         const commentListImg = await Render('xiaohongshu/comment', {
           Type: card.video ? '视频' : '图文',
           CommentsData: renderComments,

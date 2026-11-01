@@ -46,7 +46,7 @@ const MIRROR_GROUPS: MirrorGroup[] = [
 describe('可设置项清单', () => {
   it('每条登记都对上了锅巴 schema', () => {
     expect(UNRESOLVED_SETTING_FIELDS).toEqual([])
-    expect(SETTING_ITEMS.length).toBe(62)
+    expect(SETTING_ITEMS.length).toBe(63)
   })
 
   it('名字与别名大小写不敏感地互不重复', () => {

@@ -105,6 +105,7 @@ const SETTING_ENTRIES: readonly SettingEntry[] = [
 
   { field: 'xiaohongshu.switch', name: '小红书解析开关', description: '小红书链接解析的单独开关，受总开关影响', icon: 'link' },
   { field: 'xiaohongshu.numcomment', name: '小红书评论数量', description: '评论图里放多少条评论，填 0 不发评论图', icon: 'comment' },
+  { field: 'xiaohongshu.subCommentLimit', name: '小红书楼中楼条数', description: '每条评论下最多显示几条回复，≤2 不多发请求，需小红书 ck', icon: 'count' },
   { field: 'xiaohongshu.videoQuality', name: '小红书画质偏好', description: '固定档位，或按「小红书自动画质大小」自动挑选', icon: 'quality' },
   { field: 'xiaohongshu.maxAutoVideoSize', name: '小红书自动画质大小', description: '画质偏好为「自动」时的体积上限', icon: 'size' },
 
