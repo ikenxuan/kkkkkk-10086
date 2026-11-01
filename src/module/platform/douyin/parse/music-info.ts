@@ -14,6 +14,7 @@
  */
 
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { isRecord } from '@/module/utils/primitives/record'
 
@@ -88,8 +89,9 @@ export const fetchGuestDouyinMusicInfo = async (
   const id = String(musicId ?? '').trim()
   if (!id) return null
 
+  // 失败就落到带错误卡的 fetchMusicInfo；在这里等 110 秒超时会让那条主请求撞进冷却、失去过码机会
   const request = options.fetchGuestMusicInfo ?? (async (mid: string) =>
-    await douyinFetcher.fetchGuestMusicInfo({ music_id: mid }, buildAmagiRequestConfig()))
+    await runWithRiskChallengeHandler(undefined, () => douyinFetcher.fetchGuestMusicInfo({ music_id: mid }, buildAmagiRequestConfig())))
 
   try {
     const info = readEnvelope(await request(id), 'music_info')

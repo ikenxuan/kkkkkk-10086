@@ -21,6 +21,7 @@ import path from 'node:path'
 
 import { DataPath } from '@/dir'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { at, isRecord } from '@/module/utils/primitives/record'
 import type { DyEmojiList } from '@ikenxuan/amagi'
@@ -196,7 +197,8 @@ export const syncDouyinEmojiResource = async (
  */
 let pendingSync: Promise<SyncEmojiResourceResult | null> | undefined
 export const syncDouyinEmojiResourceOnce = (): Promise<SyncEmojiResourceResult | null> => {
-  pendingSync ??= syncDouyinEmojiResource().catch(() => null)
+  // 失败就没有补充表，不值得发码等 110 秒、占验证单飞位；包在单例这层，免得继承首次调用那条解析的处理器
+  pendingSync ??= runWithRiskChallengeHandler(undefined, () => syncDouyinEmojiResource()).catch(() => null)
   return pendingSync
 }
 

@@ -46,6 +46,7 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
 vi.mock('heic-convert', () => ({ default: vi.fn(async () => Buffer.from('jpeg-bytes')) }))
 
 const { douyinComments } = await import('../../src/module/platform/douyin/parse/comments')
+const { currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
 const {
   createEmojiNode,
   createLineBreakNode,
@@ -512,6 +513,18 @@ describe('抖音评论富文本 - @ 的前置条件', () => {
     expect(fetchUserProfileMock).toHaveBeenCalledTimes(1)
     expect(doc.nodes).toEqual([createTextNode('没有艾特')])
   })
+
+  it('查 @ 昵称不走风控验证：外层装了处理器，取数时读到的也是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    fetchUserProfileMock.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { user: { nickname: '甲', sec_uid: 's1' } } }
+    })
+
+    await runWithRiskChallengeHandler(async () => true, () => parse('@甲在', { textExtra: [{ sec_uid: 's1' }] }))
+
+    expect(seen).toBeUndefined()
+  })
 })
 
 describe('抖音评论富文本 - 空与全空白', () => {
@@ -599,5 +612,19 @@ describe('抖音评论富文本 - 子评论走同一套扫描', () => {
     const doc = await parseWithReply('abcd', [{ start: 0, end: 2, search_text: 'ab', search_query_id: 'q' }])
 
     expect(doc?.nodes).toEqual([createSearchKeywordNode('ab', 'q'), createTextNode('cd')])
+  })
+
+  it('子评论取数不走风控验证：外层装了处理器，取数时读到的也是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    fetchCommentRepliesMock.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { comments: null } }
+    })
+
+    await runWithRiskChallengeHandler(async () => true, () => douyinComments({
+      data: { comments: [{ user: { nickname: '甲' }, text: '主', create_time: 1, digg_count: 1, aweme_id: 'a1', cid: 'c1' }] }
+    } as never, emojiTable))
+
+    expect(seen).toBeUndefined()
   })
 })

@@ -1,5 +1,6 @@
 import { Common, Config, Networks, Render, UploadRecord, baseHeaders, downloadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
 import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { getDouyinMusicUrl, getDouyinMusicUrlCandidates, pickReachableMusicUrl } from '@/module/platform/douyin/shared/music-url'
 import { Emoji, mergeDouyinEmojiList, syncDouyinEmojiResourceOnce } from './emoji-res'
 import { livePhotoBatchTimeoutMs, type MediaTaskName, PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/parse/media-tasks'
@@ -147,7 +148,8 @@ const createOneWorkContext = async (
     emojiListPromise ??= (async () => {
       try {
         const emojiData = narrowApiResponse<EmojiResponse>(
-          await io.amagi.douyin.fetchEmojiList({}, buildAmagiRequestConfig()),
+          // 失败就降级纯文字，不值得发码等 110 秒、占验证单飞位
+          await runWithRiskChallengeHandler(undefined, () => io.amagi.douyin.fetchEmojiList({}, buildAmagiRequestConfig())),
           'Emoji数据'
         )
         const fromApi = Emoji(emojiData.data).filter(
@@ -463,9 +465,10 @@ const buildVideoInfoTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (()
       } else {
         let userProfile: DouyinUser | undefined
         try {
-          const userProfileData = narrowApiResponse<UserInfoResponse>(await io.amagi.douyin.fetchUserProfile({
+          // 失败就画缺粉丝数的信息图，不值得发码等 110 秒、占验证单飞位
+          const userProfileData = narrowApiResponse<UserInfoResponse>(await runWithRiskChallengeHandler(undefined, () => io.amagi.douyin.fetchUserProfile({
             sec_uid: aweme.author.sec_uid ?? ''
-          }, buildAmagiRequestConfig()), '用户主页数据')
+          }, buildAmagiRequestConfig())), '用户主页数据')
           userProfile = userProfileData.data.user
         } catch (error) {
           kkkLogger.warn('[抖音] 获取作者主页信息失败，继续渲染视频信息图', error)
@@ -532,10 +535,11 @@ const buildVideoTask = (
 
       if (io.flags.forceBurnDanmaku || Config.douyin.burnDanmaku) {
         try {
-          const danmakuData = narrowApiResponse<DanmakuResponse>(await io.amagi.douyin.fetchDanmakuList({
+          // 失败就发原视频；等 110 秒还会吃掉视频支线 180 秒预算里下载与烧录的时间
+          const danmakuData = narrowApiResponse<DanmakuResponse>(await runWithRiskChallengeHandler(undefined, () => io.amagi.douyin.fetchDanmakuList({
             aweme_id: data.aweme_id ?? '',
             duration: ctx.video?.duration || 0
-          }, buildAmagiRequestConfig()), '弹幕数据')
+          }, buildAmagiRequestConfig())), '弹幕数据')
           danmakuList = danmakuData?.data?.danmaku_list || danmakuData?.danmaku_list || []
           kkkLogger.debug(`[抖音] 获取到 ${danmakuList.length} 条弹幕`)
         } catch (error) {

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   fetchWorkComments: vi.fn(),
   fetchDanmakuList: vi.fn(),
   fetchEmojiList: vi.fn(),
+  fetchUserProfile: vi.fn(),
   loggerError: vi.fn(),
   processImageUrl: vi.fn(),
   render: vi.fn(),
@@ -60,7 +61,8 @@ vi.mock('../../src/module/utils/index', async () => {
         parseWork: mocks.parseWork,
         fetchWorkComments: mocks.fetchWorkComments,
         fetchDanmakuList: mocks.fetchDanmakuList,
-        fetchEmojiList: mocks.fetchEmojiList
+        fetchEmojiList: mocks.fetchEmojiList,
+        fetchUserProfile: mocks.fetchUserProfile
       }
     }
 
@@ -171,6 +173,7 @@ import { DouYin } from '../../src/module/platform/douyin/parse/douyin'
 import { Common } from '../../src/module/utils/index'
 import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS } from '../../src/module/utils/parse/media-tasks'
 import hostCommon from '../../src/runtime/common'
+import { currentRiskChallengeHandler, runWithRiskChallengeHandler } from '../../src/module/utils/amagi/soft-error'
 
 /**
  * 适配器汇报发送成功的形状（见 tests/unit/upload-send-result.test.ts）。
@@ -372,6 +375,78 @@ describe('Douyin one_work media tasks', () => {
       { name: '[笑哭]', url: 'https://example.com/laugh.png' }
     ])
     expect(mocks.douyinComments.mock.calls[0]?.[1]).toBe(burnOptions.emojiList)
+  })
+
+  it('表情列表不走风控验证：外层装了处理器，取表情时读到的是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    mocks.fetchEmojiList.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return emojiResponse
+    })
+    const parser = new DouYin(
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
+      { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+      {}
+    )
+
+    await runWithRiskChallengeHandler(async () => true, () => parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true }))
+
+    expect(seen).toBeUndefined()
+  })
+
+  it('信息图取作者主页不走风控验证：外层装了处理器，取数时读到的是 undefined', async () => {
+    mocks.config.douyin.videoInfoMode = 'image'
+    let seen: unknown = 'not-run'
+    mocks.fetchUserProfile.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { user: { nickname: 'tester', sec_uid: 'sec-1' } } }
+    })
+    const parser = new DouYin(
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
+      { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+      {}
+    )
+
+    await runWithRiskChallengeHandler(async () => true, () => parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true }))
+
+    expect(mocks.fetchUserProfile).toHaveBeenCalledOnce()
+    expect(seen).toBeUndefined()
+  })
+
+  it('烧弹幕前取弹幕不走风控验证：外层装了处理器，取数时读到的是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    mocks.fetchDanmakuList.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { danmaku_list: danmakuList } }
+    })
+    const parser = new DouYin(
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
+      { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+      { forceBurnDanmaku: true }
+    )
+
+    await runWithRiskChallengeHandler(async () => true, () => parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true }))
+
+    expect(mocks.fetchDanmakuList).toHaveBeenCalledOnce()
+    expect(seen).toBeUndefined()
+  })
+
+  it('评论接口是主请求，照旧带处理器，撞风控能过码', async () => {
+    let seen: unknown = 'not-run'
+    mocks.fetchWorkComments.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { comments: [] } }
+    })
+    const parser = new DouYin(
+      { reply: vi.fn().mockResolvedValue(sentOk()) },
+      { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+      {}
+    )
+
+    await runWithRiskChallengeHandler(async () => true, () => parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true }))
+
+    expect(mocks.fetchWorkComments).toHaveBeenCalledOnce()
+    expect(seen).toBeTypeOf('function')
   })
 
   it('falls back to the original video when the danmaku burner throws', async () => {

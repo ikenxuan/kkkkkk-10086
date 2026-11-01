@@ -37,6 +37,7 @@ vi.stubGlobal('logger', { debug: loggerDebug, error: vi.fn() })
 const { buildRenderComments } = await import('../../src/module/platform/xiaohongshu/parse/comments')
 const { fetchNoteSubComments, fetchRenderedSubReplies } = await import('../../src/module/platform/xiaohongshu/parse/xiaohongshu')
 const { xiaohongshuSubCommentLimit } = await import('../../src/module/platform/common/comment-limit')
+const { currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
 
 /**
  * `xiaohongshu/comment` 模板把 ip_location 原样插进 JSX（`{props.ip_location}`），
@@ -207,6 +208,18 @@ describe('fetchNoteSubComments 请求与容错', () => {
       { marker: 'request-config' }
     )
     expect(fetched.map(item => item.id)).toEqual(['s1'])
+  })
+
+  it('默认 fetcher 取楼中楼不走风控验证：外层装了处理器，取数时读到的也是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    amagiMock.fetchSubComments.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return respond([])
+    })
+
+    await runWithRiskChallengeHandler(async () => true, () => fetchNoteSubComments(top('a'), note, 10))
+
+    expect(seen).toBeUndefined()
   })
 
   it('响应里非对象的条目被丢掉', async () => {

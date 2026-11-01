@@ -6,6 +6,7 @@ import { reportMedia } from '@/module/utils/statistics/media-metrics'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import comments, { type KuaishouEmoji } from './comments'
 import { fetchKuaishouEmojiList, fetchKuaishouWorkComments } from './getdata'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { ParseWorkType } from '@/types/database'
 
@@ -208,8 +209,8 @@ export default class KuaiShou extends Base {
       ? async (): Promise<void> => {
         const [commentsPayload, emojiPayload] = await Promise.all([
           fetchKuaishouWorkComments(data.photoId),
-          // 表情表拿不到就退成纯文字（抖音、小红书已经是这个行为），不该带走整张评论卡
-          fetchKuaishouEmojiList().catch((error: unknown) => {
+          // 表情表拿不到就退成纯文字（抖音、小红书已经是这个行为），不该带走整张评论卡，也不值得发码等 110 秒、占验证单飞位
+          runWithRiskChallengeHandler(undefined, () => fetchKuaishouEmojiList()).catch((error: unknown) => {
             kkkLogger.warn('[快手] 获取表情列表失败，降级为纯文字', error)
             return undefined
           })

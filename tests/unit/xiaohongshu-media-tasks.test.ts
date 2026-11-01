@@ -100,6 +100,7 @@ const {
   VIDEO_DOWNLOAD_TIMEOUT_MS
 } = await import('../../src/module/utils/parse/media-tasks')
 const { Xiaohongshu } = await import('../../src/module/platform/xiaohongshu/parse/xiaohongshu')
+const { currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
 
 /** 这次解析真正打过的取数方法，按名字排好序便于比对 */
 const touchedApiMethods = (): XiaohongshuApiMethod[] => {
@@ -280,6 +281,16 @@ describe('Xiaohongshu media tasks', () => {
       'xiaohongshu/comment',
       'xiaohongshu/noteInfo'
     ])
+  })
+
+  it('表情列表不走风控验证：外层装了处理器，取表情时读到的是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    respond({ onEmoji: () => { seen = currentRiskChallengeHandler() } })
+    const reply = vi.fn(async () => sentOk())
+
+    await runWithRiskChallengeHandler(async () => true, () => new Xiaohongshu({ reply } as never).parse(NOTE_ID))
+
+    expect(seen).toBeUndefined()
   })
 
   // 视频笔记不该跑图片循环：`!card.video` 这个前置条件决定 image 支线压根不进 fan-out。

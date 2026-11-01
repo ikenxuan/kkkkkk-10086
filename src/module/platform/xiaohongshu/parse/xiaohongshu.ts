@@ -36,6 +36,7 @@ import type {
   XiaohongshuUserInfo
 } from '@/module/platform/xiaohongshu/types'
 import { buildAmagiRequestConfig, xiaohongshuFetcher } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { buildXiaohongshuShareUrl } from './link'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import {
@@ -182,8 +183,8 @@ export const fetchNoteSubComments = async (
   note: XiaohongshuNoteId,
   limit: number,
   fetchSubComments: XiaohongshuSubCommentFetcher = async options => {
-    // 同 fetchConfiguredNoteComments：先落无标注 const，才真拿 amagi 的返回类型校验 NoteSubCommentsResponse
-    const result = await xiaohongshuFetcher.fetchSubComments(options, buildAmagiRequestConfig())
+    // 同 fetchConfiguredNoteComments：先落无标注 const，才真拿 amagi 的返回类型校验 NoteSubCommentsResponse；失败就返回空，不值得发码等 110 秒、占验证单飞位
+    const result = await runWithRiskChallengeHandler(undefined, () => xiaohongshuFetcher.fetchSubComments(options, buildAmagiRequestConfig()))
     return result
   }
 ): Promise<XiaohongshuReply[]> => {
@@ -327,7 +328,8 @@ export class Xiaohongshu extends Base {
     let emojiData: XiaohongshuEmoji[] = []
     if (sendContent.includes('info') || wantComment) {
       try {
-        const emojiList = await xiaohongshuFetcher.fetchEmojiList({}, buildAmagiRequestConfig())
+        // 失败就纯文字渲染，不值得发码等 110 秒、占验证单飞位
+        const emojiList = await runWithRiskChallengeHandler(undefined, () => xiaohongshuFetcher.fetchEmojiList({}, buildAmagiRequestConfig()))
         emojiData = buildXiaohongshuEmojiList(emojiList as Parameters<typeof buildXiaohongshuEmojiList>[0])
       } catch (error: unknown) {
         kkkLogger.debug(`[小红书] 获取表情列表失败，使用纯文本渲染；note_id=${data.note_id}: ${getErrorMessage(error)}`)

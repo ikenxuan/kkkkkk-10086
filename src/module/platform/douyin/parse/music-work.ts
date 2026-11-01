@@ -1,5 +1,6 @@
 import { Common, Config, Render, UploadRecord } from '@/module/utils/index'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { getDouyinMusicId, getDouyinMusicUrl, getDouyinMusicUrlCandidates, pickReachableMusicUrl } from '@/module/platform/douyin/shared/music-url'
 import { fetchDouyinMusicDetail, fetchDouyinMusicPlayUrl, getDouyinMusicianName, resolveDouyinMusicInfo } from './music-info'
 import { getUploadRecordEvent, narrowApiResponse } from './content-guard'
@@ -30,7 +31,8 @@ export const runDouyinMusicWork = async (
   const musicId = data.music_id ?? ''
   // 取数三段式按数据质量排：music/detail → 游客接口兜底 → amagi 撞墙出错误卡；细节见 musicInfo.ts
   const resolved = (await fetchDouyinMusicDetail(musicId, {
-    fetchMusicInfo: async (id) => await douyinFetcher.fetchMusicInfo({ music_id: id }, buildAmagiRequestConfig())
+    // 失败就退游客接口；在这里等 110 秒超时会让后面的主请求撞进冷却、失去过码机会
+    fetchMusicInfo: async (id) => await runWithRiskChallengeHandler(undefined, () => douyinFetcher.fetchMusicInfo({ music_id: id }, buildAmagiRequestConfig()))
   })) ?? (await resolveDouyinMusicInfo(musicId, {
     parseWork: async (awemeId) => await douyinFetcher.parseWork({ aweme_id: awemeId }, buildAmagiRequestConfig())
   }))

@@ -11,6 +11,7 @@ import type { MessageEvent } from '@/types/message'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
 import { registerDisposer } from '@/module/hot-reload/index'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 
 /**
  * 预览时长，秒。
@@ -191,7 +192,8 @@ export const enqueueLivePreview = async (
  */
 const startDraining = (): void => {
   if (stopped) return
-  draining ??= drain().finally(() => {
+  // 取流失败只记 debug，不值得为没人要的预览发码等 110 秒；包在单例这层，免得整个循环继承首个入队那条解析的处理器
+  draining ??= runWithRiskChallengeHandler(undefined, () => drain()).finally(() => {
     draining = null
     // 收尾时队列又非空：最后一项录制期间有新的进来，接着跑而不是等下一次入队来唤醒
     if (!stopped && queue.size > 0) startDraining()

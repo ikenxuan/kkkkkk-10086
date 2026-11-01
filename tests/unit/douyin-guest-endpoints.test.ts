@@ -15,7 +15,17 @@ const mocks = vi.hoisted(() => ({
   fetchGuestMusicAwemeList: vi.fn(),
   fetchMusicAwemeList: vi.fn(),
   fetchEmojiResourceMeta: vi.fn(),
+  fetchMusicInfo: vi.fn(),
+  parseWork: vi.fn(),
   buildAmagiRequestConfig: vi.fn(() => ({ timeout: 1 }))
+}))
+
+// 只有 music-work 经 content-guard 引它；本文件其余被测模块都不碰这个 barrel
+vi.mock('../../src/module/utils/index', () => ({
+  Common: { count: (value: unknown) => String(value ?? 0) },
+  Config: { douyin: { sendHDrecord: true } },
+  Render: vi.fn(),
+  UploadRecord: vi.fn()
 }))
 
 // 写成具名替身而不是 Proxy：Proxy 每次属性访问都是一个新 `vi.fn()`，断言永远拿不到收到调用的那一份
@@ -25,7 +35,9 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
     fetchGuestMusicInfo: mocks.fetchGuestMusicInfo,
     fetchGuestMusicAwemeList: mocks.fetchGuestMusicAwemeList,
     fetchMusicAwemeList: mocks.fetchMusicAwemeList,
-    fetchEmojiResourceMeta: mocks.fetchEmojiResourceMeta
+    fetchEmojiResourceMeta: mocks.fetchEmojiResourceMeta,
+    fetchMusicInfo: mocks.fetchMusicInfo,
+    parseWork: mocks.parseWork
   },
   buildAmagiRequestConfig: mocks.buildAmagiRequestConfig
 }))
@@ -33,6 +45,8 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
 import { syncDouyinEmojiResource } from '../../src/module/platform/douyin/parse/emoji-res'
 import { fetchDouyinMusicPlayUrl, fetchGuestDouyinMusicAwemeIds, fetchGuestDouyinMusicInfo } from '../../src/module/platform/douyin/parse/music-info'
 import { isDouyinProfileResponse, resolveDouyinUserByShortId } from '../../src/module/platform/douyin/push/resolve-user'
+import { runDouyinMusicWork } from '../../src/module/platform/douyin/parse/music-work'
+import { currentRiskChallengeHandler, runWithRiskChallengeHandler } from '../../src/module/utils/amagi/soft-error'
 
 /** `wrapAmagiClient` 把失败信封抛成 AmagiError；这里只需要「会抛」这一点 */
 class FakeAmagiError extends Error {}
@@ -107,6 +121,60 @@ describe('原声走 fetchGuestMusicInfo / fetchGuestMusicAwemeList', () => {
   it('原声取数失败时给 null，不把 AmagiError 抛给调用方', async () => {
     mocks.fetchGuestMusicInfo.mockRejectedValue(new FakeAmagiError('风控'))
     await expect(fetchGuestDouyinMusicInfo('762')).resolves.toBeNull()
+  })
+
+  it('游客接口取原声不走风控验证：外层装了处理器，取数时读到的是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    mocks.fetchGuestMusicInfo.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { music_info: { mid: '762', title: '歌' } } }
+    })
+
+    await runWithRiskChallengeHandler(async () => true, () => fetchGuestDouyinMusicInfo('762'))
+
+    expect(seen).toBeUndefined()
+  })
+
+  it('原声解析的 music/detail 不走风控验证，最后那跳 io.amagi 主请求照旧带处理器', async () => {
+    let detailSeen: unknown = 'not-run'
+    let mainSeen: unknown = 'not-run'
+    mocks.fetchMusicInfo.mockImplementationOnce(async () => {
+      detailSeen = currentRiskChallengeHandler()
+      throw new FakeAmagiError('风控')
+    })
+    mocks.fetchGuestMusicInfo.mockRejectedValueOnce(new FakeAmagiError('风控'))
+    const io = {
+      amagi: {
+        douyin: {
+          fetchMusicInfo: vi.fn(async () => {
+            mainSeen = currentRiskChallengeHandler()
+            throw new FakeAmagiError('主请求失败')
+          })
+        }
+      }
+    }
+
+    await expect(runWithRiskChallengeHandler(async () => true, () => runDouyinMusicWork({ music_id: '762' } as never, io as never)))
+      .rejects.toThrow('主请求失败')
+
+    expect(detailSeen).toBeUndefined()
+    expect(mainSeen).toBeTypeOf('function')
+  })
+
+  it('原声 mp3 那条腿（源作品 parseWork）照旧带处理器，撞风控能过码', async () => {
+    let seen: unknown = 'not-run'
+    mocks.fetchMusicInfo.mockRejectedValueOnce(new FakeAmagiError('风控'))
+    mocks.fetchGuestMusicInfo.mockResolvedValueOnce({ data: { music_info: { mid: '762', title: '歌', extra: '{"extract_item_id":123}' } } })
+    mocks.parseWork.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      throw new FakeAmagiError('源作品失败')
+    })
+
+    // 只钉处理器，后续渲染替身不全，结果不关心
+    await runWithRiskChallengeHandler(async () => true, () => runDouyinMusicWork({ music_id: '762' } as never, {} as never)).catch(() => undefined)
+
+    expect(mocks.parseWork).toHaveBeenCalledOnce()
+    expect(seen).toBeTypeOf('function')
   })
 
   it('作品列表按 number 取，只收字符串 aweme_id', async () => {
@@ -215,5 +283,21 @@ describe('表情资源包走 fetchEmojiResourceMeta', () => {
     await expect(syncDouyinEmojiResource()).resolves.toBeNull()
     expect(mocks.fetchEmojiResourceMeta).toHaveBeenCalledWith({}, { timeout: 1 })
     expect(download).not.toHaveBeenCalled()
+  })
+
+  it('进程内那份同步不走风控验证：首次调用的解析装了处理器，取元信息时读到的也是 undefined', async () => {
+    // pendingSync 是模块级单例，重新 import 一份，免得被别的用例先占住
+    vi.resetModules()
+    const { currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
+    const { syncDouyinEmojiResourceOnce } = await import('../../src/module/platform/douyin/parse/emoji-res')
+    let seen: unknown = 'not-run'
+    mocks.fetchEmojiResourceMeta.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: {} }
+    })
+
+    await expect(runWithRiskChallengeHandler(async () => true, () => syncDouyinEmojiResourceOnce())).resolves.toBeNull()
+
+    expect(seen).toBeUndefined()
   })
 })

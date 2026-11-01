@@ -62,6 +62,7 @@ const {
   livePreviewRoomKey,
   restoreLivePreviewQueue
 } = await import('../../src/module/platform/live/preview')
+const { currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
 
 /** 一个够用的事件替身：会话三件套 + reply */
 const event = (options: { selfId?: string, groupId?: string, userId?: string } = {}) => ({
@@ -140,6 +141,20 @@ describe('enqueueLivePreview 录制与发送', () => {
     expect(recordLiveStream).not.toHaveBeenCalled()
     expect(e.reply).not.toHaveBeenCalled()
     expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it('消费循环不继承首个入队那条解析的风控处理器：取流时读到的是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    resolveLiveSource.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { ok: false, message: '未开播' }
+    })
+
+    await runWithRiskChallengeHandler(async () => true, () => enqueueLivePreview(event() as never, 'douyin', '123456', 'https://live.douyin.com/123456'))
+    await __awaitLivePreviewIdle()
+
+    expect(resolveLiveSource).toHaveBeenCalledOnce()
+    expect(seen).toBeUndefined()
   })
 
   it('一个字节都没录到时也不发', async () => {

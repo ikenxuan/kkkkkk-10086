@@ -71,6 +71,7 @@ vi.mock('../../src/module/utils/parse/media-tasks', async importOriginal => {
 
 const { VIDEO_DOWNLOAD_TIMEOUT_MS } = await import('../../src/module/utils/parse/media-tasks')
 const { default: KuaiShou } = await import('../../src/module/platform/kuaishou/parse/kuaishou')
+const { currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -246,6 +247,18 @@ describe('KuaiShou.parse media tasks', () => {
       VideoSize: '0.00'
     }))
     expect(event.reply).toHaveBeenCalledWith(['rendered-comment-image'])
+  })
+
+  it('表情列表不走风控验证：外层装了处理器，取表情时读到的是 undefined', async () => {
+    let seen: unknown = 'not-run'
+    fetchEmojiMock.mockImplementationOnce(async () => {
+      seen = currentRiskChallengeHandler()
+      return { data: { visionBaseEmoticons: { iconUrls: {} } } }
+    })
+
+    await runWithRiskChallengeHandler(async () => true, () => new KuaiShou(createEvent()).parse(buildVideoData()))
+
+    expect(seen).toBeUndefined()
   })
 
   it('still replies with the comment card when the video download fails, and reports it as the video task', async () => {

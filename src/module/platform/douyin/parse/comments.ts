@@ -15,6 +15,7 @@ import { Config, Networks, baseHeaders } from '@/module/utils/index'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { firstUrl } from '@/module/utils/primitives/record'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import type { DouyinComment, DouyinSubComment, ExtraSearchText, RawTextExtra } from '@/module/utils/template-contracts'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -114,9 +115,10 @@ const resolveMentionTokens = async (userIds: string[] | null): Promise<DouyinMen
 
   const mentionTokens = await Promise.all(uniqueUserIds.map(async secUid => {
     try {
-      const userInfo = await douyinFetcher.fetchUserProfile({
+      // 失败就按纯文本渲染这个 @，不值得发码等 110 秒、占验证单飞位
+      const userInfo = await runWithRiskChallengeHandler(undefined, () => douyinFetcher.fetchUserProfile({
         sec_uid: secUid
-      }, buildAmagiRequestConfig()) as UserInfoResponse
+      }, buildAmagiRequestConfig())) as UserInfoResponse
       const nickname = userInfo.data.user.nickname?.trim()
       if (!nickname || userInfo.data.user.sec_uid !== secUid) return null
       return { text: `@${nickname}`, userId: secUid }
@@ -236,11 +238,12 @@ const fetchReplyComments = async (
 
   let replyComment: CommentRepliesResponse
   try {
-    replyComment = await douyinFetcher.fetchCommentReplies({
+    // 失败就只画主评论，不值得发码等 110 秒、占验证单飞位
+    replyComment = await runWithRiskChallengeHandler(undefined, () => douyinFetcher.fetchCommentReplies({
       aweme_id: awemeId,
       comment_id: commentId,
       number: Config.douyin.subCommentLimit
-    }, buildAmagiRequestConfig()) as CommentRepliesResponse
+    }, buildAmagiRequestConfig())) as CommentRepliesResponse
   } catch (error) {
     kkkLogger.warn(`[抖音] 获取评论 ${commentId} 的子评论失败，该楼只渲染主评论`, error)
     return []

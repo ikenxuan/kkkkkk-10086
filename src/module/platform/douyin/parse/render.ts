@@ -28,6 +28,7 @@ import { at } from '@/module/utils/primitives/record'
 import type { ImageMessage } from '@/module/utils/render/image-payload'
 
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
+import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { buildDouyinResolutionInfo, type DouyinBitRateItem, isDouyinHdrStream } from '@/module/platform/douyin/shared/video-quality'
 import {
   getDouyinWorkCoverUrl,
@@ -343,7 +344,8 @@ const resolveMentionTokens = async (
   await Promise.all(uniqueSecUids.map(async secUid => {
     if (mentionCache.has(secUid)) return
     try {
-      const userInfo = await douyinFetcher.fetchUserProfile({ sec_uid: secUid }, buildAmagiRequestConfig()) as {
+      // 失败就按纯文本渲染这个 @，不值得发码等 110 秒、占验证单飞位
+      const userInfo = await runWithRiskChallengeHandler(undefined, () => douyinFetcher.fetchUserProfile({ sec_uid: secUid }, buildAmagiRequestConfig())) as {
         data: { user: { sec_uid?: string, nickname?: string } }
       }
       const user = userInfo.data.user
