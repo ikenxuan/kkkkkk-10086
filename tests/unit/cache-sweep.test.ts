@@ -135,4 +135,32 @@ describe('sweepDirectory', () => {
     expect(exists(busy)).toBe(true)
     expect(exists(join(root, 'old.mp4'))).toBe(false)
   })
+
+  it('删子目录时撞上 ENOTEMPTY（扫描途中又写进了文件）不计失败，目录留着', async () => {
+    const album = join(root, 'album')
+    await makeDir(album, OLD)
+    await writeFile(join(album, '1.jpg'), OLD)
+    await fs.promises.utimes(album, OLD, OLD)
+    vi.spyOn(fs.promises, 'rmdir').mockRejectedValueOnce(Object.assign(new Error('directory not empty'), { code: 'ENOTEMPTY' }))
+
+    const result = await sweepDirectory(root, options)
+
+    expect(result).toEqual({ removed: 1, skipped: 1, failed: 0 })
+    expect(exists(album)).toBe(true)
+  })
+
+  it('子目录读不了（非 ENOENT）计入 failed，父目录留着', async () => {
+    const locked = join(root, 'locked')
+    await makeDir(locked, OLD)
+    const realReaddir = fs.promises.readdir
+    // 第一次是根目录、照常读；根下只有一个子目录，第二次读的就是 locked
+    vi.spyOn(fs.promises, 'readdir')
+      .mockImplementationOnce(realReaddir)
+      .mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+
+    const result = await sweepDirectory(root, options)
+
+    expect(result).toEqual({ removed: 0, skipped: 1, failed: 1, firstFailure: { code: 'EACCES', path: locked } })
+    expect(exists(locked)).toBe(true)
+  })
 })

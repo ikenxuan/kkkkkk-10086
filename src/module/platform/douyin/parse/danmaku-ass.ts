@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { PluginPath, TempPath } from '@/dir'
+import { readPngSize } from '@/module/utils/media/sharp-loader'
 import { isRecord } from '@/module/utils/primitives/record'
 import { escapeHtml } from '@/module/utils/primitives/html'
 import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
@@ -29,7 +30,6 @@ import { finiteOr } from './danmaku-ffmpeg'
  */
 export const DEFAULT_DANMAKU_TEMP_DIR = join(TempPath, basename(PluginPath), 'danmaku')
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const FONT_SIZE_MAP: Record<DouyinDanmakuFontSize, { base: number, trackH: number }> = {
   small: { base: 25, trackH: 30 },
   medium: { base: 32, trackH: 38 },
@@ -188,14 +188,6 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
 </html>`
 }
 
-const getPngSize = (buffer: Buffer): { width?: number, height?: number } => {
-  if (buffer.length < 24 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return {}
-  const width = buffer.readUInt32BE(16)
-  const height = buffer.readUInt32BE(20)
-  if (width <= 0 || height <= 0) return {}
-  return { width, height }
-}
-
 const decodeBase64 = (value: string): Buffer | null => {
   const trimmed = value.trim()
   const payload = trimmed
@@ -283,8 +275,8 @@ const renderDanmakuStrip = async (
       })
       const pngBuffer = normalizePngBuffer(rendered)
       if (!pngBuffer) return null
-      const size = getPngSize(pngBuffer)
-      if (!size.width || !size.height) return null
+      const size = readPngSize(pngBuffer)
+      if (!size) return null
       await writeFile(pngPath, pngBuffer)
       return { text, pngPath, width: size.width, height: size.height }
     } catch {

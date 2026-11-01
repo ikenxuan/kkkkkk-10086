@@ -1,5 +1,7 @@
 // unknown -> 一句话文本，鸭子类型优先读 .message（裸对象、跨 realm Error 都能出内容），任何输入不抛；与 ErrorHandler/render.ts normalizeError（结构化卡片）、ffmpeg.ts stringifyError（日志序列化）分工不同，勿合并
 
+import { isRecord } from './record'
+
 // 原型为 null 的对象没有 toString，String() 会抛
 const stringifyUnknown = (value: unknown): string => {
   try {
@@ -25,3 +27,10 @@ export const getErrorMessage = (error: unknown): string => {
   }
   return stringifyUnknown(error)
 }
+
+/**
+ * 兜底值不在这里定：清缓存记失败要 `'UNKNOWN'`，下载与 CDN 分类拿它比对要空串，各自在调用点 `??`
+ * @param error catch 到的任意值
+ * @returns 错误上的字符串 `code`（`ENOENT`、`ECONNRESET`、`MULTIPART_*` 这类），没有时为 undefined
+ */
+export const getErrorCode = (error: unknown): string | undefined => isRecord(error) && typeof error.code === 'string' ? error.code : undefined

@@ -29,7 +29,7 @@
  * 发给 B 作品。所以键必须由调用方给（它们手上都有 bvid / aweme_id），
  * 给不出键的调用点就只享受主机健康那一层。
  */
-import { isRecord } from '@/module/utils/primitives/record'
+import { getErrorCode } from '@/module/utils/primitives/error-message'
 import { readErrorStatus } from './request-guard'
 
 /**
@@ -336,7 +336,7 @@ export const classifyCdnFailure = (error: unknown): CdnFailureKind | null => {
     if (status === 404 || status === 410) return 'missing'
     return null
   }
-  const code = isRecord(error) && typeof error.code === 'string' ? error.code : ''
+  const code = getErrorCode(error) ?? ''
   if (RESET_CODES.has(code)) return 'reset'
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ECONNREFUSED' || code === 'EHOSTUNREACH') {
     return 'network'

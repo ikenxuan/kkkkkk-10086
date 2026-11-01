@@ -62,7 +62,7 @@ try {
   // 不 await：账本里可能有二十个房间，逐个录是分钟级的，会把插件加载卡死在启动阶段
   restoreLivePreviewQueue().catch(error => kkkLogger.error('[直播预览] 队列恢复失败', error))
 } catch (error) {
-  // 预览模块闭包里有 db、FFmpeg、Render（含 sharp），任一个求值期抛错都不该拖垮已经载好的 apps
+  // 预览模块闭包里有 db、FFmpeg、Render，任一个求值期抛错都不该拖垮已经载好的 apps
   kkkLogger.error('[直播预览] 模块加载失败，本次不恢复预览队列', error)
 }
 

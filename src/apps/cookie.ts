@@ -103,7 +103,7 @@ export class kkkCookie extends plugin<'message'> {
       // 等待秒数由 dylogin 给，它把同一个数字写进了提示文案
       waitForCode: async (prompt, timeoutSeconds) => {
         await this.reply(prompt, true)
-        const ctx = await this.awaitContext(false, timeoutSeconds, '验证码输入超时，登录失败')
+        const ctx = await this.awaitContext(false, timeoutSeconds)
         return ctx?.msg || ''
       }
     })

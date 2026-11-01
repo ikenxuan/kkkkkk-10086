@@ -12,7 +12,7 @@ import {
   createSlowSpeedGuard,
   SAMPLE_INTERVAL_MS
 } from './DownloadWatchdog'
-import { isRecord } from '@/module/utils/primitives/record'
+import { getErrorCode } from '@/module/utils/primitives/error-message'
 import { readErrorStatus } from './request-guard'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -268,7 +268,7 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
       } catch (error: unknown) {
         // 取消后 axios 抛的 ERR_CANCELED 没有状态码，isRetryable 会判它可重试，于是退避后拿同一个已取消的 controller 一直试到 maxRetries
         if (options.signal?.aborted) throw options.signal.reason
-        const structural = getErrorCode(error).startsWith('MULTIPART_')
+        const structural = (getErrorCode(error) ?? '').startsWith('MULTIPART_')
         if (structural || !isRetryable(error) || attempt >= options.maxRetries) throw error
         await new Promise<void>(resolve => setTimeout(resolve, Math.min(3000, 500 * 2 ** attempt)))
       }
@@ -301,8 +301,4 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
 
 function createMultipartError (message: string, code: string): Error & { code: string } {
   return Object.assign(new Error(message), { code })
-}
-
-function getErrorCode (error: unknown): string {
-  return isRecord(error) && typeof error.code === 'string' ? error.code : ''
 }

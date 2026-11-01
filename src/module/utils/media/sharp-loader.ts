@@ -25,7 +25,7 @@ export const loadSharp = (): Promise<typeof Sharp | null> => {
     try {
       return (await import('sharp')).default
     } catch (error: unknown) {
-      kkkLogger.warn(`[sharp] 加载失败，本次运行内长图分片、JPEG 转 PNG、非 PNG 成图的尺寸日志与非 PNG 或超过 1600 像素图片的二维码识别停用，图片照常整张发送：${getErrorMessage(error)}`)
+      kkkLogger.warn(`[sharp] 加载失败，本次运行内依赖 sharp 的图片处理（长图分片、格式转换、大图二维码识别等）停用，图片照常整张发送：${getErrorMessage(error)}`)
       return null
     }
   })()
@@ -41,27 +41,37 @@ export const hasPngSignature = (bytes: Buffer): boolean => bytes.subarray(0, PNG
 const isPngDimension = (value: number): boolean => value >= 1 && value <= MAX_PNG_DIMENSION
 
 /**
+ * 同步读 PNG 头里的宽高，不碰 sharp。
+ *
+ * 签名、IHDR 长度与类型任一不符，说明它不是按标准排布的 PNG，不能按 PNG 的偏移去读；头的 CRC 不对就不信这份头。
+ * @param bytes 图片字节
+ * @returns 宽高；不是可信的 PNG 头、或宽高不在 PNG 规定的 1 到 2^31-1 之间时为 `null`
+ */
+export const readPngSize = (bytes: Buffer): { width: number, height: number } | null => {
+  if (
+    bytes.length < PNG_HEADER_LENGTH ||
+    !hasPngSignature(bytes) ||
+    bytes.readUInt32BE(8) !== 13 ||
+    bytes.toString('latin1', 12, 16) !== 'IHDR' ||
+    zlib.crc32(bytes.subarray(12, 29)) !== bytes.readUInt32BE(29)
+  ) return null
+  const width = bytes.readUInt32BE(16)
+  const height = bytes.readUInt32BE(20)
+  return isPngDimension(width) && isPngDimension(height) ? { width, height } : null
+}
+
+/**
  * 读图片的格式与宽高，PNG 只读头、不加载 sharp。
  *
  * 宿主单图截图固定给 PNG，量尺寸是每次渲染都走的路径；读头就不用加载 sharp（降级到 wasm 时峰值 RSS 约是原生的 2.5 倍）。
- * 签名、IHDR 长度与类型任一不符，说明它不是按标准排布的 PNG，不能按 PNG 的偏移去读；头的 CRC 不对就不信这份头。
- * 这几种都交给 sharp，换了编码也不会读成 unknown；坏头的图 sharp 会抛错，由调用方既有的 catch 接住。
+ * 读不出可信 PNG 头的都交给 sharp，换了编码也不会读成 unknown；坏头的图 sharp 会抛错，由调用方既有的 catch 接住。
  *
  * @param bytes 图片字节
  * @returns 格式与宽高；不是可信的 PNG 头且 sharp 不可用时为 `null`。sharp 的 `metadata()` 抛的错原样上抛
  */
 export const readImageSize = async (bytes: Buffer): Promise<{ format: string | undefined, width: number | undefined, height: number | undefined } | null> => {
-  if (
-    bytes.length >= PNG_HEADER_LENGTH &&
-    hasPngSignature(bytes) &&
-    bytes.readUInt32BE(8) === 13 &&
-    bytes.toString('latin1', 12, 16) === 'IHDR' &&
-    zlib.crc32(bytes.subarray(12, 29)) === bytes.readUInt32BE(29)
-  ) {
-    const width = bytes.readUInt32BE(16)
-    const height = bytes.readUInt32BE(20)
-    if (isPngDimension(width) && isPngDimension(height)) return { format: 'png', width, height }
-  }
+  const png = readPngSize(bytes)
+  if (png) return { format: 'png', ...png }
   const sharp = await loadSharp()
   if (!sharp) return null
   const { format, width, height } = await sharp(bytes).metadata()

@@ -17,10 +17,12 @@ const paths = await vi.hoisted(async () => {
 })
 
 const rmMock = vi.hoisted(() => vi.fn())
+const readdirMock = vi.hoisted(() => vi.fn())
 
 vi.mock('node:fs/promises', async importOriginal => ({
   ...await importOriginal<typeof import('node:fs/promises')>(),
-  rm: rmMock
+  rm: rmMock,
+  readdir: readdirMock
 }))
 
 vi.mock('../../src/dir', async importOriginal => ({
@@ -47,7 +49,7 @@ const FAKE_STANDALONE = [
 ].join('\n')
 
 const { renderReactTemplate, sweepStaleRenderDirs } = await import('../../src/module/utils/react-template/registry')
-const { rm: realRm } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+const { rm: realRm, readdir: realReaddir } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
 
 const HOUR = 60 * 60 * 1000
 const OLD = new Date(Date.now() - 2 * HOUR)
@@ -81,6 +83,7 @@ afterAll(() => {
 
 beforeEach(() => {
   rmMock.mockReset().mockImplementation(realRm)
+  readdirMock.mockReset().mockImplementation(realReaddir)
   vi.mocked(logger.warn).mockClear()
   fakeRender.current = writeHtml
 })
@@ -153,5 +156,23 @@ describe('sweepStaleRenderDirs', () => {
 
     expect(result).toEqual({ removed: 0, failed: 1, firstFailure: { code: 'EPERM', path: stale } })
     expect(fs.existsSync(stale)).toBe(true)
+  })
+
+  it('temp/html 不存在时返回 0/0', async () => {
+    const parked = `${paths.html}-parked`
+    fs.renameSync(paths.html, parked)
+    try {
+      expect(await sweepStaleRenderDirs(HOUR)).toEqual({ removed: 0, failed: 0 })
+    } finally {
+      fs.renameSync(parked, paths.html)
+    }
+  })
+
+  it('temp/html 读不了（非 ENOENT）只计一个失败、不抛，记下根目录路径', async () => {
+    readdirMock.mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+
+    const result = await sweepStaleRenderDirs(HOUR)
+
+    expect(result).toEqual({ removed: 0, failed: 1, firstFailure: { code: 'EACCES', path: paths.html } })
   })
 })

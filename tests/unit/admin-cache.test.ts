@@ -160,19 +160,18 @@ describe('#kkk删除缓存', () => {
   })
 
   it('有失败时附上失败数，并打一条带失败数与第一个失败的 code、path 的 warn', async () => {
+    // 删除数与失败数故意取不同的数，才分得出两个数字有没有填错位置
     sweepReturns({
-      [DIRS.video]: { removed: 2, skipped: 0, failed: 1, firstFailure: { code: 'EBUSY', path: 'C:/cache/video/a.mp4' } },
+      [DIRS.video]: { removed: 3, skipped: 0, failed: 1, firstFailure: { code: 'EBUSY', path: 'C:/cache/video/a.mp4' } },
       [DIRS.danmaku]: { removed: 0, skipped: 0, failed: 1, firstFailure: { code: 'EPERM', path: 'C:/cache/danmaku/b.ass' } }
     })
     const { event, reply } = createEvent()
 
     expect(await new KkkAdmin().deltemp(event)).toBe(true)
 
-    expect(reply).toHaveBeenCalledWith('已删除 2 个缓存文件，2 个删除失败（详见日志）')
+    expect(reply).toHaveBeenCalledWith('已删除 3 个缓存文件，2 个删除失败（详见日志）')
     const summary = warnLines().filter(line => line.includes('EBUSY'))
-    expect(summary).toHaveLength(1)
-    expect(summary[0]).toContain('2')
-    expect(summary[0]).toContain('C:/cache/video/a.mp4')
+    expect(summary).toEqual(['[缓存清理] 删除 3 项，2 项删除失败，第一个失败：EBUSY C:/cache/video/a.mp4'])
   })
 
   it('只有 ktr 目录失败时 warn 里带它的 path', async () => {

@@ -252,7 +252,7 @@ export const dylogin = async (
           attempt += 1
           const code = (await waitForCode(prompt, CODE_INPUT_TIMEOUT)).trim()
 
-          // 宿主的 awaitContext 超时时自己会先回一句，这里只补「流程到此为止」
+          // 宿主 awaitContext 到点只 resolve(false)、不发文案，下面 bail 这句是用户唯一看到的超时提示
           if (!code) {
             return stopWatch(async () => await bail('等待验证码超时，登录已取消'))
           }

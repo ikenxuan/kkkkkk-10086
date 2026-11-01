@@ -9,17 +9,10 @@
 import fs from 'node:fs'
 import { join } from 'node:path'
 
-import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { getErrorCode, getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { isRecord } from '@/module/utils/primitives/record'
 
 interface SweepResult { removed: number, skipped: number, failed: number, firstFailure?: { code: string, path: string } }
-
-/**
- * @param error catch 到的任意值
- * @returns Node 文件系统错误的 `code`（`ENOENT`、`EBUSY` 这类），没有时为 `'UNKNOWN'`
- */
-export const errorCode = (error: unknown): string => isRecord(error) && typeof error.code === 'string' ? error.code : 'UNKNOWN'
 
 /**
  * 递归删除 `dir` 下早于阈值的文件，并删掉因此变空、且原本就旧的子目录（`dir` 本身不删）。
@@ -40,7 +33,7 @@ export const sweepDirectory = async (
 
   const fail = (path: string, error: unknown): void => {
     result.failed++
-    result.firstFailure ??= { code: errorCode(error), path }
+    result.firstFailure ??= { code: getErrorCode(error) ?? 'UNKNOWN', path }
     kkkLogger.debug(`[CacheSweep] 删除失败 ${path}: ${getErrorMessage(error)}`)
   }
 
@@ -49,7 +42,7 @@ export const sweepDirectory = async (
     try {
       entries = await fs.promises.readdir(current, { withFileTypes: true })
     } catch (error) {
-      if (errorCode(error) !== 'ENOENT') fail(current, error)
+      if (getErrorCode(error) !== 'ENOENT') fail(current, error)
       return false
     }
 
@@ -60,7 +53,7 @@ export const sweepDirectory = async (
       try {
         stats = await fs.promises.lstat(path)
       } catch (error) {
-        if (errorCode(error) === 'ENOENT') remaining--
+        if (getErrorCode(error) === 'ENOENT') remaining--
         else fail(path, error)
         continue
       }
@@ -72,8 +65,8 @@ export const sweepDirectory = async (
             remaining--
           } catch (error) {
             // 扫描期间又有文件写进来是正常的，目录留着就行
-            if (errorCode(error) === 'ENOENT') remaining--
-            else if (errorCode(error) !== 'ENOTEMPTY') fail(path, error)
+            if (getErrorCode(error) === 'ENOENT') remaining--
+            else if (getErrorCode(error) !== 'ENOTEMPTY') fail(path, error)
           }
         }
         continue
@@ -88,7 +81,7 @@ export const sweepDirectory = async (
         result.removed++
         remaining--
       } catch (error) {
-        if (errorCode(error) === 'ENOENT') remaining--
+        if (getErrorCode(error) === 'ENOENT') remaining--
         else fail(path, error)
       }
     }

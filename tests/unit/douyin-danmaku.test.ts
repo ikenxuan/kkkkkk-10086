@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { access, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { crc32 } from 'node:zlib'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 const screenshotMock = vi.hoisted(() => vi.fn())
@@ -73,11 +74,15 @@ const expectInsideCwd = (path: string): void => {
   expect(isAbsolute(relativePath), path).toBe(false)
 }
 
+/** 只有签名与 IHDR 块的 PNG 头，CRC 按内容算好 */
 const createPng = (width: number, height: number): Buffer => {
-  const png = Buffer.alloc(24)
+  const png = Buffer.alloc(33)
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png)
+  png.writeUInt32BE(13, 8)
+  png.write('IHDR', 12, 'latin1')
   png.writeUInt32BE(width, 16)
   png.writeUInt32BE(height, 20)
+  png.writeUInt32BE(crc32(png.subarray(12, 29)), 29)
   return png
 }
 
@@ -342,6 +347,23 @@ describe('generateDouyinASS', () => {
 
       expect(result.overlays[0]).toMatchObject({ width: 19, height: 7 })
     }
+  })
+
+  it('drops the strip overlay when the rendered PNG header fails its IHDR CRC check', async () => {
+    const tempDir = await createTemporaryDirectory()
+    const png = createPng(19, 7)
+    png.writeUInt32BE((png.readUInt32BE(29) ^ 1) >>> 0, 29)
+
+    const result = await generateDouyinASS([
+      makeDanmaku('bad-crc', 0, '文字[笑哭]')
+    ], 1080, 1920, {
+      tempDir,
+      emojiFetcher: async () => emojiList,
+      renderStrip: async () => png
+    })
+
+    expect(result.overlays).toEqual([])
+    expect(result.ass).toContain('文字[笑哭]')
   })
 
   it('falls back to a plain ASS dialogue when strip rendering fails', async () => {

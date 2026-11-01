@@ -1,4 +1,4 @@
-/** 「小红书配置」分组：小红书解析开关、发送内容、评论数量与画质。 */
+/** 「小红书配置」分组：小红书解析开关、发送内容、评论数量、画质与扫码登录权限。 */
 import { divider, group, num, radio, select, sw } from '@/module/guoba/helpers'
 import { permissionOptions, sendContentOptions, videoQualityOptions } from '@/module/guoba/shared'
 

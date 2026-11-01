@@ -43,7 +43,8 @@ const scanSharpReferences = (fileName: string, source: string): SharpReference[]
       found.push({ kind: 'import-equals', line: lineOf(node) })
     } else if (ts.isCallExpression(node) && isSharpSpecifier(node.arguments[0])) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) found.push({ kind: 'dynamic-import', line: lineOf(node) })
-      else if (ts.isIdentifier(node.expression) && node.expression.text === 'require') found.push({ kind: 'require', line: lineOf(node) })
+      // 不认被调者名字：createRequire(...)('sharp') 与改名的 require 别名都会在求值期载入，误报只会响亮地红
+      else found.push({ kind: 'require', line: lineOf(node) })
     }
     ts.forEachChild(node, visit)
   }
@@ -71,6 +72,9 @@ test('扫描函数自测：只有声明级 type-only 与类型位置的 import()
     ["export * from 'sharp'", 1],
     ["import 'sharp'", 1],
     ["await import('sharp')", 1],
+    ["const require = createRequire(import.meta.url); require('sharp')", 1],
+    ["createRequire(import.meta.url)('sharp')", 1],
+    ["const load = createRequire(import.meta.url); load('sharp/package.json')", 1],
     ["import x from 'sharp-foo'", 0],
     ["type T = typeof import('sharp')", 0]
   ]

@@ -1,4 +1,4 @@
-/** 「快手配置」分组：快手解析开关、解析提示与评论数量。 */
+/** 「快手配置」分组：快手解析开关、解析提示、评论数量、CDN 测速与扫码登录权限。 */
 import { divider, group, num, radio, sw } from '@/module/guoba/helpers'
 import { permissionOptions } from '@/module/guoba/shared'
 

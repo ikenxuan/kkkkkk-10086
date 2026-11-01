@@ -5,8 +5,7 @@ import { pathToFileURL } from 'node:url'
 
 import type { RenderContext } from '@/template-sdk/index'
 import { PluginPath, TempPath } from '@/dir'
-import { errorCode } from '@/module/utils/media/cache-sweep'
-import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { getErrorCode, getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { templateFonts } from '@/module/utils/render/template-fonts'
 import { resolveReactTemplateRoute } from './routes'
@@ -91,17 +90,25 @@ interface RenderDirSweepResult { removed: number, failed: number, firstFailure?:
  * 删掉超龄的 ktr 渲染目录：进程在截图途中退出时，`cleanup` 来不及跑，目录就一直留着。
  *
  * 活着的渲染目录只存在一次截图的时长（秒级），按 mtime 超龄判残留就够，不用维护活目录集合。
+ * 根目录读不了也只计一个失败、不抛：手动清缓存时 video 与 danmaku 已经删完，抛出去会让回复丢掉删除数。
  * @param maxAgeMs mtime 早于这么久以前的目录算残留
  * @returns 删掉的目录数、删除失败数，以及第一个失败的错误码与路径；根目录不存在时为 0/0
  */
 export const sweepStaleRenderDirs = async (maxAgeMs: number): Promise<RenderDirSweepResult> => {
   const result: RenderDirSweepResult = { removed: 0, failed: 0 }
+
+  const fail = (path: string, error: unknown): void => {
+    result.failed++
+    result.firstFailure ??= { code: getErrorCode(error) ?? 'UNKNOWN', path }
+    kkkLogger.debug(`[Render] 清理 ktr 残留目录失败 ${path}: ${getErrorMessage(error)}`)
+  }
+
   let entries
   try {
     entries = await readdir(renderOutputRoot, { withFileTypes: true })
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return result
-    throw error
+    if (getErrorCode(error) !== 'ENOENT') fail(renderOutputRoot, error)
+    return result
   }
 
   const threshold = Date.now() - maxAgeMs
@@ -113,9 +120,7 @@ export const sweepStaleRenderDirs = async (maxAgeMs: number): Promise<RenderDirS
       await rm(dir, { recursive: true, force: true, maxRetries: 3 })
       result.removed++
     } catch (error) {
-      if (errorCode(error) === 'ENOENT') continue
-      result.failed++
-      result.firstFailure ??= { code: errorCode(error), path: dir }
+      if (getErrorCode(error) !== 'ENOENT') fail(dir, error)
     }
   }
   return result
@@ -126,7 +131,9 @@ const createRenderOutputDir = async (): Promise<string> => {
   if (!swept) {
     swept = true
     // 不 await：清残留不该拖慢这一次截图
-    sweepStaleRenderDirs(60 * 60 * 1000).catch((error: unknown) => {
+    sweepStaleRenderDirs(60 * 60 * 1000).then(({ removed, failed, firstFailure }) => {
+      if (firstFailure) kkkLogger.debug(`[Render] 启动清理 ktr 残留目录：删除 ${removed} 个，${failed} 个失败，第一个失败：${firstFailure.code} ${firstFailure.path}`)
+    }).catch((error: unknown) => {
       kkkLogger.debug(`[Render] 清理 ktr 残留目录失败：${getErrorMessage(error)}`)
     })
   }

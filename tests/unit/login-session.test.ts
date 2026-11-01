@@ -564,7 +564,8 @@ describe('runCaptchaQrLogin', () => {
   })
 
   it('扫码后只清掉扫码定时器、不另设窗口：确认等过二维码有效期也照样登录成功', async () => {
-    const { last, replies } = await runCaptcha([{ kind: 'qrcode', expiresInSec: 1 }, { kind: 'scanned' }, { kind: 'hold', ms: 1_300 }, { kind: 'success', cookie: 'a=1' }])
+    // hold 比 1 秒的扫码窗口长 1.5 秒：扫码定时器没被清掉时必在 hold 中途到点，不靠几百毫秒的时序差
+    const { last, replies } = await runCaptcha([{ kind: 'qrcode', expiresInSec: 1 }, { kind: 'scanned' }, { kind: 'hold', ms: 2_500 }, { kind: 'success', cookie: 'a=1' }])
 
     expect(last).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
     expect(replies).not.toContain('登录超时！二维码已失效！')
@@ -626,9 +627,10 @@ describe('runCaptchaQrLogin', () => {
 
   it('叫停后在途那一轮带回人机验证：不让用户去验证，仍按二维码失效收口', async () => {
     const waitForConfirm = vi.fn(async (_prompt: string, _timeoutSeconds: number) => true)
-    const { last } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'fire' }, { kind: 'inFlight', step: { kind: 'challenge', challenge: CAPTCHA } }], { waitForConfirm })
+    const { last, double } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'fire' }, { kind: 'inFlight', step: { kind: 'challenge', challenge: CAPTCHA } }], { waitForConfirm })
 
     expect(waitForConfirm).not.toHaveBeenCalled()
+    expect(double.answers).toEqual([])
     expect(last).toBe('登录超时！二维码已失效！')
   })
 
@@ -648,5 +650,35 @@ describe('runCaptchaQrLogin', () => {
     expect(spec.persist).toHaveBeenCalledWith('a=1')
     expect(last).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
     expect(replies.some(reply => String(reply).includes('登录超时'))).toBe(false)
+  })
+
+  it('二维码图到点之后才发出：收尾那次撤回照样撤掉它', async () => {
+    const e = createEvent()
+    const double = createSessionDouble([{ kind: 'qrcode', expiresInSec: 1 }, { kind: 'scanned' }])
+    // 出图比 1 秒的扫码窗口慢：等真实定时器到点叫停之后才返回，到点那次撤回时登记表还是空的
+    const renderQrcode = async (): Promise<unknown> => {
+      await waitUntil(() => double.options?.signal?.aborted === true)
+      return [{ file: 'base64://qrcode-png' }]
+    }
+
+    const { last } = await runCaptcha([], { openSession: () => double.session, renderQrcode }, e)
+
+    expect(last).toBe('登录超时！二维码已失效！')
+    expect(e.reply).toHaveBeenCalledTimes(2)
+    expect(e.recalled).toEqual(['msg-1'])
+  })
+
+  it('不经 onScanned 直接进验证后引擎到总上限报 COOKIE_EXPIRED，按确认超时收口', async () => {
+    const { last, double } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'challenge', challenge: CAPTCHA }, { kind: 'error', error: DEADLINE_ERROR }])
+
+    expect(double.answers).toEqual([{ ticket: '' }])
+    expect(last).toBe('等待手机确认超时，登录已取消')
+  })
+
+  it('引擎连报两次已扫码：扫码提示只发一次', async () => {
+    const { last, replies } = await runCaptcha([{ kind: 'qrcode' }, { kind: 'scanned' }, { kind: 'scanned' }, { kind: 'success', cookie: 'a=1' }])
+
+    expect(replies.filter(reply => reply === '二维码已扫描，请在手机上确认登录')).toHaveLength(1)
+    expect(last).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
   })
 })
