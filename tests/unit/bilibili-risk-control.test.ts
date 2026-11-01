@@ -200,6 +200,24 @@ describe('bilibiliRiskControlStrategy verification failures', () => {
     expect(lastReply(reply)).not.toContain('验证成功')
     expect(lastReply(reply)).toContain('验证失败')
   })
+
+  // 宿主 awaitContext 有 resolve 时超时只回 false、不发第三参，提示得自己回
+  it('回一句验证超时，而不是把超时报成验证参数不完整', async () => {
+    requestCaptchaFromVoucher.mockResolvedValue({
+      data: { data: { geetest: { gt: 'gt-1', challenge: 'challenge-1' }, token: 'token-1' } }
+    })
+    const reply = vi.fn(async () => undefined)
+    const awaitContext = vi.fn(async () => false)
+
+    await expect(bilibiliRiskControlStrategy.handle(createContext({
+      event: { reply },
+      options: { businessName: 'Bilibili request', plugin: { awaitContext } }
+    }) as never)).resolves.toBe('handled')
+
+    expect(awaitContext).toHaveBeenCalledWith(false, 120)
+    expect(lastReply(reply)).toBe('验证超时，请重新发送命令')
+    expect(validateCaptchaResult).not.toHaveBeenCalled()
+  })
 })
 
 describe('bilibiliRiskControlStrategy 验证卡片', () => {

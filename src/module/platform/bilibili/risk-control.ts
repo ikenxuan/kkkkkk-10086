@@ -138,7 +138,12 @@ export const bilibiliRiskControlStrategy: ErrorStrategy = {
       return 'handled'
     }
 
-    const resultCtx = await plugin.awaitContext(false, 120, '验证超时，请重新发送命令')
+    // 不传超时文案：宿主 setContext 有 resolve 时不发它，超时只会拿到 false
+    const resultCtx = await plugin.awaitContext(false, 120)
+    if (!resultCtx) {
+      await event?.reply?.('验证超时，请重新发送命令')
+      return 'handled'
+    }
     const { validate, seccode } = parseVerifyMessage(readPath(resultCtx, ['msg']))
     if (!validate || !seccode) {
       await event?.reply?.('验证参数不完整，请确保包含 validate 和 seccode。')
