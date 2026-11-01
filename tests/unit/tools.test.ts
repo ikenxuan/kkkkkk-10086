@@ -941,6 +941,25 @@ describe('kkkTools B站卡片兜底', () => {
     expect(privateText).toContain('120 秒内')
   })
 
+  it('T3d 候选只有 1 条：不说「多个」，回「1」照样解析；多条时仍说「找到多个」', async () => {
+    resolveCardTitleMock.mockResolvedValueOnce({ kind: 'candidates', items: [CANDIDATES[0]!] })
+    const single = { ...createEvent('card-t3d-single'), msg: '#解析' }
+    await createApp(single).prefix(single)
+
+    const singleText = String(single.reply.mock.calls[0]?.[0])
+    expect(singleText).toContain(`B站卡片「${CARD_TITLE}」可能是这个视频，120 秒内回复序号选择：`)
+    expect(singleText).not.toContain('多个')
+    expect(singleText).toContain('1. 示例视频标题甲（示例UP主甲）')
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('card-t3d-single'), msg: '1' })).resolves.toBe(true)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(CANDIDATES[0]!.bvid))
+
+    resolveCardTitleMock.mockResolvedValueOnce({ kind: 'candidates', items: CANDIDATES })
+    const multiple = { ...createEvent('card-t3d-multiple'), msg: '#解析' }
+    await createApp(multiple).prefix(multiple)
+
+    expect(String(multiple.reply.mock.calls[0]?.[0])).toContain(`B站卡片「${CARD_TITLE}」找到多个可能的视频，120 秒内回复序号选择：`)
+  })
+
   it('T4 候选里序号越界：回提示、吞掉消息、候选留着', async () => {
     resolveCardTitleMock.mockResolvedValue({ kind: 'candidates', items: CANDIDATES })
     const owner = { ...createEvent('card-t4'), msg: '#解析' }
@@ -1055,7 +1074,12 @@ describe('kkkTools B站卡片兜底', () => {
     expect(getBilibiliIDMock).not.toHaveBeenCalled()
   })
 
-  it.each(['none', 'throttled', 'risk', 'failed'] as const)('%s：只回一句，不解析、不留选集', async kind => {
+  it.each([
+    ['none', CARD_TITLE, '风控'],
+    ['throttled', '太频繁', '风控'],
+    ['risk', '风控', '搜索失败'],
+    ['failed', '搜索失败', '风控']
+  ] as const)('%s：只回一句（含「%s」不含「%s」），不解析、不留选集', async (kind, expected, unexpected) => {
     resolveCardTitleMock.mockResolvedValue({ kind })
     const event = { ...createEvent(`card-${kind}`), msg: '#解析' }
 
@@ -1063,6 +1087,9 @@ describe('kkkTools B站卡片兜底', () => {
 
     expect(event.reply).toHaveBeenCalledTimes(1)
     expect(event.reply).not.toHaveBeenCalledWith(NOT_FOUND)
+    const text = String(event.reply.mock.calls[0]?.[0])
+    expect(text).toContain(expected)
+    expect(text).not.toContain(unexpected)
     expect(getBilibiliIDMock).not.toHaveBeenCalled()
     expect(createApp(event).getContext('kkkSelection')).toBeUndefined()
   })

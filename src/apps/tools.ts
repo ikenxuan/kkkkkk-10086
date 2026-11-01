@@ -436,7 +436,8 @@ export class kkkTools extends plugin<'message'> {
           ? `${CARD_SELECTION_TTL_SECONDS} 秒内@我回复序号选择，仅发起人可操作：`
           : `${CARD_SELECTION_TTL_SECONDS} 秒内回复序号选择：`
         const lines = result.items.map((item, index) => `${index + 1}. ${item.title}（${item.author}）`)
-        await e.reply?.([`B站卡片「${card.title}」找到多个可能的视频，${hint}`, ...lines].join('\n'))
+        const head = result.items.length === 1 ? `B站卡片「${card.title}」可能是这个视频，${hint}` : `B站卡片「${card.title}」找到多个可能的视频，${hint}`
+        await e.reply?.([head, ...lines].join('\n'))
         this.registerPendingSelection(new PendingSelectionOffer(CARD_SELECTION_TTL_SECONDS, { platform: 'bili-card', items: result.items, options }))
         return true
       }

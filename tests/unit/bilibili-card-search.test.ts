@@ -123,13 +123,20 @@ afterEach(() => {
 })
 
 describe('normalizeCardTitle', () => {
-  it('S1 去标签、NFKC、解实体、小写、删标点与空白', async () => {
+  it('S1 NFKC、小写、删标点与空白', async () => {
     const { normalizeCardTitle } = await loadCardSearch()
 
     expect(normalizeCardTitle('【示例】视频 标题！')).toBe('示例视频标题')
-    expect(normalizeCardTitle('<em class="keyword">示例</em>视频标题')).toBe('示例视频标题')
     expect(normalizeCardTitle('ＡＢＣ')).toBe('abc')
-    expect(normalizeCardTitle('A&amp;B')).toBe('ab')
+    expect(normalizeCardTitle('A&B')).toBe('ab')
+  })
+
+  it('S1b 尖括号里的字留着：＜上＞ 与 ＜下＞ 归一化后不相等', async () => {
+    const { normalizeCardTitle } = await loadCardSearch()
+
+    expect(normalizeCardTitle('＜上＞示例视频标题甲')).toBe('上示例视频标题甲')
+    expect(normalizeCardTitle('＜上＞示例视频标题甲')).not.toBe(normalizeCardTitle('＜下＞示例视频标题甲'))
+    expect(normalizeCardTitle('<上>示例视频标题甲')).not.toBe(normalizeCardTitle('<下>示例视频标题甲'))
   })
 })
 
@@ -151,6 +158,35 @@ describe('resolveCardTitle', () => {
     const amagiOrder = h.getAmagiClient.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
     const dataOrder = h.getData.mock.invocationCallOrder[0] ?? -1
     expect(amagiOrder).toBeLessThan(dataOrder)
+  })
+
+  it('S2b 只高亮了一部分的结果标题去掉 em 后仍与卡片标题相等', async () => {
+    const { resolveCardTitle } = await loadCardSearch()
+    h.getData.mockResolvedValue(okResponse([searchItem('BV1xx411c7mD', '<em class="keyword">示例</em>视频标题甲')]))
+
+    const result = await resolveCardTitle('示例视频标题甲')
+
+    expect(result).toEqual({ kind: 'matched', bvid: 'BV1xx411c7mD' })
+  })
+
+  it('S2c 只差尖括号里的字（＜上＞/＜下＞）不算相等：给候选，不写缓存', async () => {
+    const { resolveCardTitle } = await loadCardSearch()
+    h.getData.mockResolvedValue(okResponse([searchItem('BV1xx411c7mD', '＜下＞示例视频标题甲')]))
+
+    const result = asCandidates(await resolveCardTitle('＜上＞示例视频标题甲'))
+
+    expect(result.items.map(item => item.bvid)).toEqual(['BV1xx411c7mD'])
+    expect(h.db.putCardTitleCache).not.toHaveBeenCalled()
+  })
+
+  it('S2d 结果标题先去标签后解实体：&lt;b&gt; 解出的 <b> 留着，展示与比对都不丢字', async () => {
+    const { resolveCardTitle } = await loadCardSearch()
+    h.getData.mockResolvedValue(okResponse([searchItem('BV1xx411c7mD', 'a &lt;b&gt; c示例标题')]))
+
+    const result = asCandidates(await resolveCardTitle('a c示例标题'))
+
+    expect(result.items.map(item => item.title)).toEqual(['a <b> c示例标题'])
+    expect(h.db.putCardTitleCache).not.toHaveBeenCalled()
   })
 
   it('S3 缓存命中不搜索、不计限频', async () => {
@@ -207,10 +243,43 @@ describe('resolveCardTitle', () => {
     expect(h.db.putCardTitleCache).not.toHaveBeenCalled()
   })
 
+  it('S6a 短标题唯一相等排在第 7 条：提到候选第 1 位，候选仍只 5 条，不写缓存', async () => {
+    const { resolveCardTitle } = await loadCardSearch()
+    h.getData.mockResolvedValue(okResponse([
+      ...['D', 'E', 'F', 'G', 'H', 'J'].map((suffix, index) => searchItem(`BV1xx411c7m${suffix}`, `无关视频标题${index + 1}`)),
+      searchItem('BV1xx411c7mK', '<em class="keyword">示例甲</em>')
+    ]))
+
+    const result = asCandidates(await resolveCardTitle('示例甲'))
+
+    expect(result.items.map(item => item.bvid)).toEqual(['BV1xx411c7mK', 'BV1xx411c7mD', 'BV1xx411c7mE', 'BV1xx411c7mF', 'BV1xx411c7mG'])
+    expect(h.db.putCardTitleCache).not.toHaveBeenCalled()
+  })
+
+  it('S6c 归一化后恰好 4 个字、唯一相等 → matched', async () => {
+    const { resolveCardTitle } = await loadCardSearch()
+    h.getData.mockResolvedValue(okResponse([searchItem('BV1xx411c7mD', '示例标题'), searchItem('BV2xx411c7mE', '无关视频标题乙')]))
+
+    const result = await resolveCardTitle('示例·标题')
+
+    expect(result).toEqual({ kind: 'matched', bvid: 'BV1xx411c7mD' })
+    expect(h.db.putCardTitleCache).toHaveBeenCalledWith('示例标题', 'BV1xx411c7mD')
+  })
+
   it('S6b 泛标题不搜、不发请求，直接回 none', async () => {
     const { resolveCardTitle } = await loadCardSearch()
 
     const result = await resolveCardTitle('哔哩哔哩')
+
+    expect(result).toEqual({ kind: 'none' })
+    expect(h.sign).not.toHaveBeenCalled()
+    expect(h.networks).toHaveLength(0)
+  })
+
+  it('S6d 几个泛标题词拼起来（哔哩哔哩视频）同样不搜，直接回 none', async () => {
+    const { resolveCardTitle } = await loadCardSearch()
+
+    const result = await resolveCardTitle('哔哩哔哩视频')
 
     expect(result).toEqual({ kind: 'none' })
     expect(h.sign).not.toHaveBeenCalled()
@@ -320,6 +389,16 @@ describe('resolveCardTitle', () => {
   it('S10 响应 code -352 → risk，不重试', async () => {
     const { resolveCardTitle } = await loadCardSearch()
     h.getData.mockResolvedValue({ code: -352, message: '请求被拦截', data: null })
+
+    const result = await resolveCardTitle('示例视频标题甲')
+
+    expect(result).toEqual({ kind: 'risk' })
+    expect(h.networks).toHaveLength(1)
+  })
+
+  it('S10 code 0 但 data 里只有 v_voucher → risk，不按空结果重试', async () => {
+    const { resolveCardTitle } = await loadCardSearch()
+    h.getData.mockResolvedValue({ code: 0, message: 'OK', data: { v_voucher: 'voucher-fixture' } })
 
     const result = await resolveCardTitle('示例视频标题甲')
 

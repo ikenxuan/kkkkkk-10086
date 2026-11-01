@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 import type { BilibiliDBBase } from '@/module/db/bilibili'
 import { getWbiSign } from '@/module/platform/bilibili/gen-params'
+import { readRiskVoucher } from '@/module/platform/bilibili/risk-voucher'
 import { buildAmagiRequestConfig, getAmagiClient } from '@/module/utils/amagi/amagi-client'
 import Config from '@/module/utils/config/Config'
 import { Networks, toAxiosError } from '@/module/utils/Network/index'
@@ -39,20 +40,20 @@ const HTML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;
 let lastSearchAt = 0
 
 /**
- * 去掉搜索结果标题里的 `<em class="keyword">` 并解五个常见实体。
+ * 只去搜索高亮那一对标签、再解五个常见实体；去任意 `<…>` 会把「<上>」「&lt;中字&gt;」这类标题原文也删掉。
  * @param text 原始标题
  * @returns 可直接展示的标题
  */
 const stripMarkup = (text: string): string =>
-  text.replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot|#39);/g, entity => HTML_ENTITIES[entity] ?? entity)
+  text.replace(/<em class="keyword">|<\/em>/g, '').replace(/&(?:amp|lt|gt|quot|#39);/g, entity => HTML_ENTITIES[entity] ?? entity)
 
 /**
- * 卡片标题与搜索结果标题走同一套归一化再比对。
+ * 卡片标题与（已去过标签的）搜索结果标题走同一套归一化再比对；不去尖括号，否则「＜上＞」「＜下＞」会归成同一个串。
  * @param text 卡片标题或搜索结果标题
  * @returns 只剩文字的小写串，用作比对与缓存键
  */
 export const normalizeCardTitle = (text: string): string =>
-  stripMarkup(text.normalize('NFKC')).toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
+  text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
 
 /**
  * @param normalized 归一化后的卡片标题
@@ -129,7 +130,8 @@ const searchBilibiliVideos = async (keyword: string): Promise<SearchOutcome> => 
       timeout
     }).getData<unknown>()
     const code = readPath(response, ['code'])
-    if (code === -412 || code === -352) return { status: 'risk' }
+    // 风控也可能是 code 0 + 只有 v_voucher 的 data，当空结果处理会多重试一次再回「没搜到」
+    if (code === -412 || code === -352 || readRiskVoucher(response)) return { status: 'risk' }
     if (code !== 0) {
       kkkLogger.warn(`[B站卡片搜索] 失败：${readString(response, ['message']) ?? '接口返回异常'}（code: ${String(code)}）`)
       return { status: 'failed' }
@@ -177,7 +179,7 @@ export const resolveCardTitle = async (title: string): Promise<CardResolveResult
     }
   }
 
-  // 检查与写入必须在第一个 await 之前，否则并发的两条消息都能过闸
+  // 检查与写入 lastSearchAt 之间不能有 await，否则并发的两条消息都能过闸
   const now = Date.now()
   if (now - lastSearchAt < SEARCH_INTERVAL_MS) return { kind: 'throttled' }
   lastSearchAt = now
@@ -203,5 +205,7 @@ export const resolveCardTitle = async (title: string): Promise<CardResolveResult
     }
     return { kind: 'matched', bvid: only.bvid }
   }
-  return { kind: 'candidates', items: (equal.length > 1 ? equal : outcome.items).slice(0, MAX_CANDIDATES) }
+  if (equal.length > 1) return { kind: 'candidates', items: equal.slice(0, MAX_CANDIDATES) }
+  // 短标题唯一相等不自动命中，但它可能排在第 5 条之后，提到最前免得被截掉
+  return { kind: 'candidates', items: [...equal, ...outcome.items.filter(item => item !== only)].slice(0, MAX_CANDIDATES) }
 }
