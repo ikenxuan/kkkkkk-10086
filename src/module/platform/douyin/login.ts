@@ -73,7 +73,7 @@ export const dylogin = async (
 ): Promise<boolean> => {
   const tracker = createLoginMessageTracker(e, '[抖音登录]')
   const waitForCode = options.waitForCode
-  /** 扫码提示只发一次，两段超时的文案也看它 */
+  /** 已扫码或已进验证；扫码提示据此去重，也决定 handleTimeout 的文案，以及引擎截止报的 COOKIE_EXPIRED 是否换算成确认超时 */
   let scanned = false
   /** 短信验证码已发出，重试时不再发第二条 */
   let codeSent = false
@@ -91,12 +91,16 @@ export const dylogin = async (
   let qrSentAt = Date.now()
   const abort = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  /** 扫码窗口到点时当场发起的撤回：在途的轮询请求慢时，等 watch() 返回再撤会贴近甚至越过决策线 */
+  let pendingRecall: Promise<void> | undefined
 
   /**
    * 收掉登录过程里的消息后给出结论
    * @param message 给用户的结论文案
    */
   const finish = async (message: string): Promise<void> => {
+    await pendingRecall
+    // 再撤一次兜住到点之后才登记的消息（如二维码图到点后才发出）；recallAll 先摘表，不会双撤
     await tracker.recallAll()
     await e.reply(message, true)
   }
@@ -110,7 +114,7 @@ export const dylogin = async (
     await tracker.recallAll()
   }
 
-  /** 等待超时。扫码前后是两段独立的窗口，文案也不同 */
+  /** 等待超时。扫码前由扫码定时器触发，扫码后由引擎到总上限报 COOKIE_EXPIRED 换算而来，文案按 scanned 分 */
   const handleTimeout = async (): Promise<void> => {
     await finish(scanned ? '等待手机确认超时，登录已取消' : '登录超时！二维码已失效！')
   }
@@ -144,15 +148,6 @@ export const dylogin = async (
   }
 
   /**
-   * 换上下一段等待窗口。两段窗口都由这里的定时器控制，不塌成引擎的单个 timeoutMs
-   * @param ms 本段窗口时长（毫秒）
-   */
-  const armTimeout = (ms: number): void => {
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(() => stop(handleTimeout), ms)
-  }
-
-  /**
    * 收口一次失败。验证码被否是唯一还能再来一次的失败
    * @param error 引擎给出的错误
    * @throws LoginWatchStopped 机会用尽或与验证码无关的失败一律叫停
@@ -160,6 +155,8 @@ export const dylogin = async (
   const handleFailure = (error: { code: string, message: string }): void => {
     // 还有机会就什么都不做：引擎照旧轮询，下一次 onChallenge 会带着剩余次数重新要码
     if (verifySubmitted && error.code === 'PARAM_INVALID' && attempt < CODE_MAX_ATTEMPTS) return
+    // 排在「验证失败」前面：截止发生在服务端回话之前，码对不对还不知道，不能让用户以为填错了
+    if (scanned && error.code === 'COOKIE_EXPIRED') return stopWatch(handleTimeout)
     stopWatch(verifySubmitted
       ? async () => await bail(`验证失败：${error.message}`)
       : async () => await handleLoginError(error))
@@ -179,12 +176,16 @@ export const dylogin = async (
 
     await client.douyin.login.qrcode(buildAmagiRequestConfig()).watch({
       signal: abort.signal,
-      // 只当兜底上限：两段窗口由 armTimeout 控，不传的话引擎默认停在二维码的 expiresAt 上，会把确认阶段一起掐掉
+      // 确认与短信验证阶段的总上限就是它：扫码后只清掉扫码定时器，不另设窗口；不传的话引擎默认停在二维码的 expiresAt 上
       timeoutMs: LOGIN_RECALL_DEADLINE_MS + CONFIRM_TIMEOUT,
       onQrcode: async qrcode => {
         // 二维码实际只有约 60 秒有效期，等到 110 秒才提示超时会让用户白等
         const scan = scanWindow(qrcode.expiresInSec)
-        armTimeout(scan.ms)
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => {
+          pendingRecall = tracker.recallAll()
+          stop(handleTimeout)
+        }, scan.ms)
         kkkLogger.mark(`[抖音登录] 二维码已获取，有效期 ${qrcode.expiresInSec} 秒`)
 
         const rendered = await Render('douyin/qrcodeImg', {
@@ -206,17 +207,20 @@ export const dylogin = async (
         qrSentAt = Date.now()
       },
       onScanned: async () => {
-        if (scanned) return
+        // 叫停后在途那一轮带回的扫码不算数：结论已定，再提示「请授权」只会误导
+        if (scanned || abort.signal.aborted) return
         scanned = true
-        armTimeout(CONFIRM_TIMEOUT)
+        if (timer) clearTimeout(timer)
         await tracker.recallAll()
         await tracker.send('二维码已扫码，请在手机上授权以登录')
       },
       onChallenge: async <C extends LoginChallenge>(challenge: C) => {
+        // 同上，已判死的会话不能再发短信、要码；settle 已被占住，这里的 task 不会生效
+        if (abort.signal.aborted) return stopWatch(handleTimeout)
         // 引擎可能跳过 onScanned 直接给挑战：这里补上扫码后的那一步，否则二维码留到验证结束、扫码窗口还会掐掉回填
         if (!scanned) {
           scanned = true
-          armTimeout(CONFIRM_TIMEOUT)
+          if (timer) clearTimeout(timer)
           await recallQrOrNotice(e, tracker, qrSentAt)
         }
 
@@ -266,8 +270,6 @@ export const dylogin = async (
           }
 
           verifySubmitted = true
-          // 每次提交都给确认阶段换一段新窗口：v6 在二次验证通过后同样重置过 deadline
-          armTimeout(CONFIRM_TIMEOUT)
           // 条件类型在 C 未解析前无法证明，断言只是替编译器收口，不是类型不匹配
           return { code } as ChallengeAnswer<C>
         }
@@ -275,26 +277,31 @@ export const dylogin = async (
         // 机会用尽，v6 在这里同样是静默收尾，该发的提示上面已经发过
         return stopWatch(async () => await tracker.recallAll())
       },
-      onSuccess: credential => stopWatch(async () => {
-        // answer() 没有「已受理」回调，能确定二次验证通过的最早时刻就是登录成功
-        if (verifySubmitted) {
-          kkkLogger.mark('[抖音登录] 二次验证通过')
-          await tracker.send('验证通过，正在完成登录…')
+      onSuccess: credential => {
+        const task = async (): Promise<void> => {
+          // answer() 没有「已受理」回调，能确定二次验证通过的最早时刻就是登录成功
+          if (verifySubmitted) {
+            kkkLogger.mark('[抖音登录] 二次验证通过')
+            await tracker.send('验证通过，正在完成登录…')
+          }
+          if (!credential.cookie) {
+            await finish('已确认登录，但服务端未下发登录凭证，请稍后重试')
+            return
+          }
+          if (!persistLoginCookie(credential.cookie, {
+            required: REQUIRED_COOKIES,
+            logTag: '[抖音登录]',
+            write: value => Config.modify('cookies', 'douyin', value)
+          })) {
+            await finish('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录')
+            return
+          }
+          await finish('登录成功！用户登录凭证已保存至cookies.yaml')
         }
-        if (!credential.cookie) {
-          await finish('已确认登录，但服务端未下发登录凭证，请稍后重试')
-          return
-        }
-        if (!persistLoginCookie(credential.cookie, {
-          required: REQUIRED_COOKIES,
-          logTag: '[抖音登录]',
-          write: value => Config.modify('cookies', 'douyin', value)
-        })) {
-          await finish('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录')
-          return
-        }
-        await finish('登录成功！用户登录凭证已保存至cookies.yaml')
-      }),
+        // 照上游成功覆盖超时：其余终态都抛哨兵跳出循环，能抢在 success 前占住 settle 的只有扫码定时器
+        settle = task
+        return stopWatch(task)
+      },
       onError: error => handleFailure(error),
       onState: state => {
         // 循环从不读 finished，终态得自己叫停，否则会一路轮询到超时
@@ -315,7 +322,7 @@ export const dylogin = async (
   if (timer) clearTimeout(timer)
   // 实例是缓存共用的，不摘监听器下一轮登录会把这一轮的 busError 一起写
   detachSessionError?.()
-  // watch() 自己跑到上限收口时 settle 还是空的，按等待超时处理
+  // 引擎截止与取消都经 onError 收口，只有 watch() 不经任何回调直接返回时 settle 才是空的，按等待超时处理
   await (settle ?? handleTimeout)()
 
   return true

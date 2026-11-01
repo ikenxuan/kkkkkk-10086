@@ -8,7 +8,7 @@ import type { MessageEvent } from '@/types/message'
 /** 撤回决策线：平台撤回窗口 120 秒，留 ≥10 秒给网络与程序时延，过线的消息不再尝试撤回 */
 export const LOGIN_RECALL_DEADLINE_MS = 110_000
 
-/** 扫码后等待手机确认或完成二次验证的时限 */
+/** 与 LOGIN_RECALL_DEADLINE_MS 相加作 watch() 的 timeoutMs，确认与二次验证都只受这个总上限约束，不单独计时 */
 export const CONFIRM_TIMEOUT = 180_000
 
 /** 中止哨兵：从回调里抛出它只为退出 watch() 的轮询循环，不代表登录失败，与 utils/amagi/soft-error.ts 那个 AmagiError 无关 */
@@ -171,7 +171,7 @@ export interface CaptchaQrLoginSpec {
 
 /**
  * 只支持人机验证的扫码登录流程。扫码窗口自己计时；确认阶段照上游 43958528 不另设定时器，
- * 只受 watch() 的 `timeoutMs` 约束，这点与 `douyin/login.ts` 的 `dylogin` 分段计时不同。
+ * 只受 watch() 的 `timeoutMs` 约束，与 `douyin/login.ts` 的 `dylogin` 计时相同。
  *
  * 不订阅 `session:error`：抖音订阅它是为了还原「验证码答错」，人机验证这一路没有答错的概念。
  * @param e 消息事件
