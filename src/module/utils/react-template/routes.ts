@@ -39,6 +39,7 @@ export const REACT_TEMPLATE_ROUTES = [
   'other/runtime',
   'other/settings',
   'other/updateHelp',
+  'other/verifyQr',
   'other/version_warning',
   'statistics/global',
   'statistics/group',

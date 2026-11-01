@@ -45,6 +45,7 @@ import type { QrLoginData } from '../ktr/template/other/qrlogin/components/types
 import type { RuntimeReportData } from '../ktr/template/other/runtime/components/types'
 import type { SettingsData } from '../ktr/template/other/settings/components/types'
 import type { UpdateHelpData } from '../ktr/template/other/updateHelp/components/types'
+import type { VerifyQrData } from '../ktr/template/other/verifyQr/components/types'
 import type { VersionWarningData } from '../ktr/template/other/version_warning/components/types'
 import type { GlobalStatisticsData } from '../ktr/template/statistics/global/components/types'
 import type { GroupStatisticsData } from '../ktr/template/statistics/group/components/types'
@@ -90,6 +91,7 @@ declare module '@/module/utils/react-template/types' {
     'other/runtime': RuntimeReportData
     'other/settings': SettingsData
     'other/updateHelp': UpdateHelpData
+    'other/verifyQr': VerifyQrData
     'other/version_warning': VersionWarningData
     'statistics/global': GlobalStatisticsData
     'statistics/group': GroupStatisticsData
@@ -135,6 +137,7 @@ interface TemplateDefinitionMap {
   'other/runtime': typeof import('../ktr/template/other/runtime/index').default
   'other/settings': typeof import('../ktr/template/other/settings/index').default
   'other/updateHelp': typeof import('../ktr/template/other/updateHelp/index').default
+  'other/verifyQr': typeof import('../ktr/template/other/verifyQr/index').default
   'other/version_warning': typeof import('../ktr/template/other/version_warning/index').default
   'statistics/global': typeof import('../ktr/template/statistics/global/index').default
   'statistics/group': typeof import('../ktr/template/statistics/group/index').default
