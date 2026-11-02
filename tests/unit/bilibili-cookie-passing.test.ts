@@ -1,14 +1,15 @@
 /**
  * B站 每个取数调用点**单次请求配置里的 Cookie 头**。
  *
- * 钉的是一处与上游的已知语义分叉，不是在主张匿名是对的。cookie 绑在 amagi client 实例上，
+ * 钉的是现状：三处单次请求顶成匿名，其中推送的 `fetchVideoInfo` 是与上游的一处分叉
+ * （两处 `fetchComments` 上游也匿名），不是在主张匿名是对的。cookie 绑在 amagi client 实例上，
  * 调用点不传它就沿用实例那份，和上游一样；但有三处从最初的云崽移植起就不带 ck，
  * 现在靠 `buildAmagiRequestConfig('')` 单次把实例绑的 cookie 顶成匿名。
  * 谁都不敢动它们，因为没有任何测试说得清「带不带 ck」的现状。
  *
  * 所以这个文件只做一件事：把现状写死。任何一处调用点的单次 Cookie 头被改动，
  * 这里立刻变红，让它变成一次显式决定。真要改的时候，连同
- * `docs/upstream-sync.md` 的「待查：推送路径的空 cookie」一节一起更新。
+ * `docs/upstream-sync.md` 的「已决：三处 B站 调用刻意匿名取」一节一起更新。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
@@ -338,7 +339,7 @@ describe('视频解析路径的单次 Cookie 头（Bilibili.parse one_video）',
     await newParser('one_video').parse({ type: 'one_video', bvid: 'BV1test', p: 1 } as never)
   }
 
-  it('fetchComments 顶成匿名（与上游分叉的那一处）', async () => {
+  it('fetchComments 顶成匿名（与上游一致）', async () => {
     await parse()
 
     expect(handles.fetchComments).toHaveBeenCalledWith(expect.anything(), anonymousRequestConfig)
@@ -386,7 +387,7 @@ describe('动态解析路径的单次 Cookie 头（Bilibili.parse dynamic_info�
     await newParser('dynamic_info').parse({ type: 'dynamic_info', dynamic_id: 'dyn-1' } as never)
   }
 
-  it('fetchComments 顶成匿名（与上游分叉的那一处）', async () => {
+  it('fetchComments 顶成匿名（与上游一致）', async () => {
     await parse()
 
     expect(handles.fetchComments).toHaveBeenCalledWith(expect.anything(), anonymousRequestConfig)
