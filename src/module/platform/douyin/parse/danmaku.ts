@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { runBudgetedBurn, shouldStartBurn, type BurnStopReason } from '@/module/utils/media/ffmpeg-budget'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
 import { DEFAULT_DANMAKU_TEMP_DIR, generateDouyinASS } from './danmaku-ass'
@@ -59,6 +60,8 @@ export interface DouyinCommandResult {
 export interface DouyinCommandOptions {
   cwd?: string
   timeout?: number
+  /** 截止线或外部取消，abort 时终止进程；没有时不带这个键 */
+  signal?: AbortSignal
 }
 
 /** 执行一条 ffmpeg / ffprobe 命令。参数是 argv 数组而非命令串：底层走 `execFile` 不经过 shell（理由见 `utils/media/ffmpeg.ts` 的 `exec`），每个元素都是程序看到的字面值，路径不加引号、滤镜串整串一个元素 */
@@ -93,6 +96,12 @@ export interface DouyinDanmakuOptions {
   ffprobeRunner?: DouyinCommandRunner
   /** 可选的安全编码器覆盖值 */
   encoder?: string
+  /** 烧录截止时刻（毫秒时间戳）；不传就不预估、不定时 */
+  deadlineMs?: number
+  /** 外部取消，触发时终止 ffmpeg */
+  signal?: AbortSignal
+  /** 被预算拦下或被截止线 kill 时调用，调用方在这里回话 */
+  onBudgetStop?: (reason: BurnStopReason) => unknown
 }
 
 export interface DanmakuStrip {
@@ -195,39 +204,49 @@ const defaultFfprobeRunner: DouyinCommandRunner = async (args, options) => {
 }
 
 const defaultFfmpegRunner: DouyinCommandRunner = async (args, options) => {
-  const { ffmpeg } = await import('@/module/utils/media/ffmpeg')
-  return await ffmpeg(args, options)
+  const { ffmpeg, FFMPEG_MAX_BUFFER } = await import('@/module/utils/media/ffmpeg')
+  // SIGKILL 让 exec 自己 kill 并等进程退出，随后删半截产物才不撞 EBUSY
+  return await ffmpeg(args, { ...options, killSignal: 'SIGKILL', maxBuffer: FFMPEG_MAX_BUFFER })
 }
 
 const readCommandStdout = (result: DouyinCommandResult | boolean): string =>
   typeof result === 'boolean' ? '' : result.stdout ?? ''
 
-const getDouyinResolution = async (
+/**
+ * 探视频宽高与时长。csv 输出第一行是 `宽x高`，第二行是时长。
+ * @param videoPath 源视频
+ * @param runner ffprobe 执行器
+ * @param cwd 命令工作目录
+ * @returns 宽高读不到时回落 1080x1920；时长读不到时为 0，此时不做烧录预估
+ */
+const getDouyinVideoInfo = async (
   videoPath: string,
   runner: DouyinCommandRunner,
   cwd: string
-): Promise<{ width: number, height: number }> => {
+): Promise<{ width: number, height: number, duration: number }> => {
   try {
     const result = await runner(
       [
         '-v', 'error',
         '-select_streams', 'v:0',
-        '-show_entries', 'stream=width,height',
+        '-show_entries', 'stream=width,height:format=duration',
         '-of', 'csv=s=x:p=0',
         toCommandPath(cwd, videoPath)
       ],
       { cwd, timeout: 10_000 }
     )
-    const match = readCommandStdout(result).trim().match(/^(\d+)x(\d+)$/)
+    const [sizeLine = '', durationLine = ''] = readCommandStdout(result).trim().split(/\r?\n/)
+    const match = sizeLine.trim().match(/^(\d+)x(\d+)$/)
     if (match) {
       const width = Number(match[1])
       const height = Number(match[2])
-      if (width > 0 && height > 0) return { width, height }
+      const duration = Number(durationLine.trim())
+      if (width > 0 && height > 0) return { width, height, duration: Number.isFinite(duration) && duration > 0 ? duration : 0 }
     }
   } catch {
     // 回落到抖音常见的竖屏尺寸，保住「原视频照发」这条路
   }
-  return { width: 1080, height: 1920 }
+  return { width: 1080, height: 1920, duration: 0 }
 }
 
 const commandSucceeded = (result: DouyinCommandResult | boolean): boolean =>
@@ -251,6 +270,7 @@ export async function burnDouyinDanmaku (
   if (!existsSync(videoPath) || resolve(videoPath) === resolve(outputPath)) return false
 
   const temporaryFiles: string[] = []
+  let succeeded = false
   try {
     const tempDir = options.tempDir ?? DEFAULT_DANMAKU_TEMP_DIR
     await mkdir(tempDir, { recursive: true })
@@ -258,12 +278,22 @@ export async function burnDouyinDanmaku (
 
     const commandCwd = selectCommandCwd(videoPath, outputPath)
     const ffprobeRunner = options.ffprobeRunner ?? defaultFfprobeRunner
-    const resolution = await getDouyinResolution(videoPath, ffprobeRunner, commandCwd)
+    const resolution = await getDouyinVideoInfo(videoPath, ffprobeRunner, commandCwd)
     const canvas = calculateCanvas(
       resolution.width,
       resolution.height,
       options.verticalMode ?? 'off'
     )
+    const codec = options.videoCodec ?? 'h264'
+    const encoder = resolveEncoder(options.encoder, codec)
+    // 竖屏放大后的画布才是 ffmpeg 真正编码的尺寸，所以 key 里不用再带 verticalMode
+    const work = { key: `douyin:${encoder}`, pixelSeconds: canvas.width * canvas.height * resolution.duration }
+    // 已被外部取消时不再回「超预算」；预检放在弹幕条截图之前，截图要起宿主 Chromium
+    if (options.signal?.aborted) return false
+    if (!shouldStartBurn('抖音', work, options.deadlineMs)) {
+      await options.onBudgetStop?.('over-budget')
+      return false
+    }
     const result = await generateDouyinASS(
       danmakuList,
       canvas.width,
@@ -280,7 +310,6 @@ export async function burnDouyinDanmaku (
     temporaryFiles.push(assPath)
     await writeFile(assPath, result.ass, 'utf8')
 
-    const codec = options.videoCodec ?? 'h264'
     const filterScriptPath = join(tempDir, `douyin_danmaku_${assStem}.filter_complex.txt`)
     const plan = buildDouyinFfmpegPlan({
       videoPath,
@@ -292,7 +321,7 @@ export async function burnDouyinDanmaku (
       overlays: result.overlays,
       scrollTime: options.scrollTime,
       verticalMode: options.verticalMode,
-      encoder: resolveEncoder(options.encoder, codec)
+      encoder
     })
     temporaryFiles.push(...plan.tempFiles)
     if (plan.filterScriptPath && plan.filterComplex) {
@@ -300,8 +329,8 @@ export async function burnDouyinDanmaku (
     }
 
     const ffmpegRunner = options.ffmpegRunner ?? defaultFfmpegRunner
-    const execution = await ffmpegRunner(plan.args, { cwd: plan.cwd, timeout: 0 })
-    const succeeded = commandSucceeded(execution)
+    succeeded = await runBudgetedBurn('抖音', work, { deadlineMs: options.deadlineMs, signal: options.signal, onBudgetStop: options.onBudgetStop }, signal =>
+      ffmpegRunner(plan.args, { cwd: plan.cwd, timeout: 0, ...(signal ? { signal } : {}) }).then(commandSucceeded))
 
     if (succeeded && options.removeSource && resolve(videoPath) !== resolve(outputPath)) {
       await removeTemporaryFile(videoPath)
@@ -312,6 +341,7 @@ export async function burnDouyinDanmaku (
     kkkLogger.error('[Danmaku] 抖音弹幕烧录失败', error)
     return false
   } finally {
-    await Promise.all(temporaryFiles.map(removeTemporaryFile))
+    // 失败、跳过、被 kill 都不留半截产物；输出与输入同路径已在 try 外拦掉，这里删不到源视频
+    await Promise.all([...temporaryFiles, ...(succeeded ? [] : [outputPath])].map(removeTemporaryFile))
   }
 }

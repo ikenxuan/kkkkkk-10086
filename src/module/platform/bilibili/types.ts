@@ -302,6 +302,8 @@ export interface GetVideoInput {
   infoData?: { data: VideoInfoData } | { result: BangumiInfoData }
   playUrlData: unknown
   danmakuList?: BilibiliDanmakuItem[]
+  /** 弹幕烧录截止时刻（毫秒时间戳），由视频支线开头算出；番剧不传 */
+  burnDeadlineMs?: number
 }
 
 export interface RichTextNode {

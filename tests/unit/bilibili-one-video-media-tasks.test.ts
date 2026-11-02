@@ -510,4 +510,20 @@ describe('Bilibili one_video media tasks', () => {
     expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith('tmp/input.mp4', true)
     expect(mocks.logger.error.mock.calls.filter(([message]) => String(message).includes('视频下载、弹幕烧录与发送任务失败'))).toHaveLength(1)
   })
+
+  it('Q7 烧录截止线从视频支线开头起算，给上传留出余量后交给 getvideo', async () => {
+    mocks.config.bilibili.sendContent = ['info', 'video']
+    const { subject, getvideo } = createSubject()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_000_000)
+    try {
+      await subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(getvideo).toHaveBeenCalledOnce()
+    expect(getvideo).toHaveBeenCalledWith(expect.objectContaining({ burnDeadlineMs: 1_120_000 }), expect.any(AbortSignal))
+  })
 })

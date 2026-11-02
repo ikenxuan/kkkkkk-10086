@@ -1,5 +1,7 @@
 import fs from 'fs'
-import { ffmpeg, ffprobe } from '@/module/utils/media/ffmpeg'
+import path from 'node:path'
+import { FFMPEG_MAX_BUFFER, FFMPEG_QUIET_ARGS, ffmpeg, ffprobe } from '@/module/utils/media/ffmpeg'
+import { runBudgetedBurn, shouldStartBurn, type BurnStopReason } from '@/module/utils/media/ffmpeg-budget'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 弹幕来源平台 */
@@ -19,6 +21,12 @@ export interface DanmakuOptions {
   danmakuOpacity?: number | string
   danmakuArea?: number | string
   fontName?: string
+  /** 烧录截止时刻（毫秒时间戳）；不传就不预估、不定时 */
+  deadlineMs?: number
+  /** 外部取消，触发时终止 ffmpeg */
+  signal?: AbortSignal
+  /** 被预算拦下或被截止线 kill 时调用，调用方在这里回话 */
+  onBudgetStop?: (reason: BurnStopReason) => unknown
 }
 
 interface NormalizedDanmaku {
@@ -30,7 +38,12 @@ interface NormalizedDanmaku {
 interface VideoResolution {
   width: number
   height: number
+  /** 秒；读不到时为 0 */
+  duration: number
 }
+
+/** 烧录编码器；速度表的 key 跟着它走，换编码器时先验与样本不会串用 */
+const BILIBILI_BURN_ENCODER = 'libx264'
 
 const FONT_SIZE = {
   small: { size: 28, track: 38 },
@@ -67,20 +80,23 @@ const getVideoResolution = async (filepath: string): Promise<VideoResolution> =>
   const result = await ffprobe([
     '-v', 'error',
     '-select_streams', 'v:0',
-    '-show_entries', 'stream=width,height',
+    '-show_entries', 'stream=width,height:format=duration',
     '-of', 'json',
     filepath
   ])
   if (result?.status && result.stdout) {
     try {
-      const parsed = JSON.parse(result.stdout) as { streams?: Array<{ width?: number, height?: number }> }
+      const parsed = JSON.parse(result.stdout) as { streams?: Array<{ width?: number, height?: number }>, format?: { duration?: string | number } }
       const stream = parsed?.streams?.[0]
-      if (stream?.width && stream?.height) return { width: stream.width, height: stream.height }
+      const duration = Number(parsed?.format?.duration)
+      if (stream?.width && stream?.height) {
+        return { width: stream.width, height: stream.height, duration: Number.isFinite(duration) && duration > 0 ? duration : 0 }
+      }
     } catch {
       // 解析失败时使用下方默认分辨率
     }
   }
-  return { width: 1920, height: 1080 }
+  return { width: 1920, height: 1080, duration: 0 }
 }
 
 const normalizeDanmaku = (item: DanmakuItem): NormalizedDanmaku => {
@@ -166,28 +182,40 @@ export const burnDanmaku = async (
 ): Promise<boolean> => {
   if (!danmakuList?.length) return false
   const resolution = await getVideoResolution(videoPath)
+  const work = { key: `${source}:${BILIBILI_BURN_ENCODER}`, pixelSeconds: resolution.width * resolution.height * resolution.duration }
+  // 已被外部取消时不再回「超预算」，那句话对已放弃的任务没有意义
+  if (options.signal?.aborted) return false
+  if (!shouldStartBurn('B站', work, options.deadlineMs)) {
+    await options.onBudgetStop?.('over-budget')
+    return false
+  }
   const assPath = videoPath.replace(/\.[^.]+$/, `_${source}_danmaku.ass`)
   await fs.promises.writeFile(assPath, generateAss(danmakuList, resolution.width, resolution.height, options), 'utf8')
 
+  let ok = false
   try {
     const assFilterPath = normalizeFilterPath(assPath)
-    // normalizeFilterPath 的转义是 ffmpeg 滤镜解析器自己的引号规则（Windows 盘符的 `:`、路径里的 `'`），跟 shell 无关，execFile 不会替它处理
-    const result = await ffmpeg([
-      '-y',
-      '-i', videoPath,
-      '-vf', `subtitles='${assFilterPath}'`,
-      '-c:v', 'libx264',
-      '-preset', 'medium',
-      '-crf', '23',
-      '-c:a', 'copy',
-      outputPath
-    ])
-    if (!result?.status) {
-      kkkLogger.error(`[Danmaku] ${source} 弹幕烧录失败`, result)
-      return false
-    }
-    return true
+    ok = await runBudgetedBurn('B站', work, { deadlineMs: options.deadlineMs, signal: options.signal, onBudgetStop: options.onBudgetStop }, async signal => {
+      // normalizeFilterPath 的转义是 ffmpeg 滤镜解析器自己的引号规则（Windows 盘符的 `:`、路径里的 `'`），跟 shell 无关，execFile 不会替它处理
+      const result = await ffmpeg([
+        ...FFMPEG_QUIET_ARGS,
+        '-y',
+        '-i', videoPath,
+        '-vf', `subtitles='${assFilterPath}'`,
+        '-c:v', BILIBILI_BURN_ENCODER,
+        '-preset', 'medium',
+        '-crf', '23',
+        '-c:a', 'copy',
+        outputPath
+      ], { signal, killSignal: 'SIGKILL', maxBuffer: FFMPEG_MAX_BUFFER })
+      // 被截止线或外部取消终止时 runBudgetedBurn 已打 warn 或由守卫记失败，这里不再报 error
+      if (!result?.status && !signal?.aborted) kkkLogger.error(`[Danmaku] ${source} 弹幕烧录失败`, result)
+      return Boolean(result?.status)
+    })
+    return ok
   } finally {
     fs.unlink(assPath, () => { })
+    // 半截产物不留在磁盘上，自管 kill 的回调在进程退出后才到，这时删得掉；输出与输入同路径时 ffmpeg 必败，删的就是用户唯一的源视频
+    if (!ok && path.resolve(outputPath) !== path.resolve(videoPath)) await fs.promises.rm(outputPath, { force: true }).catch(() => {})
   }
 }

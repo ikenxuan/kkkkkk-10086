@@ -301,19 +301,62 @@ describe('recordLiveStream 的成败判定', () => {
   })
 })
 
+/**
+ * 在一个独有的 FFMPEG_PATH 下跑：可用性探测按路径缓存成功结果，缺省名早被前面的用例探成可用了。
+ * @param name 本用例独有的假可执行文件名
+ * @param body 用例主体
+ */
+const withFFmpegPath = async (name: string, body: () => Promise<void>) => {
+  const original = process.env.FFMPEG_PATH
+  process.env.FFMPEG_PATH = name
+  try {
+    await body()
+  } finally {
+    if (original === undefined) delete process.env.FFMPEG_PATH
+    else process.env.FFMPEG_PATH = original
+  }
+}
+
+const recordOnce = () => recordLiveStream({
+  url: 'https://pull.example.com/live/room.flv',
+  outputPath: nextOutputPath(),
+  maxDurationMs: 5_000
+})
+
 describe('recordLiveStream 的前置校验', () => {
   it('ffmpeg 不可用时直接失败，不去 spawn 录制进程', async () => {
-    behaviour.available = false
+    await withFFmpegPath('ffmpeg-unavailable-case', async () => {
+      behaviour.available = false
 
-    const result = await recordLiveStream({
-      url: 'https://pull.example.com/live/room.flv',
-      outputPath: nextOutputPath(),
-      maxDurationMs: 5_000
+      const result = await recordOnce()
+
+      expect(result).toMatchObject({ success: false, bytes: 0 })
+      // 探测发生了，录制没有 —— 否则错误里只有 ENOENT，和「输出目录不存在」分不开
+      expect(versionCalls).toBe(1)
+      expect(recordCalls).toHaveLength(0)
     })
+  })
 
-    expect(result).toMatchObject({ success: false, bytes: 0 })
-    // 探测发生了，录制没有 —— 否则错误里只有 ENOENT，和「输出目录不存在」分不开
-    expect(versionCalls).toBe(1)
-    expect(recordCalls).toHaveLength(0)
+  it('R1 可用时只探测一次，连录两次不再起 -version', async () => {
+    await withFFmpegPath('ffmpeg-cached-r1', async () => {
+      await recordOnce()
+      await recordOnce()
+
+      expect(versionCalls).toBe(1)
+      expect(recordCalls).toHaveLength(2)
+    })
+  })
+
+  it('R2 不可用的结果不缓存，装好后下一次照常录制', async () => {
+    await withFFmpegPath('ffmpeg-installed-later-r2', async () => {
+      behaviour.available = false
+      expect(await recordOnce()).toMatchObject({ success: false })
+      expect(recordCalls).toHaveLength(0)
+
+      behaviour.available = true
+      await recordOnce()
+
+      expect(recordCalls).toHaveLength(1)
+    })
   })
 })

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -120,6 +120,38 @@ describe('ffmpeg / ffprobe 走 execFile，参数不经过 shell', () => {
   it('booleanResult 只回执行成败', async () => {
     expect(await ffmpeg([printerPath], { booleanResult: true })).toBe(true)
     expect(await ffmpeg([join(workDirectory, 'does-not-exist.cjs')], { booleanResult: true })).toBe(false)
+  })
+
+  it('E5 给了 killSignal 时 abort 返回前子进程已退出，输出文件立刻删得掉', async () => {
+    // 冒烟：node 打开文件带 FILE_SHARE_DELETE，测不出 EBUSY，「等退出」靠 ffmpeg-exec-abort 的 mock 用例守
+    const script = join(workDirectory, 'hold-output.cjs')
+    const pidFile = join(workDirectory, 'hold-output.pid')
+    const out = join(workDirectory, 'hold-output.mp4')
+    writeFileSync(script, [
+      "const fs = require('node:fs')",
+      "const fd = fs.openSync(process.argv[3], 'w')",
+      "fs.writeSync(fd, 'partial')",
+      'fs.writeFileSync(process.argv[2], String(process.pid))',
+      'setInterval(() => {}, 1000)'
+    ].join('\n'))
+    const controller = new AbortController()
+    const pending = ffmpeg([script, pidFile, out], { signal: controller.signal, killSignal: 'SIGKILL' })
+
+    let pid = 0
+    for (let waited = 0; waited < 5000 && !pid; waited += 50) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+      try {
+        pid = Number(readFileSync(pidFile, 'utf8'))
+      } catch {
+        // pid 文件还没写出来，继续等
+      }
+    }
+    expect(pid).toBeGreaterThan(0)
+    controller.abort()
+
+    expect((await pending).status).toBe(false)
+    await rm(out)
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
   })
 })
 

@@ -2,6 +2,7 @@
  * FFmpeg 工具类，ffmpeg/ffprobe/exec/stringifyError 源自 KarinJS/Karin 的 packages/core/src/utils/system。
  */
 import {
+  type ChildProcess,
   execFile as execFileCmd,
   type ExecFileException,
   type ExecFileOptions
@@ -230,18 +231,20 @@ class FFmpeg {
 const getFFmpegPath = () => process.env.FFMPEG_PATH || 'ffmpeg'
 const getFFprobePath = () => process.env.FFPROBE_PATH || 'ffprobe'
 
+// 只记成功：用户装上 ffmpeg 或换了 FFMPEG_PATH 后下一次就会重新探
+let availablePath: string | undefined
+
 /**
  * @description 检查ffmpeg工具是否可用
  * @returns
  */
 const checkFFmpegAvailable = async (): Promise<boolean> => {
   try {
-    // 添加延时防止阻塞
-    return await new Promise<boolean>(resolve => {
-      setTimeout(async () => {
-        resolve(await exec(getFFmpegPath(), ['-version'], { booleanResult: true }))
-      }, 1000)
-    })
+    const path = getFFmpegPath()
+    if (availablePath === path) return true
+    const available = await exec(path, ['-version'], { booleanResult: true })
+    if (available) availablePath = path
+    return available
   } catch (error) {
     kkkLogger.error('FFmpeg工具检查失败:', error)
     return false
@@ -392,8 +395,13 @@ const hasAudioStream = async (filePath: string): Promise<boolean> => {
   return Boolean(typeof result === 'object' && result?.stdout)
 }
 
+/** 长任务的 argv 前缀：关掉 banner 与进度行，stderr 只剩真错误，不会顶满 maxBuffer */
+export const FFMPEG_QUIET_ARGS = ['-hide_banner', '-loglevel', 'error', '-nostats'] as const
+/** 长任务的 stdout/stderr 上限；Node 缺省 1MB，长转码一满就被它 kill */
+export const FFMPEG_MAX_BUFFER = 16 * 1024 * 1024
+
 /** 循环视频转码的 stdout/stderr 上限，理由同 `RECORD_LIVE_STREAM_MAX_BUFFER`：一满 Node 就杀进程 */
-export const LOOP_VIDEO_MAX_BUFFER = 16 * 1024 * 1024
+export const LOOP_VIDEO_MAX_BUFFER = FFMPEG_MAX_BUFFER
 
 /**
  * 生成 Live Photo 风格循环视频，并按配置合并 BGM。
@@ -426,7 +434,7 @@ export const loopVideoWithTransition = async (
   } = normalizeLoopVideoOptions(options)
   if (signal?.aborted) return { success: false }
   // 2880×2160 的 xfade 能编几十分钟，进度行会顶满默认 1MB 的 maxBuffer，Node 随之杀进程并报 ERR_CHILD_PROCESS_STDIO_MAXBUFFER
-  const quietArgs = ['-hide_banner', '-loglevel', 'error', '-nostats']
+  const quietArgs = [...FFMPEG_QUIET_ARGS]
   const execOptions = { signal, maxBuffer: LOOP_VIDEO_MAX_BUFFER }
 
   const duration = await getMediaDuration(inputPath)
@@ -582,7 +590,7 @@ export interface RecordLiveStreamResult {
  * 录制进程 stdout/stderr 的缓冲上限。`execFile` 的 maxBuffer 一满就直接 kill 进程，
  * 表现成「录了几分钟以后神秘失败」，所以长任务不能沿用 `exec` 那边的 Node 默认 1MB。
  */
-export const RECORD_LIVE_STREAM_MAX_BUFFER = 16 * 1024 * 1024
+export const RECORD_LIVE_STREAM_MAX_BUFFER = FFMPEG_MAX_BUFFER
 
 /**
  * 外层 `timeout` 相对 `-t` 留出的余量，只在 ffmpeg 卡死（上游 TCP 半开）时兜底开枪。
@@ -748,8 +756,34 @@ function exec (
       ].join('\n'))
     }
 
-    // 执行命令。maxBuffer 保持 Node 默认的 1MB，与迁移前的 `exec` 一致，只换执行方式不改行为。
-    execFileCmd(file, [...args], options ?? {}, (error, stdout, stderr) => {
+    // 同时给了 signal 与 killSignal 时自己 kill：execFile 转给 spawn 的 abort 只发 SIGTERM，且回调早于进程退出，紧接着删输出会撞 EBUSY
+    const signal = options?.signal
+    const selfKill = Boolean(signal && options?.killSignal)
+    if (selfKill && signal?.aborted) {
+      if (options?.booleanResult) return resolve(false)
+      const error = Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+      return resolve({ status: false, error, stdout: '', stderr: '' })
+    }
+    // 缺省 maxBuffer 仍是 Node 的 1MB，长任务由调用方传 FFMPEG_MAX_BUFFER
+    let execOptions: ExecFileOptions = options ?? {}
+    if (selfKill) {
+      const { signal: _signal, ...rest } = execOptions
+      execOptions = rest
+    }
+
+    let settled = false
+    const settle = (value: FFmpegExecResult | boolean) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    // 先声明再赋值：替身可能在 execFile 调用内同步回调，此时还拿不到 child
+    let child: ChildProcess | undefined
+    const onAbort = () => child?.kill(options?.killSignal)
+
+    // 自管 kill 不设等待上限：包装器型 FFMPEG_PATH 下孙进程不死，到点强行返回也省不下内存、还会让随后的删除撞 EBUSY
+    child = execFileCmd(file, [...args], execOptions, (error, stdout, stderr) => {
+      if (selfKill) signal?.removeEventListener('abort', onAbort)
       if (options?.log) {
         const info = stringifyError(error || undefined)
         if (info && typeof info === 'object' && 'message' in info && info.message) {
@@ -763,26 +797,42 @@ function exec (
         ].join('\n'))
       }
 
+      let value: FFmpegExecResult | boolean
       if (options?.booleanResult) {
-        return resolve((!error))
+        value = !error
+      } else {
+        stdout = stdout.toString()
+        stderr = stderr.toString()
+
+        if (options?.trim) {
+          stdout = stdout.trim()
+          stderr = stderr.trim()
+        }
+
+        value = {
+          status: !error,
+          error,
+          stdout,
+          stderr
+        }
       }
 
-      stdout = stdout.toString()
-      stderr = stderr.toString()
-
-      if (options?.trim) {
-        stdout = stdout.trim()
-        stderr = stderr.trim()
+      // 透传 signal 时回调比进程退出早约 400ms，调用方紧接着删输出会撞 EBUSY，所以等 'exit'
+      if (!selfKill && error?.code === 'ABORT_ERR' && child && child.exitCode === null && child.signalCode === null) {
+        const timer = setTimeout(() => {
+          kkkLogger.warn(`[exec] ${file} 被取消后 5 秒仍未退出，照常返回，残留文件可能删不掉`)
+          settle(value)
+        }, 5000)
+        timer.unref()
+        child.once('exit', () => {
+          clearTimeout(timer)
+          settle(value)
+        })
+        return
       }
-
-      const value = {
-        status: !error,
-        error,
-        stdout,
-        stderr
-      }
-      resolve(value)
+      settle(value)
     })
+    if (selfKill) signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 

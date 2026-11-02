@@ -30,6 +30,7 @@ import type { BangumiInfoResponse, BangumiPlayResponse, BilibiliConstructorData,
 import type { ParseWorkType } from '@/types/database'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { BURN_UPLOAD_RESERVE_MS, type BurnStopReason } from '@/module/utils/media/ffmpeg-budget'
 
 const { bilibiliApiUrls } = loadAmagiEnums()
 
@@ -277,6 +278,8 @@ export class Bilibili extends Base {
 
     const sendVideo = hasBilibiliContent('video', 'video')
       ? async (signal: AbortSignal): Promise<void> => {
+        // 从支线开头算：取弹幕、下载与烧录共用守卫的同一份 180 秒
+        const burnDeadlineMs = Date.now() + PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS - BURN_UPLOAD_RESERVE_MS
         await preparePlayback()
         let danmakuList: BilibiliDanmakuItem[] = []
         if (this.forceBurnDanmaku || Config.bilibili.burnDanmaku) {
@@ -299,9 +302,9 @@ export class Bilibili extends Base {
         // 群文件路径不经 this.e.reply，成功与否只能看上传层的返回值
         const sent = await this.getvideo(
           Config.bilibili.videopriority === true
-            ? { playUrlData, danmakuList }
+            ? { playUrlData, danmakuList, burnDeadlineMs }
             : {
-                infoData: infoData.data, playUrlData, danmakuList
+                infoData: infoData.data, playUrlData, danmakuList, burnDeadlineMs
               }, signal)
         if (sent) sentContent = true
       }
@@ -507,10 +510,11 @@ export class Bilibili extends Base {
    * @param tag 临时文件名里的区分段，取 bvid / season_id 这类；缺省或空串时用 `<ms>_<uuid>`
    * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
    * @param audioCandidates 音频流的备用地址
-   * @param signal 媒体支线守卫的取消信号；ffmpeg 合流与烧录本身停不下来，只拦下载与上传
+   * @param signal 媒体支线守卫的取消信号；拦下载与上传，烧录也收它、触发时终止 ffmpeg，合流仍停不下来
+   * @param burnDeadlineMs 弹幕烧录截止时刻，到点终止烧录改发未烧的视频；缺省表示不限
    * @returns 合成后的视频是否确实发出去了（uploadFile 的返回值）
    */
-  private async downloadMergedStream ({ videoUrl, audioUrl, danmakuList, tag, videoCandidates, audioCandidates, resourceKey, signal }: {
+  private async downloadMergedStream ({ videoUrl, audioUrl, danmakuList, tag, videoCandidates, audioCandidates, resourceKey, signal, burnDeadlineMs }: {
     videoUrl: string
     audioUrl: string
     danmakuList: BilibiliDanmakuItem[]
@@ -519,6 +523,7 @@ export class Bilibili extends Base {
     audioCandidates?: readonly string[]
     resourceKey?: string
     signal?: AbortSignal
+    burnDeadlineMs?: number
   }): Promise<boolean> {
     const suffix = tag || `${Date.now()}_${randomUUID()}`
     // 这两个流地址自带鉴权参数，再带 Cookie 反而会被判风控
@@ -580,7 +585,10 @@ export class Bilibili extends Base {
           const ok = await burnDanmaku('bilibili', resultPath, danmakuList, burnPath, {
             danmakuArea: Config.bilibili.danmakuArea,
             danmakuFontSize: Config.bilibili.danmakuFontSize,
-            danmakuOpacity: Config.bilibili.danmakuOpacity
+            danmakuOpacity: Config.bilibili.danmakuOpacity,
+            deadlineMs: burnDeadlineMs,
+            signal,
+            onBudgetStop: reason => this.onBurnBudgetStop(reason)
           })
           if (ok) {
             await Common.removeFile(resultPath, true)
@@ -621,15 +629,17 @@ export class Bilibili extends Base {
    * @param danmakuList 需要烧进画面的弹幕；空数组表示不烧
    * @param videoCandidates 视频流的备用地址（含镜像与改写地址），缺省表示只有 `videoUrl` 一条
    * @param resource 下载层的 CDN 地址簿键；单文件流用 `:full`、无音轨的 dash 用 `:video`，共用键会互相污染候选清单
-   * @param signal 媒体支线守卫的取消信号，缺省表示不经守卫
+   * @param signal 媒体支线守卫的取消信号，缺省表示不经守卫；烧录也收它，触发时终止 ffmpeg
+   * @param burnDeadlineMs 弹幕烧录截止时刻，到点终止烧录改发本地原片；缺省表示不限
    * @returns 视频是否确实发出去了
    */
-  private async downloadSingleStream ({ videoUrl, danmakuList, videoCandidates, resource, signal }: {
+  private async downloadSingleStream ({ videoUrl, danmakuList, videoCandidates, resource, signal, burnDeadlineMs }: {
     videoUrl: string
     danmakuList: BilibiliDanmakuItem[]
     videoCandidates?: readonly string[]
     resource?: string
     signal?: AbortSignal
+    burnDeadlineMs?: number
   }): Promise<boolean> {
     const probeCdn = Config.bilibili.bilibiliCdnProbe === true
     if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
@@ -646,15 +656,23 @@ export class Bilibili extends Base {
         const ok = await burnDanmaku('bilibili', videoFile.filepath, danmakuList, resultPath, {
           danmakuArea: Config.bilibili.danmakuArea,
           danmakuFontSize: Config.bilibili.danmakuFontSize,
-          danmakuOpacity: Config.bilibili.danmakuOpacity
+          danmakuOpacity: Config.bilibili.danmakuOpacity,
+          deadlineMs: burnDeadlineMs,
+          signal,
+          onBudgetStop: reason => this.onBurnBudgetStop(reason)
         })
-        await Common.removeFile(videoFile.filepath, true)
+        // 烧录失败或被截止线 kill 时源文件就是要发的原片，不删；交给 uploadFile 收尾
+        if (ok || signal?.aborted) await Common.removeFile(videoFile.filepath, true)
         if (ok && !signal?.aborted) {
           const size = await Common.getVideoFileSize(resultPath)
           return await uploadFile(this.e, { filepath: resultPath, totalBytes: size, originTitle: this.downloadfilename }, '')
         }
         // 超时后守卫已判失败，烧好的结果不再上传；正常路径里替它收尾的是 uploadFile，这里只能自己删
         if (ok) await Common.removeFile(resultPath, true)
+        // 本地已有原片，不再重下一遍；filelimit 在 sendVideo 里已判过
+        if (!signal?.aborted) {
+          return await uploadFile(this.e, { filepath: videoFile.filepath, totalBytes: await Common.getVideoFileSize(videoFile.filepath), originTitle: this.downloadfilename }, '')
+        }
       }
     }
     if (signal?.aborted) return false
@@ -670,13 +688,22 @@ export class Bilibili extends Base {
   }
 
   /**
+   * 弹幕烧录被预算拦下或截止线 kill 时的回话；只有强制 `#弹幕解析` 才回，配置开关触发的只打 warn
+   * @param reason 被拦的原因
+   */
+  private async onBurnBudgetStop (reason: BurnStopReason): Promise<void> {
+    if (!this.forceBurnDanmaku) return
+    await this.e.reply(reason === 'killed' ? '弹幕烧录超时，改发原视频' : '预计来不及烧完弹幕，改发原视频', { reply: true })
+  }
+
+  /**
    * @param infoData - 单视频 / 番剧的信息响应
    * @param playUrlData - 播放地址响应
    * @param danmakuList - 需要烧进画面的弹幕；空数组表示不烧
    * @param signal - 媒体支线守卫的取消信号；番剧路径不经守卫，不传
    * @returns 视频是否确实发出去了，取自下载 / 上传层的返回值
    */
-  async getvideo ({ infoData, playUrlData, danmakuList = [] }: GetVideoInput, signal?: AbortSignal): Promise<boolean> {
+  async getvideo ({ infoData, playUrlData, danmakuList = [], burnDeadlineMs }: GetVideoInput, signal?: AbortSignal): Promise<boolean> {
     if (Config.bilibili.videopriority === true) this.islogin = false
 
     // 单个视频取 bvid，番剧取 season_id：临时文件名的区分段 + CDN 地址簿的资源键
@@ -712,7 +739,8 @@ export class Bilibili extends Base {
           danmakuList,
           // 有 videoId 时名字必须确定，跨调用续传靠它；退化成时间戳时同毫秒的两条解析会写进同一个文件
           tag: String(videoId ?? `${Date.now()}_${randomUUID()}`),
-          signal
+          signal,
+          burnDeadlineMs
         })
       }
 
@@ -721,7 +749,8 @@ export class Bilibili extends Base {
         danmakuList,
         videoCandidates,
         resource: videoId ? `bili:${videoId}:video` : undefined,
-        signal
+        signal,
+        burnDeadlineMs
       })
     } else {
       // 未登录 / ck 失效 / 视频优先时发直链。必须同时认 durl 和 dash：amagi 按 cookie 是否为空分流，本插件按 checkCk 判登录，ck 填了但失效时只回 dash；dash 的 video 无音轨，有 audio 就合流
@@ -764,7 +793,8 @@ export class Bilibili extends Base {
           resourceKey: videoId ? `bili:${videoId}` : undefined,
           danmakuList,
           tag: String(videoId ?? `${Date.now()}_${randomUUID()}`),
-          signal
+          signal,
+          burnDeadlineMs
         })
       }
 
@@ -773,7 +803,8 @@ export class Bilibili extends Base {
         danmakuList,
         videoCandidates,
         resource: videoId ? `bili:${videoId}:${durlUrl ? 'full' : 'video'}` : undefined,
-        signal
+        signal,
+        burnDeadlineMs
       })
     }
   }

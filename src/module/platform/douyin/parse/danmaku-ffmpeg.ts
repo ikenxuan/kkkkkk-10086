@@ -1,4 +1,5 @@
 import { basename, dirname, relative, resolve } from 'node:path'
+import { FFMPEG_QUIET_ARGS } from '@/module/utils/media/ffmpeg'
 import type {
   CanvasInfo,
   DanmakuOverlay,
@@ -184,6 +185,17 @@ const buildFilterComplex = (
   return parts.join(';')
 }
 
+/**
+ * 各编码器的速度档参数：libsvtav1 不认 `medium`（退出码 127），libaom 没有 `-preset`，档位与上游一致。
+ * @param encoder 实际使用的编码器
+ * @returns 速度档 argv 片段
+ */
+const presetArguments = (encoder: string): string[] => {
+  if (encoder === 'libsvtav1') return ['-preset', '6']
+  if (encoder === 'libaom-av1') return ['-cpu-used', '4']
+  return ['-preset', 'medium']
+}
+
 /** 拼出一条确定性的 FFmpeg 命令，不执行它 */
 export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmpegPlan {
   const canvas = calculateCanvas(input.width, input.height, input.verticalMode ?? 'off')
@@ -192,7 +204,7 @@ export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmp
   const encoderArguments = [
     '-r', String(OUTPUT_FPS),
     '-c:v', encoder,
-    '-preset', 'medium',
+    ...presetArguments(encoder),
     '-crf', '23',
     '-pix_fmt', 'yuv420p',
     '-c:a', 'copy'
@@ -208,7 +220,7 @@ export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmp
 
   if (overlayInputs.overlays.length === 0) {
     return {
-      args: ['-y', '-i', videoPath, '-vf', simpleFilter, ...encoderArguments, outputPath],
+      args: [...FFMPEG_QUIET_ARGS, '-y', '-i', videoPath, '-vf', simpleFilter, ...encoderArguments, outputPath],
       filter: simpleFilter,
       cwd,
       tempFiles: [],
@@ -227,6 +239,7 @@ export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmp
   )
   return {
     args: [
+      ...FFMPEG_QUIET_ARGS,
       '-y',
       '-i', videoPath,
       ...overlayInputs.inputArguments,

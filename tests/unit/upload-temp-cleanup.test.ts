@@ -100,8 +100,8 @@ const writeSource = (name: string): string => {
 }
 
 /**
- * 压缩那条路有两次 1 秒的 ffmpeg 可用性检查。按条件等：有定时器挂着就推 1 秒，没有就让出一轮真实事件循环。
- * 一次性推 N 秒不行：首次动态 import ffmpeg 模块要真实时间，推完时定时器还没注册上。
+ * 压缩那条路要等真实 IO（动态 import ffmpeg 模块、子进程替身回调）。按条件等：有定时器挂着就推 1 秒，没有就让出一轮真实事件循环。
+ * 一次性推 N 秒不行：IO 没走完时没有定时器可推，推完结果也还没出来。
  * @param task 进行中的 uploadFile
  * @returns uploadFile 的结果
  */

@@ -7,6 +7,13 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 const screenshotMock = vi.hoisted(() => vi.fn())
 const screenshotFileMock = vi.hoisted(() => vi.fn())
+const ffmpegMock = vi.hoisted(() => vi.fn())
+
+// 只换 ffmpeg：FFMPEG_QUIET_ARGS 被 danmaku-ffmpeg 静态引用，FFMPEG_MAX_BUFFER 由 defaultFfmpegRunner 动态解构，都要保留真值
+vi.mock('../../src/module/utils/media/ffmpeg', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/module/utils/media/ffmpeg')>(),
+  ffmpeg: ffmpegMock
+}))
 
 vi.mock('../../src/runtime/puppeteer', () => ({
   default: {
@@ -470,6 +477,7 @@ describe('buildDouyinFfmpegPlan', () => {
     // execFile 的东西。顺带钉住「路径不带引号」——argv 里带引号的话 ffmpeg
     // 会把字面量的 `"` 当成文件名的一部分，那种 bug 用 toContain 是看不出来的。
     expect(plan.args).toEqual([
+      '-hide_banner', '-loglevel', 'error', '-nostats',
       '-y',
       '-i', 'source.mp4',
       '-vf', "fps=60,subtitles='source_danmaku.ass'",
@@ -502,6 +510,7 @@ describe('buildDouyinFfmpegPlan', () => {
       overlays: [overlay, { ...overlay, startTime: 2000, endTime: 10000 }]
     })
 
+    expect(plan.args.slice(0, 4)).toEqual(['-hide_banner', '-loglevel', 'error', '-nostats'])
     // 相邻两个元素：选项名和它的值在 argv 里必须分开
     const scriptIndex = plan.args.indexOf('-filter_complex_script')
     expect(scriptIndex).toBeGreaterThan(-1)
@@ -539,6 +548,22 @@ describe('buildDouyinFfmpegPlan', () => {
     expect(plan.args.join(' ').length).toBeLessThan(2_000)
     expect(plan.args.some(argument => argument.includes('between(t'))).toBe(false)
     expect(plan.overlayInputCount).toBe(4)
+  })
+
+  it('D1 libsvtav1 uses a numeric preset instead of medium', () => {
+    const plan = buildDouyinFfmpegPlan({ ...baseInput, encoder: 'libsvtav1', overlays: [] })
+
+    const presetIndex = plan.args.indexOf('-preset')
+    expect(plan.args.slice(presetIndex, presetIndex + 2)).toEqual(['-preset', '6'])
+    expect(plan.args).not.toContain('medium')
+  })
+
+  it('D2 libaom-av1 uses -cpu-used and no -preset', () => {
+    const plan = buildDouyinFfmpegPlan({ ...baseInput, encoder: 'libaom-av1', overlays: [] })
+
+    const cpuIndex = plan.args.indexOf('-cpu-used')
+    expect(plan.args.slice(cpuIndex, cpuIndex + 2)).toEqual(['-cpu-used', '4'])
+    expect(plan.args).not.toContain('-preset')
   })
 })
 
@@ -662,5 +687,158 @@ describe('burnDouyinDanmaku', () => {
     for (const name of created) {
       await expect(access(join(dirname(scriptPath), name))).rejects.toMatchObject({ code: 'ENOENT' })
     }
+  })
+
+  it('D3 skips before rendering strips when the estimate exceeds the deadline', async () => {
+    const tempDir = await createTemporaryDirectory()
+    const videoPath = join(tempDir, 'source.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+    const renderStrip = vi.fn(async () => createPng(200, 32))
+    const ffmpegRunner = vi.fn(async () => ({ status: true }))
+    const onBudgetStop = vi.fn()
+
+    await expect(burnDouyinDanmaku(videoPath, [
+      makeDanmaku('slow', 0, '超时[笑哭]')
+    ], join(tempDir, 'output.mp4'), {
+      tempDir,
+      emojiList,
+      renderStrip,
+      ffprobeRunner: async () => ({ status: true, stdout: '1080x1920\n600\n' }),
+      ffmpegRunner,
+      deadlineMs: Date.now() + 60_000,
+      onBudgetStop
+    })).resolves.toBe(false)
+
+    expect(ffmpegRunner).not.toHaveBeenCalled()
+    expect(renderStrip).not.toHaveBeenCalled()
+    expect(onBudgetStop).toHaveBeenCalledTimes(1)
+    expect(onBudgetStop).toHaveBeenCalledWith('over-budget')
+  })
+
+  it('D8 skips silently when the external signal is already aborted, even over budget', async () => {
+    const tempDir = await createTemporaryDirectory()
+    const videoPath = join(tempDir, 'source.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+    const renderStrip = vi.fn(async () => createPng(200, 32))
+    const ffmpegRunner = vi.fn(async () => ({ status: true }))
+    const onBudgetStop = vi.fn()
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(burnDouyinDanmaku(videoPath, [
+      makeDanmaku('aborted', 0, '已取消')
+    ], join(tempDir, 'output.mp4'), {
+      tempDir,
+      emojiList,
+      renderStrip,
+      ffprobeRunner: async () => ({ status: true, stdout: '1080x1920\n600\n' }),
+      ffmpegRunner,
+      deadlineMs: Date.now() + 60_000,
+      signal: controller.signal,
+      onBudgetStop
+    })).resolves.toBe(false)
+
+    expect(ffmpegRunner).not.toHaveBeenCalled()
+    expect(renderStrip).not.toHaveBeenCalled()
+    expect(onBudgetStop).not.toHaveBeenCalled()
+  })
+
+  it('D4 removes the partial output when ffmpeg reports failure', async () => {
+    const tempDir = await createTemporaryDirectory()
+    const videoPath = join(tempDir, 'source.mp4')
+    const outputPath = join(tempDir, 'output.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+
+    await expect(burnDouyinDanmaku(videoPath, [makeDanmaku('plain', 0, '纯文字弹幕')], outputPath, {
+      tempDir,
+      emojiFetcher: async () => [],
+      ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+      ffmpegRunner: async () => {
+        await writeFile(outputPath, Buffer.from('partial'))
+        return { status: false }
+      }
+    })).resolves.toBe(false)
+
+    await expect(access(outputPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('D5 hands an external signal to the runner only when there is one', async () => {
+    const tempDir = await createTemporaryDirectory()
+    const videoPath = join(tempDir, 'source video.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+    const ffmpegRunner = vi.fn(async (_args: readonly string[], _options?: DouyinCommandOptions) => ({ status: true }))
+    const controller = new AbortController()
+    const burn = (signal?: AbortSignal) => burnDouyinDanmaku(videoPath, [makeDanmaku('plain', 0, '纯文字弹幕')], join(tempDir, 'output video.mp4'), {
+      tempDir,
+      emojiFetcher: async () => [],
+      ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+      ffmpegRunner,
+      ...(signal ? { signal } : {})
+    })
+
+    await expect(burn(controller.signal)).resolves.toBe(true)
+    await expect(burn()).resolves.toBe(true)
+
+    expect(ffmpegRunner.mock.calls[0]?.[1]).toEqual({ cwd: tempDir, timeout: 0, signal: controller.signal })
+    expect(ffmpegRunner.mock.calls[1]?.[1]).toEqual({ cwd: tempDir, timeout: 0 })
+  })
+
+  it('D6 kills the runner at the deadline, reports killed and leaves no output', async () => {
+    const tempDir = await createTemporaryDirectory()
+    const videoPath = join(tempDir, 'source.mp4')
+    const outputPath = join(tempDir, 'output.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+    const onBudgetStop = vi.fn()
+    const ffmpegRunner = vi.fn(async (_args: readonly string[], options?: DouyinCommandOptions) => {
+      await writeFile(outputPath, Buffer.from('partial'))
+      return await new Promise<{ status: boolean }>(resolve => {
+        options?.signal?.addEventListener('abort', () => resolve({ status: false }), { once: true })
+      })
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const pending = burnDouyinDanmaku(videoPath, [makeDanmaku('plain', 0, '纯文字弹幕')], outputPath, {
+        tempDir,
+        emojiFetcher: async () => [],
+        ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+        ffmpegRunner,
+        deadlineMs: Date.now() + 60_000,
+        onBudgetStop
+      })
+      await vi.waitFor(() => expect(ffmpegRunner).toHaveBeenCalledTimes(1))
+      await vi.advanceTimersByTimeAsync(60_000)
+
+      await expect(pending).resolves.toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(onBudgetStop).toHaveBeenCalledTimes(1)
+    expect(onBudgetStop).toHaveBeenCalledWith('killed')
+    await expect(access(outputPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('D7 the default ffmpeg runner asks exec to self-kill with a large buffer', async () => {
+    const tempDir = await createTemporaryDirectory()
+    const videoPath = join(tempDir, 'source video.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+    ffmpegMock.mockReset()
+    ffmpegMock.mockResolvedValue({ status: true })
+
+    await burnDouyinDanmaku(videoPath, [makeDanmaku('plain', 0, '纯文字弹幕')], join(tempDir, 'output video.mp4'), {
+      tempDir,
+      emojiFetcher: async () => [],
+      ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+      deadlineMs: Date.now() + 60_000
+    })
+
+    expect(ffmpegMock).toHaveBeenCalledTimes(1)
+    expect(ffmpegMock.mock.calls[0]?.[1]).toMatchObject({
+      cwd: tempDir,
+      timeout: 0,
+      signal: expect.any(AbortSignal),
+      killSignal: 'SIGKILL',
+      maxBuffer: 16777216
+    })
   })
 })

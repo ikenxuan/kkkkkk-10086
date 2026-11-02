@@ -1,21 +1,24 @@
 import fs from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { burnDanmaku, type DanmakuItem, type DanmakuOptions } from '@/module/platform/common/danmaku'
-import type { FFmpegExecResult } from '@/module/utils/media/ffmpeg'
+import type { FFmpegExecOptions, FFmpegExecResult } from '@/module/utils/media/ffmpeg'
 
 const mocks = vi.hoisted(() => ({
   ffprobe: vi.fn<(args: string[]) => Promise<FFmpegExecResult>>(),
-  ffmpeg: vi.fn<(args: string[]) => Promise<FFmpegExecResult>>(),
-  error: vi.fn()
+  ffmpeg: vi.fn<(args: string[], options?: FFmpegExecOptions) => Promise<FFmpegExecResult>>(),
+  error: vi.fn(),
+  warn: vi.fn()
 }))
 
 // FFmpeg 会静态加载 Common；只拦进程和日志边界，避免真实宿主配置进入测试。
 vi.mock('@/module/utils/media/ffmpeg', () => ({
   ffprobe: mocks.ffprobe,
-  ffmpeg: mocks.ffmpeg
+  ffmpeg: mocks.ffmpeg,
+  FFMPEG_QUIET_ARGS: ['-hide_banner', '-loglevel', 'error', '-nostats'],
+  FFMPEG_MAX_BUFFER: 16777216
 }))
 vi.mock('@/module/utils/primitives/logger', () => ({
-  kkkLogger: { error: mocks.error }
+  kkkLogger: { error: mocks.error, warn: mocks.warn }
 }))
 
 const videoPath = String.raw`C:\danmaku-test\input.mp4`
@@ -45,6 +48,7 @@ beforeEach(() => {
     assWrites.push(String(data))
   })
   vi.spyOn(fs, 'unlink').mockImplementation((_path, callback) => callback(null))
+  vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -158,12 +162,12 @@ describe('B站公开 burnDanmaku 生成的 ASS', () => {
     expect(mocks.ffprobe).toHaveBeenCalledWith([
       '-v', 'error',
       '-select_streams', 'v:0',
-      '-show_entries', 'stream=width,height',
+      '-show_entries', 'stream=width,height:format=duration',
       '-of', 'json',
       videoPath
     ])
     expect(mocks.ffmpeg).toHaveBeenCalledWith([
-      '-y',
+      '-hide_banner', '-loglevel', 'error', '-nostats', '-y',
       '-i', videoPath,
       '-vf', String.raw`subtitles='C\:/danmaku-test/input_bilibili_danmaku.ass'`,
       '-c:v', 'libx264',
@@ -171,7 +175,7 @@ describe('B站公开 burnDanmaku 生成的 ASS', () => {
       '-crf', '23',
       '-c:a', 'copy',
       outputPath
-    ])
+    ], expect.objectContaining({ killSignal: 'SIGKILL', maxBuffer: 16777216 }))
     expect(fs.unlink).toHaveBeenCalledWith(assPath, expect.any(Function))
   })
 
@@ -202,6 +206,110 @@ describe('B站公开 burnDanmaku 生成的 ASS', () => {
     expect(fs.promises.writeFile).not.toHaveBeenCalled()
     expect(mocks.ffmpeg).not.toHaveBeenCalled()
     expect(fs.unlink).not.toHaveBeenCalled()
+  })
+
+  it('C1 FFmpeg 失败时删掉半截产物，error 照旧一条', async () => {
+    mocks.ffmpeg.mockResolvedValue({ status: false, error: null, stdout: '', stderr: 'encoder failed' })
+
+    expect(await burnDanmaku('bilibili', videoPath, [{ progress: 0, content: '失败' }], outputPath)).toBe(false)
+    expect(fs.promises.rm).toHaveBeenCalledWith(outputPath, { force: true })
+    expect(mocks.error).toHaveBeenCalledTimes(1)
+  })
+
+  it('C2 FFmpeg 抛错时照旧上抛，并删掉半截产物', async () => {
+    const error = new Error('模拟 FFmpeg 进程拒绝')
+    mocks.ffmpeg.mockRejectedValue(error)
+
+    await expect(burnDanmaku('bilibili', videoPath, [{ progress: 0, content: '异常' }], outputPath)).rejects.toBe(error)
+    expect(fs.promises.rm).toHaveBeenCalledWith(outputPath, { force: true })
+  })
+
+  it('C7 输出与输入同路径时 FFmpeg 失败也不删源视频', async () => {
+    mocks.ffmpeg.mockResolvedValue({ status: false, error: null, stdout: '', stderr: 'same file' })
+
+    expect(await burnDanmaku('bilibili', videoPath, [{ progress: 0, content: '同路径' }], videoPath)).toBe(false)
+    expect(fs.promises.rm).not.toHaveBeenCalled()
+  })
+
+  it('C3 预计来不及时不写 ASS、不起 FFmpeg，回话 over-budget', async () => {
+    mocks.ffprobe.mockResolvedValue({
+      status: true,
+      error: null,
+      stdout: '{"streams":[{"width":1920,"height":1080}],"format":{"duration":"600"}}',
+      stderr: ''
+    })
+    const onBudgetStop = vi.fn()
+
+    expect(await burnDanmaku('bilibili', videoPath, [{ progress: 0, content: '超时' }], outputPath, {
+      deadlineMs: Date.now() + 60_000,
+      onBudgetStop
+    })).toBe(false)
+    expect(mocks.ffmpeg).not.toHaveBeenCalled()
+    expect(fs.promises.writeFile).not.toHaveBeenCalled()
+    expect(mocks.warn).toHaveBeenCalledTimes(1)
+    expect(onBudgetStop).toHaveBeenCalledTimes(1)
+    expect(onBudgetStop).toHaveBeenCalledWith('over-budget')
+  })
+
+  it('C6 外部已取消时即使超预算也不回话、不打 warn', async () => {
+    mocks.ffprobe.mockResolvedValue({
+      status: true,
+      error: null,
+      stdout: '{"streams":[{"width":1920,"height":1080}],"format":{"duration":"600"}}',
+      stderr: ''
+    })
+    const controller = new AbortController()
+    controller.abort()
+    const onBudgetStop = vi.fn()
+
+    expect(await burnDanmaku('bilibili', videoPath, [{ progress: 0, content: '已取消' }], outputPath, {
+      deadlineMs: Date.now() + 60_000,
+      signal: controller.signal,
+      onBudgetStop
+    })).toBe(false)
+    expect(mocks.ffmpeg).not.toHaveBeenCalled()
+    expect(fs.promises.writeFile).not.toHaveBeenCalled()
+    expect(mocks.warn).not.toHaveBeenCalled()
+    expect(onBudgetStop).not.toHaveBeenCalled()
+  })
+
+  it('C4 不传截止线时照常烧录，不打 warn', async () => {
+    mocks.ffprobe.mockResolvedValue({
+      status: true,
+      error: null,
+      stdout: '{"streams":[{"width":1920,"height":1080}],"format":{"duration":"600"}}',
+      stderr: ''
+    })
+
+    expect(await burnDanmaku('bilibili', videoPath, [{ progress: 0, content: '照常' }], outputPath)).toBe(true)
+    expect(mocks.ffmpeg).toHaveBeenCalledTimes(1)
+    expect(mocks.warn).not.toHaveBeenCalled()
+  })
+
+  it('C5 截止线 kill 时不打 error，回话 killed 并删掉半截产物', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      mocks.ffmpeg.mockImplementation((_args, options) => new Promise(resolve => {
+        options?.signal?.addEventListener('abort', () => resolve({ status: false, error: null, stdout: '', stderr: '' }), { once: true })
+      }))
+      const onBudgetStop = vi.fn()
+
+      const pending = burnDanmaku('bilibili', videoPath, [{ progress: 0, content: '被杀' }], outputPath, {
+        deadlineMs: Date.now() + 10_000,
+        onBudgetStop
+      })
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(await pending).toBe(false)
+      expect(onBudgetStop).toHaveBeenCalledTimes(1)
+      expect(onBudgetStop).toHaveBeenCalledWith('killed')
+      expect(mocks.error).not.toHaveBeenCalled()
+      expect(mocks.warn).toHaveBeenCalledTimes(1)
+      expect(String(mocks.warn.mock.calls[0]?.[0])).toContain('已终止 ffmpeg')
+      expect(fs.promises.rm).toHaveBeenCalledWith(outputPath, { force: true })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('公开 source 参数必须在类型检查时拒绝 douyin', async () => {

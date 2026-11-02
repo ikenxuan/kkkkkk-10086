@@ -1,4 +1,6 @@
+import fs from 'fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DanmakuOptions } from '@/module/platform/common/danmaku'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 interface FakeVideoStream {
@@ -579,6 +581,133 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
     expect(mergeFile).not.toHaveBeenCalled()
   })
 
+  /** 单流烧录路径的共用替身；返回 burnDanmaku 与上传两侧的 mock */
+  const prepareSingleStreamBurn = async (burn: (options: DanmakuOptions) => Promise<boolean>) => {
+    const { Common, downloadFile, downloadVideo, uploadFile } = await import('../../src/module/utils/index')
+    const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
+    vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
+    vi.mocked(burnDanmaku).mockImplementation(async (_source, _video, _list, _output, options) => await burn(options ?? {}))
+    vi.mocked(uploadFile).mockResolvedValue(true as never)
+    vi.mocked(downloadVideo).mockResolvedValue(true as never)
+    return { Common, burnDanmaku, downloadVideo, uploadFile }
+  }
+  const oneDanmaku = [{ progress: 0, mode: 1, fontsize: 25, color: 16777215, content: 'hi' }]
+
+  it('Q1 烧录失败且没超时时直接上传本地原片，不重下、不删源', async () => {
+    configMock.bilibili = { burnDanmaku: true }
+    const { Common, downloadVideo, uploadFile } = await prepareSingleStreamBurn(async () => false)
+
+    const sent = await loginInstance().getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl(),
+      danmakuList: oneDanmaku
+    } as never)
+
+    expect(sent).toBe(true)
+    expect(uploadFile).toHaveBeenCalledOnce()
+    expect(vi.mocked(uploadFile).mock.calls[0]?.[1]).toMatchObject({ filepath: '/tmp/fake' })
+    expect(downloadVideo).not.toHaveBeenCalled()
+    expect(Common.removeFile).not.toHaveBeenCalledWith('/tmp/fake', true)
+  })
+
+  it('Q2 烧录失败且守卫已超时时删源、不上传、不重下', async () => {
+    configMock.bilibili = { burnDanmaku: true }
+    const { Common, downloadVideo, uploadFile } = await prepareSingleStreamBurn(async () => false)
+    const controller = new AbortController()
+    controller.abort()
+
+    const sent = await loginInstance().getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl(),
+      danmakuList: oneDanmaku
+    } as never, controller.signal)
+
+    expect(sent).toBe(false)
+    expect(Common.removeFile).toHaveBeenCalledWith('/tmp/fake', true)
+    expect(uploadFile).not.toHaveBeenCalled()
+    expect(downloadVideo).not.toHaveBeenCalled()
+  })
+
+  it('Q3 截止线原样交给 burnDanmaku', async () => {
+    configMock.bilibili = { burnDanmaku: true }
+    const { burnDanmaku } = await prepareSingleStreamBurn(async () => true)
+
+    await loginInstance().getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl(),
+      danmakuList: oneDanmaku,
+      burnDeadlineMs: 123
+    } as never)
+
+    expect(vi.mocked(burnDanmaku).mock.calls[0]?.[4]).toMatchObject({ deadlineMs: 123 })
+  })
+
+  /** 强制 `#弹幕解析` 的已登录实例 */
+  const forcedInstance = (reply: ReturnType<typeof vi.fn>): InstanceType<typeof Bilibili> => {
+    const instance = new Bilibili({ reply } as never, { type: 'one_video' }, { forceBurnDanmaku: true })
+    instance.islogin = true
+    instance.downloadfilename = 'test-video'
+    return instance
+  }
+
+  it('Q4 强制命令被截止线 kill 时先回一句再发原片', async () => {
+    configMock.bilibili = {}
+    const reply = vi.fn()
+    const { uploadFile } = await prepareSingleStreamBurn(async options => {
+      await options.onBudgetStop?.('killed')
+      return false
+    })
+
+    await forcedInstance(reply).getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl(),
+      danmakuList: oneDanmaku
+    } as never)
+
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith('弹幕烧录超时，改发原视频', { reply: true })
+    expect(reply.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(uploadFile).mock.invocationCallOrder[0] ?? 0)
+  })
+
+  it('Q5 只开配置开关时被 kill 不回话', async () => {
+    configMock.bilibili = { burnDanmaku: true }
+    const reply = vi.fn()
+    await prepareSingleStreamBurn(async options => {
+      await options.onBudgetStop?.('killed')
+      return false
+    })
+    const instance = new Bilibili({ reply } as never, { type: 'one_video' })
+    instance.islogin = true
+    instance.downloadfilename = 'test-video'
+
+    await instance.getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl(),
+      danmakuList: oneDanmaku
+    } as never)
+
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  it('Q6 强制命令预估判跳过时先回一句再发原片', async () => {
+    configMock.bilibili = {}
+    const reply = vi.fn()
+    const { uploadFile } = await prepareSingleStreamBurn(async options => {
+      await options.onBudgetStop?.('over-budget')
+      return false
+    })
+
+    await forcedInstance(reply).getvideo({
+      infoData: { data: { bvid: 'BV1test' } },
+      playUrlData: dashPlayUrl(),
+      danmakuList: oneDanmaku
+    } as never)
+
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith('预计来不及烧完弹幕，改发原视频', { reply: true })
+    expect(reply.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(uploadFile).mock.invocationCallOrder[0] ?? 0)
+  })
+
   it('有音频时仍然走合流，视频和音频各下一次', async () => {
     const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
@@ -675,6 +804,38 @@ describe('getvideo 合流的临时文件名', () => {
 
   it.each([['未登录', false], ['已登录', true]] as const)('%s分支有 bvid 时仍是确定的 Bil_V_<bvid>，不加随机后缀', async (_branch, islogin) => {
     expect(await mergeTitles(islogin, { data: { bvid: 'BV1same' } })).toEqual(['Bil_V_BV1same.mp4', 'Bil_A_BV1same.mp3'])
+  })
+
+  it('Q8 合流路径把截止线与回话交给 burnDanmaku', async () => {
+    configMock.bilibili = { burnDanmaku: true }
+    try {
+      const { downloadFile, mergeFile, uploadFile } = await import('../../src/module/utils/index')
+      const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
+      vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
+      vi.mocked(mergeFile).mockImplementationOnce((async (_type: string, options: { resultPath: string, callback: (success: boolean, resultPath: string) => Promise<boolean> }) => {
+        await options.callback(true, options.resultPath)
+      }) as never)
+      vi.mocked(burnDanmaku).mockResolvedValueOnce(false)
+      vi.mocked(uploadFile).mockResolvedValueOnce(true as never)
+      vi.spyOn(fs, 'renameSync').mockImplementation(() => {})
+      vi.spyOn(fs, 'statSync').mockReturnValue({ size: 1 } as never)
+      const instance = new Bilibili({ reply: vi.fn() } as never, { type: 'one_video' })
+      instance.islogin = true
+      instance.downloadfilename = 'test-video'
+
+      await instance.getvideo({
+        infoData: { data: { bvid: 'BV1test' } },
+        playUrlData: dashOnly,
+        danmakuList: [{ progress: 0, mode: 1, fontsize: 25, color: 16777215, content: 'hi' }],
+        burnDeadlineMs: 123
+      } as never)
+
+      expect(burnDanmaku).toHaveBeenCalledOnce()
+      expect(vi.mocked(burnDanmaku).mock.calls[0]?.[4]).toMatchObject({ deadlineMs: 123 })
+      expect(typeof vi.mocked(burnDanmaku).mock.calls[0]?.[4]?.onBudgetStop).toBe('function')
+    } finally {
+      configMock.bilibili = {}
+    }
   })
 })
 
