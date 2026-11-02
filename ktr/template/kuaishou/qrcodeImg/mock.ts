@@ -5,12 +5,12 @@
  * 模板只把它编码进二维码，没有东西会去 fetch 它，所以这里用一个明显是假的串。
  * avatarUrl 生产上是触发者头像（QQ 头像 CDN），面板页不设 referrer 会裂图，这里换成占位图。
  */
-import { mockAvatar } from '../../_mock/media'
+import { mockQrAvatar } from '../../_mock/media'
 import type { KuaishouQrcodeImgData } from './components/types'
 
 export const kuaishouQrcodeimgBasic: KuaishouQrcodeImgData = {
   share_url: 'https://example.invalid/kuaishou-login?token=mock',
-  avatarUrl: mockAvatar('触发者', 330)
+  avatarUrl: mockQrAvatar
 }
 
 // 拿不到触发者头像时，模板退回不带中心 logo 的普通二维码

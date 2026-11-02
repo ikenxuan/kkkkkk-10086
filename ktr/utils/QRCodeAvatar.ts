@@ -4,6 +4,7 @@ const MAX_QRCODE_AVATAR_BYTES = 2 * 1024 * 1024
 const QRCODE_AVATAR_TIMEOUT_MS = 5000
 const QRCODE_AVATAR_CACHE_SIZE = 128
 const SUPPORTED_QRCODE_AVATAR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const DATA_URI_AVATAR = /^data:image\/(?:png|jpeg|webp);base64,/i
 
 const avatarRequestCache = new Map<string, Promise<Uint8Array | undefined>>()
 
@@ -77,10 +78,30 @@ const fetchQRCodeAvatar = async (url: string): Promise<Uint8Array | undefined> =
   return undefined
 }
 
+/** 解码前按正文长度预拒：换行的 base64 多出不到 4%，留 1/8 余量，宁放过不错杀，精确判据在解码后 */
+const MAX_DATA_URI_AVATAR_CHARS = Math.ceil(MAX_QRCODE_AVATAR_BYTES / 3) * 4 * 9 / 8
+
+/** mock 用的 base64 头像（生产调用点目前只给 https）：本地解码，不走网络也不进缓存；大小与魔数照网络那支一样卡 */
+const decodeDataUriAvatar = (url: string): Uint8Array | undefined => {
+  try {
+    const body = url.slice(url.indexOf(',') + 1)
+    if (body.length > MAX_DATA_URI_AVATAR_CHARS) return undefined
+    // 用 atob 不用 Buffer：浏览器那支（QRCodeWithAvatar 的 effect）也走这里
+    const bin = atob(body)
+    if (bin.length === 0 || bin.length > MAX_QRCODE_AVATAR_BYTES) return undefined
+    const image = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) image[i] = bin.charCodeAt(i)
+    return isSupportedImageBytes(image) ? image : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * 加载并缓存二维码头像。同一头像的并发渲染会复用请求，失败结果不会进入缓存。
+ * 加载并缓存二维码头像（data URI 本地解码、不缓存）。同一头像的并发渲染会复用请求，失败结果不会进入缓存。
  */
 export const loadQRCodeAvatar = (url?: string): Promise<Uint8Array | undefined> => {
+  if (url && DATA_URI_AVATAR.test(url)) return Promise.resolve(decodeDataUriAvatar(url))
   if (!url || !/^https?:\/\//i.test(url)) return Promise.resolve(undefined)
 
   const cached = avatarRequestCache.get(url)

@@ -60,3 +60,6 @@ export const mockCover = (label: string, hue = 210): string => mockImage(label, 
  * @returns 200×200 的占位图 data URI
  */
 export const mockAvatar = (label: string, hue = 280): string => mockImage(label, 200, 200, hue)
+
+/** 二维码中心头像：`loadQRCodeAvatar` 只收 png / jpeg / webp，`mockAvatar` 的 SVG 会被丢掉，二维码退回不嵌 logo */
+export const mockQrAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR42mPo8b9IU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAFhUsFso2TXFAAAAAElFTkSuQmCC'

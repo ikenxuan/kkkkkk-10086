@@ -5,7 +5,7 @@
  * 只保留「长链接 + 查询串」的形状，让二维码模块密度接近真实。
  * `platform` 传中文标签而不是平台键：调用方按 `PLATFORM_LABELS` 转好再传，原样传键会印出 `douyin · HUMAN CHECK`。
  */
-import { mockAvatar } from '../../_mock/media'
+import { mockQrAvatar } from '../../_mock/media'
 import type { VerifyQrData } from './components/types'
 
 /** 撤回决策线 110 秒，与调用方实际等待窗口一致 */
@@ -44,7 +44,7 @@ export const otherVerifyQrNoExpiresHint: VerifyQrData = {
 // 带头像时二维码中心嵌 logo，模块密度和静区都与普通二维码不同
 export const otherVerifyQrWithAvatar: VerifyQrData = {
   ...otherVerifyQrDouyin,
-  avatarUrl: mockAvatar('触发者', 20)
+  avatarUrl: mockQrAvatar
 }
 
 // validate 只要求 share_url 是 string，空串走占位文案；无平台时印「未提供验证地址」
