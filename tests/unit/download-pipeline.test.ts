@@ -1,10 +1,10 @@
 import { getEventListeners } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { AxiosError, type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from 'axios'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -75,6 +75,20 @@ vi.mock('../../src/module/utils/Network/CdnRegistry', async importOriginal => {
     reportCdnFailure: (...args: Parameters<typeof actual.reportCdnFailure>) => {
       cdnFailures.list.push(String(args[1]))
       actual.reportCdnFailure(...args)
+    }
+  }
+})
+
+/** 只记参数、照常调真实 pipeline：缓冲上限要从交给 pipeline 的 Transform 上读 */
+const pipelineCalls = vi.hoisted(() => ({ list: [] as unknown[][] }))
+
+vi.mock('node:stream/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:stream/promises')>()
+  return {
+    ...actual,
+    pipeline: (...args: unknown[]) => {
+      pipelineCalls.list.push(args)
+      return Reflect.apply(actual.pipeline, undefined, args)
     }
   }
 })
@@ -849,5 +863,45 @@ describe('外部工具的低速参数按重试预算给', () => {
     config.upload = { downloadSlowRestart: false }
 
     expect(await runExternal(tool, 2, retryCount)).toMatchObject({ slowFloorBytesPerSecond: 0 })
+  })
+})
+
+/** 每路最多攒 3×hwm，与体积挂钩时大文件四路并行能攒到 384MB；期望写字面量，不取被测模块的常量 */
+describe('内建单流的缓冲上限', () => {
+  beforeEach(() => {
+    pipelineCalls.list = []
+  })
+
+  const runBody = async (headers?: Record<string, string>): Promise<{ writer: unknown, transform: Transform | undefined }> => {
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    try {
+      const server = createServer([{ kind: 'body', bytes: Buffer.alloc(4096, 1), headers }])
+      const run = startPipeline(server, { url: URL_A })
+
+      expect((await run.outcome).status).toBe('resolved')
+      const args = pipelineCalls.list[0] ?? []
+      return {
+        writer: writeStream.mock.calls[0]?.[1],
+        transform: args.find((stream): stream is Transform => stream instanceof Transform && stream !== args[0])
+      }
+    } finally {
+      writeStream.mockRestore()
+    }
+  }
+
+  it('体积超过 50MB 也只给 1MB', async () => {
+    const { writer, transform } = await runBody({ 'content-length': String(60 * 1024 * 1024) })
+
+    expect(writer).toMatchObject({ highWaterMark: 1048576 })
+    expect(transform?.writableHighWaterMark).toBe(1048576)
+    expect(transform?.readableHighWaterMark).toBe(1048576)
+  })
+
+  it('不知道体积时同样是 1MB', async () => {
+    const { writer, transform } = await runBody()
+
+    expect(writer).toMatchObject({ highWaterMark: 1048576 })
+    expect(transform?.writableHighWaterMark).toBe(1048576)
+    expect(transform?.readableHighWaterMark).toBe(1048576)
   })
 })

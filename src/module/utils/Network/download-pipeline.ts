@@ -322,7 +322,8 @@ export const attemptDownloadStream = async (
       totalBytes = response.status === 206 && contentLength > 0 ? startByte + contentLength : contentLength
     }
 
-    const bufferSize = totalBytes > 50 * MB ? 32 * MB : 16 * MB
+    // 每路最多攒 3×hwm：慢盘时缓冲会涨满，32MB 四路并行就是 384MB；1MB 只在整秒级的间歇写停顿里掉速，Node 默认的 16KB 在几百毫秒的停顿里就掉速
+    const bufferSize = MB
     const writer = fs.createWriteStream(filepath, {
       flags: startByte > 0 ? 'r+' : 'w',
       start: startByte > 0 ? startByte : undefined,
