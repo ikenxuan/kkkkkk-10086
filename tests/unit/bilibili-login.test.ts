@@ -3,14 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 /**
  * `platform/bilibili/login.ts` 的行为护栏。
  *
- * - **扫码前后是两段独立的等待窗口**。B站二维码 TTL 是 180 秒，等扫码那段按 110 秒撤回决策线截短，
- *   扫完换成确认时限；只靠引擎默认的 expiresAt，确认阶段会被一起掐掉，二维码也会在撤回窗口外才收尾。
+ * - **本仓只有扫码窗口一个定时器**。B站二维码 TTL 是 180 秒，扫码窗口按 110 秒撤回决策线截短，到点当场撤回；
+ *   扫码后只清掉它，确认阶段的截止是引擎的 `timeoutMs` 总上限（从发起登录起算 290 秒），到点报的 `COOKIE_EXPIRED`
+ *   换算成确认超时。判据是 `setTimeout` 只被调一次，以及替身按 `timeoutMs` 截止。
+ * - **成功覆盖超时**。扫码窗口到点后在途那一轮带回的登录成功照样落盘，其余终态先到先得。
  * - **cookie 与 refresh_token 一次写盘**。分两次写时第二次失败会留下新 cookie 配旧令牌，续期必然失败。
  * - **写盘失败如实告知**。`Config.ModifyPro` 返回 false 时报「登录成功」，用户下次解析仍是未登录态。
  * - **错误详情只进 kkkLogger**。直接写 `console.error` 会绕过宿主日志与错误卡片的日志采集。
  *
- * 引擎替身照 `watch()` 的实现抄三条语义：每步之间检查 `signal`，已中止就以 `INTERNAL_ERROR` 回调
- * `onError` 后返回；回调抛出的异常原样外抛；脚本跑完不出终态就正常返回（对应引擎走到兜底上限）。
+ * 引擎替身照 `watch()` 的实现抄：每步之间先查 `signal`，已中止就以 `INTERNAL_ERROR` 回调 `onError` 后返回，
+ * 再查 `timeoutMs` 截止，到点以 `COOKIE_EXPIRED` 回调 `onError` 后返回（`inFlight` 两样都不查）；回调抛出的异常原样外抛；
+ * 脚本跑完不出终态就正常返回，对应 `watch()` 不经任何回调直接返回。
  */
 
 /** `buildAmagiRequestConfig()` 的替身返回值，只用来认实参真的到位 */
@@ -95,20 +98,59 @@ interface WatchOptions {
   onError?: (error: SessionError) => void
   onState?: (state: SessionState) => void
 }
-/** 一条脚本指令，对应引擎在某一轮轮询里做的一件事 */
-type Step = { kind: 'qrcode', expiresInSec?: number } | { kind: 'scanned' } | { kind: 'state', state: SessionState } | { kind: 'success', cookie: string, raw?: unknown } | { kind: 'error', error: SessionError } | { kind: 'timeout' } | { kind: 'throw', error: Error }
+/**
+ * 一条脚本指令，对应引擎在某一轮轮询里做的一件事。`advance` 拨替身时钟并触发已到点的定时器，
+ * `hold` 用真实时钟停 `ms` 毫秒、被叫停就提前结束，`gate` 停到 `release` 兑现，
+ * `inFlight` 是叫停前就已发出的那一轮：不查 signal 与截止，照样派发里面那一步（引擎在 pollOnce 返回后不再查 signal）
+ */
+type Step = { kind: 'qrcode', expiresInSec?: number } | { kind: 'scanned' } | { kind: 'state', state: SessionState } | { kind: 'success', cookie: string, raw?: unknown } | { kind: 'error', error: SessionError } | { kind: 'timeout' } | { kind: 'throw', error: Error } | { kind: 'advance', ms: number } | { kind: 'inFlight', step: Step } | { kind: 'gate', release: Promise<void> } | { kind: 'hold', ms: number }
+
+/** 引擎到 timeoutMs 截止时报的错，文案照 amagi 7.0.0-beta.10 原文 */
+const DEADLINE_ERROR: SessionError = { code: 'COOKIE_EXPIRED', message: '二维码已过期，请重新开始' }
 
 /** 先抓住真的 setTimeout：替身要靠它继续排真实定时器，源码结束时的 clearTimeout 才有真句柄可清 */
 const realSetTimeout = globalThis.setTimeout
 
-/** 源码每排一段等待窗口就在这里留一条记录。本套用例里 IO 全是替身，只有源码会排定时器 */
-const timers: Array<{ ms: number, fire: () => void }> = []
+/** 同上，clearTimeout 的 spy 记完账还得真的清掉 */
+const realClearTimeout = globalThis.clearTimeout
 
-/** 最后一段被排上的窗口 */
-const lastTimer = (): { ms: number, fire: () => void } => {
+/** 固定的起始墙钟 */
+const T0 = 1_700_000_000_000
+
+/** Date.now() 的替身时钟：start() 一开始钉到 T0，只由 advance 步与用例自己推进 */
+let now = T0
+
+/** 源码排过的一个定时器；`armedAt` 是替身时钟上的武装时刻，`advance` 按它判到没到点 */
+interface ArmedTimer {
+  ms: number
+  armedAt: number
+  handle: ReturnType<typeof setTimeout>
+  cleared: boolean
+  fired: boolean
+  fire: () => void
+}
+
+/** 源码每排一个定时器就在这里留一条记录。本套用例里 IO 全是替身，只有源码会排定时器 */
+const timers: ArmedTimer[] = []
+
+/** 最后一个被排上的定时器 */
+const lastTimer = (): ArmedTimer => {
   const armed = timers[timers.length - 1]
   if (!armed) throw new Error('expected the source to arm a timeout window')
   return armed
+}
+
+/**
+ * 用真实时钟等条件成立，等不到就让用例按超时失败
+ * @param condition 要等的条件
+ * @param limitMs 最多等多久
+ */
+const waitUntil = async (condition: () => boolean, limitMs = 5_000): Promise<void> => {
+  const started = performance.now()
+  while (!condition()) {
+    if (performance.now() - started > limitMs) throw new Error('waitUntil timed out')
+    await new Promise(resolve => realSetTimeout(resolve, 20))
+  }
 }
 
 /**
@@ -119,14 +161,13 @@ const createClientDouble = (script: Step[]) => {
   /** 真正执行到的步骤，用来认终态之后不再继续轮询 */
   const executed: Step['kind'][] = []
   let watchOptions: WatchOptions | undefined
+  let returned = false
 
   const watch = async (options: WatchOptions): Promise<void> => {
     watchOptions = options
-    for (const step of script) {
-      if (options.signal?.aborted) {
-        options.onError?.({ code: 'INTERNAL_ERROR', message: '登录会话已取消' })
-        return
-      }
+    // 引擎在 onQrcode 之前就算好截止时刻，290 秒从发起登录起算
+    const deadline = now + (options.timeoutMs ?? Infinity)
+    const runStep = async (step: Step): Promise<void> => {
       executed.push(step.kind)
       switch (step.kind) {
         case 'qrcode':
@@ -149,7 +190,44 @@ const createClientDouble = (script: Step[]) => {
           break
         case 'throw':
           throw step.error
+        case 'advance': {
+          now += step.ms
+          for (const armed of timers) {
+            if (!armed.cleared && !armed.fired && armed.armedAt + armed.ms <= now) armed.fire()
+          }
+          break
+        }
+        case 'inFlight':
+          await runStep(step.step)
+          break
+        case 'gate':
+          await step.release
+          break
+        case 'hold': {
+          const { ms } = step
+          const started = performance.now()
+          await waitUntil(() => options.signal?.aborted === true || performance.now() - started > ms)
+          break
+        }
       }
+    }
+    try {
+      for (const step of script) {
+        if (step.kind !== 'inFlight') {
+          if (options.signal?.aborted) {
+            options.onError?.({ code: 'INTERNAL_ERROR', message: '登录会话已取消' })
+            return
+          }
+          // 引擎只在轮首查截止，截止这条走 onError、不派发后面的步骤
+          if (now >= deadline) {
+            options.onError?.(DEADLINE_ERROR)
+            return
+          }
+        }
+        await runStep(step)
+      }
+    } finally {
+      returned = true
     }
   }
 
@@ -163,11 +241,19 @@ const createClientDouble = (script: Step[]) => {
     bilibili: { login: { qrcode }, refreshCredential },
     get watchOptions (): WatchOptions | undefined {
       return watchOptions
+    },
+    /** watch() 已经返回或抛出 */
+    get returned (): boolean {
+      return returned
     }
   }
 }
 
-const createEvent = () => {
+/**
+ * 回复与撤回都记账的事件替身
+ * @param recallGate 给了就让每次 recallMsg 记账后等它放行才返回，用来卡住撤回
+ */
+const createEvent = (recallGate?: Promise<void>) => {
   const replies: unknown[] = []
   const recalled: unknown[] = []
   let nextId = 0
@@ -182,6 +268,7 @@ const createEvent = () => {
     bot: {
       recallMsg: vi.fn(async (_event: unknown, id: unknown) => {
         recalled.push(id)
+        if (recallGate) await recallGate
       })
     }
   }
@@ -194,14 +281,26 @@ const said = (event: LoginEventDouble): string =>
   event.replies.filter(item => typeof item === 'string').join('\n')
 
 /**
+ * 发起一次扫码登录但不等它结束，要中途观察撤回或卡住某一步时用
+ * @param script 引擎替身依次要做的事
+ * @param event 事件替身，要卡住 recallMsg 时由用例自己造
+ */
+const start = (script: Step[], event = createEvent()) => {
+  now = T0
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const client = createClientDouble(script)
+  doubles.getAmagiClient.mockReturnValue(client)
+  const done = bilibiliLogin(event)
+  return { done, event, client }
+}
+
+/**
  * 按脚本跑一次扫码登录
  * @param script 引擎替身依次要做的事
  */
 const runLogin = async (script: Step[]) => {
-  const client = createClientDouble(script)
-  doubles.getAmagiClient.mockReturnValue(client)
-  const event = createEvent()
-  await bilibiliLogin(event)
+  const { done, event, client } = start(script)
+  await done
   return { event, client }
 }
 
@@ -222,8 +321,25 @@ beforeEach(() => {
   vi.clearAllMocks()
   timers.length = 0
   vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms) => {
-    timers.push({ ms: ms ?? 0, fire: () => fn() })
-    return realSetTimeout(fn, ms)
+    const handle = realSetTimeout(fn, ms)
+    const armed: ArmedTimer = {
+      ms: ms ?? 0,
+      armedAt: now,
+      handle,
+      cleared: false,
+      fired: false,
+      fire: () => {
+        armed.fired = true
+        fn()
+      }
+    }
+    timers.push(armed)
+    return handle
+  })
+  vi.spyOn(globalThis, 'clearTimeout').mockImplementation(handle => {
+    const armed = timers.find(entry => entry.handle === handle)
+    if (armed) armed.cleared = true
+    realClearTimeout(handle)
   })
   doubles.buildAmagiRequestConfig.mockReturnValue(requestConfig)
   doubles.Render.mockResolvedValue([{ file: 'base64://qrcode-png' }])
@@ -249,7 +365,7 @@ describe('等待窗口', () => {
     })
   })
 
-  it('交给引擎的 timeoutMs 只是两段窗口之和的兜底，中止由本仓的 signal 控', async () => {
+  it('交给引擎的 timeoutMs 就是确认阶段的总上限，中止由本仓的 signal 控', async () => {
     const { client } = await runLogin([{ kind: 'qrcode' }])
 
     expect(client.qrcode).toHaveBeenCalledWith(requestConfig)
@@ -272,15 +388,15 @@ describe('等待窗口', () => {
     expect(client.executed).toEqual(['qrcode', 'timeout'])
   })
 
-  it('扫码后换成确认时限：提示只发一次、二维码先撤，确认超时有自己的文案', async () => {
+  it('扫码提示只发一次、二维码先撤，扫码后不另设定时器，引擎到总上限按确认超时收口', async () => {
     const { event } = await runLogin([
       { kind: 'qrcode' },
       { kind: 'scanned' },
       { kind: 'scanned' },
-      { kind: 'timeout' }
+      { kind: 'error', error: DEADLINE_ERROR }
     ])
 
-    expect(timers.map(armed => armed.ms)).toEqual([110_000, 180_000])
+    expect(timers).toHaveLength(1)
     expect(event.replies.filter(item => item === '二维码已扫码，未确认')).toHaveLength(1)
     expect(said(event)).toContain('等待手机确认超时，登录已取消')
     expect(said(event)).not.toContain('登录超时！二维码已失效！')
@@ -288,7 +404,7 @@ describe('等待窗口', () => {
     expect(event.recalled).toEqual(['msg-2', 'msg-1', 'msg-3'])
   })
 
-  it('引擎自己走到兜底上限、没给终态时按二维码失效收口', async () => {
+  it('watch() 不经任何回调直接返回时按二维码失效收口', async () => {
     const { event } = await runLogin([{ kind: 'qrcode' }])
 
     // 整句比对：「二维码已失效」也是扫码前超时那句的子串
@@ -376,6 +492,202 @@ describe('扫码登录的失败与中断', () => {
     expect(doubles.modifyPro).not.toHaveBeenCalled()
   })
 })
+describe('290 秒总上限', () => {
+  it('扫码早、确认慢：总上限内确认照样登录成功', async () => {
+    const { event } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'advance', ms: 10_000 },
+      { kind: 'scanned' },
+      { kind: 'advance', ms: 230_000 },
+      { kind: 'success', cookie: COOKIE, raw: { data: { refresh_token: REFRESH_TOKEN } } }
+    ])
+
+    expect(event.replies.at(-1)).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
+    expect(doubles.modifyPro).toHaveBeenCalledTimes(1)
+    expect(timers).toHaveLength(1)
+    // 扫码当下撤掉二维码 msg-2；免责声明 msg-1 与扫码提示 msg-3 到 T0+240 已过 110 秒决策线，静默不撤
+    expect(event.recalled).toEqual(['msg-2'])
+  })
+
+  it('扫码晚、从发起起算第 289 秒确认：仍在总上限内', async () => {
+    const { event, client } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'advance', ms: 105_000 },
+      { kind: 'scanned' },
+      { kind: 'advance', ms: 184_000 },
+      { kind: 'success', cookie: COOKIE, raw: { data: { refresh_token: REFRESH_TOKEN } } }
+    ])
+
+    expect(event.replies.at(-1)).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
+    expect(client.executed).toContain('success')
+  })
+
+  it('扫码晚、过了总上限才轮到下一轮：按确认超时收口，不报流程出错', async () => {
+    const { event, client } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'advance', ms: 105_000 },
+      { kind: 'scanned' },
+      { kind: 'advance', ms: 186_000 },
+      { kind: 'success', cookie: COOKIE, raw: { data: { refresh_token: REFRESH_TOKEN } } }
+    ])
+
+    expect(event.replies.at(-1)).toBe('等待手机确认超时，登录已取消')
+    expect(doubles.modifyPro).not.toHaveBeenCalled()
+    expect(client.executed).not.toContain('success')
+    expect(vi.mocked(globalThis.logger.error)).not.toHaveBeenCalled()
+  })
+
+  it('没扫码时引擎报 COOKIE_EXPIRED 不换算成超时文案', async () => {
+    const { event } = await runLogin([{ kind: 'qrcode' }, { kind: 'error', error: DEADLINE_ERROR }])
+
+    expect(event.replies.at(-1)).toBe('登录过程中发生错误，请重试')
+    expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalledWith('轮询二维码状态时发生错误:', DEADLINE_ERROR)
+  })
+
+  it('扫码后真实时钟等过扫码窗口：扫码定时器已清，确认照样成功', async () => {
+    // hold 比 1 秒的扫码窗口长 1 秒：定时器没被清掉时必在 hold 中途到点，不靠几百毫秒的时序差
+    const { event } = await runLogin([
+      { kind: 'qrcode', expiresInSec: 1 },
+      { kind: 'scanned' },
+      { kind: 'hold', ms: 2_000 },
+      { kind: 'success', cookie: COOKIE, raw: { data: { refresh_token: REFRESH_TOKEN } } }
+    ])
+
+    expect(event.replies.at(-1)).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
+    expect(event.replies).not.toContain('等待手机确认超时，登录已取消')
+  })
+
+  it('扫码后服务端报二维码过期：回二维码已失效，不算确认超时', async () => {
+    const { event } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'scanned' },
+      { kind: 'state', state: { phase: 'expired' } }
+    ])
+
+    // 整句比对：「二维码已失效」也是扫码前超时那句的子串
+    expect(event.replies).toContain('二维码已失效')
+    expect(said(event)).not.toContain('等待手机确认超时')
+  })
+
+  it.each([1, 60, 600, 0])('扫码定时器与海报上的秒数同源（expiresInSec=%i）', async expiresInSec => {
+    await runLogin([{ kind: 'qrcode', expiresInSec }])
+
+    const hint = String(doubles.Render.mock.calls[0]?.[1]?.expiresHint)
+    const seconds = Number(/此二维码 (\d+) 秒内有效/.exec(hint)?.[1])
+    expect(lastTimer().ms).toBe(seconds * 1000)
+  })
+})
+
+describe('扫码窗口到点后的收口', () => {
+  it('到点后在途那一轮带回登录成功：成功覆盖超时，照样落盘', async () => {
+    const { event } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'timeout' },
+      { kind: 'inFlight', step: { kind: 'success', cookie: COOKIE, raw: { data: { refresh_token: REFRESH_TOKEN } } } }
+    ])
+
+    expect(doubles.modifyPro).toHaveBeenCalledTimes(1)
+    expect(doubles.modifyPro).toHaveBeenCalledWith('cookies', { bilibili: COOKIE, bilibiliRefreshToken: REFRESH_TOKEN })
+    expect(event.replies.at(-1)).toBe('登录成功！用户登录凭证已保存至cookies.yaml')
+    expect(said(event)).not.toContain('登录超时')
+    expect(event.recalled).toEqual(['msg-1', 'msg-2'])
+  })
+
+  it('到点当场撤回二维码，不等在途的轮询返回', async () => {
+    const release = Promise.withResolvers<void>()
+    const { done, event, client } = start([
+      { kind: 'qrcode' },
+      { kind: 'timeout' },
+      { kind: 'inFlight', step: { kind: 'gate', release: release.promise } }
+    ])
+
+    await waitUntil(() => client.executed.includes('gate'))
+    expect(event.recalled).toEqual(['msg-1', 'msg-2'])
+    expect(client.returned).toBe(false)
+
+    release.resolve()
+    await done
+    expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+  })
+
+  it('到点那次撤回完成之前不发结论', async () => {
+    const gate = Promise.withResolvers<void>()
+    const { done, event, client } = start([{ kind: 'qrcode' }, { kind: 'timeout' }], createEvent(gate.promise))
+
+    await waitUntil(() => client.returned)
+    expect(event.reply).toHaveBeenCalledTimes(2)
+
+    gate.resolve()
+    await done
+    expect(event.reply).toHaveBeenCalledTimes(3)
+    expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+  })
+
+  it('叫停后在途那一轮带回扫码：不提示未确认，仍按二维码失效收口', async () => {
+    const { event } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'timeout' },
+      { kind: 'inFlight', step: { kind: 'scanned' } }
+    ])
+
+    expect(event.replies).not.toContain('二维码已扫码，未确认')
+    expect(timers).toHaveLength(1)
+    expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+  })
+
+  it('叫停后在途那一轮带回出错：不盖掉超时结论', async () => {
+    const { event } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'timeout' },
+      { kind: 'inFlight', step: { kind: 'error', error: { code: 'NETWORK_ERROR', message: '连接被重置' } } }
+    ])
+
+    expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+    expect(vi.mocked(globalThis.logger.error)).not.toHaveBeenCalled()
+  })
+
+  it('二维码图到点之后才发出：收尾那次撤回照样撤掉它', async () => {
+    // 出图比扫码窗口慢：定时器在 Render 返回前到点，到点那次撤回时二维码还没登记
+    doubles.Render.mockImplementation(async () => {
+      lastTimer().fire()
+      return [{ file: 'base64://qrcode-png' }]
+    })
+
+    const { event } = await runLogin([{ kind: 'qrcode' }, { kind: 'scanned' }])
+
+    expect(event.recalled).toEqual(['msg-1', 'msg-2'])
+    expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+  })
+})
+
+describe('撤回与结论的先后', () => {
+  it('结论排在撤回之后发出', async () => {
+    const { event } = await runLogin([{ kind: 'qrcode' }, { kind: 'error', error: { code: 'NETWORK_ERROR', message: '连接被重置' } }])
+
+    const replyOrder = event.reply.mock.invocationCallOrder.at(-1) ?? 0
+    const recallOrders = event.bot.recallMsg.mock.invocationCallOrder
+    expect(recallOrders).toHaveLength(2)
+    expect(replyOrder).toBeGreaterThan(Math.max(...recallOrders))
+  })
+
+  it('扫码定时器在出图与发送之前武装：出图耗时不让免责声明越过撤回决策线', async () => {
+    // 出图拨 2 秒：定时器若挪到发送之后，到点时免责声明已发出 112 秒
+    doubles.Render.mockImplementation(async () => {
+      now += 2_000
+      return [{ file: 'base64://qrcode-png' }]
+    })
+
+    const { event, client } = await runLogin([
+      { kind: 'qrcode' },
+      { kind: 'advance', ms: 108_000 },
+      { kind: 'advance', ms: 2_000 }
+    ])
+
+    expect(event.recalled).toEqual(['msg-1', 'msg-2'])
+    expect(client.executed).toEqual(['qrcode', 'advance'])
+  })
+})
+
 describe('B站续期', () => {
   it('拿当前 cookie 与 refresh_token 续期，新凭证整组一次写盘', async () => {
     const { event, client } = await runRefresh(async () => ({ ok: true, credential: RENEWED }))

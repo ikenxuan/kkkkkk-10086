@@ -30,12 +30,25 @@ export type BilibiliLoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> 
 export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
   const tracker = createLoginMessageTracker(e, '[B站登录]')
   let qrcodeMsgId: unknown
-  /** 二维码已扫描的提示只发一次，两段超时的文案也看它 */
+  /** 二维码已扫描的提示只发一次，超时文案也按它分扫码前后 */
   let scanned = false
   /** 终态该做什么：onState 是同步回调没法 await，统一记在这里等 watch() 退出后再跑 */
   let settle: (() => Promise<void>) | undefined
   const abort = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  /** 扫码窗口到点时当场发起的撤回：B站扫码窗口正顶在 110 秒决策线上，等 watch() 返回再撤就过线了 */
+  let pendingRecall: Promise<void> | undefined
+
+  /**
+   * 收掉登录过程里的消息后给出结论
+   * @param message 给用户的结论文案
+   */
+  const finish = async (message: string): Promise<void> => {
+    await pendingRecall
+    // 再撤一次兜住到点之后才登记的消息（如二维码图到点后才发出）；recallAll 先摘表，不会双撤
+    await tracker.recallAll()
+    await e.reply(message, true)
+  }
 
   /**
    * 处理登录成功
@@ -47,8 +60,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     if (!cookie) {
       // 不打印凭证本体：这个响应正常情况下就带着 cookie，打进日志等于把凭证写进磁盘
       kkkLogger.error('[B站登录] 扫码已确认，但 data.data.headers.set-cookie 没取到内容，cookies.yaml 未改动')
-      await e.reply('扫码已确认，但没能从响应里取到登录凭证，cookies.yaml 未改动。请重试，或用「#设置B站ck」手动填入。', true)
-      await tracker.recallAll()
+      await finish('扫码已确认，但没能从响应里取到登录凭证，cookies.yaml 未改动。请重试，或用「#设置B站ck」手动填入。')
       return
     }
 
@@ -58,12 +70,10 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     // 两个键一次写盘：分两次写时第二次失败会留下新 cookie 配旧令牌，续期必然失败；取不到令牌写空串，免得旧令牌和新 cookie 凑成一组
     if (!Config.ModifyPro('cookies', { bilibili: cookie, bilibiliRefreshToken: refreshToken ?? '' })) {
       kkkLogger.error('[B站登录] 登录凭证写入 cookies.yaml 失败，本次登录态未保存')
-      await e.reply('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录', true)
-      await tracker.recallAll()
+      await finish('登录已确认，但凭证写入 cookies.yaml 失败，请检查文件权限后重新登录')
       return
     }
-    await e.reply('登录成功！用户登录凭证已保存至cookies.yaml', true)
-    await tracker.recallAll()
+    await finish('登录成功！用户登录凭证已保存至cookies.yaml')
   }
 
   /** 处理二维码已扫描但未确认 */
@@ -74,20 +84,17 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
 
   /** 处理二维码失效 */
   const handleQrExpired = async (): Promise<void> => {
-    await e.reply('二维码已失效', true)
-    await tracker.recallAll()
+    await finish('二维码已失效')
   }
 
   /** 处理手机端点了取消（86083）。v6 把这个码归到 default，会一直轮询下去 */
   const handleQrRejected = async (): Promise<void> => {
-    await e.reply('已在手机端取消登录', true)
-    await tracker.recallAll()
+    await finish('已在手机端取消登录')
   }
 
-  /** 等待超时。扫码前后是两段独立的窗口，文案也不同 */
+  /** 等待超时。扫码前由扫码定时器触发，扫码后由引擎到总上限报 COOKIE_EXPIRED 换算而来，文案按 scanned 分 */
   const handleTimeout = async (): Promise<void> => {
-    await e.reply(scanned ? '等待手机确认超时，登录已取消' : '登录超时！二维码已失效！', true)
-    await tracker.recallAll()
+    await finish(scanned ? '等待手机确认超时，登录已取消' : '登录超时！二维码已失效！')
   }
 
   /**
@@ -96,8 +103,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
    */
   const handleLoginError = async (detail: unknown): Promise<void> => {
     kkkLogger.error('轮询二维码状态时发生错误:', detail)
-    await e.reply('登录过程中发生错误，请重试', true)
-    await tracker.recallAll()
+    await finish('登录过程中发生错误，请重试')
   }
 
   /**
@@ -119,25 +125,20 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     throw new LoginWatchStopped('bilibili login watch stopped')
   }
 
-  /**
-   * 换上下一段等待窗口。两段窗口都由这里的定时器控制，不塌成引擎的单个 timeoutMs
-   * @param ms 本段窗口时长（毫秒）
-   */
-  const armTimeout = (ms: number): void => {
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(() => stop(handleTimeout), ms)
-  }
-
   try {
     await getAmagiClient().bilibili.login.qrcode(buildAmagiRequestConfig()).watch({
       signal: abort.signal,
       // 沿用 v6 的 3 秒节奏，默认 1 秒对 B站这条接口太密
       minIntervalMs: 3000,
-      // 只当兜底上限：扫码（≤110 秒撤回决策线）与确认两段窗口由 armTimeout 控，引擎默认停在二维码 180 秒的 expiresAt 上
+      // 确认阶段的总上限就是它：扫码后只清掉扫码定时器，不另设窗口；不传的话引擎默认停在二维码 180 秒的 expiresAt 上
       timeoutMs: LOGIN_RECALL_DEADLINE_MS + CONFIRM_TIMEOUT,
       onQrcode: async qrcode => {
         const scan = scanWindow(qrcode.expiresInSec)
-        armTimeout(scan.ms)
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => {
+          pendingRecall = tracker.recallAll()
+          stop(handleTimeout)
+        }, scan.ms)
         const qrimg = await QRCode.toDataURL(qrcode.content) // 将二维码URL转换为base64图片
         const base64Data = qrimg ? qrimg.replace(/^data:image\/\w+;base64,/, '') : '' // 提取base64数据
         const buffer = Buffer.from(base64Data, 'base64') // 将base64数据转换为Buffer
@@ -155,13 +156,23 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
         )
       },
       onScanned: async () => {
-        if (scanned) return
+        // 叫停后在途那一轮带回的扫码不算数：结论已定，再提示「未确认」只会误导
+        if (scanned || abort.signal.aborted) return
         scanned = true
-        armTimeout(CONFIRM_TIMEOUT)
+        if (timer) clearTimeout(timer)
         await handleQrScanned()
       },
-      onSuccess: credential => stopWatch(() => handleLoginSuccess(credential.cookie.trim(), credential.raw)),
-      onError: error => stopWatch(() => handleLoginError(error)),
+      onSuccess: credential => {
+        const task = async (): Promise<void> => await handleLoginSuccess(credential.cookie.trim(), credential.raw)
+        // 照上游成功覆盖超时：其余终态都抛哨兵跳出循环，能抢在 success 前占住 settle 的只有扫码定时器
+        settle = task
+        return stopWatch(task)
+      },
+      onError: error => {
+        // 扫码后的引擎截止是确认超时，不是出错
+        if (scanned && error.code === 'COOKIE_EXPIRED') return stopWatch(handleTimeout)
+        return stopWatch(() => handleLoginError(error))
+      },
       onState: state => {
         // 循环从不读 finished，终态得自己叫停，否则会一路轮询到超时
         if (state.phase === 'expired') stopWatch(handleQrExpired)
@@ -177,7 +188,7 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
   }
 
   if (timer) clearTimeout(timer)
-  // watch() 自己跑到兜底上限收口时 settle 还是空的，按二维码失效处理
+  // 引擎截止与取消都经 onError 收口，只有 watch() 不经任何回调直接返回时 settle 才是空的，按二维码失效处理
   await (settle ?? handleQrExpired)()
 }
 
