@@ -29,6 +29,7 @@ import { resolveVideoPage } from './video-page'
 import type { BangumiInfoResponse, BangumiPlayResponse, BilibiliConstructorData, BilibiliDanmakuItem, BilibiliResourceDataType as BilibiliDataType, BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, BilibiliQualityResult, BilibiliVideoStream, CommentsResponse, GetVideoInput, UserProfileResponse, VideoInfoResponse } from '@/module/platform/bilibili/types'
 import type { ParseWorkType } from '@/types/database'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
 
 const { bilibiliApiUrls } = loadAmagiEnums()
 
@@ -465,10 +466,15 @@ export class Bilibili extends Base {
     try {
       if (!cid) return []
       const segmentCount = duration > 0 ? Math.ceil(duration / 360) : 1
+      // 按完成顺序 push，所以每条自带段号
+      const failures: string[] = []
       const segments = await Promise.all(Array.from({ length: segmentCount }, (_, i) =>
         this.amagi.bilibili.fetchVideoDanmaku({ cid: Number(cid), segment_index: i + 1 }, buildAmagiRequestConfig())
           .then(res => res.data.elems ?? [])
-          .catch(() => [])
+          .catch((error: unknown) => {
+            failures.push(`第 ${i + 1} 段：${getErrorMessage(error)}`)
+            return []
+          })
       ))
 
       const list: BilibiliDanmakuItem[] = []
@@ -484,6 +490,7 @@ export class Bilibili extends Base {
           content: String(elem.content ?? '')
         })
       }
+      if (failures.length > 0) kkkLogger.debug(`[B站] 弹幕 ${failures.length}/${segmentCount} 段获取失败，失败的段按无弹幕处理，首个失败：${failures[0]}`)
       kkkLogger.debug(`[B站] 获取到 ${list.length} 条弹幕（${segmentCount} 个分段）`)
       return list
     } catch (error) {

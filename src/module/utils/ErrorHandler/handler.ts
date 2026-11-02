@@ -75,11 +75,13 @@ export const wrapWithErrorHandler = <TResult>(fn: BusinessHandler<TResult>, opti
       : null
     let processingTimer: ReturnType<typeof setTimeout> | null = null
     let successTimer: ReturnType<typeof setTimeout> | null = null
+    // 收尾前要等它落地：has('PROCESSING') 只认已返回的 add，在途那次晚到就再没人撤
+    let processingAdd: Promise<boolean> | null = null
 
     if (emojiManager) {
       await emojiManager.add('EYES')
       processingTimer = setTimeout(() => {
-        emojiManager.add('PROCESSING').catch(() => {})
+        processingAdd = emojiManager.add('PROCESSING').catch(() => false)
       }, 1500)
     }
 
@@ -101,6 +103,7 @@ export const wrapWithErrorHandler = <TResult>(fn: BusinessHandler<TResult>, opti
       if (emojiManager) {
         // 成功路径也必须清 processingTimer：否则 100ms 就跑完的解析仍会在 1.5s 后补一个「处理中」，再等 replace 内部那 2s 才撤掉，用户看到的是「已经发完了，表情又转起来」
         if (processingTimer) clearTimeout(processingTimer)
+        await processingAdd
 
         if (emojiManager.has('PROCESSING')) {
           successTimer = setTimeout(() => {
@@ -115,6 +118,7 @@ export const wrapWithErrorHandler = <TResult>(fn: BusinessHandler<TResult>, opti
       if (processingTimer) clearTimeout(processingTimer)
       if (successTimer) clearTimeout(successTimer)
       if (emojiManager) {
+        await processingAdd
         if (emojiManager.has('PROCESSING')) await emojiManager.remove('PROCESSING')
         await emojiManager.add('ERROR')
       }

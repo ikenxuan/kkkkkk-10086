@@ -116,3 +116,71 @@ describe('风控挑战钩子只在有事件时装上', () => {
     expect(seen()).toBeUndefined()
   })
 })
+
+describe('wrapWithErrorHandler 表情收尾', () => {
+  const makeManager = () => {
+    const ids = new Set<string>()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const manager = {
+      add: vi.fn(async (id: string) => { if (id === 'PROCESSING') await gate; ids.add(id); return true }),
+      remove: vi.fn(async (id: string) => { ids.delete(id); return true }),
+      replace: vi.fn(async (from: string, to: string) => { ids.add(to); ids.delete(from); return true }),
+      has: (id: string) => ids.has(id)
+    }
+    // vitest 5 下要能被 new，实现必须是 function，不能是箭头函数
+    emojiManagerMock.mockImplementationOnce(function () { return manager })
+    return { ids, release, manager }
+  }
+
+  // 业务在 add('PROCESSING') 已发出、还没返回时结束：PROCESSING 晚于 has() 落地就再没人撤
+  const runRace = async (settle: 'resolve' | 'reject') => {
+    const { ids, release } = makeManager()
+    let finish!: () => void
+    const business = new Promise<string>((resolve, reject) => {
+      finish = settle === 'resolve' ? () => resolve('ok') : () => reject(new Error('boom'))
+    })
+    const run = wrapWithErrorHandler(() => business, { businessName: '表情竞态' })({ reply: vi.fn() } as never)
+    await vi.advanceTimersByTimeAsync(1500)
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    release()
+    await vi.advanceTimersByTimeAsync(1500)
+    return { run, ids }
+  }
+
+  it('成功竞态：处理中表情最后被撤掉，只留 EYES 与 SUCCESS', async () => {
+    vi.useFakeTimers()
+    try {
+      const { run, ids } = await runRace('resolve')
+      await run
+      expect([...ids]).toEqual(['EYES', 'SUCCESS'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('失败竞态：处理中表情最后被撤掉，只留 EYES 与 ERROR', async () => {
+    vi.useFakeTimers()
+    try {
+      const { run, ids } = await runRace('reject')
+      await expect(run).resolves.toBe(true)
+      expect([...ids]).toEqual(['EYES', 'ERROR'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('1500ms 内结束：不加处理中表情', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ids, manager } = makeManager()
+      await wrapWithErrorHandler(() => 'ok', { businessName: '表情快路径' })({ reply: vi.fn() } as never)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect([...ids]).toEqual(['EYES', 'SUCCESS'])
+      expect(manager.add).not.toHaveBeenCalledWith('PROCESSING')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

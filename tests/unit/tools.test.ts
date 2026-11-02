@@ -86,7 +86,8 @@ vi.mock('../../src/module/utils/Network/index', () => ({
 }))
 
 vi.mock('../../src/module/db/index', () => ({
-  getStatisticsDB: getStatisticsDBMock
+  getStatisticsDB: getStatisticsDBMock,
+  PRIVATE_GROUP_ID: 'private'
 }))
 
 vi.mock('../../src/module/platform/kuaishou/index', () => ({
@@ -939,6 +940,16 @@ describe('kkkTools B站卡片兜底', () => {
     expect(privateText).not.toContain('仅发起人可操作')
     expect(groupText).toContain('120 秒内')
     expect(privateText).toContain('120 秒内')
+  })
+
+  it('T3e 私聊回序号：按所选 BV 解析，统计记私聊占位群号', async () => {
+    resolveCardTitleMock.mockResolvedValue({ kind: 'candidates', items: CANDIDATES })
+    const owner = privateEvent('card-t3e', '#解析')
+    await appFor(owner).prefix(owner)
+
+    await expect(dispatchWithContext(ToolsApp, privateEvent('card-t3e', '2'))).resolves.toBe(true)
+    expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl(CANDIDATES[1]!.bvid))
+    expect(recordParseMock).toHaveBeenCalledWith('private', 'card-t3e', 'bilibili', expect.anything())
   })
 
   it('T3d 候选只有 1 条：不说「多个」，回「1」照样解析；多条时仍说「找到多个」', async () => {

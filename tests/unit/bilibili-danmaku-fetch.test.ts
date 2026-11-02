@@ -92,6 +92,7 @@ describe('Bilibili.fetchVideoDanmakuList', () => {
     expect(fetchVideoDanmaku).toHaveBeenNthCalledWith(1, { cid: 456, segment_index: 1 }, mocks.requestConfig)
     expect(fetchVideoDanmaku).toHaveBeenNthCalledWith(2, { cid: 456, segment_index: 2 }, mocks.requestConfig)
     expect(list.map(item => item.content)).toEqual(['a', 'b', 'c'])
+    expect(mocks.logger.debug).not.toHaveBeenCalledWith(expect.stringContaining('段获取失败'))
   })
 
   it('duration 为 0 时恰好取 1 段，且不按时长丢弃', async () => {
@@ -127,6 +128,7 @@ describe('Bilibili.fetchVideoDanmakuList', () => {
     expect(fetchVideoDanmaku).toHaveBeenCalledTimes(2)
     expect(list.map(item => item.content)).toEqual(['first'])
     expect(mocks.logger.warn).not.toHaveBeenCalled()
+    expect(mocks.logger.debug).toHaveBeenCalledWith('[B站] 弹幕 1/2 段获取失败，失败的段按无弹幕处理，首个失败：第 2 段：segment 2 failed')
   })
 
   it('cid 为空串时零调用，返回空数组', async () => {
