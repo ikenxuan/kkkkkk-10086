@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   loggerError: vi.fn(),
   makeForwardMsg: vi.fn(),
   mkdir: vi.fn(),
+  order: [] as string[],
   processImageUrl: vi.fn(),
   render: vi.fn(),
   uploadRecord: vi.fn(),
@@ -81,7 +82,7 @@ vi.mock('../../src/module/utils/index', async () => {
       tempDri: { images: '', video: 'tmp/' }
     },
     Config: mocks.config,
-    Networks: class {},
+    Networks: class { constructor () { mocks.order.push('networks') } },
     Render: mocks.render,
     UploadRecord: mocks.uploadRecord,
     baseHeaders: {},
@@ -261,6 +262,7 @@ const parseArticleWork = async (): Promise<unknown[]> => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.order.length = 0
   vi.stubGlobal('logger', {
     debug: vi.fn(),
     error: mocks.loggerError,
@@ -634,6 +636,27 @@ describe('背景音乐支线覆盖图集、合辑与文章', () => {
       0,
       false
     )
+  })
+
+  it('图集缓存等目录建好才去下载', async () => {
+    mocks.config.app.removeCache = false
+    // 关掉 BGM，免得它的 new Networks 混进顺序
+    mocks.config.douyin.douyinTip = ['图集']
+    mocks.mkdir.mockImplementation(async () => {
+      mocks.order.push('mkdir:start')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      mocks.order.push('mkdir:done')
+      return true
+    })
+
+    try {
+      await parseImageWork()
+
+      expect(mocks.order.slice(0, 3)).toEqual(['mkdir:start', 'mkdir:done', 'networks'])
+    } finally {
+      // clearAllMocks 不清 mockImplementation，延时实现不能漏给后面的用例
+      mocks.mkdir.mockReset()
+    }
   })
 
   it('modal_id 链接标成 is_mp4: true 时 BGM 缓存目录照建', async () => {

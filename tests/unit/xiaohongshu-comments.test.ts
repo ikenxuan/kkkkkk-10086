@@ -175,7 +175,7 @@ describe('fetchRenderedSubReplies 闸门', () => {
 
     expect(fetcher).toHaveBeenCalledTimes(1)
     expect(fetcher.mock.calls[0]?.[0].root_comment_id).toBe('d')
-    expect([...(result?.byCommentId.keys() ?? [])]).toEqual(['d'])
+    expect([...(result?.keys() ?? [])]).toEqual(['d'])
   })
 })
 
@@ -237,8 +237,8 @@ describe('fetchNoteSubComments 请求与容错', () => {
     const result = await fetchRenderedSubReplies([top('a'), top('b'), top('c')], note, fetcher)
 
     expect(fetcher).toHaveBeenCalledTimes(3)
-    expect([...(result?.byCommentId.keys() ?? [])]).toEqual(['a', 'c'])
-    expect(result?.byCommentId.get('c')?.map(item => item.id)).toEqual(['c-1'])
+    expect([...(result?.keys() ?? [])]).toEqual(['a', 'c'])
+    expect(result?.get('c')?.map(item => item.id)).toEqual(['c-1'])
     expect(loggerDebug).toHaveBeenCalledTimes(1)
     expect(loggerDebug).toHaveBeenCalledWith('[xiaohongshu] 取子评论失败（b）: Error: boom')
   })
@@ -278,13 +278,13 @@ describe('fetchRenderedSubReplies 分批并发', () => {
 
     expect(maxInFlight).toBe(5)
     expect(started).toEqual(['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9', 'c10', 'c11'])
-    expect(result?.byCommentId.size).toBe(12)
+    expect(result?.size).toBe(12)
   })
 })
 
 describe('buildRenderComments 合并楼中楼', () => {
   const rendered = (comments: XiaohongshuComment[], byCommentId: Map<string, XiaohongshuComment[]>, limit: number) =>
-    buildRenderComments(comments, [], 'note-9', 10, { byCommentId, limit })
+    buildRenderComments(comments, [], 'note-9', 10, byCommentId, limit)
 
   it('去掉与预览重复、与本次一级评论重复的子评论，预览在前', () => {
     const [first] = rendered(

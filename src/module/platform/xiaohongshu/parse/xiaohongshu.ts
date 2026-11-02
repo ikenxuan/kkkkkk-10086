@@ -20,7 +20,6 @@ import {
   buildXiaohongshuRichText,
   formatTime,
   sortAndLimitComments,
-  type FetchedSubReplies,
   type XiaohongshuReply
 } from './comments'
 import { xiaohongshuCommentLimit, xiaohongshuSubCommentLimit } from '@/module/platform/common/comment-limit'
@@ -212,13 +211,13 @@ export const fetchNoteSubComments = async (
  * @param comments 已经 `sortAndLimitComments` 截好的一级评论
  * @param note 笔记 ID 与 xsec_token
  * @param fetchSubComments 可注入的取数函数，透传给 {@link fetchNoteSubComments}
- * @returns 闸门没开时为 undefined，`buildRenderComments` 照旧只画预览
+ * @returns 一级评论 id → 取回的子评论，只登记取回了内容的那几条；闸门没开时为 undefined，`buildRenderComments` 照旧只画预览
  */
 export const fetchRenderedSubReplies = async (
   comments: XiaohongshuComment[],
   note: XiaohongshuNoteId,
   fetchSubComments?: XiaohongshuSubCommentFetcher
-): Promise<FetchedSubReplies | undefined> => {
+): Promise<ReadonlyMap<string, XiaohongshuReply[]> | undefined> => {
   const limit = xiaohongshuSubCommentLimit()
   if (!(limit > 2 && Config.cookies.xiaohongshu !== '')) return undefined
   const byCommentId = new Map<string, XiaohongshuReply[]>()
@@ -228,7 +227,7 @@ export const fetchRenderedSubReplies = async (
       if (comment.id && fetched.length > 0) byCommentId.set(comment.id, fetched)
     }))
   }
-  return { byCommentId, limit }
+  return byCommentId
 }
 
 const collectVideoStreams = (streamData: XiaohongshuStreamData | undefined): XiaohongshuLiveVideo[] => {

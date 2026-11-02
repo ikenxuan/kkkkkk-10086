@@ -18,7 +18,7 @@ interface SweepResult { removed: number, skipped: number, failed: number, firstF
  * 递归删除 `dir` 下早于阈值的文件，并删掉因此变空、且原本就旧的子目录（`dir` 本身不删）。
  *
  * 逐项失败只计数、不抛：一个被占用的文件不该拦住整轮清理。
- * 空子目录要「递归前的 mtime 也旧」才删：建目录和往里写文件之间有空档（抖音图集的 `Common.mkdir` 没 await），
+ * 空子目录要「递归前的 mtime 也旧」才删：建目录和往里写文件之间有空档（建完目录要先下载、再写文件，中间隔着一次网络请求），
  * 刚建的空目录被扫掉，紧接着的写文件就是 ENOENT；用递归前的值是因为删子项会刷新目录自己的 mtime。
  * @param dir 要清的目录；不存在时什么也不做
  * @param options `olderThanMs` 为保留窗口，mtime 落在窗口内的文件留着；`now` 只供测试注入

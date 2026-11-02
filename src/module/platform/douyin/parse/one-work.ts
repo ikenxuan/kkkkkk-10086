@@ -237,7 +237,7 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
               bgmMusic: hasLiveImage ? VideoData.data.aweme_detail.music : undefined,
               onStaticImage: !hasLiveImage && Config.app.removeCache === false
                 ? async (url, index) => {
-                  Common.mkdir(join(Common.tempDri.images, title))
+                  await Common.mkdir(join(Common.tempDri.images, title))
                   const path = join(Common.tempDri.images, title, `${index + 1}.png`)
                   await new Networks({ url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
                 }

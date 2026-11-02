@@ -290,14 +290,6 @@ export const mergeSubComments = (
   return merged
 }
 
-/** 调用点取回的楼中楼，见 {@link buildRenderComments} 的 `subReplies` */
-export interface FetchedSubReplies {
-  /** 一级评论 id → 子评论接口取回的列表；只登记取回了内容的那几条，没登记的照旧只画预览（最多 3 条，且不超过配置条数） */
-  byCommentId: ReadonlyMap<string, XiaohongshuReply[]>
-  /** 合并后最多画几条，即 `xiaohongshuSubCommentLimit()` */
-  limit: number
-}
-
 /**
  * 评论列表 → `xiaohongshu/comment` 契约的 `CommentsData`。
  *
@@ -310,15 +302,15 @@ export interface FetchedSubReplies {
  * @param emojiData 表情表，来自 {@link buildXiaohongshuEmojiList}
  * @param noteId 笔记 ID，用于补齐评论上缺失的 `note_id`
  * @param limit 保留几条，由调用点用 `xiaohongshuCommentLimit()` 算好传进来 —— 取数条数和「要不要建评论支线」的判断必须是同一个值，这里再读一次配置就可能和那边对不上
- * @param subReplies 调用点取回的楼中楼；缺省时每条一级评论只画响应自带的预览
- * @param subCommentLimit 楼中楼条数配置，即 `xiaohongshuSubCommentLimit()`；没取回楼中楼时预览也截到它（最多 3 条），配 0 就不画
+ * @param subReplies 一级评论 id → 子评论接口取回的列表；只登记取回了内容的那几条，没登记的照旧只画预览（最多 3 条，且不超过配置条数）；缺省时每条一级评论只画响应自带的预览
+ * @param subCommentLimit 楼中楼条数配置，即 `xiaohongshuSubCommentLimit()`；合并取回的楼中楼后也截到它，没取回楼中楼时预览也截到它（最多 3 条），配 0 就不画
  */
 export const buildRenderComments = (
   comments: XiaohongshuComment[] | undefined,
   emojiData: XiaohongshuEmoji[],
   noteId: string,
   limit: number,
-  subReplies?: FetchedSubReplies,
+  subReplies?: ReadonlyMap<string, XiaohongshuReply[]>,
   subCommentLimit = 3
 ) => {
   const pickId = (item: XiaohongshuComment): string =>
@@ -327,9 +319,9 @@ export const buildRenderComments = (
   const topLevelIds = new Set(ordered.flatMap(comment => comment.id ? [comment.id] : []))
   const pickReplies = (comment: XiaohongshuComment): XiaohongshuReply[] => {
     const preview: XiaohongshuReply[] = Array.isArray(comment.sub_comments) ? comment.sub_comments : []
-    const fetched = comment.id ? subReplies?.byCommentId.get(comment.id) : undefined
+    const fetched = comment.id ? subReplies?.get(comment.id) : undefined
     // 合并后必须截到配置条数：接口按页给，预览 2 + 回 10 只重 1 条就是 11 条，比用户配的多
-    if (subReplies && fetched) return mergeSubComments(preview, fetched, topLevelIds).slice(0, subReplies.limit)
+    if (fetched) return mergeSubComments(preview, fetched, topLevelIds).slice(0, Math.max(0, subCommentLimit))
     // 配置写的是「最多显示几条」，所以闸门没开时预览也得受它管；负数截成 0，免得 slice 从尾部丢
     return preview.slice(0, Math.min(3, Math.max(0, subCommentLimit)))
   }
