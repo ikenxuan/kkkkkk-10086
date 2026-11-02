@@ -25,6 +25,9 @@ interface VideoPreview {
   removedAt?: number
 }
 
+/** 预览登记的条数上限；`removeCache` 关着时条目没有 `expireAt`，只能靠它封顶 */
+const MAX_VIDEO_PREVIEWS = 256
+
 // 与宿主 rule[] 同一套路由粗筛，平台开关不在这里看：引用/二维码只判「像不像可解析内容」，真正的判定在解析入口
 const supportedLinkPatterns = SUPPORTED_PLATFORM_REGISTRY.map(buildPlatformRoutePattern)
 const hasSupportedLink = (text: string): boolean => supportedLinkPatterns.some(pattern => pattern.test(text))
@@ -82,7 +85,7 @@ class Tools {
   }
 
   /**
-   * 登记一个可预览的视频，签发访问令牌。
+   * 登记一个可预览的视频，签发访问令牌；顺手淘汰已过期、已删除与超出条数上限的旧登记。
    * @param filePath 视频文件绝对路径
    * @param removeCache 文件是否会在 TTL 到期后被删
    * @param ttlMs 预览状态的生存时间（毫秒）
@@ -101,7 +104,17 @@ class Tools {
       createdAt,
       expireAt: removeCache ? createdAt + ttlMs : undefined
     }
+    // delete 再 set：Map 按插入顺序迭代，重复登记的要挪到队尾，否则下面会把刚刷新过的当成最旧的淘汰掉
+    this.videoPreviews.delete(token)
     this.videoPreviews.set(token, info)
+    // 清理放在复用令牌之后：反过来的话，同一文件过期后重新登记会换新令牌，已打开的预览页就断了
+    for (const [key, entry] of this.videoPreviews) {
+      if (entry.removedAt !== undefined || (entry.expireAt !== undefined && entry.expireAt < createdAt)) this.videoPreviews.delete(key)
+    }
+    for (const key of this.videoPreviews.keys()) {
+      if (this.videoPreviews.size <= MAX_VIDEO_PREVIEWS) break
+      this.videoPreviews.delete(key)
+    }
     return info
   }
 

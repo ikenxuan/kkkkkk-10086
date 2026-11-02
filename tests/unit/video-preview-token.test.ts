@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * 预览按令牌寻址的护栏。三条预览路由不鉴权（聊天里给人直接点开），访问控制只剩令牌本身：
@@ -130,5 +130,72 @@ describe('markVideoPreviewRemoved', () => {
 
     Common.markVideoPreviewRemoved(token)
     expect(Common.getVideoPreview(token)?.removedAt).toEqual(expect.any(Number))
+  })
+})
+
+// Common 是模块级单例，前面的 describe 已经登记过条目，所以这里只断言自己登记的，或先登记够数把旧的挤出去
+describe('登记表的淘汰', () => {
+  const fakePath = (name: string): string => join(Common.tempDri.video, name)
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('登记时清掉已过期的', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const a = Common.registerVideoPreview(fakePath('expire_a.mp4'), true, 60_000)
+    vi.setSystemTime(Date.now() + 60_001)
+    const b = Common.registerVideoPreview(fakePath('expire_b.mp4'), true, 60_000)
+
+    expect(Common.getVideoPreview(a.token)).toBeUndefined()
+    expect(Common.getVideoPreview(b.token)).toBeDefined()
+  })
+
+  it('登记时清掉已标记删除的', () => {
+    const a = Common.registerVideoPreview(fakePath('removed_a.mp4'), false)
+    Common.markVideoPreviewRemoved(a.token)
+    Common.registerVideoPreview(fakePath('removed_b.mp4'), false)
+
+    expect(Common.getVideoPreview(a.token)).toBeUndefined()
+  })
+
+  it('还没到期的不动', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const a = Common.registerVideoPreview(fakePath('fresh_a.mp4'), true, 60_000)
+    vi.setSystemTime(Date.now() + 59_000)
+    Common.registerVideoPreview(fakePath('fresh_b.mp4'), true, 60_000)
+
+    expect(Common.getVideoPreview(a.token)).toBeDefined()
+  })
+
+  it('超过 256 条淘汰最旧的', () => {
+    const first = Common.registerVideoPreview(fakePath('cap_first.mp4'), false)
+    let last = first
+    for (let n = 0; n < 256; n++) last = Common.registerVideoPreview(fakePath(`evict_${n}.mp4`), false)
+
+    expect(Common.getVideoPreview(first.token)).toBeUndefined()
+    expect(Common.getVideoPreview(last.token)).toBeDefined()
+    expect(Common.videoPreviews.size).toBe(256)
+  })
+
+  it('重复登记的挪到队尾，不被当成最旧的淘汰', () => {
+    const keep = Common.registerVideoPreview(fakePath('keep.mp4'), false)
+    const fillers = Array.from({ length: 255 }, (_, n) => Common.registerVideoPreview(fakePath(`fill_${n}.mp4`), false))
+    const again = Common.registerVideoPreview(fakePath('keep.mp4'), false)
+    Common.registerVideoPreview(fakePath('fill_last.mp4'), false)
+
+    expect(again.token).toBe(keep.token)
+    expect(Common.getVideoPreview(keep.token)?.token).toBe(keep.token)
+    expect(Common.getVideoPreview(fillers[0]!.token)).toBeUndefined()
+  })
+
+  it('过期后同一文件重新登记仍复用令牌', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const first = Common.registerVideoPreview(fakePath('reuse_a.mp4'), true, 60_000)
+    vi.setSystemTime(Date.now() + 60_001)
+    const second = Common.registerVideoPreview(fakePath('reuse_a.mp4'), true, 60_000)
+
+    expect(second.token).toBe(first.token)
+    expect(Common.getVideoPreview(second.token)).toBeDefined()
   })
 })
