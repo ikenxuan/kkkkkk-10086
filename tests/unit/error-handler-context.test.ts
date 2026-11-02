@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  appendLog,
   createLogContext,
   parseLogsToStructured
 } from '../../src/module/utils/ErrorHandler/log-context'
@@ -100,6 +101,38 @@ describe('error handler context logs', () => {
       { timestamp: '12:00:00.123', level: 'INFO', message: '请求开始', raw: '[12:00:00.123][INFO] 请求开始' },
       { timestamp: '12:00:00.124', level: 'ERRO', message: '请求失败', raw: '[12:00:00.124][ERRO] 请求失败' }
     ])
+  })
+
+  it('drops captured entries and the dropped count on destroy', () => {
+    const ctx = createLogContext({ maxEntries: 1 })
+    ctx.run(() => {
+      appendLog('INFO', ['a'])
+      appendLog('INFO', ['b'])
+    })
+    expect(ctx.logs().map(entry => entry.message)).toEqual(['……更早的 1 条日志超出采集预算已丢弃', 'b'])
+
+    ctx.destroy()
+    expect(ctx.logs()).toEqual([])
+  })
+
+  it('stops capturing after destroy', () => {
+    const ctx = createLogContext()
+    ctx.destroy()
+    ctx.run(() => appendLog('INFO', ['c']))
+
+    expect(ctx.logs()).toEqual([])
+  })
+
+  it('leaves snapshots taken before destroy intact', () => {
+    const ctx = createLogContext({ maxEntries: 1 })
+    ctx.run(() => {
+      appendLog('INFO', ['a'])
+      appendLog('INFO', ['b'])
+    })
+    const before = ctx.logs()
+    ctx.destroy()
+
+    expect(before).toHaveLength(2)
   })
 })
 

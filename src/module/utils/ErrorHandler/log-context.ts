@@ -121,6 +121,9 @@ export const createLogContext = (options: { maxEntries?: number; maxBytes?: numb
     logs: (): CapturedLogEntry[] => snapshot(state),
     destroy: (): void => {
       state.active = false
+      // run() 里建的定时器（removeCache 的 10 分钟删除等）会经 ALS 把 state 再留 10 分钟，日志不清就跟着一起留下
+      state.entries.length = 0
+      state.dropped = 0
     }
   }
 }
