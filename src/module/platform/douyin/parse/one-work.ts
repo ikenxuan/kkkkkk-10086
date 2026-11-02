@@ -8,6 +8,7 @@ import { fromMilliseconds, reportMedia } from '@/module/utils/statistics/media-m
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse/parse-outcome'
 import common from '@/runtime/common'
 import { burnDouyinDanmaku, type DouyinEmojiInfo } from './danmaku'
+import { BURN_UPLOAD_RESERVE_MS, type BurnStopReason } from '@/module/utils/media/ffmpeg-budget'
 import { buildDouyinWorkImageMessages } from '@/module/platform/douyin/shared/work-images'
 import { getUploadRecordEvent, hasDouyinContent, narrowApiResponse } from './content-guard'
 import { douyinCommentLimit } from '@/module/platform/common/comment-limit'
@@ -508,6 +509,8 @@ const buildVideoTask = (
   // g_video_url 空只有一种来路：上面那层 try/catch 兜住了视频源挑选失败。没地址可下就别启动这条支线，让封面和评论安静发完
   ctx.isVideo && Boolean(ctx.g_video_url) && hasDouyinContent('video', 'video')
     ? async (signal: AbortSignal): Promise<void> => {
+      // 取弹幕（最长等 110 秒）与下载也在吃这 180 秒，截止线只能从支线起点算
+      const burnDeadlineMs = Date.now() + PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS - BURN_UPLOAD_RESERVE_MS
       // 媒体度量只记一次，原视频与烧弹幕发的是同一条；video.duration 是毫秒
       reportMedia({ kind: 'video', durationMs: fromMilliseconds(ctx.video?.duration) })
       let danmakuList: DanmakuList = []
@@ -555,6 +558,12 @@ const buildVideoTask = (
       if ((io.flags.forceBurnDanmaku || Config.douyin.burnDanmaku) && danmakuList.length > 0) {
         let downloadedVideoPath: string | undefined
         let resultPath: string | undefined
+        let handedOff = false
+        // 走 e.reply 不走 io.send：send 会把这条状态提示算成业务输出，上传失败时解析也被判成功
+        const onBudgetStop = async (reason: BurnStopReason): Promise<void> => {
+          if (!io.flags.forceBurnDanmaku) return
+          await io.e.reply(reason === 'killed' ? '弹幕烧录超时，改发原视频' : '预计来不及烧完弹幕，改发原视频')
+        }
         try {
           const videoFile = await downloadFile(ctx.g_video_url, {
             title: `Douyin_V_tmp_${Date.now()}_${randomUUID()}.mp4`,
@@ -577,7 +586,10 @@ const buildVideoTask = (
               videoCodec: Config.douyin.videoCodec,
               danmakuFontSize: Config.douyin.danmakuFontSize,
               danmakuOpacity: Config.douyin.danmakuOpacity,
-              emojiList
+              emojiList,
+              deadlineMs: burnDeadlineMs,
+              signal,
+              onBudgetStop
             })
             // 超时后守卫已判失败，烧好的结果不再上传；落到下面和「烧录失败」同一条清理
             if (burnSucceeded && !signal.aborted) {
@@ -585,12 +597,25 @@ const buildVideoTask = (
               ctx.videoSent = await uploadFile(io.e, { filepath: resultPath, totalBytes: size, originTitle: ctx.g_title }, '')
               return
             }
+            // 被截止线 kill 时外部 signal 未 abort，同样落到这里：本地已有原片，不再重下一遍
+            if (!burnSucceeded && !signal.aborted) {
+              const size = await Common.getVideoFileSize(downloadedVideoPath)
+              // 取整口径照 downloadVideo（upload.ts:328-329），否则 (limit, limit+1) MB 之间两边判得不一样
+              const sizeForLimit = parseInt(size.toFixed(2))
+              // 超限时不在这里回话，落到下面的 sendOriginalVideo()：downloadVideo 先 HEAD 探体积，复用它的超限文案且不会真下载
+              if (!(Config.upload.usefilelimit && Config.upload.filelimit && sizeForLimit > Config.upload.filelimit)) {
+                // 删除交给 uploadFile 的 finally，与 downloadVideo → uploadFile 同一种归属
+                handedOff = true
+                ctx.videoSent = await uploadFile(io.e, { filepath: downloadedVideoPath, totalBytes: size, originTitle: ctx.g_title }, '')
+                return
+              }
+            }
           }
         } catch (error) {
           // 被取消时守卫已记过一条失败，这句「将发送原视频」也不再成立
           if (!signal.aborted) kkkLogger.warn('[抖音] 弹幕视频处理失败，将发送原视频', error)
         } finally {
-          if (downloadedVideoPath) await Common.removeFile(downloadedVideoPath, true)
+          if (downloadedVideoPath && !handedOff) await Common.removeFile(downloadedVideoPath, true)
         }
         if (resultPath) await Common.removeFile(resultPath, true)
         if (signal.aborted) return

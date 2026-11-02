@@ -789,10 +789,12 @@ describe('burnDouyinDanmaku', () => {
     const outputPath = join(tempDir, 'output.mp4')
     await writeFile(videoPath, Buffer.from('video-stub'))
     const onBudgetStop = vi.fn()
+    let listening = false
     const ffmpegRunner = vi.fn(async (_args: readonly string[], options?: DouyinCommandOptions) => {
       await writeFile(outputPath, Buffer.from('partial'))
       return await new Promise<{ status: boolean }>(resolve => {
         options?.signal?.addEventListener('abort', () => resolve({ status: false }), { once: true })
+        listening = true
       })
     })
 
@@ -806,7 +808,8 @@ describe('burnDouyinDanmaku', () => {
         deadlineMs: Date.now() + 60_000,
         onBudgetStop
       })
-      await vi.waitFor(() => expect(ffmpegRunner).toHaveBeenCalledTimes(1))
+      // runner 被调用时真实 writeFile 还没完，先推时钟会让 abort 落在挂监听之前
+      await vi.waitFor(() => expect(listening).toBe(true))
       await vi.advanceTimersByTimeAsync(60_000)
 
       await expect(pending).resolves.toBe(false)
