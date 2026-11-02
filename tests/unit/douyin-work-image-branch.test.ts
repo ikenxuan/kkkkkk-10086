@@ -659,6 +659,18 @@ describe('背景音乐支线覆盖图集、合辑与文章', () => {
     }
   })
 
+  it('纯静态图集的缓存下载失败时整套图照常发', async () => {
+    mocks.config.app.removeCache = false
+    // 关掉 BGM：它的缓存失败本来就只记日志，留着会让下面的 loggerError 分不清是谁记的
+    mocks.config.douyin.douyinTip = ['图集']
+
+    // Networks 替身没有 getData，每张图的缓存下载都会抛 TypeError
+    await parseImageWork()
+
+    expect(mocks.makeForwardMsg).toHaveBeenCalledTimes(1)
+    expect(mocks.loggerError).toHaveBeenNthCalledWith(1, expect.stringContaining('第 1 张缓存失败'), expect.any(TypeError))
+  })
+
   it('modal_id 链接标成 is_mp4: true 时 BGM 缓存目录照建', async () => {
     // 只测缓存那一跳：图集支线同样会 mkdir，关掉它才能确认是 BGM 建的
     mocks.config.douyin.douyinTip = ['背景音乐']

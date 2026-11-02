@@ -237,9 +237,14 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
               bgmMusic: hasLiveImage ? VideoData.data.aweme_detail.music : undefined,
               onStaticImage: !hasLiveImage && Config.app.removeCache === false
                 ? async (url, index) => {
-                  await Common.mkdir(join(Common.tempDri.images, title))
-                  const path = join(Common.tempDri.images, title, `${index + 1}.png`)
-                  await new Networks({ url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
+                  // 缓存是顺手的事：一张没存下就抛出去，会让整套已处理好的图集一张都不发
+                  try {
+                    await Common.mkdir(join(Common.tempDri.images, title))
+                    const path = join(Common.tempDri.images, title, `${index + 1}.png`)
+                    await new Networks({ url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
+                  } catch (error) {
+                    kkkLogger.error(`[抖音] 图集「${title}」第 ${index + 1} 张缓存失败`, error)
+                  }
                 }
                 : undefined,
               tempFileSink: tempFiles

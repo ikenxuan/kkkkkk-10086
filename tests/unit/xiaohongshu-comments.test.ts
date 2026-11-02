@@ -283,8 +283,9 @@ describe('fetchRenderedSubReplies 分批并发', () => {
 })
 
 describe('buildRenderComments 合并楼中楼', () => {
+  // 一级评论条数取 20、与楼中楼条数错开：两个都配 10 时，误把一级条数当楼中楼条数截也测不出来
   const rendered = (comments: XiaohongshuComment[], byCommentId: Map<string, XiaohongshuComment[]>, limit: number) =>
-    buildRenderComments(comments, [], 'note-9', 10, byCommentId, limit)
+    buildRenderComments(comments, [], 'note-9', 20, byCommentId, limit)
 
   it('去掉与预览重复、与本次一级评论重复的子评论，预览在前', () => {
     const [first] = rendered(
