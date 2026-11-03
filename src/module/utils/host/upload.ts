@@ -310,6 +310,19 @@ const probeVideoSize = async (
 }
 
 /**
+ * 超限文案只有这一份：抖音烧弹幕支线自己也量出了体积，判超限时回的是同一句，两处各写一遍迟早写成两种说法。
+ *
+ * `filelimit` 由调用点显式传进来，函数不读 `Config`，这样它才是真的纯函数、单测能直接引用它。
+ *
+ * @param originTitle - 视频文件名；缺失时用固定占位串，与用户实际看到的保持一致
+ * @param fileSizeInMB - 已保留两位小数的体积（MB），与判超限的取整口径同源
+ * @param filelimit - 用户设定的上限（MB）
+ * @returns 可直接发给用户的整句
+ */
+export const formatVideoLimitMessage = (originTitle: string | undefined, fileSizeInMB: string, filelimit: number): string =>
+  `视频：「${originTitle ?? 'Error: 文件名获取失败'}」大小 (${fileSizeInMB} MB) 超出最大限制（设定值：${filelimit} MB），已取消上传`
+
+/**
  * 下载后上传到群
  * @param e 事件
  * @param downloadOpt 下载参数
@@ -329,7 +342,7 @@ export const downloadVideo = async (
   const fileSize = parseInt(parseFloat(fileSizeInMB).toFixed(2))
 
   if (Config.upload.usefilelimit && Config.upload.filelimit && fileSize > Config.upload.filelimit) {
-    const message = `视频：「${downloadOpt.title.originTitle ?? 'Error: 文件名获取失败'}」大小 (${fileSizeInMB} MB) 超出最大限制（设定值：${Config.upload.filelimit} MB），已取消上传`
+    const message = formatVideoLimitMessage(downloadOpt.title.originTitle, fileSizeInMB, Config.upload.filelimit)
     if (uploadOpt?.active && uploadOpt?.activeOption) {
       await Bot?.[uploadOpt.activeOption.uin]?.pickGroup(uploadOpt.activeOption.group_id)?.sendMsg(message)
     } else {

@@ -52,6 +52,8 @@ const mocks = vi.hoisted(() => ({
 // 真实清洗行为漂移（那套清洗是安全边界，见 utils/media/filename.ts 的说明）。
 vi.mock('../../src/module/utils/index', async () => {
   const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
+  // 超限文案用真实实现：它只拼字符串、上限由调用点传进来（不读 Config），用例拿它当期望值才钉得住用户看到的那句话
+  const { formatVideoLimitMessage } = await import('../../src/module/utils/host/upload')
 
   class Base {
     e: Record<string, unknown>
@@ -95,6 +97,7 @@ vi.mock('../../src/module/utils/index', async () => {
     baseHeaders: {},
     downloadFile: mocks.downloadFile,
     downloadVideo: mocks.downloadVideo,
+    formatVideoLimitMessage,
     processImageUrl: mocks.processImageUrl,
     uploadFile: mocks.uploadFile,
     // 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
@@ -171,6 +174,7 @@ vi.mock('@karinjs/md-html', () => ({
 
 import { DouYin } from '../../src/module/platform/douyin/parse/douyin'
 import { Common } from '../../src/module/utils/index'
+import { formatVideoLimitMessage } from '../../src/module/utils/host/upload'
 import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS } from '../../src/module/utils/parse/media-tasks'
 import hostCommon from '../../src/runtime/common'
 import { currentRiskChallengeHandler, runWithRiskChallengeHandler } from '../../src/module/utils/amagi/soft-error'
@@ -382,32 +386,39 @@ describe('Douyin one_work media tasks', () => {
     expect(mocks.douyinComments.mock.calls[0]?.[1]).toBe(burnOptions.emojiList)
   })
 
-  it('烧录失败且本地原片超过 filelimit：不上传本地那份，回落 downloadVideo 走它的超限回话，并删掉原片', async () => {
+  it('烧录失败且本地原片超过 filelimit：就地回超限文案并结束，不回落 downloadVideo、不上传，两个临时文件都删掉', async () => {
     mocks.config.upload = { usefilelimit: true, filelimit: 100 }
     vi.mocked(Common.getVideoFileSize).mockResolvedValueOnce(300)
-    const parser = new DouYin({ reply: vi.fn().mockResolvedValue(sentOk()) }, { type: 'one_work', aweme_id: 'work-1', is_mp4: true }, { forceBurnDanmaku: true })
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const parser = new DouYin({ reply }, { type: 'one_work', aweme_id: 'work-1', is_mp4: true }, { forceBurnDanmaku: true })
 
     await parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })
 
     expect(mocks.uploadFile).not.toHaveBeenCalled()
-    expect(mocks.downloadVideo).toHaveBeenCalledOnce()
+    // 体积已经量出来了，再回落一次会重下一遍，探不到体积时 uploadFile 还会把超限文件发出去
+    expect(mocks.downloadVideo).not.toHaveBeenCalled()
+    expect(reply).toHaveBeenCalledWith(formatVideoLimitMessage('video title', '300.00', 100))
     expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith('tmp/input.mp4', true)
+    expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith(expect.stringMatching(/Douyin_Danmaku_/), true)
   })
 
   it.each([
     // 100.4 取整得 100，不超限
-    { size: 100.4, uploads: 1, downloads: 0 },
+    { size: 100.4, uploads: 1, overLimit: false },
     // toFixed(2) 先进位成 '101.00' 再取整得 101，与 downloadVideo 的口径一致，判超限
-    { size: 100.996, uploads: 0, downloads: 1 }
-  ])('filelimit 取整边界：本地原片 $size MB 时上传 $uploads 次、回落 downloadVideo $downloads 次', async ({ size, uploads, downloads }) => {
+    { size: 100.996, uploads: 0, overLimit: true }
+  ])('filelimit 取整边界：本地原片 $size MB 时上传 $uploads 次，超限就地回话且不回落 downloadVideo', async ({ size, uploads, overLimit }) => {
     mocks.config.upload = { usefilelimit: true, filelimit: 100 }
     vi.mocked(Common.getVideoFileSize).mockResolvedValueOnce(size)
-    const parser = new DouYin({ reply: vi.fn().mockResolvedValue(sentOk()) }, { type: 'one_work', aweme_id: 'work-1', is_mp4: true }, { forceBurnDanmaku: true })
+    const reply = vi.fn().mockResolvedValue(sentOk())
+    const parser = new DouYin({ reply }, { type: 'one_work', aweme_id: 'work-1', is_mp4: true }, { forceBurnDanmaku: true })
 
     await parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })
 
     expect(mocks.uploadFile).toHaveBeenCalledTimes(uploads)
-    expect(mocks.downloadVideo).toHaveBeenCalledTimes(downloads)
+    expect(mocks.downloadVideo).not.toHaveBeenCalled()
+    if (overLimit) expect(reply).toHaveBeenCalledWith(formatVideoLimitMessage('video title', '101.00', 100))
+    else expect(reply).not.toHaveBeenCalledWith(expect.stringContaining('超出最大限制'))
   })
 
   it('烧录截止线从视频支线起点算：起点 + 180 秒 - 留给上传的 60 秒，并带上守卫的 signal', async () => {
@@ -424,6 +435,25 @@ describe('Douyin one_work media tasks', () => {
     expect(burnOptions.deadlineMs).toBe(1_000_000 + 120_000)
     expect(burnOptions.signal).toBeInstanceOf(AbortSignal)
     expect(burnOptions.onBudgetStop).toBeTypeOf('function')
+  })
+
+  // 截止线只在支线起点算一次：跟着取弹幕（最长等 110 秒）往后推的话，烧录就不会被截止线 kill，而是被守卫 180 秒外部 abort
+  it('取弹幕耗时之后传进烧录的 deadlineMs 仍是起点算出的那一刻', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1_000_000)
+      mocks.fetchDanmakuList.mockImplementationOnce(async () => {
+        vi.setSystemTime(1_050_000)
+        return { data: { danmaku_list: danmakuList } }
+      })
+      const parser = new DouYin({ reply: vi.fn().mockResolvedValue(sentOk()) }, { type: 'one_work', aweme_id: 'work-1', is_mp4: true }, { forceBurnDanmaku: true })
+      await parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    const burnOptions = mocks.burnDouyinDanmaku.mock.calls[0]?.[3] as { deadlineMs?: unknown }
+    expect(burnOptions.deadlineMs).toBe(1_120_000)
   })
 
   it.each([
@@ -824,6 +854,37 @@ describe('Douyin one_work media tasks', () => {
     expect(mocks.downloadVideo).not.toHaveBeenCalled()
     expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith('tmp/input.mp4', true)
     expect(mocks.loggerError.mock.calls.filter(([message]) => String(message).includes('视频下载、弹幕烧录与发送任务失败'))).toHaveLength(1)
+  })
+
+  // 守卫 abort 打断烧录时 runBudgetedBurn 回 false，走的是「烧录失败、复用本地原片」那一支，守卫已判失败就不能再发
+  it('视频支线超时打断烧录（烧录回 false）：本地原片不上传、不回落下原视频，原片照样删掉', async () => {
+    mocks.burnDouyinDanmaku.mockImplementationOnce(async (_video: string, _list: unknown, _output: string, options: { signal?: AbortSignal }) => {
+      const signal = options.signal
+      if (!signal) throw new Error('烧录没收到 signal')
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      return false
+    })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const parser = new DouYin(
+        { reply: vi.fn().mockResolvedValue(sentOk()) },
+        { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+        { forceBurnDanmaku: true }
+      )
+      const execution = parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })
+      await vi.waitFor(() => expect(mocks.burnDouyinDanmaku).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS)
+      await execution
+    } finally {
+      vi.useRealTimers()
+    }
+    // 守卫判完失败后支线还在收尾，剩下的全是微任务，一个 setImmediate 就排干
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(mocks.uploadFile).not.toHaveBeenCalled()
+    expect(mocks.downloadVideo).not.toHaveBeenCalled()
+    expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith('tmp/input.mp4', true)
   })
 
   // 构建中途抛错时 buildDouyinWorkImageMessages 没有返回值，半截 BGM 只能靠写入前登记进 sink 的那条路径删

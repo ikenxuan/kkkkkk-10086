@@ -1,4 +1,4 @@
-import { Common, Config, Networks, Render, UploadRecord, baseHeaders, downloadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
+import { Common, Config, Networks, Render, UploadRecord, baseHeaders, downloadFile, downloadVideo, formatVideoLimitMessage, processImageUrl, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
 import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { getDouyinMusicUrl, getDouyinMusicUrlCandidates, pickReachableMusicUrl } from '@/module/platform/douyin/shared/music-url'
@@ -559,10 +559,16 @@ const buildVideoTask = (
         let downloadedVideoPath: string | undefined
         let resultPath: string | undefined
         let handedOff = false
+        let overLimitReplied = false
         // 走 e.reply 不走 io.send：send 会把这条状态提示算成业务输出，上传失败时解析也被判成功
         const onBudgetStop = async (reason: BurnStopReason): Promise<void> => {
           if (!io.flags.forceBurnDanmaku) return
-          await io.e.reply(reason === 'killed' ? '弹幕烧录超时，改发原视频' : '预计来不及烧完弹幕，改发原视频')
+          try {
+            await io.e.reply(reason === 'killed' ? '弹幕烧录超时，改发原视频' : '预计来不及烧完弹幕，改发原视频')
+          } catch (error) {
+            // 这里抛出会被 danmaku.ts 那条链记成「抖音弹幕烧录失败」，排查时指向 ffmpeg
+            kkkLogger.warn('[抖音] 弹幕烧录提示发送失败', error)
+          }
         }
         try {
           const videoFile = await downloadFile(ctx.g_video_url, {
@@ -602,8 +608,12 @@ const buildVideoTask = (
               const size = await Common.getVideoFileSize(downloadedVideoPath)
               // 取整口径照 downloadVideo（upload.ts:328-329），否则 (limit, limit+1) MB 之间两边判得不一样
               const sizeForLimit = parseInt(size.toFixed(2))
-              // 超限时不在这里回话，落到下面的 sendOriginalVideo()：downloadVideo 先 HEAD 探体积，复用它的超限文案且不会真下载
-              if (!(Config.upload.usefilelimit && Config.upload.filelimit && sizeForLimit > Config.upload.filelimit)) {
+              const filelimit = Config.upload.filelimit
+              if (Config.upload.usefilelimit && filelimit && sizeForLimit > filelimit) {
+                // 体积已经量出来了，就地回超限并结束：回落 sendOriginalVideo() 会再下一遍，探不到体积时 uploadFile 还会把超限文件发出去
+                overLimitReplied = true
+                await io.e.reply(formatVideoLimitMessage(ctx.g_title, size.toFixed(2), filelimit))
+              } else {
                 // 删除交给 uploadFile 的 finally，与 downloadVideo → uploadFile 同一种归属
                 handedOff = true
                 ctx.videoSent = await uploadFile(io.e, { filepath: downloadedVideoPath, totalBytes: size, originTitle: ctx.g_title }, '')
@@ -619,6 +629,8 @@ const buildVideoTask = (
         }
         if (resultPath) await Common.removeFile(resultPath, true)
         if (signal.aborted) return
+        // 收尾走完才回，超限时两个临时文件一样要删干净
+        if (overLimitReplied) return
         await sendOriginalVideo()
       } else {
         await sendOriginalVideo()
