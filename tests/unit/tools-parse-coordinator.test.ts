@@ -9,6 +9,7 @@ import {
 } from '../../src/module/utils/parse/ParseCoordinator'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
 import type { ParseTask } from '../../src/module/utils/parse/ParseScheduler'
+import type { EpisodeSession } from '../../src/module/platform/common/episode-selection'
 import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bilibili/getid'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
 import type { GetKuaishouID } from '../../src/module/platform/kuaishou/getid'
@@ -126,6 +127,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { kkkTools } = await import('../../src/apps/tools')
+const { createEpisodeSession, episodeSelectionOwner, episodeSelectionScope } = await import('../../src/module/platform/common/episode-selection')
 
 /**
  * tools.ts 里的 parseCoordinator 是模块级单例，测试拿不到它的实例，
@@ -317,6 +319,18 @@ const fingerprintsOf = (identities: readonly ParseJobIdentity[]): string[] =>
   identities.map(identity => createParseFingerprint(identity))
 
 describe('kkkTools bilibili episode selection coordination', () => {
+  /** 共 45 集 = 3 页，展示顺序最新在前；会话用真模块建，scope 与发起人都从事件算，与 handler 的比对同源 */
+  const createBangumiSession = (event: Parameters<typeof episodeSelectionScope>[0]): EpisodeSession => createEpisodeSession({
+    scope: episodeSelectionScope(event),
+    platform: 'bilibili',
+    title: '测试番剧',
+    mode: 'text',
+    ownerId: episodeSelectionOwner(event),
+    episodes: Array.from({ length: 45 }, (_, index) => ({ episode: 45 - index, target: String(1045 - index) })),
+    renderPage: async page => [`poster-${page}`],
+    compose: poster => poster
+  })
+
   /**
    * 先跑一次正常的B站解析，让 getBilibiliID 给出番剧、setContext 把这条事件存进宿主上下文，
    * 之后同一个用户回复集号才会被派到 kkkSelection。`e` 要照宿主那样挂在实例上：
@@ -326,11 +340,13 @@ describe('kkkTools bilibili episode selection coordination', () => {
     tools: InstanceType<typeof kkkTools>,
     event: never,
     idData: BilibiliIdData
-  ): Promise<void> => {
+  ): Promise<EpisodeSession> => {
+    const session = createBangumiSession(event)
     getBilibiliIdMock.mockResolvedValueOnce(parseSucceeded(idData))
-    bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded())
+    bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded(session))
     tools.e = event
     await tools.bilibili(event)
+    return session
   }
 
   /** 照宿主上下文派发的形状发一条「第N集」 */
@@ -382,7 +398,7 @@ describe('kkkTools bilibili episode selection coordination', () => {
     expect(reactionStates.get('pick-b')).toEqual(['queued', 'processing', 'succeeded'])
   })
 
-  it('同一个选集并发点两次只跑一遍 handler，且两次指纹一致', async () => {
+  it('同一个选集并发点两次只跑一遍 handler：第一次选中即结束会话，第二次交还宿主', async () => {
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     await primeBilibiliSelection(
       tools,
@@ -400,30 +416,46 @@ describe('kkkTools bilibili episode selection coordination', () => {
 
     const winner = pickEpisode(createEvent({ msg: '第2集', group_id: 10002, user_id: 7, message_id: 'ep-winner' }))
     let duplicate: Promise<unknown> | undefined
+    let coordinated: Promise<boolean> | undefined
+    const duplicateHandler = vi.fn(async () => parseSucceeded())
     try {
       await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1))
-      // 番剧命中不 finish 上下文，第二次「第2集」照样派进来，由指纹去重兜住。
+      // 文字会话选中即 finish（Q2），第二次「第2集」已没有上下文，宿主不派给本插件
       duplicate = pickEpisode(createEvent({ msg: '第2集', group_id: 10002, user_id: 7, message_id: 'ep-duplicate' }))
-      await Promise.resolve()
+      await expect(duplicate).resolves.toBeUndefined()
 
       expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
-      expect(submittedIdentities).toHaveLength(2)
-      const [winnerFingerprint, duplicateFingerprint] = fingerprintsOf(submittedIdentities)
-      expect(winnerFingerprint).toBe(duplicateFingerprint)
+      expect(submittedIdentities).toHaveLength(1)
       expect(reactionStates.get('ep-winner')).toEqual(['queued', 'processing'])
       expect(reactionStates.get('ep-duplicate')).toBeUndefined()
+
+      // 宿主那条路走不到协调器，照抖音那例拿同一个显式目标直接再提交一次，验证去重按目标生效
+      coordinated = tools.runCoordinatedParse(
+        createEvent({ msg: '第2集', group_id: 10002, user_id: 7, message_id: 'ep-coordinated' }),
+        'bilibili',
+        'B站番剧选集解析',
+        duplicateHandler,
+        submittedIdentities[0]!.target
+      )
+      await vi.waitFor(() => expect(submittedIdentities).toHaveLength(2))
+      const [winnerFingerprint, coordinatedFingerprint] = fingerprintsOf(submittedIdentities)
+      expect(winnerFingerprint).toBe(coordinatedFingerprint)
+      expect(duplicateHandler).not.toHaveBeenCalled()
+      expect(reactionStates.get('ep-coordinated')).toBeUndefined()
     } finally {
       gate.resolve(parseSucceeded())
     }
 
-    await expect(Promise.all([winner, duplicate])).resolves.toEqual([true, true])
+    await expect(Promise.all([winner, duplicate, coordinated])).resolves.toEqual([true, undefined, true])
+    expect(duplicateHandler).not.toHaveBeenCalled()
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
     expect(reactionStates.get('ep-winner')).toEqual(['queued', 'processing', 'succeeded'])
     expect(reactionStates.get('ep-duplicate')).toBeUndefined()
+    expect(reactionStates.get('ep-coordinated')).toBeUndefined()
   })
 
-  it('同群两人并发发同一条番剧链接：后到的那位也要拿到待选集', async () => {
-    // 宿主每条消息都新建一个实例并把 this.e 设成那条消息（`loader.js:283`），
-    // setContext 存的就是 this.e —— 两个人必须用两个实例摆，否则测的是同一个人。
+  it('同群两人并发发同一条番剧链接：后到的那位共享解析结果但不登记待选集', async () => {
+    // 宿主每条消息新建实例并把 this.e 设成那条消息（`loader.js:283`），setContext 存的就是 this.e，所以两个人要用两个实例摆
     const first = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const second = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const link = 'https://www.bilibili.com/bangumi/play/ep6006'
@@ -445,7 +477,8 @@ describe('kkkTools bilibili episode selection coordination', () => {
       second.e = secondEvent
       secondParse = second.bilibili(secondEvent)
     } finally {
-      gate.resolve(parseSucceeded())
+      // 必须给真会话：_bilibili 只有拿到 EpisodeSession 才登记，空结果会让 22 的 undefined 因错误的原因成立
+      gate.resolve(parseSucceeded(createBangumiSession(firstEvent)))
     }
     await expect(Promise.all([firstParse, secondParse])).resolves.toEqual([true, true])
 
@@ -457,18 +490,17 @@ describe('kkkTools bilibili episode selection coordination', () => {
     bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
     submittedIdentities.length = 0
 
-    // 串行发「第3集」：pending 表已空，两人各自的选集都该真的跑一次。
-    // 后到那位拿不到待选集时 dispatchWithContext 返回 undefined（宿主根本没有他的上下文）。
+    // 会话属于首发者 21（Q2 不登记被去重的后到者）：22 没有上下文，dispatchWithContext 返回 undefined。
     await expect(pickEpisode(createEvent({
       msg: '第3集', group_id: 10005, user_id: 21, message_id: 'both-pick-a'
     }))).resolves.toBe(true)
     await expect(pickEpisode(createEvent({
       msg: '第3集', group_id: 10005, user_id: 22, message_id: 'both-pick-b'
-    }))).resolves.toBe(true)
+    }))).resolves.toBeUndefined()
 
-    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
-    expect(submittedIdentities).toHaveLength(2)
-    expect(submittedIdentities.map(identity => identity.target.value.includes('ep6006'))).toEqual([true, true])
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+    expect(submittedIdentities).toHaveLength(1)
+    expect(submittedIdentities[0]?.target.value).toContain('ep6006')
   })
 
   it('区分群聊和私聊作用域：同一番剧同一集在两个作用域各跑一次', async () => {
@@ -521,13 +553,25 @@ describe('kkkTools bilibili episode selection coordination', () => {
     submittedIdentities.length = 0
     bilibiliResourcesMock.mockClear()
     bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
-    // 串行跑两次同一个选集：pending 表已清空，两次都真的执行，指纹必须照样一致。
+    // 选中即结束会话（Q2），所以第二次要先重新 prime；两次各自真的执行，指纹必须照样一致。
     await expect(pickEpisode(createEvent({ msg: '第1集', group_id: 10004, user_id: 3, message_id: 'stable-1' }))).resolves.toBe(true)
-    await expect(pickEpisode(createEvent({ msg: '第1集', group_id: 10004, user_id: 3, message_id: 'stable-2' }))).resolves.toBe(true)
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+    expect(submittedIdentities).toHaveLength(1)
+    const firstPick = submittedIdentities[0]!
 
-    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
-    expect(submittedIdentities).toHaveLength(2)
-    const [firstFingerprint, secondFingerprint] = fingerprintsOf(submittedIdentities)
+    await primeBilibiliSelection(
+      tools,
+      createEvent({ msg: 'https://www.bilibili.com/bangumi/play/ep5005', group_id: 10004, user_id: 3, message_id: 'prime-stable-2' }),
+      { type: 'bangumi_video_info', isEpid: true, realid: 'ep5005' }
+    )
+    // 第二次 prime 也走协调器，清掉它的身份与调用，只看第二次选集
+    submittedIdentities.length = 0
+    bilibiliResourcesMock.mockClear()
+    await expect(pickEpisode(createEvent({ msg: '第1集', group_id: 10004, user_id: 3, message_id: 'stable-2' }))).resolves.toBe(true)
+    expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
+    expect(submittedIdentities).toHaveLength(1)
+
+    const [firstFingerprint, secondFingerprint] = fingerprintsOf([firstPick, submittedIdentities[0]!])
     expect(firstFingerprint).toBe(secondFingerprint)
     expect(firstFingerprint).toMatch(/^parse:v1:/)
 
@@ -538,6 +582,65 @@ describe('kkkTools bilibili episode selection coordination', () => {
       ...identity,
       target: { type: 'work-id', value: '' }
     })).toThrow(TypeError)
+  })
+
+  /** reply 返回宿主发送成功的形状，翻页的 wasMessageSent 才判成 succeeded */
+  const sentEvent = (overrides: Parameters<typeof createEvent>[0]): never => Object.assign(
+    createEvent(overrides) as object,
+    { reply: vi.fn(async () => ({ message_id: `sent-${overrides.message_id}` })) }
+  ) as never
+
+  it('表情：文字「下一页」成功是 queued→processing→succeeded，按钮 page:2 不加表情', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const session = await primeBilibiliSelection(
+      tools,
+      createEvent({ msg: 'https://www.bilibili.com/bangumi/play/ep7007', group_id: 10006, user_id: 31, message_id: 'prime-flip' }),
+      { type: 'bangumi_video_info', isEpid: true, realid: 'ep7007' }
+    )
+    reactionStates.clear()
+
+    await expect(pickEpisode(sentEvent({ msg: '下一页', group_id: 10006, user_id: 31, message_id: 'flip-text' }))).resolves.toBe(true)
+    expect(session.page).toBe(2)
+    expect(reactionStates.get('flip-text')).toEqual(['queued', 'processing', 'succeeded'])
+
+    await expect(pickEpisode(sentEvent({
+      msg: `#kkk选集 ${session.token} page:3`, group_id: 10006, user_id: 31, message_id: 'flip-button'
+    }))).resolves.toBe(true)
+    expect(session.page).toBe(3)
+    expect(reactionStates.has('flip-button')).toBe(false)
+  })
+
+  it('表情：「第9页」「第99集」是 queued→processing→failed，「哈哈」没有条目', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    await primeBilibiliSelection(
+      tools,
+      createEvent({ msg: 'https://www.bilibili.com/bangumi/play/ep8008', group_id: 10007, user_id: 32, message_id: 'prime-fail' }),
+      { type: 'bangumi_video_info', isEpid: true, realid: 'ep8008' }
+    )
+    reactionStates.clear()
+
+    await expect(pickEpisode(createEvent({ msg: '第9页', group_id: 10007, user_id: 32, message_id: 'page-9' }))).resolves.toBe(true)
+    expect(reactionStates.get('page-9')).toEqual(['queued', 'processing', 'failed'])
+
+    await expect(pickEpisode(createEvent({ msg: '第99集', group_id: 10007, user_id: 32, message_id: 'episode-99' }))).resolves.toBe(true)
+    expect(reactionStates.get('episode-99')).toEqual(['queued', 'processing', 'failed'])
+
+    await expect(pickEpisode(createEvent({ msg: '哈哈', group_id: 10007, user_id: 32, message_id: 'chat' }))).resolves.toBe('continue')
+    expect(reactionStates.has('chat')).toBe(false)
+  })
+
+  it('表情：文字「第3集」选中只有协调器那一套 queued→processing→succeeded，不重复', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    await primeBilibiliSelection(
+      tools,
+      createEvent({ msg: 'https://www.bilibili.com/bangumi/play/ep9009', group_id: 10008, user_id: 33, message_id: 'prime-pick' }),
+      { type: 'bangumi_video_info', isEpid: true, realid: 'ep9009' }
+    )
+    reactionStates.clear()
+    bilibiliResourcesMock.mockResolvedValue(parseSucceeded())
+
+    await expect(pickEpisode(createEvent({ msg: '第3集', group_id: 10008, user_id: 33, message_id: 'pick-3' }))).resolves.toBe(true)
+    expect(reactionStates.get('pick-3')).toEqual(['queued', 'processing', 'succeeded'])
   })
 })
 

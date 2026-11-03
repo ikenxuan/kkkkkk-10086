@@ -45,6 +45,23 @@ import { kkkLogger } from '@/module/utils/primitives/logger'
 import { readBilibiliMiniappTitle } from '@/module/utils/host/qq-card'
 import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
 import { resolveCardTitle, type CardCandidate } from '@/module/platform/bilibili/parse/card-search'
+import {
+  canRecallSelectionMessage,
+  endEpisodeSession,
+  EPISODE_SELECTION_PAGE_SIZE,
+  EPISODE_SELECTION_TTL_SECONDS,
+  EpisodeSession,
+  episodeSelectionScope,
+  getEpisodePage,
+  getEpisodeSession,
+  isEpisodeSelectionOwner,
+  parseEpisodeButtonCommand,
+  parseEpisodeNumber,
+  parseEpisodePageAction,
+  touchEpisodeSession
+} from '@/module/platform/common/episode-selection'
+import { getSentMessageIds, wasMessageSent } from '@/module/utils/primitives/send-result'
+import type { ParseReactionPort } from '@/module/utils/parse/ParseCoordinator'
 
 interface PlatformConfig {
   reg: RegExp
@@ -90,14 +107,23 @@ interface PlatformParser {
 
 /**
  * 待选集的上下文名，也是宿主回调的方法名（`loader.js:246` 按 `stateArr` 里的键调同名方法）。
- * 番剧、抖音主页、B站卡片候选共用一个 type：一个人同一时刻只会有一份待选集，宿主对同 type 再设会清掉旧的。
+ * 番剧 / 合集会话、抖音主页、B站卡片候选共用一个 type：一个人同一时刻只会有一份待选集，宿主对同 type 再设会清掉旧的。
  */
 const SELECTION_CONTEXT = 'kkkSelection'
 
-type PendingSelection = { platform: 'bilibili', iddata: BilibiliIdData } | { platform: 'douyin', videos: DouyinSelectionVideo[] } | { platform: 'bili-card', items: CardCandidate[], options: ParseOptions }
+type PendingSelection = { platform: 'episode', session: EpisodeSession } | { platform: 'douyin', videos: DouyinSelectionVideo[] } | { platform: 'bili-card', items: CardCandidate[], options: ParseOptions }
 
 // 键用 setContext 存进宿主 stateArr 的那个原事件对象，蹭宿主超时回收、不用自己计时；热重载后本表为空而 stateArr 还在，处理器要 finish 掉那种孤儿上下文。
 const pendingSelections = new WeakMap<object, PendingSelection>()
+// 按钮可能点在比当前槽更早的会话上，iddata 只能从会话找回；键是会话对象，会话表淘汰后随 GC 回收，不用 disposer
+const bilibiliEpisodeOrigins = new WeakMap<EpisodeSession, BilibiliIdData>()
+
+/** 选集文字路径的失败表情；转移表里 failed 只认 PROCESSING 起步，跳过前两步会留下 👀 撤不掉 */
+const failSelectionReaction = (reaction: ParseReactionPort | undefined): void => {
+  reaction?.setState('queued')
+  reaction?.setState('processing')
+  reaction?.setState('failed')
+}
 
 /**
  * 平台处理器交回来的「这次解析留下了一份待选集」，由协调器层转给每个调用者各建一次上下文。
@@ -112,7 +138,6 @@ class PendingSelectionOffer {
   ) {}
 }
 
-const BILIBILI_EPISODE_PATTERN = /^#?第(\d{1,3})集$/
 const DOUYIN_INDEX_PATTERN = /^#?(\d{1,2})$/
 /** B站卡片候选的等待秒数，与抖音主页选集同值 */
 const CARD_SELECTION_TTL_SECONDS = 120
@@ -540,9 +565,19 @@ export class kkkTools extends plugin<'message'> {
    * 后到那位的任务闭包一次都不跑（`ParseScheduler` 直接返还首发者的 promise），
    * 他因此从来没有过上下文，回「第N集」时消息被交还宿主、整个选集功能对他失效。
    *
+   * 番剧 / 合集会话例外：会话属于首发者，被去重的后到者拿到的是首发者那份共享结果，
+   * 所以 scope 不同、不是发起人、会话已被选掉或过期，三者任一成立都不登记。
+   *
    * @param offer 平台处理器解析出来的待选集
    */
   private registerPendingSelection (offer: PendingSelectionOffer): void {
+    if (offer.selection.platform === 'episode') {
+      const { session } = offer.selection
+      if (session.scope !== episodeSelectionScope(this.e) || !isEpisodeSelectionOwner(session, this.e) || !touchEpisodeSession(session.token, session.scope)) {
+        kkkLogger.debug(`[选集] 不登记会话 ${session.token}：scope 不符、不是发起人或会话已失效`)
+        return
+      }
+    }
     // 按 user 分键（isGroup=false）：按群分键会让同群两个人互相覆盖对方的待选集。
     const original = this.setContext(SELECTION_CONTEXT, false, offer.timeoutSeconds, '')
     pendingSelections.set(original, offer.selection)
@@ -615,7 +650,7 @@ export class kkkTools extends plugin<'message'> {
       return undefined
     }
 
-    // 登记必须在 submit **外面**：被去重的那一方拿到的是首发者那个共享 promise，任务体一次都不跑，在里面登记等于只有首发者有上下文（首发者在这里重登一次存的是同一个 `this.e`，只把 60s 窗口挪到解析真正结束的那一刻，无害）。
+    // 登记必须在 submit **外面**：被去重的那一方拿到的是首发者那个共享 promise，任务体一次都不跑，在里面登记等于只有首发者有上下文（首发者在这里重登一次存的是同一个 `this.e`，只把等待窗口挪到解析真正结束的那一刻，无害）。
     if (parsed instanceof PendingSelectionOffer) this.registerPendingSelection(parsed)
     return undefined
   }
@@ -658,9 +693,13 @@ export class kkkTools extends plugin<'message'> {
   /**
    * 宿主上下文回调：用户发了待选集之后的下一条消息。
    *
-   * 参数是 setContext 时存下的原事件，`this.e` 才是这条新消息（`loader.js:246`）。
+   * 参数是 setContext 时存下的原事件，也就是本人的按用户槽，`this.e` 才是这条新消息（`loader.js:246`）。
    * 只有返回字符串 `'continue'` 宿主才会把消息继续派给别的插件，其它返回值整条消息被吞，
    * 所以「不是选集」的消息一律 `'continue'` 且不 finish——用户中途聊两句不该把待选集取消掉。
+   *
+   * 选集按钮 `#kkk选集 <token> <动作>` 不看槽里是哪份待选集，按 token + 本群 scope 认会话，排在群号比较之前：
+   * 发起人去别的群发了新链接、槽换成别处的会话后，回原群点旧海报仍要生效。
+   * 会话有效期由本插件续，槽的定时器由宿主管；槽指向别的会话时翻旧会话只续会话，槽超时后只能重发链接。
    *
    * @param original 设置上下文时的原事件
    * @returns 选集命中时 true；不认这条消息时 'continue'
@@ -674,14 +713,57 @@ export class kkkTools extends plugin<'message'> {
       this.finish(SELECTION_CONTEXT)
       return 'continue'
     }
-    if (getEventGroupId(e) !== getEventGroupId(original)) return 'continue'
 
     const msg = String(e.msg ?? '')
-    if (pending.platform === 'bilibili') {
-      const episode = msg.match(BILIBILI_EPISODE_PATTERN)?.[1]
-      if (!episode) return 'continue'
-      // 番剧命中不 finish：卡片承诺「60 秒内」可以连续选好几集，交给宿主超时自然清掉；同一集连点两次由 runCoordinatedParse 的指纹去重兜着。
-      return await this.selectBilibiliEpisode(e, pending.iddata, episode)
+    const command = parseEpisodeButtonCommand(msg)
+    if (command !== null) {
+      const session = getEpisodeSession(command.token, episodeSelectionScope(e))
+      if (!session) return true
+      if (!isEpisodeSelectionOwner(session, e)) {
+        await e.reply?.('这次选集只对发起人生效，请自己发送原链接', false, { at: true })
+        return true
+      }
+      if (command.action === undefined) {
+        await e.reply?.('请点击下方按钮，或点击「跳转到第x页」输入页码')
+        return true
+      }
+      if (command.action === null) {
+        await e.reply?.('集数或页码格式不正确，请重新选择')
+        return true
+      }
+      return command.action.type === 'page'
+        ? await this.flipEpisodePage(e, session, command.action.page)
+        : await this.pickEpisode(e, session, command.action.episode)
+    }
+
+    if (getEventGroupId(e) !== getEventGroupId(original)) return 'continue'
+
+    if (pending.platform === 'episode') {
+      const { session } = pending
+      if (session.ended || getEpisodeSession(session.token, session.scope) === undefined) {
+        // button 模式不 finish：让槽自然超时，选完再点旧按钮仍进这里被静默吞掉
+        if (session.mode === 'text') {
+          this.finish(SELECTION_CONTEXT)
+          pendingSelections.delete(original)
+        }
+        return 'continue'
+      }
+      if (session.scope !== episodeSelectionScope(e) || !isEpisodeSelectionOwner(session, e)) return 'continue'
+      const pageAction = parseEpisodePageAction(msg)
+      if (pageAction !== null) {
+        const page = pageAction.type === 'page' ? pageAction.page : session.page + (pageAction.type === 'next' ? 1 : -1)
+        return await this.flipEpisodePage(e, session, page, createEmojiParseReactionPort(new EmojiReactionManager(e)))
+      }
+      const episode = parseEpisodeNumber(msg)
+      if (episode !== null) return await this.pickEpisode(e, session, episode, createEmojiParseReactionPort(new EmojiReactionManager(e)))
+      // 发起人发新命令或新链接：文字会话到此为止，消息照常往下派
+      const text = msg.trim()
+      if (session.mode === 'text' && (/^[#/]/.test(text) || /(https?:\/\/|b23\.tv|bilibili\.com|douyin\.com|iesdouyin\.com)/i.test(text))) {
+        endEpisodeSession(session.token, session.scope)
+        this.finish(SELECTION_CONTEXT)
+        pendingSelections.delete(original)
+      }
+      return 'continue'
     }
 
     // 与抖音那支同四步但不共用：noUncheckedIndexedAccess 下共用尾段取出的元素是两种类型的并集，按 platform 收窄不了
@@ -708,6 +790,93 @@ export class kkkTools extends plugin<'message'> {
     this.finish(SELECTION_CONTEXT)
     pendingSelections.delete(original)
     return await this.selectDouyinWork(e, target)
+  }
+
+  /**
+   * 翻到某一页：发新海报、撤回上一张、续期。文字与按钮两条路径共用。
+   * @param e 这条消息
+   * @param session 选集会话
+   * @param page 绝对页码
+   * @param reaction 文字路径的表情端口；按钮回调拿不到表情接口，不传
+   * @returns 恒为 true：翻页类消息不再往后派
+   */
+  private async flipEpisodePage (e: CommandEvent, session: EpisodeSession, page: number, reaction?: ParseReactionPort): Promise<boolean> {
+    // 防并发重截：上一次翻页还在截图时再翻直接吞掉
+    if (session.busy) return true
+    if (getEpisodePage(session.episodes, page) === null) {
+      await e.reply?.(`页码超出范围，请发送 1-${Math.ceil(session.episodes.length / EPISODE_SELECTION_PAGE_SIZE)} 之间的页码`)
+      failSelectionReaction(reaction)
+      return true
+    }
+    session.busy = true
+    reaction?.setState('queued')
+    reaction?.setState('processing')
+    try {
+      const previous = session.lastMessage
+      const sentAt = Date.now()
+      const res = await e.reply?.(await session.buildReply(page))
+      const ids = getSentMessageIds(res)
+      if (canRecallSelectionMessage(previous.sentAt)) {
+        for (const id of previous.ids) {
+          try {
+            await (e.group ? e.group.recallMsg(id) : e.friend?.recallMsg(id))
+          } catch (error) {
+            kkkLogger.debug(`[选集] 撤回上一张海报失败: ${String(error)}`)
+          }
+        }
+      }
+      reaction?.setState(wasMessageSent(res) ? 'succeeded' : 'failed')
+      // 等待期间被人选掉了：不改页、不续期
+      if (session.ended) return true
+      session.recordMessage(ids, sentAt)
+      session.page = page
+      touchEpisodeSession(session.token, session.scope)
+      const slot = pendingSelections.get(this.getContext(SELECTION_CONTEXT, false))
+      if (slot?.platform === 'episode' && slot.session === session) {
+        this.registerPendingSelection(new PendingSelectionOffer(EPISODE_SELECTION_TTL_SECONDS, slot))
+      }
+    } catch (error) {
+      kkkLogger.error('[选集] 翻页失败', error)
+      reaction?.setState('failed')
+    } finally {
+      session.busy = false
+    }
+    return true
+  }
+
+  /**
+   * 选中一集：先原子结束会话再解析，连点两个集号只认第一个。
+   * @param e 这条消息
+   * @param session 选集会话
+   * @param episode 集号（1 起）
+   * @param reaction 文字路径的表情端口；只在「集号不在」那一支用，选中后的表情交给协调器
+   * @returns 恒为 true
+   */
+  private async pickEpisode (e: CommandEvent, session: EpisodeSession, episode: number, reaction?: ParseReactionPort): Promise<boolean> {
+    const entry = session.episodes.find(item => item.episode === episode)
+    if (!entry) {
+      await e.reply?.(`第${episode}集不在可解析的剧集里，请重新选择`)
+      failSelectionReaction(reaction)
+      return true
+    }
+    if (!endEpisodeSession(session.token, session.scope)) return true
+    const slot = this.getContext(SELECTION_CONTEXT, false)
+    const pending = pendingSelections.get(slot)
+    // button 模式不 finish：选完再点旧海报的按钮仍进 kkkSelection、查不到会话被静默吞掉，不漏给兜底型插件
+    if (session.mode === 'text' && pending?.platform === 'episode' && pending.session === session) {
+      this.finish(SELECTION_CONTEXT)
+      pendingSelections.delete(slot)
+    }
+    if (session.platform === 'bilibili') {
+      const stored = bilibiliEpisodeOrigins.get(session)
+      if (!stored) {
+        kkkLogger.debug(`[选集] 会话 ${session.token} 没有登记番剧来源，忽略这次选集`)
+        return true
+      }
+      return await this.selectBilibiliEpisode(e, stored, episode)
+    }
+    await e.reply?.(`收到请求，第${episode}集\n${(entry.label || session.title).replace(/\s+/g, ' ').trim()}\n正在解析中`)
+    return await this.selectDouyinWork(e, { aweme_id: entry.target })
   }
 
   private async selectDouyinWork (e: CommandEvent, target: DouyinSelectionVideo): Promise<boolean> {
@@ -762,14 +931,14 @@ export class kkkTools extends plugin<'message'> {
     const result = await bilibili.parse(iddata)
     // 没解析出内容就不记统计、也不留选集：那两件事都是「这次真解析出了一个作品」的后果
     if (isParseUnresolved(result)) return result
-    await recordParseStatistics(e, 'bilibili', { workType: bilibili.workType, durationMs: Date.now() - startedAt })
-
-    // 只有番剧才有集可选，普通视频留 60s 状态没人读
-    if (iddata.type === 'bangumi_video_info') {
-      const offer = new PendingSelectionOffer(60, { platform: 'bilibili', iddata })
+    // 番剧首解析只发了海报，统计留给真正选中的那一集
+    if (result.value instanceof EpisodeSession) {
+      bilibiliEpisodeOrigins.set(result.value, iddata)
+      const offer = new PendingSelectionOffer(EPISODE_SELECTION_TTL_SECONDS, { platform: 'episode', session: result.value })
       this.registerPendingSelection(offer)
       return parseSucceeded(offer)
     }
+    await recordParseStatistics(e, 'bilibili', { workType: bilibili.workType, durationMs: Date.now() - startedAt })
     return result
   }
 
@@ -865,19 +1034,27 @@ export class kkkTools extends plugin<'message'> {
    * 处理B站番剧选集功能
    * @param e 用户发「第N集」的那条事件
    * @param stored 解析番剧时存下的完整 ID 数据
-   * @param episode 用户选的集号
+   * @param episode 真实集号（1 起）
    * @returns 处理结果
    */
-  private async selectBilibiliEpisode (e: CommandEvent, stored: BilibiliIdData, episode: string): Promise<boolean> {
-    const iddata: BilibiliIdData = { ...stored, Episode: episode }
+  private async selectBilibiliEpisode (e: CommandEvent, stored: BilibiliIdData, episode: number): Promise<boolean> {
+    const value = String(episode)
+    const iddata: BilibiliIdData = { ...stored, Episode: value }
     // parse 向上抛，这里必须兜住，否则异常漏进宿主派发层——既拿不到错误卡片，也绕过本插件的日志上下文采集；走协调器还顺带拿到并发队列、去重和表情回应。
     return await this.runCoordinatedParse(
       e,
       'bilibili',
       'B站番剧选集解析',
-      async event => await new Bilibili(event, iddata).parse(iddata),
+      async event => {
+        const startedAt = Date.now()
+        const bilibili = new Bilibili(event, iddata)
+        const result = await bilibili.parse(iddata)
+        if (isParseUnresolved(result)) return result
+        await recordParseStatistics(event, 'bilibili', { workType: bilibili.workType, durationMs: Date.now() - startedAt })
+        return parseSucceeded()
+      },
       // 指纹目标必须显式给：用户发的是「第3集」，从 e.msg 反推只能拿到集号，不同番剧的同一集号会撞成同一个任务、其中一个会拿到另一个的结果
-      createBilibiliEpisodeTarget(stored, episode)
+      createBilibiliEpisodeTarget(stored, value)
     )
   }
 

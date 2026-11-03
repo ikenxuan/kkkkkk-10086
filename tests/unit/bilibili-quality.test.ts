@@ -132,6 +132,7 @@ const {
 } = await import('../../src/module/platform/bilibili/shared/video-quality')
 const { Render, downloadVideo } = await import('../../src/module/utils/index')
 const { checkCk } = await import('../../src/module/platform/bilibili/gen-params')
+const { EpisodeSession } = await import('../../src/module/platform/common/episode-selection')
 
 /** 构造一个带 content-range 的响应头，size 单位 MB */
 const contentRange = (sizeInMB: number): Record<string, string> => ({
@@ -342,15 +343,28 @@ describe('Bilibili dynamic parse outcome', () => {
     expect(downloadVideo).toHaveBeenCalledOnce()
   })
 
-  it('returns succeeded after sending only the bangumi selection card', async () => {
+  it('returns unresolved and tells the user when the bangumi has no episodes', async () => {
     const reply = vi.fn(async () => ({ message_id: 1 }))
     vi.mocked(checkCk).mockResolvedValue({ Status: 'notLogin', isVIP: false } as never)
     vi.mocked(Render).mockResolvedValue(['selection-card'] as never)
     const instance = bangumiSubject(reply)
 
     await expect(instance.parse({ type: 'bangumi_video_info', realid: '1' }))
-      .resolves.toMatchObject({ outcome: 'succeeded' })
-    expect(reply).toHaveBeenCalledWith(['selection-card'])
+      .resolves.toMatchObject({ outcome: 'unresolved' })
+    expect(reply).toHaveBeenCalledWith('未获取到可解析的剧集，请稍后重试')
+    expect(Render).not.toHaveBeenCalled()
+  })
+
+  it('returns succeeded with the selection session after sending only the bangumi selection card', async () => {
+    const reply = vi.fn(async () => ({ message_id: 1 }))
+    vi.mocked(checkCk).mockResolvedValue({ Status: 'notLogin', isVIP: false } as never)
+    vi.mocked(Render).mockResolvedValue(['selection-card'] as never)
+    const instance = bangumiSubject(reply, [{ cid: 2, ep_id: 3, badge: '', share_copy: 'ep1' }])
+
+    const result = await instance.parse({ type: 'bangumi_video_info', realid: '1' })
+    expect(result).toMatchObject({ outcome: 'succeeded' })
+    expect(result.outcome === 'succeeded' && result.value).toBeInstanceOf(EpisodeSession)
+    expect(reply).toHaveBeenCalledWith(expect.arrayContaining(['selection-card']))
   })
 
   // 选集卡没发出去、「正在下载中」进度提示发出去了、视频没发出去：进度提示不算内容
@@ -368,7 +382,9 @@ describe('Bilibili dynamic parse outcome', () => {
 
     await expect(instance.parse({ type: 'bangumi_video_info', realid: '1', Episode: '1' }))
       .resolves.toMatchObject({ outcome: 'unresolved' })
-    expect(reply).toHaveBeenCalledWith(['selection-card'])
+    // 选集进来的那次不重发海报
+    expect(reply).not.toHaveBeenCalledWith(['selection-card'])
+    expect(Render).not.toHaveBeenCalled()
     expect(reply).toHaveBeenCalledWith(expect.stringContaining('正在下载中'))
     expect(downloadVideo).toHaveBeenCalledOnce()
   })

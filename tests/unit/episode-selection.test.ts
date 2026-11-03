@@ -8,11 +8,13 @@ import {
   chineseToArabic,
   createEpisodeSession,
   endEpisodeSession,
+  episodeSelectionOwner,
   episodeSelectionScope,
   EpisodeSession,
   getEpisodePage,
   getEpisodeSession,
   isEpisodeSelectionCooldownExempt,
+  isEpisodeSelectionOwner,
   parseEpisodeButtonCommand,
   parseEpisodeNumber,
   parseEpisodePageAction,
@@ -37,6 +39,7 @@ const session = (overrides: Partial<CreateEpisodeSessionOptions> = {}): EpisodeS
     platform: 'bilibili',
     title: '测试番剧',
     mode: 'button',
+    ownerId: undefined,
     episodes: episodes(45),
     renderPage: async page => [{ type: 'image', file: `poster-${page}` }],
     compose: (poster, page) => [...poster, { type: 'text', text: `page ${page}` }],
@@ -150,6 +153,32 @@ describe('episodeSelectionScope', () => {
   })
 })
 
+describe('episodeSelectionOwner', () => {
+  it('字符串原样、数字转字符串', () => {
+    expect(episodeSelectionOwner({ user_id: 'bot:u1' })).toBe('bot:u1')
+    expect(episodeSelectionOwner({ user_id: 200 })).toBe('200')
+  })
+
+  it.each([undefined, null, ''])('user_id 为 %j → undefined', userId => {
+    expect(episodeSelectionOwner({ user_id: userId })).toBeUndefined()
+  })
+})
+
+describe('isEpisodeSelectionOwner', () => {
+  it('发起人相同 true、不同 false', () => {
+    const owned = session({ ownerId: 'bot:u1' })
+    expect(isEpisodeSelectionOwner(owned, { user_id: 'bot:u1' })).toBe(true)
+    expect(isEpisodeSelectionOwner(owned, { user_id: 'bot:u2' })).toBe(false)
+    expect(isEpisodeSelectionOwner(owned, {})).toBe(false)
+  })
+
+  it('会话没有发起人时谁都放行', () => {
+    const unowned = session()
+    expect(isEpisodeSelectionOwner(unowned, { user_id: 'anyone' })).toBe(true)
+    expect(isEpisodeSelectionOwner(unowned, {})).toBe(true)
+  })
+})
+
 describe('resolveSelectionMode', () => {
   it('只有 QQBot 群是按钮', () => {
     expect(resolveSelectionMode('QQBot', { isGroup: true })).toBe('button')
@@ -231,6 +260,24 @@ describe('会话表', () => {
     expect(getEpisodeSession(stale.token, SCOPE, now)).toBeUndefined()
   })
 
+  it('读别的会话时顺手清掉过期会话，连同它的海报', async () => {
+    const stale = session({ now: 0 })
+    await stale.buildReply(1)
+    expect(stale.posters.size).toBe(1)
+    const alive = session({ now: 100_000 })
+
+    expect(getEpisodeSession(alive.token, alive.scope, 120_001)).toBe(alive)
+    expect(getEpisodeSession(stale.token, stale.scope, 0)).toBeUndefined()
+    expect(stale.posters.size).toBe(0)
+  })
+
+  it('过期会话自己被读到时同样清掉海报', async () => {
+    const stale = session({ now: 0 })
+    await stale.buildReply(1)
+    expect(getEpisodeSession(stale.token, stale.scope, 120_000)).toBeUndefined()
+    expect(stale.posters.size).toBe(0)
+  })
+
   it('热重载 disposer 跑过后表为空', async () => {
     // 登记表挂在 globalThis 上、只在模块求值时登记一次，所以全文件只能在这一例里跑 runDisposers
     expect(listDisposers()).toContain('episodeSelection:sessions')
@@ -275,6 +322,7 @@ describe('isEpisodeSelectionCooldownExempt', () => {
       platform: 'bilibili',
       title: 't',
       mode: 'text',
+      ownerId: 'u',
       episodes: episodes(3),
       renderPage: async () => [],
       compose: poster => poster
@@ -354,14 +402,25 @@ describe('buildEpisodeKeyboardRows', () => {
     expect(rows[0]?.map(button => button.text)).toEqual(['1', '2', '3'])
   })
 
-  it('任何一页都不超过 5 行、任何按钮都没有 permission', () => {
-    const live = session({ episodes: episodes(45, true) })
+  it('任何一页都不超过 5 行；button + ownerId 时每个按钮（含输入按钮）都带 permission', () => {
+    const live = session({ episodes: episodes(45, true), ownerId: 'bot:u1' })
     for (const page of [1, 2, 3]) {
       const rows = buildEpisodeKeyboardRows(live, page)
       expect(rows.length).toBeLessThanOrEqual(5)
-      for (const button of rows.flat()) expect(button).not.toHaveProperty('permission')
+      expect(rows[0]?.[0]?.text).toBe('跳转到第x页')
+      for (const button of rows.flat()) expect(button.permission).toEqual(['bot:u1'])
     }
     expect(buildEpisodeKeyboardRows(live, 1)[1]?.[0]?.callback).toBe(`#kkk选集 ${live.token} 45`)
+  })
+
+  it('ownerId 为 undefined 或 text 模式时没有 permission 字段', () => {
+    const unowned = session({ episodes: episodes(45, true) })
+    const textMode = session({ episodes: episodes(45, true), mode: 'text', ownerId: 'bot:u1' })
+    for (const live of [unowned, textMode]) {
+      for (const page of [1, 2, 3]) {
+        for (const button of buildEpisodeKeyboardRows(live, page).flat()) expect(button).not.toHaveProperty('permission')
+      }
+    }
   })
 
   it('越界页返回空数组', () => {
@@ -387,6 +446,18 @@ describe('buildEpisodeSelectionText', () => {
     const single = buildEpisodeSelectionText(session({ mode: 'text', episodes: episodes(1) }), 1)
     expect(single).toContain('第 1 集')
     expect(single).not.toContain('上一页')
+  })
+
+  it('群会话有发起人时提示「仅发起人可操作」：按钮与文字模式都带', () => {
+    expect(buildEpisodeSelectionText(session({ ownerId: 'bot:u1' }), 1))
+      .toContain('点击下方按钮选集，也可以直接发送 第?集（120 秒内有效，仅发起人可操作）')
+    expect(buildEpisodeSelectionText(session({ mode: 'text', ownerId: 'bot:u1' }), 1))
+      .toContain('（120 秒内有效，仅发起人可操作）')
+  })
+
+  it('私聊会话与没有发起人的群会话不带「仅发起人」', () => {
+    expect(buildEpisodeSelectionText(session({ scope: 'bot:private:u', mode: 'text', ownerId: 'u' }), 1)).not.toContain('仅发起人')
+    expect(buildEpisodeSelectionText(session(), 1)).not.toContain('仅发起人')
   })
 
   it('越界页返回空串', () => {

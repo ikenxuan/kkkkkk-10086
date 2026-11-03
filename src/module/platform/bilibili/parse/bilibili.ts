@@ -2,6 +2,18 @@
 import { Base, Render, Config, Networks, mergeFile, Common, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent } from '@/module/utils/index'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { burnDanmaku } from '@/module/platform/common/danmaku'
+import {
+  buildEpisodeKeyboardRows,
+  buildEpisodeSelectionText,
+  createEpisodeSession,
+  EPISODE_SELECTION_PAGE_SIZE,
+  episodeSelectionOwner,
+  episodeSelectionScope,
+  parseEpisodeNumber,
+  resolveSelectionMode,
+  type EpisodeSession
+} from '@/module/platform/common/episode-selection'
+import { getSentMessageIds } from '@/module/utils/primitives/send-result'
 import { checkCk, genParams } from '@/module/platform/bilibili/gen-params'
 import { bilibiliComments } from './comments'
 import {
@@ -92,9 +104,9 @@ export class Bilibili extends Base {
 
   /**
    * @param iddata - getid 提取的资源 ID 数据
-   * @returns 实际发出内容时 succeeded；链接认得出来但没产出内容时 unresolved，由 runCoordinatedParse 翻成表情
+   * @returns 实际发出内容时 succeeded（番剧首解析的 value 是选集会话，交给 tools.ts 登记）；链接认得出来但没产出内容时 unresolved，由 runCoordinatedParse 翻成表情
    */
-  async parse (iddata: BilibiliIdData): Promise<ParseAttempt> {
+  async parse (iddata: BilibiliIdData): Promise<ParseAttempt<EpisodeSession | void>> {
     let sentContent = false
     let businessBranchStarted = false
     const originalReply = this.e.reply
@@ -118,9 +130,10 @@ export class Bilibili extends Base {
           break
         }
         case 'bangumi_video_info': {
-          const { outcome, sent } = await this.parseBangumiVideo(iddata, callReply)
+          const { outcome, sent, session } = await this.parseBangumiVideo(iddata, callReply)
           if (sent) sentContent = true
           if (outcome) return outcome
+          if (session) return parseSucceeded(session)
           break
         }
         case 'dynamic_info': {
@@ -372,65 +385,63 @@ export class Bilibili extends Base {
   }
 
   /**
-   * `bangumi_video_info` 分支：列出剧集、等用户选集、取流下载。
+   * `bangumi_video_info` 分支：首解析建选集会话并发第一张海报；带集号（选集进来的）时只取流下载。
    *
    * @param iddata - getid 提取的资源 ID 数据
    * @param callReply - `parse()` 包装前的原始 reply；进度提示走它，刻意不计入 sentContent
-   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示视频确实发出去了
+   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示视频或海报确实发出去了；`session` 是首解析建的选集会话，海报发送失败也照样带回
    */
-  private async parseBangumiVideo (iddata: BilibiliIdData, callReply: BilibiliEvent['reply']): Promise<{ outcome?: ParseAttempt, sent: boolean }> {
+  private async parseBangumiVideo (iddata: BilibiliIdData, callReply: BilibiliEvent['reply']): Promise<{ outcome?: ParseAttempt, sent: boolean, session?: EpisodeSession }> {
     let sentContent = false
     const videoInfo = await this.amagi.bilibili.fetchBangumiInfo({ [iddata.isEpid ? 'ep_id' : 'season_id']: iddata.realid }, buildAmagiRequestConfig()) as BangumiInfoResponse
     this.islogin = (await checkCk()).Status === 'isLogin'
     this.isVIP = (await checkCk()).isVIP
 
-    const msg = []
-
     if (!videoInfo.data) {
       kkkLogger.warn(videoInfo.message, `错误码: ${videoInfo.code}`)
       return { outcome: parseUnresolved(`番剧信息接口失败：${videoInfo.message}（错误码 ${videoInfo.code}）`), sent: sentContent }
     }
-    for (let i = 0; i < videoInfo.data.result.episodes.length; i++) {
-      const long_title = videoInfo.data.result.episodes[i]?.long_title || ''
-      const badge = videoInfo.data.result.episodes[i]?.badge || ''
-      const short_link = videoInfo.data.result.episodes[i]?.short_link || ''
-      msg.push([
-        `\n> ## 第${i + 1}集`,
-        `\n> 标题: ${long_title}`,
-        `\n> 类型: ${badge !== '预告' ? '正片' : '预告'}`,
-        `\n> 🔒 播放要求: ${badge === '预告' || badge === '' ? '暂无' : badge}`,
-        this.botadapter !== 'QQBot' ? `\n> 🔗 分享链接: [🔗点击查看](${short_link})\r\r` : ''
-      ])
+    const result = videoInfo.data.result
+    const sourceEpisodes = result.episodes ?? []
+    if (sourceEpisodes.length === 0) {
+      await this.e.reply('未获取到可解析的剧集，请稍后重试')
+      return { outcome: parseUnresolved('番剧没有可解析的剧集'), sent: false }
     }
-    const img = await Render('bilibili/bangumi', buildBangumiPayload(videoInfo.data.result))
-    await this.e.reply(
-      this.mkMsg(this.botadapter === 'QQBot' ? `# ${videoInfo.data.result.season_title}\n---\n${msg}\r\r---\n请在60秒内输入 第?集 选择集数` : img, [
-        { text: '第1集', callback: '第1集' },
-        { text: '第2集', callback: '第2集' },
-        { text: '第?集', input: '第' }
-      ])
-    )
-    let Episode
-    if (iddata?.Episode) {
-      Episode = iddata.Episode
-      if (/^[一二三四五六七八九十百千万]+$/.test(Episode)) {
-        Episode = Common.chineseToArabic(Episode).toString()
-      }
-      this.downloadfilename = sanitizeFilenameSegment(
-        videoInfo.data.result.episodes[Number(Episode) - 1]?.share_copy,
-        50,
-        ''
-      )
-      // 进度提示走包装前的原始 reply，不计入 sentContent
-      callReply(`收到请求，第${Episode}集\n${this.downloadfilename}\n正在下载中`)
-    } else {
-      kkkLogger.debug(Episode)
-      await this.e.reply('匹配内容失败，请重新发送链接再次解析')
-      return { sent: sentContent }
+    if (!iddata.Episode) {
+      const mode = resolveSelectionMode(this.botadapter, this.e)
+      const episodes = sourceEpisodes.map((item, index) => ({ episode: index + 1, target: String(item.ep_id) })).reverse()
+      // getid 给的 realid 带 ep 前缀；非 play 格式链接是字面量 'ep_id'，查不到就落第 1 页
+      const linkedEpId = iddata.isEpid ? String(iddata.realid).replace(/^ep/i, '') : undefined
+      const sourceIndex = linkedEpId === undefined ? -1 : sourceEpisodes.findIndex(item => String(item.ep_id) === linkedEpId)
+      const displayIndex = sourceIndex >= 0 ? sourceEpisodes.length - 1 - sourceIndex : -1
+      const initialPage = displayIndex >= 0 ? Math.floor(displayIndex / EPISODE_SELECTION_PAGE_SIZE) + 1 : 1
+      const session = createEpisodeSession({
+        scope: episodeSelectionScope(this.e),
+        platform: 'bilibili',
+        title: result.title,
+        mode,
+        ownerId: episodeSelectionOwner(this.e),
+        episodes,
+        renderPage: page => Render('bilibili/bangumi', buildBangumiPayload(result, { selectionMode: mode, posterPage: page })),
+        compose: (poster, page, s) => this.mkMsg([...poster, buildEpisodeSelectionText(s, page)], mode === 'button' ? buildEpisodeKeyboardRows(s, page) : [])
+      })
+      const sentAt = Date.now()
+      const res = await this.e.reply(await session.buildReply(initialPage))
+      session.recordMessage(getSentMessageIds(res), sentAt)
+      // 发送失败也保留会话（照上游）：用户随后发「第3集」仍能选上
+      return { sent: wasMessageSent(res), session }
     }
+    const episode = parseEpisodeNumber(iddata.Episode)
+    const info = episode === null ? undefined : sourceEpisodes[episode - 1]
+    if (episode === null || !info) {
+      return { outcome: parseUnresolved(`番剧没有第 ${iddata.Episode} 集`), sent: false }
+    }
+    this.downloadfilename = sanitizeFilenameSegment(info.share_copy, 50, '')
+    // 进度提示走包装前的原始 reply，不计入 sentContent
+    callReply(`收到请求，第${episode}集\n${this.downloadfilename}\n正在下载中`)
     const bangumidataBASEURL = bilibiliApiUrls.getBangumiStream({
-      cid: videoInfo.data.result.episodes[Number(Episode) - 1]?.cid || 0,
-      ep_id: videoInfo.data.result.episodes[Number(Episode) - 1]?.ep_id.toString() || ''
+      cid: info.cid || 0,
+      ep_id: info.ep_id.toString() || ''
     })
     const Params = await genParams(bangumidataBASEURL)
     if (!this.islogin) await this.e.reply('B站ck未配置或已失效，无法获取视频流，可尝试【#B站登录】以配置新ck')
@@ -438,11 +449,11 @@ export class Bilibili extends Base {
       url: bangumidataBASEURL + Params,
       headers: this.headers
     }).getData() as BangumiPlayResponse
-    if (videoInfo.data.result.episodes[Number(Episode) - 1]?.badge === '会员' && !this.isVIP) {
+    if (info.badge === '会员' && !this.isVIP) {
       kkkLogger.warn('该CK不是大会员，无法获取视频流')
       // 集号已认出、缺的是账号权限，表情传达不了「为什么」，所以这里额外回一句
       await this.e.reply('该集是大会员专享，当前B站账号不是大会员，无法获取视频流，可尝试【#B站登录】换一个大会员账号的ck')
-      return { outcome: parseUnresolved(`第${Episode}集 badge=会员，当前ck不是大会员，拿不到视频流: ${videoInfo.data.result.season_title}`), sent: sentContent }
+      return { outcome: parseUnresolved(`第${episode}集 badge=会员，当前ck不是大会员，拿不到视频流: ${videoInfo.data.result.season_title}`), sent: sentContent }
     }
     if (Config.bilibili.videoQuality === 0) {
       const simplify = dedupeBilibiliVideoStreams(playUrlData.result.dash.video)

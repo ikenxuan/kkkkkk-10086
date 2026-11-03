@@ -15,6 +15,7 @@ const doubles = vi.hoisted(() => ({
   getXiaohongshuID: vi.fn<typeof getXiaohongshuID>(),
   recordParse: vi.fn(),
   bilibiliResources: vi.fn(),
+  bilibiliAction: vi.fn(),
   kuaishouEvents: vi.fn(),
   kuaishouGetData: vi.fn(),
   kuaishouAction: vi.fn(),
@@ -85,7 +86,7 @@ vi.mock('../../src/module/platform/bilibili/index', () => ({
 
     async parse (data: unknown): Promise<ParseAttempt<unknown>> {
       doubles.bilibiliResources('resources', data)
-      return parseSucceeded()
+      return (await doubles.bilibiliAction(data)) ?? parseSucceeded()
     }
   }
 }))
@@ -96,6 +97,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { kkkTools: KkkTools } = await import('../../src/apps/tools')
+const { createEpisodeSession, episodeSelectionOwner, episodeSelectionScope } = await import('../../src/module/platform/common/episode-selection')
 
 const KUAISHOU_LINK = 'https://v.kuaishou.com/AbC123'
 const BILIBILI_LINK = 'https://www.bilibili.com/video/BV1xx411c7mD'
@@ -120,6 +122,7 @@ describe('tools 平台路由回归', () => {
     vi.clearAllMocks()
     doubles.kuaishouAction.mockReset()
     doubles.getReplyMessage.mockReset()
+    doubles.bilibiliAction.mockReset()
     doubles.kuaishouGetData.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
     doubles.getKuaishouID.mockResolvedValue(parseSucceeded({ type: 'one_work', photoId: 'photo-1', P: '快手' }))
     doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
@@ -172,6 +175,17 @@ describe('tools 平台路由回归', () => {
       self_id: 'bot',
       reply: vi.fn()
     }
+    // 首解析返回真会话（scope 与发起人从事件算）：_bilibili 只有拿到 EpisodeSession 才登记上下文
+    doubles.bilibiliAction.mockResolvedValueOnce(parseSucceeded(createEpisodeSession({
+      scope: episodeSelectionScope(parseEvent),
+      platform: 'bilibili',
+      title: '测试番剧',
+      mode: 'text',
+      ownerId: episodeSelectionOwner(parseEvent),
+      episodes: Array.from({ length: 12 }, (_, index) => ({ episode: 12 - index, target: String(1012 - index) })),
+      renderPage: async page => [`poster-${page}`],
+      compose: poster => poster
+    })))
     await Object.assign(new KkkTools(), { e: parseEvent })._bilibili(parseEvent)
     doubles.bilibiliResources.mockClear()
 
@@ -217,6 +231,7 @@ describe('tools 链接派发', () => {
     doubles.kuaishouAction.mockReset()
     doubles.getReplyMessage.mockReset()
     doubles.hasQuoteSignal.mockReset()
+    doubles.bilibiliAction.mockReset()
     doubles.kuaishouGetData.mockResolvedValue({ VideoData: {}, CommentData: {}, EmojiData: {} })
     doubles.getKuaishouID.mockResolvedValue(parseSucceeded({ type: 'one_work', photoId: 'photo-1', P: '快手' }))
     doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))

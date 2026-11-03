@@ -333,29 +333,6 @@ class Tools {
     return event.msg || ''
   }
 
-  chineseToArabic (chineseNumber: string): number {
-    const numbers: Record<string, number> = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
-    const units: Record<string, number> = { 十: 10, 百: 100, 千: 1000, 万: 10000, 亿: 100000000 }
-    let result = 0
-    let temp = 0
-    let unit = 1
-    for (let i = chineseNumber.length - 1; i >= 0; i--) {
-      const char = chineseNumber[i]
-      if (!char) continue
-      if (char in units) {
-        unit = units[char] ?? 1
-        if (unit >= 10000) {
-          result += temp * unit
-          temp = 0
-        }
-      } else if (char in numbers) {
-        temp += (numbers[char] ?? 0) * (unit > 1 ? unit : 1)
-        unit = 1
-      }
-    }
-    return result + temp
-  }
-
   calculateBitrate (targetSizeMB: number, duration: number): number {
     return (targetSizeMB * 1024 * 1024 * 8) / duration / 1024
   }

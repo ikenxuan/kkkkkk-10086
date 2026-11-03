@@ -43,10 +43,11 @@ export interface BilibiliConstructorData extends Partial<BilibiliResourceIdData>
 /**
  * 解析路径上的事件。
  *
- * 与 `BaseEvent` 的唯一区别是 `reply` 必填 —— 这条路径由命令触发，宿主一定注入了它，
- * `parse()` 开头还要把它换成计数用的包装。
+ * 与 `BaseEvent` 相比 `reply` 必填 —— 这条路径由命令触发，宿主一定注入了它，
+ * `parse()` 开头还要把它换成计数用的包装。另带三个可选 id：番剧建选集会话要拿 scope 和发起人，
+ * QQBot-Plugin 给的是字符串、ICQQ 是数字。
  */
-export type BilibiliEvent = BaseEvent & Required<Pick<BaseEvent, 'reply'>>
+export type BilibiliEvent = BaseEvent & Required<Pick<BaseEvent, 'reply'>> & Partial<Record<'self_id' | 'group_id' | 'user_id', string | number>>
 
 export interface BilibiliDash {
   video?: Array<BilibiliVideoStream & { base_url: string }>

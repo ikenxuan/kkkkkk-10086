@@ -146,6 +146,7 @@ describe('real host loader episode-selection button cooldown', () => {
     platform: 'bilibili',
     title: '集成测试番剧',
     mode: 'button',
+    ownerId: undefined,
     episodes: [{ episode: 3, target: 'ep3' }],
     renderPage: async () => [],
     compose: poster => poster

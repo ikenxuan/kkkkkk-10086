@@ -1,10 +1,13 @@
+import { EPISODE_SELECTION_PAGE_SIZE, EPISODE_SELECTION_TTL_SECONDS, type EpisodeSelectionMode } from '@/module/platform/common/episode-selection'
 import type { BangumiInfoData } from '@/module/platform/bilibili/types'
 
 /**
  * 组装 `bilibili/bangumi` 契约要的完整数据。不标返回类型，让 Render 调用点拿契约校验字面量形状。
  * Link / newEP / seasonID / Copyright / length 模板没有消费者，照实填、不造数据。
+ * @param result 番剧信息接口的 `result`
+ * @param options `selectionMode` 决定海报上的操作提示，`posterPage` 是这张海报画第几页（从 1 起）
  */
-export const buildBangumiPayload = (result: BangumiInfoData) => {
+export const buildBangumiPayload = (result: BangumiInfoData, options: { selectionMode: EpisodeSelectionMode, posterPage: number }) => {
   const stat = result.stat ?? {}
   return {
     mainCover: result.cover ?? '',
@@ -52,6 +55,10 @@ export const buildBangumiPayload = (result: BangumiInfoData) => {
         text: episode.badge_info?.text ?? episode.badge ?? ''
       }
     })).reverse(),
-    length: (result.episodes ?? []).length
+    length: (result.episodes ?? []).length,
+    timeoutSeconds: EPISODE_SELECTION_TTL_SECONDS,
+    selectionMode: options.selectionMode,
+    posterPage: options.posterPage,
+    posterPageSize: EPISODE_SELECTION_PAGE_SIZE
   }
 }

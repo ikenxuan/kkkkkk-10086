@@ -42,6 +42,8 @@ export interface EpisodeButton {
   callback?: string
   input?: string
   send?: boolean
+  /** QQBot-Plugin `adapter/build.js:189-198` 转成 `type 0 + specify_user_ids` 并剥掉 `${self_id}${sep}` 前缀，所以直接放事件里的 `user_id` 原值 */
+  permission?: string[]
 }
 
 /** 会话里用到的事件字段；loader 补丁在 checkLimit 时调，`isGroup` 还没挂，只能看 `group_id` */
@@ -56,6 +58,8 @@ export interface CreateEpisodeSessionOptions {
   platform: EpisodeSelectionPlatform
   title: string
   mode: EpisodeSelectionMode
+  /** 发起人，取自 {@link episodeSelectionOwner}；`undefined` 表示不限制（同上游 `!session.ownerId`）。故意必填：生产方漏传在编译期报错，而不是静默变成谁都能选 */
+  ownerId: string | undefined
   /** 展示顺序（最新在前） */
   episodes: EpisodeEntry[]
   /** 渲染某一页海报；返回 `false`（截图失败）不入缓存 */
@@ -88,6 +92,7 @@ export class EpisodeSession {
     readonly title: string,
     readonly episodes: readonly EpisodeEntry[],
     readonly mode: EpisodeSelectionMode,
+    readonly ownerId: string | undefined,
     public expiresAt: number,
     private readonly renderPage: CreateEpisodeSessionOptions['renderPage'],
     private readonly compose: CreateEpisodeSessionOptions['compose']
@@ -227,6 +232,23 @@ export const episodeSelectionScope = (e: ScopeEvent): string =>
     : `${String(e.self_id)}:private:${String(e.user_id)}`
 
 /**
+ * 选集发起人。建会话与比对都走它：QQBot-Plugin 的 `user_id` 是字符串、ICQQ 是数字，统一成字符串才能比。
+ * @param e 消息事件；只读 `user_id`
+ * @returns `user_id` 为 undefined / null / 空串时返回 undefined（会话不限制发起人）
+ */
+export const episodeSelectionOwner = (e: ScopeEvent): string | undefined =>
+  e.user_id === undefined || e.user_id === null || e.user_id === '' ? undefined : String(e.user_id)
+
+/**
+ * 这条消息的发送者能不能操作会话。会话 `ownerId` 为 undefined（建会话时拿不到 `user_id`）时谁都放行，同上游 `!ownerId`。
+ * @param session 会话
+ * @param e 消息事件；只读 `user_id`
+ * @returns 不限制发起人或发送者就是发起人时 true
+ */
+export const isEpisodeSelectionOwner = (session: EpisodeSession, e: ScopeEvent): boolean =>
+  session.ownerId === undefined || session.ownerId === episodeSelectionOwner(e)
+
+/**
  * 只在 QQBot 群挂按钮。私聊不挂（偏离上游）：私聊设不了按群上下文，点击只能靠「回调 operator_id = 私聊 openid」这个没实测的前提。
  * @param botadapter `Base#botadapter`
  * @param e 消息事件
@@ -242,6 +264,15 @@ const createToken = (): string => {
   }
 }
 
+/** 删过期会话并清它的海报：会话的渲染闭包和海报 Buffer 不能等到下一次首解析才放 */
+const sweepExpiredSessions = (now: number): void => {
+  for (const [token, session] of sessions) {
+    if (session.expiresAt > now) continue
+    sessions.delete(token)
+    session.posters.clear()
+  }
+}
+
 /**
  * 建会话并登记进会话表；顺手清过期项，满了删最旧的。必须在发海报之前建：按钮数据里要带 token。
  * @param options 会话内容与渲染闭包
@@ -249,9 +280,7 @@ const createToken = (): string => {
  */
 export const createEpisodeSession = (options: CreateEpisodeSessionOptions): EpisodeSession => {
   const now = options.now ?? Date.now()
-  for (const [token, session] of sessions) {
-    if (session.expiresAt <= now) sessions.delete(token)
-  }
+  sweepExpiredSessions(now)
   if (sessions.size >= MAX_SESSIONS) {
     const oldest = sessions.keys().next().value
     if (oldest !== undefined) sessions.delete(oldest)
@@ -263,6 +292,7 @@ export const createEpisodeSession = (options: CreateEpisodeSessionOptions): Epis
     options.title,
     options.episodes,
     options.mode,
+    options.ownerId,
     now + EPISODE_SELECTION_TTL_SECONDS * 1000,
     options.renderPage,
     options.compose
@@ -272,19 +302,16 @@ export const createEpisodeSession = (options: CreateEpisodeSessionOptions): Epis
 }
 
 /**
- * 读活会话。
+ * 读活会话，顺手清掉所有过期项（连同海报）。
  * @param token 按钮数据里的 token
  * @param scope 本条消息的 {@link episodeSelectionScope}
  * @param now 测试注入用的当前时间
- * @returns 未知、已结束、过期（顺手删掉）或 scope 不符都返回 undefined
+ * @returns 未知、已结束、过期或 scope 不符都返回 undefined
  */
 export const getEpisodeSession = (token: string, scope: string, now = Date.now()): EpisodeSession | undefined => {
+  sweepExpiredSessions(now)
   const session = sessions.get(token)
   if (!session || session.ended || session.scope !== scope) return undefined
-  if (session.expiresAt <= now) {
-    sessions.delete(token)
-    return undefined
-  }
   return session
 }
 
@@ -362,7 +389,8 @@ export const getEpisodePage = (episodes: readonly EpisodeEntry[], page: number, 
 
 /**
  * 生成 QQBot 键盘行（纯对象，交给 `Base#mkbutton` 时每个子数组是一行）。
- * 翻页按钮带绝对页码：旧消息上的按钮点下去也不会相对错位。不带 `permission`：同群任何人都可点。
+ * 翻页按钮带绝对页码：旧消息上的按钮点下去也不会相对错位。
+ * 每个按钮都带原生 `permission`（同上游），旁人在客户端就点不动；只在 button 模式加，button 只出现在 QQBot 群，QQ 私聊加了反而点不动。
  * @param session 会话
  * @param page 当前页
  * @returns 越界返回空数组
@@ -371,17 +399,19 @@ export const buildEpisodeKeyboardRows = (session: EpisodeSession, page: number):
   const data = getEpisodePage(session.episodes, page)
   if (!data) return []
   const command = `#kkk选集 ${session.token}`
+  const permission = session.mode === 'button' && session.ownerId !== undefined ? { permission: [session.ownerId] } : {}
   const rows: EpisodeButton[][] = []
-  if (data.pageCount > 1) rows.push([{ text: '跳转到第x页', input: `${command} page:`, send: false }])
+  if (data.pageCount > 1) rows.push([{ text: '跳转到第x页', input: `${command} page:`, send: false, ...permission }])
   for (let index = 0; index < data.items.length; index += BUTTONS_PER_ROW) {
     rows.push(data.items.slice(index, index + BUTTONS_PER_ROW).map(item => ({
       text: String(item.episode),
-      callback: `${command} ${item.episode}`
+      callback: `${command} ${item.episode}`,
+      ...permission
     })))
   }
   const navigation: EpisodeButton[] = []
-  if (data.page > 1) navigation.push({ text: '上一页', callback: `${command} page:${data.page - 1}` })
-  if (data.page < data.pageCount) navigation.push({ text: '下一页', callback: `${command} page:${data.page + 1}` })
+  if (data.page > 1) navigation.push({ text: '上一页', callback: `${command} page:${data.page - 1}`, ...permission })
+  if (data.page < data.pageCount) navigation.push({ text: '下一页', callback: `${command} page:${data.page + 1}`, ...permission })
   if (navigation.length > 0) rows.push(navigation)
   return rows
 }
@@ -399,9 +429,12 @@ export const buildEpisodeSelectionText = (session: EpisodeSession, page: number)
     ? `第 ${data.firstEpisode} 集`
     : `第 ${data.firstEpisode}–${data.lastEpisode} 集`
   const paging = data.pageCount > 1 ? '，发送 上一页 / 下一页 / 第?页 翻页' : ''
+  // scope 格式由本文件的 episodeSelectionScope 自持，私聊只有本人，不必提示
+  const ownerOnly = session.ownerId !== undefined && session.scope.includes(':group:') ? '，仅发起人可操作' : ''
+  const validity = `（${EPISODE_SELECTION_TTL_SECONDS} 秒内有效${ownerOnly}）`
   const hint = session.mode === 'button'
-    ? `点击下方按钮选集，也可以直接发送 第?集（${EPISODE_SELECTION_TTL_SECONDS} 秒内有效）`
-    : `发送 第?集 选集${paging}（${EPISODE_SELECTION_TTL_SECONDS} 秒内有效）`
+    ? `点击下方按钮选集，也可以直接发送 第?集${validity}`
+    : `发送 第?集 选集${paging}${validity}`
   return `《${session.title}》\n${range}（共 ${session.episodes.length} 集）· 第 ${data.page}/${data.pageCount} 页\n${hint}`
 }
 
