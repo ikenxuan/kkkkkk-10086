@@ -95,6 +95,11 @@ export interface SlowSpeedGuard {
   sample: (input: SlowSpeedSample) => SlowSpeedVerdict
   /** 重启下载后重新计时 */
   reset: (now: number) => void
+  /**
+   * 背压期间推进基线：这段时间源侧被暂停，字节不动而网络可能很好，既不计速率也不累计时长；
+   * 已累计的 `slowForMs` 不清，慢线路叠上慢盘时慢的那部分仍要攒得到 `sustainMs`。
+   */
+  skip: (now: number, downloadedBytes: number) => void
 }
 
 const NOT_TRIGGERED = (bytesPerSecond: number, slowForMs: number): SlowSpeedVerdict => ({
@@ -167,6 +172,12 @@ export const createSlowSpeedGuard = (options: SlowSpeedGuardOptions): SlowSpeedG
 
       latched = true
       return { triggered: true, bytesPerSecond, slowForMs }
+    },
+    skip: (now: number, downloadedBytes: number): void => {
+      // 首次采样之前还没有上一格可推进，硬推等于凭空造一个起点
+      if (startedAt < 0) return
+      lastAt = now
+      lastBytes = downloadedBytes
     }
   }
 }

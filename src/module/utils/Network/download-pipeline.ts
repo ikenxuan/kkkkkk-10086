@@ -367,6 +367,11 @@ export const attemptDownloadStream = async (
     if (slowGuard) {
       slowGuard.reset(Date.now())
       slowCheckInterval = setInterval(() => {
+        // 本地盘排不空写缓冲时源侧被暂停，这期间字节不动、网络却可能是好的，算进去就是把慢盘判成慢节点
+        if (writer.writableNeedDrain) {
+          slowGuard.skip(Date.now(), downloadedBytes)
+          return
+        }
         const verdict = slowGuard.sample({ downloadedBytes, totalBytes, now: Date.now() })
         if (!verdict.triggered) return
         const reason = createSlowDownloadError(verdict.bytesPerSecond, normalized.slowGuard.floorBytesPerSecond)

@@ -240,6 +240,98 @@ describe('时间没走的采样', () => {
   })
 })
 
+describe('背压期间跳过采样', () => {
+  /**
+   * 把时间轴显式摆出来：每一格自己给时刻与累计字节，好把背压那一段单独切出去。
+   * 窗口按小尺寸建（零点宽限、不豁免收尾），这样几格就能走到判定。
+   */
+  const timeline = (sustainMs = DEFAULT_SUSTAIN_MS) => {
+    const guard = createSlowSpeedGuard({
+      floorBytesPerSecond: FLOOR,
+      graceMs: 0,
+      sustainMs,
+      minRemainingBytes: 0
+    })
+    let now = T0
+    let downloadedBytes = 0
+    guard.reset(now)
+    return {
+      /** 推一格采样 */
+      sample: (stepMs: number, bytes: number): SlowSpeedVerdict => {
+        now += stepMs
+        downloadedBytes += bytes
+        return guard.sample({ downloadedBytes, totalBytes: -1, now })
+      },
+      /** 推一格背压：时钟照走，速率与时长都不进判定 */
+      hold: (stepMs: number, bytes = 0): void => {
+        now += stepMs
+        downloadedBytes += bytes
+        guard.skip(now, downloadedBytes)
+      }
+    }
+  }
+
+  it('背压区间不计入累计时长', () => {
+    const line = timeline()
+    expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).slowForMs).toBe(SAMPLE_INTERVAL_MS)
+    expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).slowForMs).toBe(SAMPLE_INTERVAL_MS * 2)
+
+    // 盘排不空写缓冲的 56 秒：字节一个没动，网络那头可能一直在等我们
+    line.hold(56_000)
+
+    // 冻结的一毫秒都不进账，只多出紧接这一格自己的 2 秒
+    expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).slowForMs).toBe(SAMPLE_INTERVAL_MS * 3)
+
+    // 反例：同一条时间轴不调 skip，那 56 秒照旧算进累计，直接越过 sustain 判定
+    const control = timeline()
+    control.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
+    control.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
+    expect(control.sample(56_000, 0).triggered).toBe(true)
+  })
+
+  it('skip 推进基线，冻结期的字节不摊进后面的窗口', () => {
+    const line = timeline()
+    line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
+    // skip 时报的累计字节比上一格大得多：基线真被推进的话，这段增量不该再出现在后面的窗口里
+    line.hold(SAMPLE_INTERVAL_MS, SLOW_STEP * 100)
+
+    const next = line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
+
+    // 基线没推进时这里会按 100 格 ÷ 4 秒算出远在地板速之上的速率，累计跟着被清零
+    expect(next.bytesPerSecond).toBe(SLOW_STEP / (SAMPLE_INTERVAL_MS / 1000))
+    expect(next.slowForMs).toBe(SAMPLE_INTERVAL_MS * 2)
+  })
+
+  it('skip 不动 latched，判过的守卫不再开口', () => {
+    const line = timeline(SAMPLE_INTERVAL_MS * 2)
+    expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).triggered).toBe(false)
+    expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).triggered).toBe(true)
+
+    line.hold(30_000)
+
+    // 调用方拿到判定就去掐连接了，这期间进来的采样一律闭嘴，否则同一次低速会被反复掐
+    expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)).toEqual({
+      triggered: false,
+      bytesPerSecond: 0,
+      slowForMs: SAMPLE_INTERVAL_MS * 2
+    })
+  })
+
+  it('建基线之前 skip 是空操作', () => {
+    const guard = createSlowSpeedGuard({ floorBytesPerSecond: FLOOR, graceMs: 0, minRemainingBytes: 0 })
+
+    // 没 reset()、也没有过任何采样时没有上一格可推进
+    guard.skip(T0 + 60_000, SLOW_STEP * 5)
+
+    // 第一次采样照常建基线：这 60 秒既不产出速率也不累计时长
+    expect(guard.sample({ downloadedBytes: SLOW_STEP * 5, totalBytes: -1, now: T0 + 60_000 })).toEqual({
+      triggered: false,
+      bytesPerSecond: 0,
+      slowForMs: 0
+    })
+  })
+})
+
 describe('收尾豁免', () => {
   it('剩余量不足 MIN_REMAINING_BYTES 时不动手', () => {
     const guard = createSlowSpeedGuard({ floorBytesPerSecond: FLOOR })
