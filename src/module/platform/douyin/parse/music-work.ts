@@ -6,15 +6,10 @@ import { fetchDouyinMusicDetail, fetchDouyinMusicPlayUrl, getDouyinMusicianName,
 import { getUploadRecordEvent, narrowApiResponse } from './content-guard'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { firstUrl } from '@/module/utils/primitives/record'
-import type { AmagiFetchers } from '@/module/utils/primitives/types'
-import type { DouyinConstructorData, DouyinRuntimeEvent, MusicResponse, UserInfoResponse } from '@/module/platform/douyin/types'
+import type { DouyinConstructorData, DouyinParseBranchIo, MusicResponse, UserInfoResponse } from '@/module/platform/douyin/types'
 
-/** 原声支线从 DouYin 实例借走的能力，只传这几样，免得 douyin.ts 与本模块互相 import */
-export interface DouyinMusicWorkIo {
-  amagi: AmagiFetchers
-  e: DouyinRuntimeEvent
-  send: (...args: Parameters<DouyinRuntimeEvent['reply']>) => Promise<unknown>
-  mkMsg: (msg: unknown, btns?: unknown[]) => unknown[]
+/** 原声支线额外要 finish 收口：没发出任何东西时回落成未解析 */
+export interface DouyinMusicWorkIo extends DouyinParseBranchIo {
   finish: <T> (value?: T) => ParseAttempt<T | undefined>
 }
 

@@ -182,6 +182,7 @@ describe('tools 平台路由回归', () => {
       title: '测试番剧',
       mode: 'text',
       ownerId: episodeSelectionOwner(parseEvent),
+      forceBurnDanmaku: false,
       episodes: Array.from({ length: 12 }, (_, index) => ({ episode: 12 - index, target: String(1012 - index) })),
       renderPage: async page => [`poster-${page}`],
       compose: poster => poster
@@ -196,7 +197,7 @@ describe('tools 平台路由回归', () => {
       'constructor',
       expect.objectContaining({ group_id: 100, user_id: 200 }),
       { ...bangumi, Episode: '12' },
-      undefined
+      { forceBurnDanmaku: false }
     )
     expect(doubles.bilibiliResources).toHaveBeenNthCalledWith(
       2,

@@ -40,6 +40,7 @@ const session = (overrides: Partial<CreateEpisodeSessionOptions> = {}): EpisodeS
     title: '测试番剧',
     mode: 'button',
     ownerId: undefined,
+    forceBurnDanmaku: false,
     episodes: episodes(45),
     renderPage: async page => [{ type: 'image', file: `poster-${page}` }],
     compose: (poster, page) => [...poster, { type: 'text', text: `page ${page}` }],
@@ -197,6 +198,11 @@ describe('会话表', () => {
     expect(session().token).toMatch(/^[A-Za-z0-9_-]{8}$/)
   })
 
+  it('forceBurnDanmaku 原样挂到会话上，选中那集沿用它', () => {
+    expect(session({ forceBurnDanmaku: true }).forceBurnDanmaku).toBe(true)
+    expect(session().forceBurnDanmaku).toBe(false)
+  })
+
   it('scope 不符、已结束、过期都读不到；过期那次顺手删掉表项', () => {
     const now = 1_000_000
     const live = session({ now })
@@ -323,6 +329,7 @@ describe('isEpisodeSelectionCooldownExempt', () => {
       title: 't',
       mode: 'text',
       ownerId: 'u',
+      forceBurnDanmaku: false,
       episodes: episodes(3),
       renderPage: async () => [],
       compose: poster => poster
@@ -462,6 +469,21 @@ describe('buildEpisodeSelectionText', () => {
 
   it('越界页返回空串', () => {
     expect(buildEpisodeSelectionText(session(), 0)).toBe('')
+  })
+
+  it('接口总集数比列出的多：写明共几集、已列出几集', () => {
+    expect(buildEpisodeSelectionText(session({ episodes: episodes(200, true), totalEpisodes: 1006 }), 1))
+      .toContain('（共 1006 集，已列出 200 集）')
+  })
+
+  // 只断「共 200 集」不够：多写了「已列出 200 集」的文字也包含它
+  it('总集数等于列出数或没传：只写共几集', () => {
+    const equal = buildEpisodeSelectionText(session({ episodes: episodes(200, true), totalEpisodes: 200 }), 1)
+    expect(equal).toContain('（共 200 集）')
+    expect(equal).not.toContain('已列出')
+    const omitted = buildEpisodeSelectionText(session({ episodes: episodes(200, true) }), 1)
+    expect(omitted).toContain('（共 200 集）')
+    expect(omitted).not.toContain('已列出')
   })
 })
 

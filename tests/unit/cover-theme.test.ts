@@ -24,7 +24,8 @@ const {
   decodePngToPixels,
   getCoverUrl,
   buildProxyImageUrl,
-  resolveRenderTheme
+  resolveRenderTheme,
+  SMART_THEME_PATHS
 } = await import('../../src/module/utils/render/cover-theme')
 
 const crc32 = (buf: Buffer): number => {
@@ -103,6 +104,11 @@ describe('getCoverUrl', () => {
     expect(getCoverUrl('douyin/image-work', {
       image_list: { images: [{ url: '' }, { url: 'https://a/i.jpg' }] }
     })).toBe('https://a/i.jpg')
+    expect(getCoverUrl('douyin/mix', { image_url: 'https://a/m.jpg' })).toBe('https://a/m.jpg')
+  })
+
+  it('lists douyin/mix as a smart-theme route', () => {
+    expect(SMART_THEME_PATHS.has('douyin/mix')).toBe(true)
   })
 
   it('returns an empty string for unknown routes or malformed data', () => {

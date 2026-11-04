@@ -421,6 +421,7 @@ export class Bilibili extends Base {
         title: result.title,
         mode,
         ownerId: episodeSelectionOwner(this.e),
+        forceBurnDanmaku: this.forceBurnDanmaku,
         episodes,
         renderPage: page => Render('bilibili/bangumi', buildBangumiPayload(result, { selectionMode: mode, posterPage: page })),
         compose: (poster, page, s) => this.mkMsg([...poster, buildEpisodeSelectionText(s, page)], mode === 'button' ? buildEpisodeKeyboardRows(s, page) : [])

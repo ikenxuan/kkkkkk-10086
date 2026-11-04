@@ -111,7 +111,7 @@ interface PlatformParser {
  */
 const SELECTION_CONTEXT = 'kkkSelection'
 
-type PendingSelection = { platform: 'episode', session: EpisodeSession } | { platform: 'douyin', videos: DouyinSelectionVideo[] } | { platform: 'bili-card', items: CardCandidate[], options: ParseOptions }
+type PendingSelection = { platform: 'episode', session: EpisodeSession } | { platform: 'douyin', videos: DouyinSelectionVideo[], forceBurnDanmaku: boolean } | { platform: 'bili-card', items: CardCandidate[], options: ParseOptions }
 
 // 键用 setContext 存进宿主 stateArr 的那个原事件对象，蹭宿主超时回收、不用自己计时；热重载后本表为空而 stateArr 还在，处理器要 finish 掉那种孤儿上下文。
 const pendingSelections = new WeakMap<object, PendingSelection>()
@@ -674,13 +674,15 @@ export class kkkTools extends plugin<'message'> {
     const idAttempt = await getDouyinID(link)
     if (isParseUnresolved(idAttempt)) return idAttempt
     const iddata = idAttempt.value
-    const douyin = new DouYin(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false })
+    const forceBurnDanmaku = options.forceBurnDanmaku ?? false
+    const douyin = new DouYin(e, iddata, { forceBurnDanmaku })
     const result = await douyin.parse(iddata)
     if (isParseUnresolved(result)) return result
+    if (result.value instanceof EpisodeSession) return this.offerEpisodeSession(result.value)
     if (isDouyinSelectionResult(result.value)) {
       const offer = new PendingSelectionOffer(
         result.value.timeoutSeconds,
-        { platform: 'douyin', videos: result.value.videos }
+        { platform: 'douyin', videos: result.value.videos, forceBurnDanmaku }
       )
       this.registerPendingSelection(offer)
       await recordParseStatistics(e, 'douyin', { workType: douyin.workType, durationMs: Date.now() - startedAt })
@@ -789,7 +791,7 @@ export class kkkTools extends plugin<'message'> {
     }
     this.finish(SELECTION_CONTEXT)
     pendingSelections.delete(original)
-    return await this.selectDouyinWork(e, target)
+    return await this.selectDouyinWork(e, target, pending.forceBurnDanmaku, '抖音主页作品选择解析')
   }
 
   /**
@@ -873,13 +875,13 @@ export class kkkTools extends plugin<'message'> {
         kkkLogger.debug(`[选集] 会话 ${session.token} 没有登记番剧来源，忽略这次选集`)
         return true
       }
-      return await this.selectBilibiliEpisode(e, stored, episode)
+      return await this.selectBilibiliEpisode(e, stored, episode, session.forceBurnDanmaku)
     }
     await e.reply?.(`收到请求，第${episode}集\n${(entry.label || session.title).replace(/\s+/g, ' ').trim()}\n正在解析中`)
-    return await this.selectDouyinWork(e, { aweme_id: entry.target })
+    return await this.selectDouyinWork(e, { aweme_id: entry.target }, session.forceBurnDanmaku, '抖音合集选集解析')
   }
 
-  private async selectDouyinWork (e: CommandEvent, target: DouyinSelectionVideo): Promise<boolean> {
+  private async selectDouyinWork (e: CommandEvent, target: DouyinSelectionVideo, forceBurnDanmaku: boolean, businessName: string): Promise<boolean> {
     const iddata = {
       type: 'one_work',
       aweme_id: target.aweme_id
@@ -888,10 +890,10 @@ export class kkkTools extends plugin<'message'> {
     await this.runCoordinatedParse(
       e,
       'douyin',
-      '抖音主页作品选择解析',
+      businessName,
       async event => {
         const startedAt = Date.now()
-        const douyin = new DouYin(event, iddata, {})
+        const douyin = new DouYin(event, iddata, { forceBurnDanmaku })
         const result = await douyin.parse(iddata)
         if (isParseUnresolved(result)) return result
         await recordParseStatistics(event, 'douyin', { workType: douyin.workType, durationMs: Date.now() - startedAt })
@@ -931,15 +933,23 @@ export class kkkTools extends plugin<'message'> {
     const result = await bilibili.parse(iddata)
     // 没解析出内容就不记统计、也不留选集：那两件事都是「这次真解析出了一个作品」的后果
     if (isParseUnresolved(result)) return result
-    // 番剧首解析只发了海报，统计留给真正选中的那一集
     if (result.value instanceof EpisodeSession) {
       bilibiliEpisodeOrigins.set(result.value, iddata)
-      const offer = new PendingSelectionOffer(EPISODE_SELECTION_TTL_SECONDS, { platform: 'episode', session: result.value })
-      this.registerPendingSelection(offer)
-      return parseSucceeded(offer)
+      return this.offerEpisodeSession(result.value)
     }
     await recordParseStatistics(e, 'bilibili', { workType: bilibili.workType, durationMs: Date.now() - startedAt })
     return result
+  }
+
+  /**
+   * 首解析只发了选集海报：登记会话，统计留给真正选中的那一集。
+   * @param session 平台处理器交回的选集会话
+   * @returns 交给协调器转给每个调用者的待选集
+   */
+  private offerEpisodeSession (session: EpisodeSession): ParseAttempt<PendingSelectionOffer> {
+    const offer = new PendingSelectionOffer(EPISODE_SELECTION_TTL_SECONDS, { platform: 'episode', session })
+    this.registerPendingSelection(offer)
+    return parseSucceeded(offer)
   }
 
   /**
@@ -1035,9 +1045,10 @@ export class kkkTools extends plugin<'message'> {
    * @param e 用户发「第N集」的那条事件
    * @param stored 解析番剧时存下的完整 ID 数据
    * @param episode 真实集号（1 起）
+   * @param forceBurnDanmaku 首解析带进会话的强制烧弹幕标记
    * @returns 处理结果
    */
-  private async selectBilibiliEpisode (e: CommandEvent, stored: BilibiliIdData, episode: number): Promise<boolean> {
+  private async selectBilibiliEpisode (e: CommandEvent, stored: BilibiliIdData, episode: number, forceBurnDanmaku: boolean): Promise<boolean> {
     const value = String(episode)
     const iddata: BilibiliIdData = { ...stored, Episode: value }
     // parse 向上抛，这里必须兜住，否则异常漏进宿主派发层——既拿不到错误卡片，也绕过本插件的日志上下文采集；走协调器还顺带拿到并发队列、去重和表情回应。
@@ -1047,7 +1058,7 @@ export class kkkTools extends plugin<'message'> {
       'B站番剧选集解析',
       async event => {
         const startedAt = Date.now()
-        const bilibili = new Bilibili(event, iddata)
+        const bilibili = new Bilibili(event, iddata, { forceBurnDanmaku })
         const result = await bilibili.parse(iddata)
         if (isParseUnresolved(result)) return result
         await recordParseStatistics(event, 'bilibili', { workType: bilibili.workType, durationMs: Date.now() - startedAt })

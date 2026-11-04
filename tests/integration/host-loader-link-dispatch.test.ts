@@ -147,6 +147,7 @@ describe('real host loader episode-selection button cooldown', () => {
     title: '集成测试番剧',
     mode: 'button',
     ownerId: undefined,
+    forceBurnDanmaku: false,
     episodes: [{ episode: 3, target: 'ep3' }],
     renderPage: async () => [],
     compose: poster => poster

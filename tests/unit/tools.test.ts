@@ -289,7 +289,7 @@ describe('kkkTools episode selection state', () => {
   /** 会话用真模块建，scope 与发起人都从事件算，与 handler 的比对同源 */
   const createSelectionSession = (
     event: SelectionEvent,
-    options: { mode?: 'text' | 'button', platform?: 'bilibili' | 'douyin-mix', episodes?: EpisodeEntry[], title?: string } = {}
+    options: { mode?: 'text' | 'button', platform?: 'bilibili' | 'douyin-mix', episodes?: EpisodeEntry[], title?: string, forceBurnDanmaku?: boolean } = {}
   ) => {
     const renderPage = vi.fn(async (page: number): Promise<unknown[] | false> => [`poster-${page}`])
     const compose = vi.fn((poster: unknown[]) => poster)
@@ -299,6 +299,7 @@ describe('kkkTools episode selection state', () => {
       title: options.title ?? '测试番剧',
       mode: options.mode ?? 'text',
       ownerId: episodeSelectionOwner(event),
+      forceBurnDanmaku: options.forceBurnDanmaku ?? false,
       episodes: options.episodes ?? EPISODES,
       renderPage,
       compose
@@ -307,7 +308,7 @@ describe('kkkTools episode selection state', () => {
   }
 
   /** 走 `_bilibili` 首解析：登记槽与番剧来源，parse 替身返回真会话 */
-  const primeEpisodeSelection = async (event: SelectionEvent, options: { mode?: 'text' | 'button' } = {}) => {
+  const primeEpisodeSelection = async (event: SelectionEvent, options: { mode?: 'text' | 'button', forceBurnDanmaku?: boolean } = {}) => {
     getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
     const created = createSelectionSession(event, options)
     bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded(created.session))
@@ -780,18 +781,64 @@ describe('kkkTools episode selection state', () => {
     expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: 'aweme-2' })
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
   })
+
+  it('抖音合集首解析：按 user 设一次 120 秒静默上下文、不记统计；发「第3集」走 one_work 并记一次统计', async () => {
+    const setContext = vi.spyOn(PluginContextDouble.prototype, 'setContext')
+    // 直接调 _douyin 而不经 dispatchLinks：协调器那条路会在 submit 外再登记一次上下文
+    const owner = { ...createEvent('owner'), msg: 'https://www.douyin.com/collection/7620377442435205166' }
+    const { session } = createSelectionSession(owner, { platform: 'douyin-mix', title: '测试合集' })
+    getDouyinIDMock.mockResolvedValueOnce(parseSucceeded({ type: 'mix_work', mix_id: '7620377442435205166' }))
+    douyinResourcesMock.mockResolvedValueOnce(parseSucceeded(session))
+    await createApp(owner)._douyin(owner)
+
+    expect(setContext).toHaveBeenCalledExactlyOnceWith('kkkSelection', false, 120, '')
+    expect(recordParseMock).not.toHaveBeenCalled()
+    setContext.mockRestore()
+
+    const pick = { ...createEvent('owner'), msg: '第3集' }
+    await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
+    expect(pick.reply).toHaveBeenCalledWith('收到请求，第3集\n测试合集\n正在解析中')
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' })
+    expect(recordParseMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [true, [false, true]],
+    [false, [false, false]]
+  ] as const)('番剧会话 forceBurnDanmaku=%s：B站解析器构造序列的烧弹幕标记是 %j', async (burn, expected) => {
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    await primeEpisodeSelection(owner, { forceBurnDanmaku: burn })
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第3集' })).resolves.toBe(true)
+
+    expect(vi.mocked(parserConstructors.bilibili).mock.calls.map(call => call[2]?.forceBurnDanmaku)).toEqual(expected)
+  })
+
+  it.each([
+    [true, [true]],
+    [false, [false]]
+  ] as const)('抖音合集会话 forceBurnDanmaku=%s：抖音解析器构造序列的烧弹幕标记是 %j', async (burn, expected) => {
+    const owner = { ...createButtonEvent('owner', BILIBILI_LINK, { callback: false }), msg: BILIBILI_LINK }
+    await primeEpisodeSelection(owner, { mode: 'button' })
+    const { session } = createSelectionSession(owner, { mode: 'button', platform: 'douyin-mix', forceBurnDanmaku: burn })
+
+    await expect(dispatchWithContext(ToolsApp, createButtonEvent('owner', `#kkk选集 ${session.token} 3`))).resolves.toBe(true)
+
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' })
+    expect(vi.mocked(parserConstructors.douyin).mock.calls.map(call => call[2]?.forceBurnDanmaku)).toEqual(expected)
+  })
 })
 
 describe('kkkTools douyin work selection', () => {
   const HOME_LINK = 'https://www.douyin.com/user/aaa'
-  const primeSelection = async (owner: ReturnType<typeof createEvent>, awemeIds: string[]): Promise<void> => {
+  const primeSelection = async (owner: ReturnType<typeof createEvent>, awemeIds: string[], options?: { forceBurnDanmaku?: boolean }): Promise<void> => {
     getDouyinIDMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'aaa' }))
     douyinResourcesMock.mockResolvedValueOnce(parseSucceeded({
       type: 'douyin_user_selection',
       timeoutSeconds: 30,
       videos: awemeIds.map(aweme_id => ({ aweme_id }))
     }))
-    await createApp(owner)._douyin(owner)
+    await createApp(owner)._douyin(owner, options)
   }
 
   it('回序号命中：finish 上下文并按真实 aweme_id 解析', async () => {
@@ -827,6 +874,19 @@ describe('kkkTools douyin work selection', () => {
     expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
     expect(owner.reply).not.toHaveBeenCalled()
     await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '1' })).resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['#弹幕解析 首解析', { forceBurnDanmaku: true }, [true, true]],
+    ['不传 options', undefined, [false, false]]
+  ] as const)('%s：回 #2 时抖音解析器构造序列的烧弹幕标记照首解析', async (_name, options, expected) => {
+    const owner = { ...createEvent('owner'), msg: HOME_LINK }
+    await primeSelection(owner, ['111', '222'], options)
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '#2' })).resolves.toBe(true)
+
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '222' })
+    expect(vi.mocked(parserConstructors.douyin).mock.calls.map(call => call[2]?.forceBurnDanmaku)).toEqual(expected)
   })
 })
 

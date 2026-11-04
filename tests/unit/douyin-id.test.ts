@@ -119,6 +119,21 @@ describe('getDouyinID link patterns', () => {
       name: 'a lip-sync trends link carrying music_id in the query',
       longLink: 'https://www.iesdouyin.com/share/trends/?music_id=7610344979031821066&trends_id=7635599546831388715&utm_source=copy',
       expected: { type: 'music_work', music_id: '7610344979031821066' }
+    },
+    {
+      name: 'a playlet share link',
+      longLink: 'https://www.iesdouyin.com/share/playlet/detail/7663512469906425856/?schema_type=43&object_id=7663512469906425856&from_ssr=1',
+      expected: { type: 'mix_work', mix_id: '7663512469906425856' }
+    },
+    {
+      name: 'a mix share link',
+      longLink: 'https://www.iesdouyin.com/share/mix/detail/7620377442435205166/?schema_type=24&object_id=7620377442435205166&from_ssr=1',
+      expected: { type: 'mix_work', mix_id: '7620377442435205166' }
+    },
+    {
+      name: 'a desktop collection link',
+      longLink: 'https://www.douyin.com/collection/7620377442435205166?previous_page=app_code_link',
+      expected: { type: 'mix_work', mix_id: '7620377442435205166' }
     }
   ]
 
@@ -197,6 +212,15 @@ describe('getDouyinID link patterns', () => {
     expect(await getDouyinID('https://v.douyin.com/share')).toStrictEqual({
       outcome: 'succeeded',
       value: { type: 'one_work', aweme_id: '111' }
+    })
+  })
+
+  it('matches the mix pattern before the modal pattern', async () => {
+    getLongLink.mockResolvedValue('https://www.douyin.com/collection/7620377442435205166?modal_id=7600000000000000001')
+
+    expect(await getDouyinID('https://v.douyin.com/share')).toStrictEqual({
+      outcome: 'succeeded',
+      value: { type: 'mix_work', mix_id: '7620377442435205166' }
     })
   })
 

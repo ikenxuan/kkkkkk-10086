@@ -9,11 +9,11 @@ import type { DouyinDataType, DouyinIdData } from './getid'
 import type { DouyinAweme as WorkTypeDouyinAweme, DouyinLiveImageVideo } from './work-type'
 import type { DouyinFilterPushItem } from '@/module/db/douyin'
 import type { Base, UploadRecord } from '@/module/utils/index'
-import type { BaseEvent } from '@/module/utils/primitives/types'
+import type { AmagiFetchers, BaseEvent } from '@/module/utils/primitives/types'
 import type { RawTextExtra } from '@/module/utils/template-contracts'
 import type { DouyinPushType } from '@/types/database'
 import type { MessageEvent } from '@/types/message'
-import type { DyEmojiList } from '@ikenxuan/amagi'
+import type { AmagiMeta, DyEmojiList } from '@ikenxuan/amagi'
 
 // ==================== 来自 douyin.ts ====================
 
@@ -183,6 +183,14 @@ export type DouyinRuntimeEvent = DouyinEvent & Required<Pick<BaseEvent, 'reply'>
 
 export type DouyinConstructorData = Omit<DouyinIdData, 'type'> & { type: string }
 
+/** 解析支线从 DouYin 实例借走的能力，只传这几样，免得 douyin.ts 与支线模块互相 import */
+export interface DouyinParseBranchIo {
+  amagi: AmagiFetchers
+  e: DouyinRuntimeEvent
+  send: (...args: Parameters<DouyinRuntimeEvent['reply']>) => Promise<unknown>
+  mkMsg: (msg: unknown, btns?: unknown[]) => unknown[]
+}
+
 export interface RawDouyinComment {
   cid?: string
   aweme_id?: string
@@ -252,6 +260,28 @@ export interface UserVideoListResponse {
 
 export interface MusicResponse {
   data: { music_info: DouyinMusicInfo }
+}
+
+/** 合集作品列表，只声明合集支线读到的字段 */
+export interface DouyinMixResponse {
+  data: {
+    /** 缺了按空列表走，落到「获取合集作品列表失败」而不是 TypeError */
+    aweme_list?: Array<{
+      aweme_id: string
+      desc: string
+      mix_info: {
+        mix_name: string
+        cover_url: { url_list: string[] }
+        /** total_episode 不在 amagi 声明里（索引签名是 any），写成 unknown 逼使用方收窄 */
+        statis: { current_episode: number, updated_to_episode: number, total_episode?: unknown }
+      }
+      author: { nickname: string, avatar_thumb: { url_list: string[] }, short_id: string, unique_id: string, follower_count: number, custom_verify: string, enterprise_verify_reason: string }
+      statistics: { play_count: number, digg_count: number, collect_count: number }
+      video: { duration: number, cover?: { url_list?: string[] }, origin_cover?: { url_list?: string[] } }
+    }>
+  }
+  /** 后续页失败时 amagi 仍回成功信封、data 只有已取到的几页，失败原因挂在这里 */
+  meta?: Pick<AmagiMeta, 'incomplete'>
 }
 
 export interface DanmakuResponse {

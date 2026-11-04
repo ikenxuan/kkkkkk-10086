@@ -3,12 +3,14 @@ import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import { hasDouyinContent, narrowApiResponse } from './content-guard'
 import { runDouyinMusicWork } from './music-work'
+import { runDouyinMixWork } from './mix-work'
 import { runDouyinOneWork } from './one-work'
 import { buildDouyinLiveHeadline, buildDouyinLivePayload, listDouyinLiveStreams } from '@/module/platform/douyin/shared/live'
 import { resolveDouyinLiveRoom } from './live-room'
 import { getDouyinWorkCoverUrl, isDouyinVideo } from '@/module/platform/douyin/work-type'
 import { buildLiveStreamForward } from '@/module/platform/common/live-stream-forward'
 import type { DouyinDataType } from '@/module/platform/douyin/getid'
+import type { EpisodeSession } from '@/module/platform/common/episode-selection'
 import type { ParseWorkType } from '@/types/database'
 import type { DouyinConstructorData, DouyinEvent, DouyinResourceType, DouyinRuntimeEvent, UserInfoResponse, UserVideoListResponse } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
@@ -23,6 +25,7 @@ const isDouyinDataType = (value: string): value is DouyinDataType => [
   'liveroom_def',
   'emoji_list',
   'music_work',
+  'mix_work',
   'suggest_words',
   'search_info',
   'undefined'
@@ -63,7 +66,7 @@ export class DouYin extends Base {
     type: 'douyin_user_selection'
     timeoutSeconds: number
     videos: Array<{ aweme_id: string, title: string, index: number }>
-  } | undefined>> {
+  } | EpisodeSession | undefined>> {
     try {
       if (this.type === 'undefined') return parseUnresolved('无法识别的抖音链接，getid 判为 type: undefined（原始链接见 [抖音链接] 那条 warn）')
       let outputCount = 0
@@ -159,6 +162,18 @@ export class DouYin extends Base {
               title: item.title,
               index: item.index
             }))
+          })
+        }
+        case 'mix_work': {
+          // 合集与番剧同是「先选集再解析」，口径沿用番剧；首解析不记统计，这个值实际不落库
+          this.workType = 'bangumi'
+          return await runDouyinMixWork(data, {
+            amagi: this.amagi,
+            e: this.e,
+            send,
+            mkMsg: (msg, btns) => this.mkMsg(msg, btns),
+            botadapter: this.botadapter,
+            forceBurnDanmaku: this.forceBurnDanmaku
           })
         }
         case 'music_work': {

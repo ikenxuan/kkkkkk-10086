@@ -4,7 +4,7 @@ import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/uti
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 抖音数据类型 */
-export type DouyinDataType = 'one_work' | 'work_comments' | 'user_mix_videos' | 'user_dynamic' | 'user_profile' | 'live_room_detail' | 'liveroom_def' | 'emoji_list' | 'music_work' | 'suggest_words' | 'search_info' | 'undefined'
+export type DouyinDataType = 'one_work' | 'work_comments' | 'user_mix_videos' | 'user_dynamic' | 'user_profile' | 'live_room_detail' | 'liveroom_def' | 'emoji_list' | 'music_work' | 'mix_work' | 'suggest_words' | 'search_info' | 'undefined'
 
 /** 抖音链接解析结果 */
 export interface DouyinIdData {
@@ -15,10 +15,15 @@ export interface DouyinIdData {
   sec_uid?: string
   room_id?: string
   music_id?: string
+  /** 合集 ID，短剧与普通合集共用 */
+  mix_id?: string
 }
 
 /** 链接模式匹配表项：[类型名称, 匹配函数, 提取函数] */
 type UrlPattern = [string, (url: string) => boolean, (url: string) => DouyinIdData]
+
+/** 合集链接：短剧 302 到 /share/playlet/detail/<id>/，普通合集 302 到 /share/mix/detail/<id>/，非移动端 UA 再跳到 www.douyin.com/collection/<id> */
+const MIX_PATH = /\/(?:share\/(?:playlet|mix)\/detail|collection)\/(\d+)/
 
 /**
  * 短链展开前的主机校验：下面两跳请求都会跟随重定向，不拦的话消息里伪装成抖音链接的内网地址也会被请求（SSRF）。
@@ -88,6 +93,8 @@ export const getDouyinID = async (url: string, log = true): Promise<ParseAttempt
           }
         }
       ],
+      // 网页端合集页带 modal_id，排在 modal 之后会被当成单个作品
+      ['mix', url => MIX_PATH.test(url), url => ({ type: 'mix_work', mix_id: MIX_PATH.exec(url)?.[1] })],
       [
         'work',
         url => /(?:video|article|note)\/\d+/.test(url),

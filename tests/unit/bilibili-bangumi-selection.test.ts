@@ -112,13 +112,17 @@ interface ButtonSegment { type: 'button', rows: Array<Array<{ callback?: string,
 const isButtonSegment = (value: unknown): value is ButtonSegment =>
   typeof value === 'object' && value !== null && (value as { type?: unknown }).type === 'button'
 
-const subject = (options: { event: Record<string, unknown>, adapter: string, episodes: unknown[], reply?: ReturnType<typeof vi.fn> }) => {
+const subject = (options: { event: Record<string, unknown>, adapter: string, episodes: unknown[], reply?: ReturnType<typeof vi.fn>, forceBurnDanmaku?: boolean }) => {
   const reply = options.reply ?? vi.fn(async () => ({ message_id: 'm1' }))
   const fetchBangumiInfo = vi.fn(async () => ({
     data: { result: { episodes: options.episodes, season_id: 1, season_title: '测试番剧', title: '测试番剧', stat: {}, new_ep: {} } }
   }))
   // Bilibili 自己的 botadapter getter 读 e.bot.adapter；mkMsg 要保留第二参的按钮，否则按钮断言写不出来
-  const instance = new Bilibili({ ...options.event, bot: { adapter: options.adapter }, reply } as never, { type: 'bangumi_video_info' })
+  const instance = new Bilibili(
+    { ...options.event, bot: { adapter: options.adapter }, reply } as never,
+    { type: 'bangumi_video_info' },
+    options.forceBurnDanmaku === undefined ? undefined : { forceBurnDanmaku: options.forceBurnDanmaku }
+  )
   Object.assign(instance, {
     amagi: { bilibili: { fetchBangumiInfo } },
     mkMsg: (msg: unknown[], rows: unknown[] = []) => rows.length > 0 ? [...msg, { type: 'button', rows }] : msg
@@ -167,6 +171,18 @@ describe('番剧首解析', () => {
     expect(reply.mock.calls.flat().join('\n')).not.toContain('匹配内容失败')
     expect(session.ownerId).toBe('30001')
     expect(session.mode).toBe('text')
+  })
+
+  it('#强制烧弹幕 构造的实例：会话带上 forceBurnDanmaku，选中那集沿用', async () => {
+    const { instance } = subject({ event: ICQQ_GROUP, adapter: 'ICQQ', episodes: sourceEpisodes(3), forceBurnDanmaku: true })
+
+    expect(sessionOf(await instance.parse({ type: 'bangumi_video_info', realid: '1' })).forceBurnDanmaku).toBe(true)
+  })
+
+  it('不传 options：会话的 forceBurnDanmaku 是 false', async () => {
+    const { instance } = subject({ event: ICQQ_GROUP, adapter: 'ICQQ', episodes: sourceEpisodes(3) })
+
+    expect(sessionOf(await instance.parse({ type: 'bangumi_video_info', realid: '1' })).forceBurnDanmaku).toBe(false)
   })
 })
 

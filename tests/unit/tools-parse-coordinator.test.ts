@@ -320,12 +320,16 @@ const fingerprintsOf = (identities: readonly ParseJobIdentity[]): string[] =>
 
 describe('kkkTools bilibili episode selection coordination', () => {
   /** 共 45 集 = 3 页，展示顺序最新在前；会话用真模块建，scope 与发起人都从事件算，与 handler 的比对同源 */
-  const createBangumiSession = (event: Parameters<typeof episodeSelectionScope>[0]): EpisodeSession => createEpisodeSession({
+  const createBangumiSession = (
+    event: Parameters<typeof episodeSelectionScope>[0],
+    platform: 'bilibili' | 'douyin-mix' = 'bilibili'
+  ): EpisodeSession => createEpisodeSession({
     scope: episodeSelectionScope(event),
-    platform: 'bilibili',
+    platform,
     title: '测试番剧',
     mode: 'text',
     ownerId: episodeSelectionOwner(event),
+    forceBurnDanmaku: false,
     episodes: Array.from({ length: 45 }, (_, index) => ({ episode: 45 - index, target: String(1045 - index) })),
     renderPage: async page => [`poster-${page}`],
     compose: poster => poster
@@ -642,6 +646,63 @@ describe('kkkTools bilibili episode selection coordination', () => {
     await expect(pickEpisode(createEvent({ msg: '第3集', group_id: 10008, user_id: 33, message_id: 'pick-3' }))).resolves.toBe(true)
     expect(reactionStates.get('pick-3')).toEqual(['queued', 'processing', 'succeeded'])
   })
+
+  /** 抖音合集首解析：getDouyinID 给出 mix_work，parse 交回 douyin-mix 会话，经 _douyin 登记进宿主上下文 */
+  const primeDouyinMixSelection = async (tools: InstanceType<typeof kkkTools>, event: never): Promise<EpisodeSession> => {
+    const session = createBangumiSession(event, 'douyin-mix')
+    getDouyinIdMock.mockResolvedValueOnce(parseSucceeded({ type: 'mix_work', mix_id: '7620377442435205166' }))
+    douyinResourcesMock.mockResolvedValueOnce(parseSucceeded(session))
+    tools.e = event
+    await tools.douyin(event)
+    return session
+  }
+
+  it('表情（抖音合集）：文字「下一页」成功是 queued→processing→succeeded', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    const session = await primeDouyinMixSelection(
+      tools,
+      createEvent({ msg: 'https://www.douyin.com/collection/7620377442435205166', group_id: 10009, user_id: 34, message_id: 'mix-prime-flip' })
+    )
+    reactionStates.clear()
+
+    await expect(pickEpisode(sentEvent({ msg: '下一页', group_id: 10009, user_id: 34, message_id: 'mix-flip-text' }))).resolves.toBe(true)
+    expect(session.page).toBe(2)
+    expect(reactionStates.get('mix-flip-text')).toEqual(['queued', 'processing', 'succeeded'])
+  })
+
+  it('表情（抖音合集）：「第9页」「第99集」是 queued→processing→failed，「哈哈」没有条目', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    await primeDouyinMixSelection(
+      tools,
+      createEvent({ msg: 'https://www.douyin.com/collection/7620377442435205166', group_id: 10010, user_id: 35, message_id: 'mix-prime-fail' })
+    )
+    reactionStates.clear()
+
+    await expect(pickEpisode(createEvent({ msg: '第9页', group_id: 10010, user_id: 35, message_id: 'mix-page-9' }))).resolves.toBe(true)
+    expect(reactionStates.get('mix-page-9')).toEqual(['queued', 'processing', 'failed'])
+
+    await expect(pickEpisode(createEvent({ msg: '第99集', group_id: 10010, user_id: 35, message_id: 'mix-episode-99' }))).resolves.toBe(true)
+    expect(reactionStates.get('mix-episode-99')).toEqual(['queued', 'processing', 'failed'])
+
+    await expect(pickEpisode(createEvent({ msg: '哈哈', group_id: 10010, user_id: 35, message_id: 'mix-chat' }))).resolves.toBe('continue')
+    expect(reactionStates.has('mix-chat')).toBe(false)
+  })
+
+  it('抖音合集选中一集：交给协调器的业务名是「抖音合集选集解析」', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    await primeDouyinMixSelection(
+      tools,
+      createEvent({ msg: 'https://www.douyin.com/collection/7620377442435205166', group_id: 10011, user_id: 36, message_id: 'mix-prime-name' })
+    )
+    wrapWithErrorHandlerMock.mockClear()
+    douyinResourcesMock.mockResolvedValueOnce(parseSucceeded())
+
+    await expect(pickEpisode(sentEvent({ msg: '第3集', group_id: 10011, user_id: 36, message_id: 'mix-pick-name' }))).resolves.toBe(true)
+
+    expect(wrapWithErrorHandlerMock).toHaveBeenCalledOnce()
+    expect(wrapWithErrorHandlerMock.mock.calls[0]?.[1]).toMatchObject({ businessName: '抖音合集选集解析', platform: 'douyin' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' })
+  })
 })
 
 describe('kkkTools douyin work selection coordination', () => {
@@ -748,6 +809,23 @@ describe('kkkTools douyin work selection coordination', () => {
     }
 
     await expect(Promise.all([winner, duplicate])).resolves.toEqual([true, true])
+  })
+
+  it('主页回序号：交给协调器的业务名是「抖音主页作品选择解析」', async () => {
+    const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
+    await primeDouyinSelection(
+      tools,
+      createEvent({ msg: 'https://www.douyin.com/user/ddd', group_id: 20003, user_id: 6, message_id: 'dy-prime-name' }),
+      ['777', '888']
+    )
+    wrapWithErrorHandlerMock.mockClear()
+    douyinResourcesMock.mockResolvedValueOnce(parseSucceeded())
+
+    await expect(pickWork(createEvent({ msg: '2', group_id: 20003, user_id: 6, message_id: 'dy-pick-name' }))).resolves.toBe(true)
+
+    expect(wrapWithErrorHandlerMock).toHaveBeenCalledOnce()
+    expect(wrapWithErrorHandlerMock.mock.calls[0]?.[1]).toMatchObject({ businessName: '抖音主页作品选择解析', platform: 'douyin' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '888' })
   })
 })
 

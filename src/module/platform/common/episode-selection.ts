@@ -60,6 +60,10 @@ export interface CreateEpisodeSessionOptions {
   mode: EpisodeSelectionMode
   /** 发起人，取自 {@link episodeSelectionOwner}；`undefined` 表示不限制（同上游 `!session.ownerId`）。故意必填：生产方漏传在编译期报错，而不是静默变成谁都能选 */
   ownerId: string | undefined
+  /** 选中那集要不要强制烧弹幕，沿用首解析的标记；必填的理由同 `ownerId` */
+  forceBurnDanmaku: boolean
+  /** 接口给的计划或已更新总集数，比列出的多时提示文字写明「已列出」 */
+  totalEpisodes?: number
   /** 展示顺序（最新在前） */
   episodes: EpisodeEntry[]
   /** 渲染某一页海报；返回 `false`（截图失败）不入缓存 */
@@ -93,6 +97,8 @@ export class EpisodeSession {
     readonly episodes: readonly EpisodeEntry[],
     readonly mode: EpisodeSelectionMode,
     readonly ownerId: string | undefined,
+    readonly forceBurnDanmaku: boolean,
+    readonly totalEpisodes: number | undefined,
     public expiresAt: number,
     private readonly renderPage: CreateEpisodeSessionOptions['renderPage'],
     private readonly compose: CreateEpisodeSessionOptions['compose']
@@ -293,6 +299,8 @@ export const createEpisodeSession = (options: CreateEpisodeSessionOptions): Epis
     options.episodes,
     options.mode,
     options.ownerId,
+    options.forceBurnDanmaku,
+    options.totalEpisodes,
     now + EPISODE_SELECTION_TTL_SECONDS * 1000,
     options.renderPage,
     options.compose
@@ -435,7 +443,10 @@ export const buildEpisodeSelectionText = (session: EpisodeSession, page: number)
   const hint = session.mode === 'button'
     ? `点击下方按钮选集，也可以直接发送 第?集${validity}`
     : `发送 第?集 选集${paging}${validity}`
-  return `《${session.title}》\n${range}（共 ${session.episodes.length} 集）· 第 ${data.page}/${data.pageCount} 页\n${hint}`
+  const count = session.totalEpisodes !== undefined && session.totalEpisodes > session.episodes.length
+    ? `（共 ${session.totalEpisodes} 集，已列出 ${session.episodes.length} 集）`
+    : `（共 ${session.episodes.length} 集）`
+  return `《${session.title}》\n${range}${count}· 第 ${data.page}/${data.pageCount} 页\n${hint}`
 }
 
 /**
