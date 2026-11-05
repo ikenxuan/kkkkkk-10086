@@ -41,7 +41,7 @@ interface SettingEntry {
   aliases?: string[]
   /** 新旧同义键里的另外那些，写入时一并落盘 */
   mirrors?: string[]
-  /** 改完要重启 Bot 才生效：值在加载期读死，或只在启动时用一次（rule[] 快照、构造期的 cron、只起一次的 API 服务） */
+  /** 改完要重启 Bot 才生效：只在启动时用一次（只起一次的 API 服务） */
   restart?: true
 }
 
@@ -54,13 +54,13 @@ interface SettingEntry {
  */
 const SETTING_ENTRIES: readonly SettingEntry[] = [
   { field: 'app.videoTool', name: '视频解析工具总开关', description: '只关自动识别，#解析/#kkk解析/#弹幕解析 + 链接照旧按各平台开关解析', icon: 'power', mirrors: ['app.videotool'] },
-  { field: 'app.defaulttool', name: '默认解析', description: '以最高优先级识别链接，抢在其它插件之前', icon: 'zap', restart: true },
-  { field: 'app.priority', name: '自定义优先级', description: '「默认解析」关闭后才生效，数值越小越先响应', icon: 'order', aliases: ['优先级'], restart: true },
+  { field: 'app.defaulttool', name: '默认解析', description: '以最高优先级识别链接，抢在其它插件之前', icon: 'zap' },
+  { field: 'app.priority', name: '自定义优先级', description: '「默认解析」关闭后才生效，数值越小越先响应', icon: 'order', aliases: ['优先级'] },
   { field: 'app.parseTip', name: '解析提示', description: '开始解析前先发一句「检测到链接，开始解析」', icon: 'tip' },
-  { field: 'app.parseConcurrency', name: '解析并发数', description: '同时进行的解析任务数，建议保持默认 2 路', icon: 'parallel', restart: true },
+  { field: 'app.parseConcurrency', name: '解析并发数', description: '同时进行的解析任务数，建议保持默认 2 路', icon: 'parallel' },
   { field: 'app.EmojiReply', name: '表情回应', description: '给触发解析的消息贴表情，适配器或平台不支持时关掉', icon: 'emoji' },
-  { field: 'app.removeCache', name: '缓存删除', description: '自动删除下载到本地的视频缓存；关掉要留意硬盘容量', icon: 'trash', restart: true },
-  { field: 'app.updateCheck', name: '自动检查更新', description: '每 6 小时检查一次，有新版本私聊主人推送更新日志', icon: 'update', restart: true },
+  { field: 'app.removeCache', name: '缓存删除', description: '自动删除下载到本地的视频缓存；关掉要留意硬盘容量', icon: 'trash' },
+  { field: 'app.updateCheck', name: '自动检查更新', description: '每 6 小时检查一次，有新版本私聊主人推送更新日志', icon: 'update' },
   { field: 'app.sendforwardmsg', name: '发送合并转发消息', description: '解析结果用合并转发发送，多用于抖音', icon: 'forward' },
   { field: 'app.Theme', name: '渲染主题', description: '评论图、推送图等渲染图片用的主题', icon: 'theme' },
   { field: 'app.renderScale', name: '渲染精度', description: '越高越清晰，图片也越大、渲染与发送更慢，建议 100', icon: 'scale' },
@@ -77,7 +77,7 @@ const SETTING_ENTRIES: readonly SettingEntry[] = [
   { field: 'douyin.videoQuality', name: '抖音画质偏好', description: '目标档装不下时先降档，需「抖音自动分辨率」打开', icon: 'quality' },
   { field: 'douyin.maxAutoVideoSize', name: '抖音自动画质大小', description: '画质偏好为「自动」时的体积上限，填 0 不设限', icon: 'size' },
   { field: 'douyin.textMode', name: '抖音文本模式', description: '开启后直接输出文本，关闭则渲染成图片', icon: 'text' },
-  { field: 'douyin.push.switch', name: '抖音推送', description: '定时检查订阅账号的新作品并推送到群', icon: 'bell', aliases: ['抖音推送开关'], restart: true },
+  { field: 'douyin.push.switch', name: '抖音推送', description: '定时检查订阅账号的新作品并推送到群', icon: 'bell', aliases: ['抖音推送开关'] },
   { field: 'douyin.push.parsedynamic', name: '抖音推送解析', description: '推送图之外一并发送新作品的视频', icon: 'video' },
   { field: 'douyin.push.log', name: '抖音推送日志', description: '打印定时推送任务的日志', icon: 'log' },
   { field: 'douyin.push.pushVideoQuality', name: '抖音推送画质', description: '推送单独的画质偏好，需「抖音推送解析」打开', icon: 'quality' },
@@ -92,7 +92,7 @@ const SETTING_ENTRIES: readonly SettingEntry[] = [
   { field: 'bilibili.maxAutoVideoSize', name: 'B站自动画质大小', description: '画质偏好为「自动」时的体积上限，填 0 不设限', icon: 'size' },
   { field: 'bilibili.videoInfoMode', name: 'B站视频信息形式', description: '视频简介以文本还是图片的形式返回', icon: 'info' },
   { field: 'bilibili.imageLayout', name: 'B站图文动态布局', description: '图文动态里有多张图时的排版方式', icon: 'layout' },
-  { field: 'bilibili.push.switch', name: 'B站推送', description: '定时检查订阅 UP 主的新动态并推送到群', icon: 'bell', aliases: ['B站推送开关'], restart: true },
+  { field: 'bilibili.push.switch', name: 'B站推送', description: '定时检查订阅 UP 主的新动态并推送到群', icon: 'bell', aliases: ['B站推送开关'] },
   { field: 'bilibili.push.parsedynamic', name: 'B站推送解析', description: '新动态是视频时，与推送图一同发送视频', icon: 'video' },
   { field: 'bilibili.push.log', name: 'B站推送日志', description: '打印定时推送任务的日志', icon: 'log' },
   { field: 'bilibili.push.pushVideoQuality', name: 'B站推送画质', description: '推送单独的画质偏好，需「B站推送解析」打开', icon: 'quality' },
@@ -145,8 +145,8 @@ export type SettingFile = keyof typeof GROUP_TITLES
  * 免得清单改了这里还挂着旧名单。
  */
 const GROUP_NOTES: Partial<Record<SettingFile, string>> = {
-  // 路由正则在 apps/tools.ts 加载期按开关过滤进 rule[]，关掉则靠 supported-links.ts 的 isEnabled 实时拦下
-  app: '总开关与各平台解析开关：关掉立即生效，打开要重启 Bot 才会重新认链接。',
+  // 路由正则在 apps/tools.ts 加载期按开关过滤进 rule[]：关掉靠 supported-links.ts 的 isEnabled 实时拦下，打开要等 Config.watch 触发 scheduleConfigRebuild 重建 rule[]
+  app: '总开关与各平台解析开关：关掉立即生效，打开后几秒内自动重建命令表。',
   douyin: '自动画质大小与上传配置里的「视频拦截阈值」同时生效，谁更严以谁为准。推送列表用「#设置抖音推送 + 抖音号」配置。',
   bilibili: '720P60 起需要登录，1080P+ 起需要大会员。自动画质大小与「视频拦截阈值」谁更严以谁为准。推送列表用「#设置B站推送 + 用户UID」配置。',
   upload: '想发 100MB 以上的视频，要打开「使用文件上传」并让「群文件上传阈值」保持 100 左右。「触发压缩阈值」兼作压缩目标体积，别跟着拦截阈值一起调大。',

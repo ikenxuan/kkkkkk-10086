@@ -40,6 +40,23 @@ export const wasMessageSent = (status: unknown): boolean => {
 }
 
 /**
+ * 给每个主人各发一条，互不连累。
+ *
+ * Miao 的 Bot 没有 `sendMasterMsg`，只能逐个 `pickFriend`；串行 await 时第一个主人不是好友（reject）或发送挂住，
+ * 后面的主人就收不到。所以并发发出、各自收口。
+ * @param targets 主人号列表（宿主 `cfg.masterQQ`）
+ * @param send 发给一个主人，返回宿主的发送结果
+ * @returns 没发出去的主人号：抛错的，以及返回值过不了 {@link wasMessageSent} 的
+ */
+export const sendToEachMaster = async <T>(targets: readonly T[], send: (target: T) => unknown): Promise<T[]> => {
+  const results = await Promise.allSettled(targets.map(async target => await send(target)))
+  return targets.filter((_target, index) => {
+    const result = results[index]
+    return result?.status !== 'fulfilled' || !wasMessageSent(result.value)
+  })
+}
+
+/**
  * 取宿主发送返回里的消息 id，供之后撤回。
  *
  * 与 {@link wasMessageSent} 读的是同一份返回形状：QQBot 的 message_id 是数组（且发成功也可能为空），

@@ -256,6 +256,72 @@ describe('ParseScheduler', () => {
     expect(() => new ParseScheduler({ concurrency: 1.5 })).toThrow(RangeError)
   })
 
+  it('函数形态每次派发都重读上限：调高后，下一个任务结束时按新上限补满', async () => {
+    let limit = 1
+    const scheduler = new ParseScheduler({ concurrency: () => limit })
+    const gates = [createDeferred<string>(), createDeferred<string>(), createDeferred<string>()]
+    const starts: number[] = []
+    const tasks = gates.map((gate, index) => scheduler.submit(`hot-${index}`, async () => {
+      starts.push(index)
+      return await gate.promise
+    }))
+
+    try {
+      await waitForCondition(() => starts.length === 1)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, queued: 2 })
+
+      limit = 3
+      gates[0].resolve('first')
+      await expect(tasks[0]).resolves.toBe('first')
+      // succeed 里的 drain 同步补位，await 回来时已经补完；只在构造期读一次上限的话这里只补一个
+      expect(scheduler.getSnapshot().running).toBe(2)
+      expect(scheduler.getSnapshot().queued).toBe(0)
+      await waitForCondition(() => starts.length === 3)
+      expect(starts).toEqual([0, 1, 2])
+    } finally {
+      for (const gate of gates) gate.resolve('cleanup')
+      await Promise.allSettled(tasks)
+    }
+  })
+
+  // 'x' 模拟 JS 侧或 yaml 读出来的非数字；先落到 unknown 再单层断言，免得写成双重断言
+  const nonNumber: unknown = 'x'
+  it.each<[string, () => number]>([
+    ['0', () => 0],
+    ['NaN', () => Number.NaN],
+    ['字符串 x', () => nonNumber as number],
+    ['抛错', () => { throw new Error('config read failed') }]
+  ])('函数形态返回 %s 时按默认并发 2 跑，不抛', async (_label, concurrency) => {
+    const scheduler = new ParseScheduler({ concurrency })
+    const gates = [createDeferred<string>(), createDeferred<string>(), createDeferred<string>()]
+    const tasks: Array<Promise<string>> = []
+
+    try {
+      expect(() => {
+        gates.forEach((gate, index) => tasks.push(scheduler.submit(`fallback-${index}`, () => gate.promise)))
+      }).not.toThrow()
+      expect(scheduler.getSnapshot()).toEqual({ concurrency: 2, running: 2, queued: 1, pending: 3 })
+
+      gates.forEach((gate, index) => gate.resolve(`ok-${index}`))
+      await expect(Promise.all(tasks)).resolves.toEqual(['ok-0', 'ok-1', 'ok-2'])
+    } finally {
+      for (const gate of gates) gate.resolve('cleanup')
+      await Promise.allSettled(tasks)
+    }
+  })
+
+  it('getSnapshot 报的是函数此刻的值，不是构造期的', () => {
+    let limit = 4
+    const scheduler = new ParseScheduler({ concurrency: () => limit })
+    expect(scheduler.getSnapshot().concurrency).toBe(4)
+
+    limit = 1
+    expect(scheduler.getSnapshot().concurrency).toBe(1)
+
+    limit = 0
+    expect(scheduler.getSnapshot().concurrency).toBe(2)
+  })
+
   it('limits only queued work to the default global capacity', async () => {
     const scheduler = new ParseScheduler({ concurrency: 1 })
     const runningGate = createDeferred<void>()

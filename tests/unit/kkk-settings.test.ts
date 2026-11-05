@@ -334,10 +334,11 @@ describe('总览 payload', () => {
       command: '#kkk设置视频解析工具总开关 开启',
       on: false
     })
-    expect(rowOf(payload, '默认解析')).toMatchObject({ kind: 'switch', on: false, needsRestart: true })
+    expect(rowOf(payload, '默认解析')).toMatchObject({ kind: 'switch', on: false })
+    expect(rowOf(payload, '放出API服务')).toMatchObject({ kind: 'switch', on: false, needsRestart: true })
     expect(rowOf(payload, '抖音解析开关')).toMatchObject({ kind: 'switch', on: true })
     expect(rowOf(payload, '抖音评论数量')).toMatchObject({ value: '7条' })
-    expect(rowOf(payload, '抖音推送')).toMatchObject({ on: false, needsRestart: true })
+    expect(rowOf(payload, '抖音推送')).toMatchObject({ on: false })
     expect(rowOf(payload, '请求超时时间')).toMatchObject({ value: '未设置', range: '5000-9999999 ms' })
     expect(rowOf(payload, 'B站画质偏好')?.options?.filter(option => option.active)).toEqual([{ label: '1080P60 高帧率', active: true }])
   })
@@ -352,7 +353,7 @@ describe('总览 payload', () => {
     const command = parseSettingCommand('#kkk设置抖音推送开启')
     if (command?.status !== 'ok') throw new Error('样例命令应当解析成功')
     const payload: SettingsData = buildSettingsPayload(read, { item: command.item, display: command.display })
-    expect(payload.changed).toEqual({ name: '抖音推送', display: '开启', needsRestart: true })
+    expect(payload.changed).toEqual({ name: '抖音推送', display: '开启', needsRestart: false })
     expect(payload.groups.flatMap(group => group.items).filter(item => item.changed).map(item => item.name)).toEqual(['抖音推送'])
   })
 
@@ -421,22 +422,24 @@ describe('组间说明', () => {
   })
 
   it('要重启的项按显式期望表钉住', () => {
-    expect(SETTING_ITEMS.filter(item => item.needsRestart).map(item => item.name)).toEqual([
-      '默认解析', '自定义优先级', '解析并发数', '缓存删除', '自动检查更新', '放出API服务', 'API服务端口', '抖音推送', 'B站推送'
-    ])
+    expect(SETTING_ITEMS.filter(item => item.needsRestart).map(item => item.name)).toEqual(['放出API服务', 'API服务端口'])
   })
 
   it.each([
-    ['基础配置', '「默认解析」「自定义优先级」「解析并发数」「缓存删除」「自动检查更新」「放出API服务」「API服务端口」改完要重启 Bot 才生效。'],
-    ['抖音配置', '「抖音推送」改完要重启 Bot 才生效。'],
-    ['哔哩哔哩', '「B站推送」改完要重启 Bot 才生效。']
+    ['基础配置', '「放出API服务」「API服务端口」改完要重启 Bot 才生效。']
   ])('%s 的组间说明以重启名单收尾', (title, tail) => {
     expect(SETTING_GROUPS.find(group => group.title === title)?.note?.slice(-tail.length), title).toBe(tail)
   })
 
+  it('基础配置的组间说明不说打开开关要重启', () => {
+    const note = SETTING_GROUPS.find(group => group.title === '基础配置')?.note
+    expect(note).toBeDefined()
+    expect(note).not.toMatch(/打开[^。]*重启/)
+  })
+
   it('没有要重启项的组不提重启', () => {
-    const quiet = SETTING_GROUPS.filter(group => !['基础配置', '抖音配置', '哔哩哔哩'].includes(group.title))
-    expect(quiet.map(group => group.title)).toEqual(['快手配置', '小红书配置', '上传配置', '请求配置'])
+    const quiet = SETTING_GROUPS.filter(group => group.title !== '基础配置')
+    expect(quiet.map(group => group.title)).toEqual(['抖音配置', '哔哩哔哩', '快手配置', '小红书配置', '上传配置', '请求配置'])
     for (const group of quiet) expect(group.note ?? '', group.title).not.toContain('重启')
   })
 })

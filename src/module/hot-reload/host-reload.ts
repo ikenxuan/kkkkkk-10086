@@ -1,7 +1,13 @@
+import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import _ from 'lodash'
 import { PluginPath } from '@/dir'
+import { getDegradedConfigSnapshot } from '@/module/utils/config/config-health'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { sendToEachMaster } from '@/module/utils/primitives/send-result'
+import type { ConfigName } from '@/types/config'
+import { registerDisposer } from './disposers'
+import { currentGeneration, getRuntime } from './runtime'
 
 /**
  * 宿主 loader 单例的模块路径。
@@ -16,9 +22,13 @@ const HOST_LOADER_MODULE = '../../../../../lib/plugins/loader.js'
  * 重新 import 插件根 `index.js` 时的破缓存参数名。
  *
  * 关键是它不能正好等于 `GENERATION_QUERY`（`kkk`）：那样根 URL 上就凭空多了个「代次」，
- * `generationFor` 会把这串时间戳当代次传给 `export * from './lib/index.js'`，
+ * `generationFor` 会把这串参数值当代次传给 `export * from './lib/index.js'`，
  * 整棵模块图被打进一个谁都不认识的代里，跨代共享的单例就此各存一份。
  * 不用宿主那种裸时间戳（`?<ts>`，键就是时间戳本身）则只是为了看得出是谁加的。
+ *
+ * 值取当前代次（`g<gen>`）不取时间戳：改配置的自动重建在一代里能跑很多次，每次换个 URL
+ * 就多留一条永不释放的模块记录；按代取值时同一代命中同一条记录，宿主照样重新 `new` 出 app、
+ * 读到当下的配置，记录数只随代次涨。
  */
 const HOST_BUSTER_QUERY = 'kkkhost'
 
@@ -28,6 +38,8 @@ interface HostPriorityEntry {
   plugin: { namespace?: string }
   namespace?: string
   priority: number
+  /** 注册时的 app 类（`loader.js:175-182`），形状闸门拿它现造实例读当下配置 */
+  class?: unknown
 }
 
 /**
@@ -49,24 +61,32 @@ interface HostLoader {
   importPlugin: (file: { name: string, path: string }) => unknown
   createTask: () => unknown
   registerHandlers: (plugin: unknown, namespace?: string) => unknown
+  /** 宿主登记的 init 清理器（`loader.js:33`、`:185-189`）；有本插件的条目时不能重建，见 `reloadHostPlugin` */
+  initializerMap?: Map<string, unknown>
+  /** 宿主按插件 key 串行化的操作队列（`loader.js:34`、`:737-756`） */
+  pluginOperations?: Map<string, Promise<unknown>>
 }
 
 export type HostReloadStatus =
   /** `priority[]` 已重建，新命令和改了名的命令即时生效 */
   | 'reloaded'
-  /** 宿主接口不齐或 key 对不上，一个字都没动，退回「只换模块代次」 */
+  /** 宿主接口不齐、key 对不上或宿主登记了本插件的 init 清理器，一个字都没动，退回「只换模块代次」 */
   | 'unsupported'
   /** 新代注册失败，旧条目已还原，Bot 仍按旧命令表工作 */
   | 'rolledBack'
   /** 中途抛错，宿主状态无法保证 */
   | 'failed'
+  /** 新旧命令表形状全相等，宿主一个字都没动（只在 `onlyIfChanged` 时出现） */
+  | 'unchanged'
 
 export interface HostReloadResult {
   status: HostReloadStatus
-  /** 降级、回滚或失败的原因；`reloaded` 时为 undefined */
+  /** 降级、回滚或失败的原因；`reloaded` / `unchanged` 时为 undefined */
   reason?: string
   /** 当前挂在宿主 `priority[]` 上、属于本插件的 app 条数 */
   registered: number
+  /** 形状闸门判为变了时新形状的 sha1，只给私聊去重用；闸门没跑或判 unchanged 时为 undefined */
+  shapeKey?: string
 }
 
 export interface HostReloadOptions {
@@ -77,6 +97,8 @@ export interface HostReloadOptions {
    * 在单测里会连锁炸掉一批无关用例。生产路径不传这个参数。
    */
   loader?: unknown
+  /** 新旧命令表形状全相等就不重建；改配置的自动重建传 true，`#kkk重载` 不传 */
+  onlyIfChanged?: boolean
 }
 
 /** 回滚要用的旧态快照，字段与宿主 `changePlugin`（`loader.js:713-717`）一一对应 */
@@ -102,6 +124,10 @@ const validateLoader = (value: unknown): { loader?: HostLoader, reason?: string 
   }
   for (const field of ['taskMap', 'pluginCountMap'] as const) {
     if (!(value[field] instanceof Map)) return { reason: `loader.${field} 不是 Map` }
+  }
+  // 老宿主没有这两张表，缺了不拦；有就必须是 Map，后面要按 key 查
+  for (const field of ['initializerMap', 'pluginOperations'] as const) {
+    if (value[field] !== undefined && !(value[field] instanceof Map)) return { reason: `loader.${field} 不是 Map` }
   }
   if (!isRecord(value.load_time)) return { reason: 'loader.load_time 不是对象' }
   for (const method of ['unloadPlugin', 'importPlugin', 'createTask', 'registerHandlers'] as const) {
@@ -154,7 +180,7 @@ const rebuild = async (loader: HostLoader, key: string): Promise<HostReloadResul
   await loader.unloadPlugin(key)
 
   // 自己拼路径不调宿主 changePlugin（它拼的 `../../plugins/<key>?<ts>` 对 index.js 型插件缺了 `/index.js`，直接 ERR_UNSUPPORTED_DIR_IMPORT）；破缓存参数必需 —— 入口在 `CodePath` 之外拿不到代次标记，不带就命中启动时的模块缓存、拿回旧代的 apps
-  const path = `../../${loader.dir}/${key}/index.js?${HOST_BUSTER_QUERY}=${Date.now()}`
+  const path = `../../${loader.dir}/${key}/index.js?${HOST_BUSTER_QUERY}=g${currentGeneration()}`
   const success = await loader.importPlugin({ name: key, path })
   const registered = loader.priority.filter(entry => entry.key === key).length
 
@@ -179,11 +205,142 @@ const rebuild = async (loader: HostLoader, key: string): Promise<HostReloadResul
 }
 
 /**
+ * 把一条 `reg` 归一成宿主注册后的样子再比。
+ *
+ * 宿主 `loadPlugin` 会把字符串 reg 原地换成 `new RegExp(reg)`（`loader.js:172-173`），而现造的实例
+ * 上仍是字符串（`apps/help.ts` 就这么写），不归一就永远判「变了」。走 `new RegExp(r)` 不走 `String(r)`：
+ * reg 缺省时宿主得到的是 `(?:)`。写坏的正则这里退回比原文，宿主自己会在 rebuild 的 `loadPlugin` 里报错。
+ * @param r 已注册条目或现造实例上的 `rule[].reg`
+ * @returns `source/flags`，正则写坏时为原文
+ */
+const regShape = (r: unknown): string => {
+  try {
+    const re = r instanceof RegExp ? r : new RegExp(r as string)
+    return `${re.source}/${re.flags}`
+  } catch {
+    return String(r)
+  }
+}
+
+/**
+ * 一个 app 实例在宿主命令表里的形状。
+ *
+ * `priority` 用 `String()` 是因为 `JSON.stringify` 把 `±Infinity` 都写成 `null`，解析入口在
+ * `-Infinity` 与自定义优先级之间切换会被看漏。task 照宿主 `collectTask`（`loader.js:551-560`）只收
+ * 有 `cron` 和 `fnc` 的、`name` 缺省补 app 名，`fnc` 是闭包不比。宿主还按 `namespace` 注册 `handler`
+ * （`loader.js:175-184`），现在没有 app 设它们所以不比；哪个 app 改成按配置设置它们，要补进来。
+ * @param app 已注册的 `entry.plugin` 或现造的实例
+ * @param withRules 是否比 `event` / `rule[]`；Miao 的命令表每条消息现造实例、本来就是活的，传 false
+ * @returns 可直接 `JSON.stringify` 比较的普通对象
+ */
+const appShape = (app: Record<PropertyKey, unknown>, withRules: boolean) => {
+  const rules: unknown[] = Array.isArray(app.rule) ? app.rule : []
+  const tasks: unknown[] = Array.isArray(app.task) ? app.task : [app.task]
+  const rule = rules.map(r => isRecord(r) ? { reg: regShape(r.reg), fnc: r.fnc, permission: r.permission, event: r.event, log: r.log } : String(r))
+  return {
+    name: app.name,
+    priority: String(app.priority),
+    ...(withRules ? { event: app.event, rule } : {}),
+    task: tasks.flatMap(t => isRecord(t) && t.cron && t.fnc ? [{ name: t.name ?? app.name, cron: t.cron, log: t.log }] : [])
+  }
+}
+
+/**
+ * 按当下的配置现造一个 app 实例。
+ *
+ * 不可构造、构造抛错或造出来不是对象都返回 undefined，由调用方当成「变了」：宿主那边照样注册不上，
+ * 交给后面的 rebuild 和它的回滚兜底。
+ * @param value `entry.class` 或加载时记下的 app 类
+ * @returns 实例；造不出来时为 undefined
+ */
+const instantiate = (value: unknown): Record<PropertyKey, unknown> | undefined => {
+  if (typeof value !== 'function') return undefined
+  try {
+    const instance: unknown = new (value as new () => unknown)()
+    return isRecord(instance) ? instance : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 整份形状的 sha1。先排序：宿主每次重建都按优先级重排 `priority[]`，条目顺序不算形状。
+ * @param shapes 每个 app 一条 `JSON.stringify(appShape(...))`
+ * @returns 40 位十六进制摘要
+ */
+const digest = (shapes: string[]): string => createHash('sha1').update([...shapes].sort().join('\n')).digest('hex')
+
+/**
+ * 按 Miao 投影（不比 `rule[]` / `event`）算一组 app 类的形状摘要。
+ * @param apps 加载时记下的本代 app 类
+ * @returns 摘要；任何一个类造不出实例时为 undefined
+ */
+const miaoShapeKey = (apps: unknown[]): string | undefined => {
+  const shapes: string[] = []
+  for (const app of apps) {
+    const instance = instantiate(app)
+    if (!instance) return undefined
+    shapes.push(JSON.stringify(appShape(instance, false)))
+  }
+  return digest(shapes)
+}
+
+/** 本代加载时记下的 app 类与当时的 Miao 投影摘要；只有条目不带 `plugin` 的宿主会读 */
+let baseline: { apps: unknown[], shapeKey: string | undefined } | undefined
+
+/**
+ * Miao 的 priority 条目不带实例、loader.task 不带插件 key，旧形状只能在加载时自己记。
+ * @param apps loadApps 返回的本代 app 类
+ */
+export const recordCommandShapeBaseline = (apps: Record<string, unknown>): void => {
+  const classes = Object.values(apps)
+  baseline = { apps: classes, shapeKey: miaoShapeKey(classes) }
+}
+
+/**
+ * 形状闸门：比较宿主上挂着的命令表与按当下配置现造的命令表。
+ *
+ * 读的是还没过 `validateLoader` 的原始 loader，所以逐层收窄 `unknown`、不用 `HostPriorityEntry`。
+ * 条目都带 `plugin`（TRSS）时旧形状取 `entry.plugin`、新形状现造 `entry.class`；有一条不带（Miao）时
+ * 新旧都取加载时记下的本代类：`#kkk重载` 之后宿主条目里仍是第 0 代的类，读的是 watcher 已关掉的
+ * 第 0 代 `Config`，拿它算会恒判「没变」。
+ * @param raw 宿主 loader，未校验
+ * @param key 本插件在宿主里的注册 key
+ * @returns 比较结果；loader 形状不对或没有本插件条目时为 undefined，交给 `validateLoader` 照旧报错
+ */
+const compareShapes = (raw: unknown, key: string): { unchanged: boolean, shapeKey?: string, registered: number } | undefined => {
+  if (!isRecord(raw) || !Array.isArray(raw.priority)) return undefined
+  const entries = raw.priority.filter((entry): entry is Record<PropertyKey, unknown> => isRecord(entry) && entry.key === key)
+  if (entries.length === 0) return undefined
+  const registered = entries.length
+
+  const plugins = entries.map(entry => entry.plugin)
+  if (!plugins.every(isRecord)) {
+    const shapeKey = baseline ? miaoShapeKey(baseline.apps) : undefined
+    return { unchanged: shapeKey !== undefined && shapeKey === baseline?.shapeKey, shapeKey, registered }
+  }
+
+  const olds: string[] = []
+  const news: string[] = []
+  for (const [index, plugin] of plugins.entries()) {
+    const instance = instantiate(entries[index]?.class)
+    if (!instance) return { unchanged: false, registered }
+    olds.push(JSON.stringify(appShape(plugin, true)))
+    news.push(JSON.stringify(appShape(instance, true)))
+  }
+  const shapeKey = digest(news)
+  return { unchanged: shapeKey === digest(olds), shapeKey, registered }
+}
+
+/**
  * 驱动宿主 loader 重建本插件的 `priority[]`。
  *
  * 渐进增强：宿主接口缺任何一环就原样返回 `unsupported`，一个字都不动宿主状态，
  * 由调用点退回「只换模块代次」。
- * @param options 注入点，仅测试使用
+ *
+ * 形状闸门排在 `validateLoader` 之前：旧 TRSS 与 Miao 在校验那一步必然 `unsupported`，
+ * 闸门排在后面的话，改个主题这种跟命令表无关的配置也会私聊主人「要重启」。
+ * @param options `loader` 是测试注入点；`onlyIfChanged` 由改配置的自动重建传
  * @returns 重建结果
  */
 export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise<HostReloadResult> => {
@@ -198,8 +355,15 @@ export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise
     }
   }
 
+  const gate = options.onlyIfChanged ? compareShapes(raw, key) : undefined
+  if (gate?.unchanged) {
+    kkkLogger.debug('[热重载] 配置变了但命令表形状没变，跳过重建')
+    return { status: 'unchanged', registered: gate.registered }
+  }
+  const shapeKey = gate?.shapeKey
+
   const { loader, reason } = validateLoader(raw)
-  if (!loader) return { status: 'unsupported', reason, registered: 0 }
+  if (!loader) return { status: 'unsupported', reason, registered: 0, shapeKey }
 
   /*
     key 对不上就绝不能动手：`unloadPlugin` 一条都摘不掉，而 `importPlugin` 又会按
@@ -214,6 +378,14 @@ export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise
     }
   }
 
+  // 套宿主 withPluginOperation 会死锁（rebuild 调的公开 unloadPlugin 排进同一把锁、等着外层），不套则卸载时清理器被 dispose 而 restoreOldState 还不回来，只能放弃
+  if (loader.initializerMap?.has(key)) {
+    return { status: 'unsupported', reason: `宿主 initializerMap 里登记了 ${key} 的清理函数，重建后回滚不了`, registered: mine.length, shapeKey }
+  }
+
+  // 防御：index.js 型插件宿主不 watch，不会对本 key 发起操作；真有在途操作就等它，它的失败与本次重建无关，吞掉
+  await loader.pluginOperations?.get(key)?.catch(() => {})
+
   try {
     const result = await rebuild(loader, key)
     if (result.status === 'reloaded') {
@@ -221,13 +393,154 @@ export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise
     } else {
       kkkLogger.error(`[热重载] 宿主命令表重建失败，已回滚：${result.reason}`)
     }
-    return result
+    return { ...result, shapeKey }
   } catch (error) {
     kkkLogger.error('[热重载] 宿主命令表重建异常，宿主状态可能不一致', error)
     return {
       status: 'failed',
       reason: describeError(error),
-      registered: loader.priority.filter(entry => entry.key === key).length
+      registered: loader.priority.filter(entry => entry.key === key).length,
+      shapeKey
     }
   }
+}
+
+/** 自动重建的去抖窗口：锅巴一次保存会连写多份 yaml */
+export const CONFIG_REBUILD_DEBOUNCE_MS = 2000
+
+/** 这五份 yaml 被 app 构造函数读，变了命令表才可能跟着变 */
+const COMMAND_TABLE_CONFIGS: ReadonlySet<ConfigName> = new Set<ConfigName>(['app', 'douyin', 'bilibili', 'kuaishou', 'xiaohongshu'])
+
+let timer: ReturnType<typeof setTimeout> | undefined
+const pending = new Set<ConfigName>()
+/** 上一次「跳过坏 yaml」私聊的整句；本次没有降级文件时清空 */
+let lastSkipNotice: string | undefined
+/** 上一次自动重建失败私聊的去重键；只在 `reloaded` 时清空 */
+let lastResultNotice: string | undefined
+
+/**
+ * 把自动重建的结果翻成要私聊主人的一句话，同一个键只发一次。
+ *
+ * `unchanged` 不清 `lastResultNotice`：Miao 上把开关改回原样会得到 `unchanged`，这时清空的话，
+ * 再改一次同一个开关又会私聊，违反「同一形状只提示一次」。
+ * @param result reloadHostPlugin 的结果，或 fire 抛错时拼出来的 `failed`
+ * @param changed 这个去抖窗口里变化过的配置名
+ * @returns 要私聊的文案；不用发时为 undefined
+ */
+const resultNotice = (result: HostReloadResult, changed: ConfigName[]): string | undefined => {
+  if (result.status === 'reloaded') {
+    lastResultNotice = undefined
+    return undefined
+  }
+  if (result.status === 'unchanged') return undefined
+  kkkLogger.warn(`[热重载] 改配置（${changed.join('、')}）后的自动重建没有生效（${result.status}）：${result.reason}`)
+  const text = {
+    rolledBack: `改了配置后自动重建命令表失败，已回滚到旧命令表：${result.reason}。新改的开关暂未生效，可以发 #kkk重载 再试，或重启 Bot`,
+    failed: `改了配置后自动重建命令表中途出错：${result.reason}。宿主命令表可能不完整，建议重启 Bot`,
+    unsupported: `改了配置，但宿主不支持自动重建命令表（${result.reason}），新改的开关要重启 Bot 才生效`
+  }[result.status]
+  // 按形状去重：不同的形状变化在旧宿主上 reason 都是同一句，按整句去重会把第二处要重启的改动吞掉
+  const key = result.status === 'unsupported' && result.shapeKey ? `unsupported:${result.shapeKey}` : text
+  if (key === lastResultNotice) return undefined
+  lastResultNotice = key
+  return text
+}
+
+/**
+ * 私聊主人一句话。
+ *
+ * 取 `globalThis.Bot` 不写裸 `Bot`：没装全局 Bot 时（多数单测）裸标识符直接抛 ReferenceError，可选链拦不住。
+ * Miao 的 Bot 没有 `sendMasterMsg`，退回 `masterQQ` 逐个 `pickFriend`；`@/runtime/config` 只在这时动态 import，
+ * 它顶层 await 宿主 `lib/config/config.js`，静态引会让一大批引了 Config 的单测收集失败。
+ * @param text 不带插件前缀的正文
+ */
+const notifyMaster = async (text: string): Promise<void> => {
+  const message = `[${basename(PluginPath)}] ${text}`
+  const bot = globalThis.Bot
+  if (typeof bot?.sendMasterMsg === 'function') {
+    await bot.sendMasterMsg(message)
+    return
+  }
+  if (typeof bot?.pickFriend === 'function') {
+    const { default: cfg } = await import('@/runtime/config')
+    const failed = await sendToEachMaster(cfg.masterQQ ?? [], qq => bot.pickFriend(qq)?.sendMsg(message))
+    if (failed.length > 0) kkkLogger.warn(`[热重载] 改配置后自动重建的提示没能私聊到主人 ${failed.join('、')}`)
+    return
+  }
+  kkkLogger.warn('[热重载] 宿主没有 Bot.sendMasterMsg，改配置后自动重建的提示未能私聊主人')
+}
+
+/**
+ * 重置去抖定时器。
+ *
+ * 每次都按同名登记 disposer（覆盖、幂等）：手动 `#kkk重载` 的 `runDisposers` 会顺手撤掉挂起的这次，
+ * 它本身就全量重建。不在模块顶层登记，`db-singleton` 单测断言 disposer 表里只有 `db:connections`。
+ * @param options 原样转给 fire
+ */
+const arm = (options: HostReloadOptions): void => {
+  clearTimeout(timer)
+  timer = setTimeout(() => fire(options), CONFIG_REBUILD_DEBOUNCE_MS)
+  registerDisposer('hostReload:configRebuild', () => {
+    clearTimeout(timer)
+    timer = undefined
+    pending.clear()
+  })
+}
+
+/**
+ * 去抖到点，按需重建宿主命令表。
+ *
+ * `reloading` 在这里查、不在 arm 时查：手动 `#kkk重载` 可能在 2 秒窗口中途开始，arm 那一刻还看不到它。
+ * 整段包 catch：这是 `setTimeout` 回调里的 async 函数，漏出去的异常会变成 unhandledRejection，
+ * 宿主只用 `Bot.makeLog` 记一条（绕过本仓日志采集），主人也收不到私聊。
+ * @param options 原样转给 reloadHostPlugin
+ */
+const fire = async (options: HostReloadOptions): Promise<void> => {
+  const runtime = getRuntime()
+  if (runtime.reloading) {
+    arm(options)
+    return
+  }
+  // 先清空：留着的话下一次任意变化会把这一窗口的配置名连带重放
+  const changed = [...pending]
+  pending.clear()
+  runtime.reloading = true
+  let notice: string | undefined
+  try {
+    // 查五份而不只查本窗口变化的那份：哪一份坏着，运行时都按默认值读，可能把主人关掉的功能打开
+    const degraded = getDegradedConfigSnapshot().filter(item =>
+      (item.directory === 'config' || item.directory === 'default_config') &&
+      [...COMMAND_TABLE_CONFIGS].some(name => item.file === `${name}.yaml`))
+    if (degraded.length > 0) {
+      const files = degraded.map(item => `${item.directory}/${item.file}`).join('、')
+      const recoverable = degraded.every(item => item.directory === 'config')
+      kkkLogger.warn(`[热重载] ${files} 解析失败，暂不按新配置重建命令表${recoverable ? '，改好后会自动重建' : '；default_config 下的文件要更新或重装插件后重启 Bot 才会恢复'}`)
+      const text = `${files} 解析失败，这次改动没有重建命令表（坏文件会按默认值读，可能打开你关掉的功能）。${recoverable ? '改好文件后会自动重建' : 'default_config 是插件自带的默认配置，要更新或重装插件后重启 Bot 才会恢复'}，发 #kkk版本 可以看到是哪一份`
+      if (text !== lastSkipNotice) notice = text
+      lastSkipNotice = text
+    } else {
+      lastSkipNotice = undefined
+      notice = resultNotice(await reloadHostPlugin({ ...options, onlyIfChanged: true }), changed)
+    }
+  } catch (error) {
+    kkkLogger.error('[热重载] 改配置后的自动重建抛出异常', error)
+    notice = resultNotice({ status: 'failed', reason: describeError(error), registered: 0 }, changed)
+  } finally {
+    runtime.reloading = false
+  }
+  // 不在 try 里 await：sendMasterMsg 每个主人都要等发送完成或 5 秒，多主人时会白占 reloading
+  if (notice) notifyMaster(notice).catch(error => kkkLogger.warn('[热重载] 改配置后自动重建的提示私聊主人失败', error))
+}
+
+/**
+ * 改了用户配置后排一次去抖的命令表重建。
+ *
+ * 解析是否成功不走参数：fire 时统一查 config-health 的降级快照。
+ * @param name 刚变化（change / add / unlink）的用户配置名
+ * @param options 测试缝，原样转给 reloadHostPlugin（同 HostReloadOptions.loader 的理由）
+ */
+export const scheduleConfigRebuild = (name: ConfigName, options: HostReloadOptions = {}): void => {
+  if (!COMMAND_TABLE_CONFIGS.has(name)) return
+  pending.add(name)
+  arm(options)
 }

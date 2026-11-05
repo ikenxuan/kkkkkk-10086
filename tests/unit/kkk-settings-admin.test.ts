@@ -126,7 +126,7 @@ describe('ConfigSetting', () => {
     expect(doubles.modify.mock.calls).toEqual([['douyin', 'push.switch', true]])
     expect(doubles.render).toHaveBeenCalledOnce()
     expect(doubles.render.mock.calls[0]?.[0]).toBe('other/settings')
-    expect(lastPayload()?.changed).toEqual({ name: '抖音推送', display: '开启', needsRestart: true })
+    expect(lastPayload()?.changed).toEqual({ name: '抖音推送', display: '开启', needsRestart: false })
     expect(reply).toHaveBeenCalledExactlyOnceWith(['图片'])
   })
 
@@ -205,7 +205,7 @@ describe('ConfigSetting', () => {
   })
 
   it.each([
-    ['#kkk设置抖音推送开启', '已将「抖音推送」设为开启，这一项要重启 Bot 才生效（总览图没能生成）'],
+    ['#kkk设置放出API服务开启', '已将「放出API服务」设为开启，这一项要重启 Bot 才生效（总览图没能生成）'],
     ['#kkk设置渲染精度 120%', '已将「渲染精度」设为120%（总览图没能生成）']
   ])('截图失败（Render 返回 false）时 %s 退回纯文本回执', async (message, text) => {
     doubles.render.mockResolvedValueOnce(false)

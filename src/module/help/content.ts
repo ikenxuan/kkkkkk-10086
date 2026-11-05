@@ -133,7 +133,7 @@ export const buildHelpGroups = (): HelpGroup[] => [
       },
       {
         title: '#设置抖音/B站推送 开启/关闭',
-        description: '开启或关闭对应平台的推送任务，重启后生效',
+        description: '开启或关闭对应平台的推送，几秒内自动生效',
         icon: 'ph:toggle-right-fill',
         roles: ['master']
       },

@@ -38,6 +38,7 @@ import { recordLiveRoom } from '@/module/platform/live/record'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
 import type { CommandEvent, MessageEvent } from '@/types/message'
 import type { Platform } from '@/types/platform'
+import type { AppConfig } from '@/types/config'
 import { isRecord } from '@/module/utils/primitives/record'
 import { getConfigValue, isDefaultTool, isVideoToolEnabled } from '@/module/utils/config/app-config'
 import { registerDisposer } from '@/module/hot-reload/index'
@@ -67,7 +68,6 @@ interface PlatformConfig {
   reg: RegExp
   /** 同时是派发用的方法名：本类上每个平台都有一个同名入口（契约测试会核对） */
   handler: SupportedPlatform
-  enabled: boolean | undefined
 }
 
 interface DouyinSelectionVideo {
@@ -142,12 +142,8 @@ const DOUYIN_INDEX_PATTERN = /^#?(\d{1,2})$/
 /** B站卡片候选的等待秒数，与抖音主页选集同值 */
 const CARD_SELECTION_TTL_SECONDS = 120
 
-const configuredParseConcurrency = Number(Config.app.parseConcurrency)
-const parseCoordinator = new ParseCoordinator({
-  concurrency: Number.isSafeInteger(configuredParseConcurrency) && configuredParseConcurrency > 0
-    ? configuredParseConcurrency
-    : 2
-})
+// 传函数不传数字：协调器是模块单例，改配置后不重启也要换上新并发数，非法值归 2 由调度器兜底
+const parseCoordinator = new ParseCoordinator({ concurrency: () => Number(Config.app.parseConcurrency) })
 
 // 登记给诊断卡用：协调器实例的所有权在这里（并发数要读配置），而 runtime-report 在 utils 层、引不到 apps。
 setActiveParseCoordinator(parseCoordinator)
@@ -155,35 +151,43 @@ setActiveParseCoordinator(parseCoordinator)
 registerDisposer('tools:activeParseCoordinator', () => setActiveParseCoordinator(undefined))
 
 /**
- * 各平台的路由开关，口径与 `PLATFORM_CONFIG` 一致：读新键、缺了退旧键，
- * 两个都没配就是 undefined（`generateRules` 按 falsy 过滤掉）。
+ * 各平台的路由开关，每次构造 app 读一次（不在模块顶层求值，改配置后重建命令表才拿得到新值）：
+ * 读新键、缺了退旧键，两个都没配就是 undefined（`generateRules` 按 falsy 过滤掉）。
+ * 每个平台配置只取一次，因为 `Config.xxx` 每读一次都要深拷贝。
  *
  * 刻意不复用注册表的 `isEnabled()`：那边是 `!== false`（没配算开），
  * 这边是真值判断（没配算关），换过去会静默改掉哪些规则进 `rule[]`。
  * 写成 `Record<SupportedPlatform, …>` 是为了往后加平台时这里直接编译报错，
  * 而不是悄悄少注册一条规则。
+ * @returns 各平台此刻的开关值
  */
-const PLATFORM_ROUTE_SWITCH: Record<SupportedPlatform, boolean | undefined> = {
-  douyin: getConfigValue(Config.douyin?.switch, Config.douyin?.douyintool),
-  bilibili: getConfigValue(Config.bilibili?.switch, Config.bilibili?.bilibilitool),
-  kuaishou: getConfigValue(Config.kuaishou?.switch, Config.kuaishou?.kuaishoutool),
-  xiaohongshu: Config.xiaohongshu?.switch
+const PLATFORM_ROUTE_SWITCH = (): Record<SupportedPlatform, boolean | undefined> => {
+  const douyin = Config.douyin
+  const bilibili = Config.bilibili
+  const kuaishou = Config.kuaishou
+  return {
+    douyin: getConfigValue(douyin?.switch, douyin?.douyintool),
+    bilibili: getConfigValue(bilibili?.switch, bilibili?.bilibilitool),
+    kuaishou: getConfigValue(kuaishou?.switch, kuaishou?.kuaishoutool),
+    xiaohongshu: Config.xiaohongshu?.switch
+  }
 }
 
 // 路由正则从 SUPPORTED_PLATFORM_REGISTRY 生成，和 extractSupportedLinks 共用同一份 hosts：手写第二份会口径分叉，而 `rule[]` 是加载期快照，路由不放行的链接连 dispatchLinks 都不会调，用户看到的是插件毫无反应。
 const PLATFORM_CONFIG: PlatformConfig[] = SUPPORTED_PLATFORM_REGISTRY.map(registration => ({
   reg: buildPlatformRoutePattern(registration),
-  handler: registration.platform,
-  enabled: PLATFORM_ROUTE_SWITCH[registration.platform]
+  handler: registration.platform
 }))
 
 /**
+ * @param app 构造函数里取好的 `Config.app`，与同一次构造的 priority、总开关判断用同一份
  * @returns 启用的平台规则数组
  */
-const generateRules = (): Array<{ reg: RegExp, fnc: PlatformConfig['handler'] }> => {
-  if (!isVideoToolEnabled(Config.app)) return []
+const generateRules = (app: AppConfig): Array<{ reg: RegExp, fnc: PlatformConfig['handler'] }> => {
+  if (!isVideoToolEnabled(app)) return []
+  const enabled = PLATFORM_ROUTE_SWITCH()
   return PLATFORM_CONFIG
-    .filter(config => config.enabled)
+    .filter(config => enabled[config.handler])
     .map(({ reg, handler }) => ({ reg, fnc: handler }))
 }
 
@@ -359,20 +363,21 @@ const rawDouyinPlayParser = (link: string): PlatformParser => {
 
 export class kkkTools extends plugin<'message'> {
   constructor () {
+    const app = Config.app
     super({
       name: 'kkkkkk-10086-视频功能',
       dsc: '视频',
       event: 'message',
-      priority: isDefaultTool(Config.app) ? -Infinity : Config.app.priority,
+      priority: isDefaultTool(app) ? -Infinity : app.priority,
       rule: [
         // 本条与下面的 prefix 都必须排在 `generateRules()` 前面：宿主按 `i.plugin.rule` 的数组顺序逐条试（lib/plugins/loader.js:305），本 app 在「默认解析」开启时是 -Infinity，没有数值优先级能救，放后面的话 `#kkk录直播 <直播间链接>` 会先被平台链接规则吃掉、用户拿到普通直播卡片而不是录像，`#弹幕解析 <链接>` 也会被平台规则接走、丢掉 forceBurnDanmaku；`^` 和 `(?![一-龥])` 两个锚也不能少，否则正文里带这几个字的任何消息、以及 `#kkk录直播列表` 这种更长的中文命令都会被截走。
         { reg: /^#?kkk录直播(?![一-龥])/, fnc: 'recordLive' },
         // 关键字后面不能紧跟汉字：这条规则没有结尾锚点，少了否定断言 `#kkk解析统计` 会被一起吃掉 —— 本 app 比 statistics 先派发，而 prefix() 无论有没有匹配到平台都返回 true，统计卡片就永远出不来。
         { reg: /^#?(解析|kkk解析|弹幕解析)(?![一-龥])/, fnc: 'prefix' },
         // 排在平台规则前：快手 routeHint 不锚定，卡片正文出现两次「快手」就会先被它接走；读不到卡片时返回 false，平台规则照旧有机会
-        ...(isVideoToolEnabled(Config.app) ? [{ reg: /^\[卡片消息\]/, fnc: 'qqbotBiliCard' }] : []),
-        ...generateRules(),
-        ...(isVideoToolEnabled(Config.app) ? [{ reg: /^(\[图片\])?$/, fnc: 'imageQrCode' }] : []),
+        ...(isVideoToolEnabled(app) ? [{ reg: /^\[卡片消息\]/, fnc: 'qqbotBiliCard' }] : []),
+        ...generateRules(app),
+        ...(isVideoToolEnabled(app) ? [{ reg: /^(\[图片\])?$/, fnc: 'imageQrCode' }] : []),
         // 必须有 `^`：本 app 在「默认解析」开启时是 -Infinity，比任何插件都先派发，而 uploadRecord 不像 imageQrCode 那样不认就 `return false` 交还派发权——它直接去请求音乐数据并回「获取音乐数据失败」，没有锚点时任何一条正文里带 `BGM123` 的消息都会被截走并收到这句报错。
         { reg: /^#?BGM(\d+)/, fnc: 'uploadRecord' }
         // 选集（「1」「第3集」）走宿主 setContext 而不是常驻 rule：后者会让群里每个纯数字消息都先进本插件，见 kkkSelection。

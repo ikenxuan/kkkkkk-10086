@@ -129,7 +129,7 @@ export const bilibili: GuobaSchema[] = [
   radio('bilibili.live.qn', '录制画质', bilibiliLiveQnOptions, '直播的画质编号和上面稿件那套「视频画质偏好」不是同一张表（稿件的 80 是 1080P，直播这边 80 是流畅），所以候选项也是单独一份。这里没有「自动根据大小选择」：录制前拿不到时长也拿不到体积，无从比较。填的档位不可用时（没有大会员、主播没开那么高、或该档没转码）由 B站 自己降级，卡片上显示的是降级后实际拿到的那一档，不是这里填的值'),
 
   divider('B站推送'),
-  sw('bilibili.push.switch', 'B站推送', '开启后需重启；使用「#设置B站推送 + 用户UID」配置推送列表'),
+  sw('bilibili.push.switch', 'B站推送', '使用「#设置B站推送 + 用户UID」配置推送列表'),
   {
     field: 'bilibili.push.cron',
     label: 'Cron 表达式',

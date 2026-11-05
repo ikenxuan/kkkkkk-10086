@@ -1026,6 +1026,21 @@ describe('诊断卡能读到解析队列', () => {
     expect(snapshot?.concurrency).toBe(configMock.app.parseConcurrency)
   })
 
+  it('加载之后改 parseConcurrency，不重新 import 快照也跟着变', () => {
+    const original = configMock.app
+    try {
+      // 换整个对象而不就地改字段：就地改的话把 Config.app 提到模块顶层也照样通过
+      configMock.app = { ...original, parseConcurrency: 5 }
+      expect(getParseCoordinatorSnapshot()?.concurrency).toBe(5)
+
+      // 用户把它改成 0 这类非法值时退回默认 2，而不是让解析链抛错
+      configMock.app = { ...original, parseConcurrency: 0 }
+      expect(getParseCoordinatorSnapshot()?.concurrency).toBe(2)
+    } finally {
+      configMock.app = original
+    }
+  })
+
   it('队列跑起来时快照里的数字跟着动', async () => {
     const gate = createDeferred<ParseAttempt<unknown>>()
     douyinResourcesMock.mockImplementation(async () => await gate.promise)

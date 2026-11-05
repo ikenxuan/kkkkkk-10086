@@ -70,7 +70,8 @@ const productionPriority = (app: string): number => {
   if (lines.length !== 1) throw new Error(`${app}.ts 里 priority: 出现了 ${lines.length} 次`)
   const expression = lines[0] ?? ''
   if (/^\d+$/.test(expression)) return Number(expression)
-  if (expression === 'isDefaultTool(Config.app) ? -Infinity : Config.app.priority') {
+  // tools.ts 在构造函数里先取 `const app = Config.app`，与直接读 Config.app 等价
+  if (['isDefaultTool(Config.app) ? -Infinity : Config.app.priority', 'isDefaultTool(app) ? -Infinity : app.priority'].includes(expression)) {
     return isDefaultTool(DEFAULT_APP) ? -Infinity : Number(DEFAULT_APP.priority)
   }
   throw new Error(`${app}.ts 的 priority 写法没建模：${expression}`)

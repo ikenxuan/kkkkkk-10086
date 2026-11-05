@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getSentMessageIds, wasMessageSent } from '../../src/module/utils/primitives/send-result'
+import { getSentMessageIds, sendToEachMaster, wasMessageSent } from '../../src/module/utils/primitives/send-result'
 
 describe('getSentMessageIds', () => {
   it('QQBot 形状：message_id 数组原样取出', () => {
@@ -53,5 +53,35 @@ describe('wasMessageSent（回归）', () => {
     expect(wasMessageSent(undefined)).toBe(false)
     expect(wasMessageSent(false)).toBe(false)
     expect(wasMessageSent({})).toBe(true)
+  })
+})
+
+describe('sendToEachMaster', () => {
+  it('一个主人抛错或返回 {error}，其余照发，只返回没发出去的号', async () => {
+    const sent: string[] = []
+    const failed = await sendToEachMaster(['a', 'b', 'c', 'd'], async qq => {
+      if (qq === 'a') throw new Error('不是好友')
+      if (qq === 'c') return { error: [new Error('风控')] }
+      if (qq === 'd') return undefined
+      sent.push(qq)
+      return { message_id: 'm1' }
+    })
+
+    expect(sent).toEqual(['b'])
+    expect(failed).toEqual(['a', 'c', 'd'])
+  })
+
+  // 串行 await 时第一个挂住，后面的永远轮不到
+  it('第一个主人一直不返回时，后面的主人已经发出', async () => {
+    const sent: string[] = []
+    const pending = sendToEachMaster(['a', 'b'], async qq => {
+      if (qq === 'a') return await new Promise(() => undefined)
+      sent.push(qq)
+      return { message_id: 'm1' }
+    })
+    await Promise.resolve()
+
+    expect(sent).toEqual(['b'])
+    expect(pending).toBeInstanceOf(Promise)
   })
 })

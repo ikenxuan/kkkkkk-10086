@@ -234,7 +234,7 @@ describe('设置推送命令落在群主/群管理员档时的私聊守卫', () 
     await expect(new KkkPush().setdyPush(event)).resolves.toBe(true)
 
     expect(modify).toHaveBeenCalledExactlyOnceWith('douyin', 'push.switch', false)
-    expect(event.reply).toHaveBeenCalledExactlyOnceWith('抖音推送已关闭，重启后生效')
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('抖音推送已关闭，几秒内自动生效')
   })
 
   it('B站 group.owner：私聊非主人被拦，主人照常开关', async () => {
@@ -250,6 +250,6 @@ describe('设置推送命令落在群主/群管理员档时的私聊守卫', () 
 
     await expect(app.setbiliPush(master)).resolves.toBe(true)
     expect(modify).toHaveBeenCalledExactlyOnceWith('bilibili', 'push.switch', true)
-    expect(master.reply).toHaveBeenCalledExactlyOnceWith('B站推送已开启，重启后生效')
+    expect(master.reply).toHaveBeenCalledExactlyOnceWith('B站推送已开启，几秒内自动生效')
   })
 })

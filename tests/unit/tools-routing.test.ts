@@ -599,7 +599,7 @@ describe('tools 路由与注册表同一口径', () => {
   })
 })
 
-/** `PLATFORM_CONFIG` 的 enabled 是模块求值期的快照，改开关必须重新 import 才看得见 */
+/** 换一份刚求值的模块再构造：守「重启后读到新开关」这条路，与下面不 reset 的同代两次构造互为对照 */
 const freshRules = async (): Promise<RuleCarrier['rule']> => {
   vi.resetModules()
   const { kkkTools: FreshTools } = await import('../../src/apps/tools')
@@ -634,6 +634,54 @@ describe('tools 平台开关语义', () => {
     } finally {
       configMock.app.videoTool = true
       configMock.app.videotool = true
+    }
+  })
+
+  // 自动重建命令表只重跑构造函数、不重新求值模块；先在开着时构造一次，惰性缓存才会在翻开关前就被填上
+  it.each(['douyin', 'bilibili', 'kuaishou', 'xiaohongshu'] as const)('不 resetModules，同一份模块翻 %s 开关前后各构造一次，平台规则跟着变', platform => {
+    const platformConfigs: Record<typeof platform, { switch: boolean }> = configMock
+    const original = platformConfigs[platform]
+    try {
+      const platformsOf = (): string[] => rulesOf(new KkkTools()).filter(item => PLATFORM_FNCS.includes(item.fnc)).map(item => item.fnc)
+
+      platformConfigs[platform] = { ...original, switch: true }
+      expect(platformsOf()).toContain(platform)
+
+      // 换整个对象而不就地改字段：生产里每读一次 Config.xxx 都是新拷贝，就地改的话把平台配置对象提到模块顶层也照样通过
+      platformConfigs[platform] = { ...original, switch: false }
+      expect(platformsOf()).toEqual(PLATFORM_FNCS.filter(fnc => fnc !== platform))
+    } finally {
+      platformConfigs[platform] = original
+    }
+  })
+
+  it('不 resetModules，同一份模块翻「默认解析」与 priority 后再构造，priority 跟着变', () => {
+    const original = configMock.app
+    try {
+      // 换整个对象：priority 若在模块顶层算好，这里仍会读到加载时的 500
+      configMock.app = { ...original, defaulttool: true }
+      expect(new KkkTools().priority).toBe(-Infinity)
+
+      configMock.app = { ...original, defaulttool: false, priority: 123 }
+      expect(new KkkTools().priority).toBe(123)
+    } finally {
+      configMock.app = original
+    }
+  })
+
+  it('不 resetModules，同一份模块关掉总开关后再构造，一条平台规则都不注册', () => {
+    const original = configMock.app
+    try {
+      expect(rulesOf(new KkkTools()).map(item => item.fnc)).toContain('imageQrCode')
+
+      // 换整个对象而不就地改字段：生产里每读一次 Config.app 都是新拷贝，就地改的话把它提到模块顶层也照样通过
+      configMock.app = { ...original, videoTool: false, videotool: false }
+      const rules = rulesOf(new KkkTools())
+
+      expect(rules.filter(item => PLATFORM_FNCS.includes(item.fnc))).toEqual([])
+      expect(rules.map(item => item.fnc)).toEqual(['recordLive', 'prefix', 'uploadRecord'])
+    } finally {
+      configMock.app = original
     }
   })
 })

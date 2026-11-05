@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
 import YAML from 'yaml'
+import { scheduleConfigRebuild } from '@/module/hot-reload/host-reload'
 import { registerDisposer } from '@/module/hot-reload/index'
 import type {
   AmagiConfig,
@@ -116,6 +117,18 @@ const hasMissingKey = (target: Record<string, unknown>, source: Record<string, u
   return false
 }
 
+/**
+ * 判缓存过没过期的文件戳。
+ *
+ * 带上大小：同一毫秒内改两次的 mtime 相同，粗粒度文件系统上更常见。
+ * @param file yaml 绝对路径
+ * @returns `mtimeMs:size`；文件不存在时为 `missing`
+ */
+const fileStamp = (file: string): string => {
+  const stat = fs.statSync(file, { throwIfNoEntry: false })
+  return stat ? `${stat.mtimeMs}:${stat.size}` : 'missing'
+}
+
 interface FilterItem {
   switch?: boolean
   filterMode?: 'blacklist' | 'whitelist'
@@ -153,13 +166,25 @@ type ConfigService = PluginConfigMap & {
   closeWatchers: Cfg['closeWatchers']
 }
 
+/** 只有模块单例传；tmp 根的 Cfg 不传，改配置不会排自动重建 */
+interface CfgOptions {
+  /** 用户配置变化（change / add / unlink）后调用；change / add 在重新解析之后才调 */
+  onUserConfigChange?: (name: ConfigName) => void
+}
+
 export class Cfg {
   readonly pluginRoot: string
   config: Record<string, unknown> = {}
   watcher: Record<string, FSWatcher> = {}
+  private readonly onUserConfigChange: CfgOptions['onUserConfigChange']
+  /** {@link closeWatchers} 之后为 true：不再挂监听，缓存改按文件戳校验 */
+  private watchersClosed = false
+  /** 监听关掉之后每个缓存键读入时的文件戳（mtime + 大小），上限是配置文件数 */
+  private readonly stamps: Record<string, string> = {}
 
-  constructor (pluginRoot = Version.pluginPath) {
+  constructor (pluginRoot = Version.pluginPath, options: CfgOptions = {}) {
     this.pluginRoot = pluginRoot
+    this.onUserConfigChange = options.onUserConfigChange
   }
 
   /**
@@ -343,28 +368,53 @@ export class Cfg {
     const file = this.configFile(type, name)
     const key = `${type}.${name}`
     const cached = this.config[key]
-    if (isRecord(cached)) return cached
+    // 换代后宿主不支持重建或回滚时旧代 app 仍在用本实例，锅巴也静态引着它；没有监听就靠文件戳判缓存过没过期
+    const stamp = this.watchersClosed ? fileStamp(file) : undefined
+    if (isRecord(cached) && stamp === this.stamps[key]) return cached
 
+    const value = this.loadYaml(type, name)
+    if (stamp === undefined) this.watch(file, name, type)
+    else this.stamps[key] = stamp
+    return value
+  }
+
+  /** 读文件、解析、写缓存；不挂监听，文件变化后的提前重解析也走这里 */
+  private loadYaml (type: ConfigSource, name: ConfigName): Record<string, unknown> {
+    const file = this.configFile(type, name)
     let value: Record<string, unknown> = {}
     if (fs.existsSync(file)) value = this.parseYamlRecordResult(file).value
-    this.config[key] = value
-    this.watch(file, name, type)
+    this.config[`${type}.${name}`] = value
     return value
   }
 
   watch (file: string, name: ConfigName, type: ConfigSource = 'default_config'): void {
     const key = `${type}.${name}`
-    if (this.watcher[key]) return
+    if (this.watchersClosed || this.watcher[key]) return
 
     // chokidar 监听已存在文件时初始扫描会发一次 `add`，不压掉会在启动时删缓存、打假日志、多同步一次库
     const watcher = chokidar.watch(file, { ignoreInitial: true })
 
     // 实测 chokidar 6 + win32 三种改法都会发 `change`，补 add / unlink 只是兜底：删掉重建那条链的 change 是重新 add 时顺带发的
     const invalidate = async (event: 'change' | 'add' | 'unlink'): Promise<void> => {
+      // close() 还在 await 时已排队的事件照样会到：旧代再回调会和新代各排一次重建、各私聊一次
+      if (this.watchersClosed) return
       delete this.config[key]
       kkkLogger.mark(`[${Version.pluginName}][修改配置文件][${type}][${name}]`)
+      const notify = type === 'config' ? this.onUserConfigChange : undefined
       // unlink 后文件还不存在，同步只会拿到空表，等紧随其后的 add / change
-      if (event === 'unlink') return
+      if (event === 'unlink') {
+        // 文件没了运行时读默认值，不再算解析失败；不摘的话删掉坏文件这一补救会让自动重建永远跳过
+        if (notify) {
+          recordConfigParseSuccess(file)
+          notify(name)
+        }
+        return
+      }
+      // 先重解析再回调：fire 时查的降级登记得是这次改动之后的；排在 pushlist 前，后者要等数据库
+      if (notify) {
+        this.loadYaml(type, name)
+        notify(name)
+      }
       if (name === 'pushlist' && type === 'config') {
         try {
           await this.syncPushlistToDatabase()
@@ -395,9 +445,12 @@ export class Cfg {
    * 重载 N 次之后改一次配置文件会触发 N+1 次失效回调（pushlist 还会并发同步 N+1 次库）。
    *
    * 先清表再 await：同代内万一再撤一次，不会对已关闭的 watcher 二次 `close()`。
+   * 关掉之后本实例不再挂监听：旧代 app 与锅巴还会读它，读到缓存不命中时重挂的监听没有 disposer，
+   * 而且会带着旧代的 `onUserConfigChange` 和新代各排一次重建、各私聊一次。缓存改由 {@link getYaml} 按文件戳校验。
    * @returns 全部监听关闭后 resolve
    */
   async closeWatchers (): Promise<void> {
+    this.watchersClosed = true
     const watchers = Object.values(this.watcher)
     this.watcher = {}
     await Promise.all(watchers.map(watcher => watcher.close()))
@@ -699,7 +752,8 @@ let configInstance: ConfigService | undefined
 
 const getConfigInstance = (): ConfigService => {
   if (!configInstance) {
-    const cfg = new Cfg().initCfg()
+    // 箭头包一层：scheduleConfigRebuild 的第二个参数是测试缝，直接传函数会让将来的签名变动静默错位
+    const cfg = new Cfg(undefined, { onUserConfigChange: name => scheduleConfigRebuild(name) }).initCfg()
     configInstance = new Proxy(cfg, {
       get (target, prop, receiver): unknown {
         if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver)

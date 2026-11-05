@@ -44,7 +44,7 @@ export interface ParseReactionPort {
 }
 
 export interface ParseCoordinatorOptions {
-  concurrency?: number
+  concurrency?: number | (() => number)
   /** 整次解析的硬预算，默认 {@link DEFAULT_PARSE_TIMEOUT_MS}；这是最外层守卫，传得比 MAX_MEDIA_TASK_TIMEOUT_MS 小等于作废内层预算。 */
   timeoutMs?: number
 }

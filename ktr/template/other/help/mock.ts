@@ -25,7 +25,7 @@ const masterMenu: MenuGroup[] = [
       { title: '#抖音/B站推送列表', description: '查看当前群的订阅推送列表', icon: 'ph:list-checks-fill' },
       // 描述里的 \n 靠 whitespace-pre-line 换行，是全菜单唯一的多行描述
       { title: '#抖音/B站全部?强制推送', description: '全部强制推送：手动模拟一次定时任务；\n强制推送：只在触发群模拟一次定时任务；\n已推送过的不会再推送', icon: 'ph:paper-plane-right-fill' },
-      { title: '#设置抖音/B站推送 开启/关闭', description: '开启或关闭对应平台的推送任务，重启后生效', icon: 'ph:toggle-right-fill' },
+      { title: '#设置抖音/B站推送 开启/关闭', description: '开启或关闭对应平台的推送，几秒内自动生效', icon: 'ph:toggle-right-fill' },
       { title: '#kkk推送全局忽略 + 链接', description: '对抖音作品或B站动态进行全局忽略，所有群组的推送标记为已处理', icon: 'ph:arrows-clockwise-fill' }
     ],
     subGroups: [

@@ -107,7 +107,7 @@ export class kkkPush extends plugin<'message'> {
     if (query === '开启' || query === '关闭') {
       const enable = query === '开启'
       Config.modify('douyin', 'push.switch', enable)
-      await e.reply!(`抖音推送已${enable ? '开启' : '关闭'}，重启后生效`)
+      await e.reply!(`抖音推送已${enable ? '开启' : '关闭'}，几秒内自动生效`)
       return true
     }
 
@@ -139,7 +139,7 @@ export class kkkPush extends plugin<'message'> {
     if (query === '开启' || query === '关闭') {
       const enable = query === '开启'
       Config.modify('bilibili', 'push.switch', enable)
-      await e.reply!(`B站推送已${enable ? '开启' : '关闭'}，重启后生效`)
+      await e.reply!(`B站推送已${enable ? '开启' : '关闭'}，几秒内自动生效`)
       return true
     }
 

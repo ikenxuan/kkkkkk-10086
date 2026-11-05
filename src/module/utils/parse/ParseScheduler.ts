@@ -45,7 +45,8 @@ export class ParseQueueCapacityError extends Error {
 }
 
 export interface ParseSchedulerOptions {
-  concurrency?: number
+  /** 数字：构造期校验、不合法就抛；函数：每次派发读一次，不合法退回 2 —— 给要热生效的配置用 */
+  concurrency?: number | (() => number)
   maxQueued?: number
   maxQueuedPerOwner?: number
   /** 每个运行中的解析任务的硬超时。 */
@@ -101,7 +102,7 @@ const normalizeOwner = (owner: ParseOwner | undefined): string | undefined => {
 }
 
 export class ParseScheduler {
-  private readonly concurrency: number
+  private readonly concurrency: number | (() => number)
   private readonly maxQueued: number
   private readonly maxQueuedPerOwner: number
   private readonly timeoutMs: number
@@ -113,7 +114,7 @@ export class ParseScheduler {
 
   constructor (options: ParseSchedulerOptions = {}) {
     const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY
-    if (!Number.isInteger(concurrency) || concurrency < 1) {
+    if (typeof concurrency !== 'function' && (!Number.isInteger(concurrency) || concurrency < 1)) {
       throw new RangeError('concurrency must be a positive integer')
     }
     const maxQueued = options.maxQueued ?? DEFAULT_MAX_QUEUED
@@ -204,15 +205,30 @@ export class ParseScheduler {
 
   getSnapshot (): ParseSchedulerSnapshot {
     return {
-      concurrency: this.concurrency,
+      concurrency: this.currentConcurrency(),
       running: this.running,
       queued: this.queue.length,
       pending: this.pending.size
     }
   }
 
+  /**
+   * 函数形态读的是用户手改的配置，不合法或取值抛错都退回默认值而不抛：抛了会让整条解析链在派发时炸掉。
+   * @returns 这一刻生效的并发上限
+   */
+  private currentConcurrency (): number {
+    if (typeof this.concurrency !== 'function') return this.concurrency
+    try {
+      const value = this.concurrency()
+      return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_CONCURRENCY
+    } catch {
+      return DEFAULT_CONCURRENCY
+    }
+  }
+
   private drain (): void {
-    while (this.running < this.concurrency) {
+    const limit = this.currentConcurrency()
+    while (this.running < limit) {
       const task = this.queue.shift()
       if (task === undefined) return
       this.start(task)

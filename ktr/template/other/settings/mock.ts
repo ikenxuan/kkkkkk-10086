@@ -5,7 +5,7 @@
  * 组间说明、`0-9999 条` 这种区间形状）。每组只挑几条有代表性的，不是全量清单 —— 面板要看的是排版分支。
  *
  * 分支覆盖：开关开 / 关、数值、未设置的数值、≤3 候选的分段胶囊、>3 候选的折行候选、
- * 两种 unknownValue 位置、重启角标、有 note / 无 note 的组、刚改的开关 / 数值 / 多候选单选。
+ * 两种 unknownValue 位置、重启角标、有 note / 无 note 的组、刚打开 / 刚关掉的开关、刚改的数值 / 多候选单选。
  * 深色不单列 mock：明暗由面板的主题切换（ctx.theme.mode）决定。
  *
  * 导出名带 `otherSettings` 前缀，原因同 other/runtime/mock.ts（.ktr/mock-registry.ts 会 export * 全部 mock）。
@@ -45,31 +45,32 @@ const choice = (name: string, description: string, icon: string, labels: string[
 const groups = (): Group[] => [
   {
     title: '基础配置',
-    note: '总开关与各平台解析开关：关掉立即生效，打开要重启 Bot 才会重新认链接。「默认解析」「自定义优先级」「自动检查更新」「放出API服务」「API服务端口」改完要重启 Bot 才生效。',
+    note: '总开关与各平台解析开关：关掉立即生效，打开后几秒内自动重建命令表。「放出API服务」「API服务端口」改完要重启 Bot 才生效。',
     items: [
       sw('视频解析工具总开关', '所有平台链接解析的总闸，各平台的解析开关都受它管', 'power', true),
-      sw('默认解析', '以最高优先级识别链接，抢在其它插件之前', 'zap', true, true),
-      num('自定义优先级', '「默认解析」关闭后才生效，数值越小越先响应', 'order', 800, '', '0-114514', true),
+      sw('默认解析', '以最高优先级识别链接，抢在其它插件之前', 'zap', true),
+      num('自定义优先级', '「默认解析」关闭后才生效，数值越小越先响应', 'order', 800, '', '0-114514'),
       sw('解析提示', '开始解析前先发一句「检测到链接，开始解析」', 'tip', false),
       num('解析并发数', '同时进行的解析任务数，建议保持默认 2 路', 'parallel', 2, '路', '1-16 路'),
       choice('渲染主题', '评论图、推送图等渲染图片用的主题', 'theme', THEME_OPTIONS, '根据时间自动切换'),
       num('渲染精度', '越高越清晰，图片也越大、渲染与发送更慢，建议 100', 'scale', 100, '%', '50-200 %'),
+      sw('放出API服务', '放出解析 API 与视频预览，不含网页配置面板', 'server', false, true),
       num('API服务端口', 'API 服务监听的端口，需「放出API服务」打开才生效', 'port', 4567, '', '1-65535', true)
     ]
   },
   {
     title: '抖音配置',
-    note: '自动画质大小与上传配置里的「视频拦截阈值」同时生效，谁更严以谁为准。推送列表用「#设置抖音推送 + 抖音号」配置。「抖音推送」改完要重启 Bot 才生效。',
+    note: '自动画质大小与上传配置里的「视频拦截阈值」同时生效，谁更严以谁为准。推送列表用「#设置抖音推送 + 抖音号」配置。',
     items: [
       sw('抖音解析开关', '抖音链接解析的单独开关，受总开关影响', 'link', true),
       num('抖音评论数量', '评论图里放多少条评论，需在发送内容里勾选评论图', 'comment', 5, '条', '0-9999 条'),
       choice('抖音画质偏好', '目标档装不下时先降档，需「抖音自动分辨率」打开', 'quality', QUALITY_OPTIONS, '4K'),
-      sw('抖音推送', '定时检查订阅账号的新作品并推送到群', 'bell', true, true)
+      sw('抖音推送', '定时检查订阅账号的新作品并推送到群', 'bell', true)
     ]
   },
   {
     title: '哔哩哔哩',
-    note: '720P60 起需要登录，1080P+ 起需要大会员。自动画质大小与「视频拦截阈值」谁更严以谁为准。推送列表用「#设置B站推送 + 用户UID」配置。「B站推送」改完要重启 Bot 才生效。',
+    note: '720P60 起需要登录，1080P+ 起需要大会员。自动画质大小与「视频拦截阈值」谁更严以谁为准。推送列表用「#设置B站推送 + 用户UID」配置。',
     items: [
       sw('B站解析开关', 'B站链接解析的单独开关，受总开关影响', 'link', true),
       choice('B站画质偏好', '固定档位或按体积自动挑选；高档位要登录或大会员', 'quality', BILIBILI_QUALITY_OPTIONS, '自动根据大小选择'),
@@ -113,10 +114,17 @@ export const otherSettingsOverview: SettingsData = {
   groups: groups()
 }
 
-/** 刚关掉推送：开关行高亮，页头补一句要重启 */
+/** 刚打开 API 服务：开关行高亮，页头补一句要重启 */
 export const otherSettingsChangedSwitch: SettingsData = {
   total: 62,
-  changed: { name: '抖音推送', display: '关闭', needsRestart: true },
+  changed: { name: '放出API服务', display: '开启', needsRestart: true },
+  groups: patch('放出API服务', row => ({ ...row, on: true, command: '#kkk设置放出API服务 关闭', changed: true }))
+}
+
+/** 刚关掉抖音推送：高亮底色上的关态开关，页头不提重启 */
+export const otherSettingsChangedSwitchOff: SettingsData = {
+  total: 62,
+  changed: { name: '抖音推送', display: '关闭', needsRestart: false },
   groups: patch('抖音推送', row => ({ ...row, on: false, command: '#kkk设置抖音推送 开启', changed: true }))
 }
 

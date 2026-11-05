@@ -10,6 +10,7 @@ import cfg from '@/runtime/config'
 import Config from '@/module/utils/config/Config'
 import Version from '@/module/utils/diagnostics/Version'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { sendToEachMaster } from '@/module/utils/primitives/send-result'
 
 /**
  * 统计每个平台使用最多的机器人 ID 和使用次数
@@ -116,7 +117,6 @@ export const sendMasterMessage = async (
     kkkLogger.warn(`[Base] 找不到推送机器人 ${botId[platform].botId}，${platform} 的推送错误告警未能发出`)
     return
   }
-  for (const masterQQ of masterList) {
-    await bot.pickFriend(masterQQ)?.sendMsg(segments as never)
-  }
+  const failed = await sendToEachMaster(masterList, masterQQ => bot.pickFriend(masterQQ)?.sendMsg(segments as never))
+  if (failed.length > 0) kkkLogger.warn(`[Base] ${platform} 的推送错误告警没能私聊到主人 ${failed.join('、')}`)
 }
