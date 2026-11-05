@@ -66,8 +66,8 @@ export const basic: GuobaSchema[] = [
   ], 'Live Photo 发送方式，可选值：video_and_livephoto、video_only、livephoto_only'),
 
   divider('API 服务（非配置面板）'),
-  sw('app.APIServer', 'API 服务开关', '仅放出解析 API 与视频预览，不再提供 Web 配置面板'),
-  num('app.APIServerPort', 'API 服务端口', 1, 65535, '', 'API服务端口，需「API 服务开关」打开才生效'),
+  sw('app.APIServer', 'API 服务开关', '仅放出解析 API 与视频预览，不再提供 Web 配置面板。改完要重启 Bot 才生效'),
+  num('app.APIServerPort', 'API 服务端口', 1, 65535, '', 'API服务端口，需「API 服务开关」打开才生效。改完要重启 Bot 才生效'),
   sw('app.APIServerMount', '挂载到框架 HTTP 服务', 'Yunzai 版当前保留配置，独立 API 服务仍使用端口启动'),
   // 用 input 而不是 password()：那个构造器写死了「建议配置」的占位文案，而这个键留空是正常状态（会自动生成）
   input('app.APIServerAuthKey', 'API 服务密钥', '调用 /api 与 /amagi/api 时要在请求头带上 Authorization: Bearer <密钥>。留空时启动会自动生成并写回 app.yaml；改这里会让已经发出去的密钥立即失效，需重新用 #kkk登录 取二维码', 'InputPassword'),

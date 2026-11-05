@@ -9,16 +9,19 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import YAML from 'yaml'
 
 import { SETTING_ICONS } from '../../ktr/template/other/settings/components/settings'
 import type { SettingsData } from '../../ktr/template/other/settings/components/types'
+import * as guobaSchemas from '../../src/module/guoba/schemas/index'
 import { findSettingItem, SETTING_GROUPS, SETTING_ITEMS, UNRESOLVED_SETTING_FIELDS } from '../../src/module/settings/catalog'
 import type { SettingFile } from '../../src/module/settings/catalog'
 import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX, SETTING_FALLBACK_REGEX } from '../../src/module/settings/command'
 import type { ConfigReader } from '../../src/module/settings/command'
 import type { PluginConfigMap } from '../../src/types/config'
+import { isSourceFile, readWorkingSources } from '../helpers/source-files'
 
 const readRepoFile = (path: string): string => readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8')
 
@@ -413,6 +416,108 @@ describe('行说明、图标与示例命令', () => {
   })
 })
 
+/** 要重启 Bot 才生效的项。手写成表、不取自被测清单：清单与各处文案都拿它对 */
+const RESTART_KEYS = ['app.APIServer', 'app.APIServerPort']
+
+/** 降级日志所在文件。只读源码文本：它经 host-reload → master-message 静态引到 runtime/config，import 了整个文件收集失败 */
+const DEGRADE_LOG_FILE = 'src/module/utils/config/Config.ts'
+/** 运行诊断卡里坏配置那一段所在文件 */
+const RUNTIME_CARD_FILE = 'ktr/template/other/runtime/components/runtime.tsx'
+
+/** 可设置项的全部名字（含别名，小写）对到字段路径，长名在前 */
+const NAME_TO_FIELD = SETTING_ITEMS
+  .flatMap(item => item.matchNames.map(name => [name.toLowerCase(), `${item.file}.${item.key}`] as const))
+  .sort(([a], [b]) => b.length - a.length)
+
+/**
+ * 一段文字点名了哪些可设置项。
+ *
+ * 名字从长到短认，认到就挖掉：「抖音推送日志」不会再顺带算成「抖音推送」。
+ *
+ * @param text 要查的文字
+ * @returns 被点名项的字段路径，已排序
+ */
+const namedFields = (text: string): string[] => {
+  let rest = text.toLowerCase()
+  const fields = new Set<string>()
+  for (const [name, field] of NAME_TO_FIELD) {
+    if (!rest.includes(name)) continue
+    fields.add(field)
+    rest = rest.replaceAll(name, '|')
+  }
+  return [...fields].sort()
+}
+
+/** JSX 文本照编译器的规则取值：逐行去掉首尾空白、丢掉空行，再以单个空格相连 */
+const jsxTextOf = (node: ts.JsxText): string => node.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join(' ')
+
+/** 源码里的一段文字：字符串、模板片段或 JSX 文本 */
+interface TextNode {
+  node: ts.Node
+  text: string
+  line: number
+}
+
+/**
+ * 取出源码里的每一段文字。
+ *
+ * 走 parser 不走正则：注释里写了同样的字不算数，引号、反引号也带不偏边界。
+ *
+ * @param file 仓库相对路径，`.tsx` 按 TSX 解析
+ * @param code 源码，不给就从工作树读
+ * @returns 每段的节点、取值与所在行
+ */
+const textNodes = (file: string, code = readRepoFile(file)): TextNode[] => {
+  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  const found: TextNode[] = []
+  const visit = (node: ts.Node): void => {
+    const text = ts.isJsxText(node) ? jsxTextOf(node) : ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node) ? node.text : undefined
+    if (text !== undefined) found.push({ node, text, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1 })
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return found
+}
+
+/**
+ * 把 `+` 拼起来的整段字符串接回来，模板插值处留 `${}`。
+ *
+ * @param node 拼接里的任意一段
+ * @returns 整段文字；不在拼接里就是这一段自己
+ */
+const joinedText = (node: ts.Node): string => {
+  const isPlus = (current: ts.Node): current is ts.BinaryExpression =>
+    ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.PlusToken
+  let root = node
+  while (isPlus(root.parent) || ts.isTemplateSpan(root.parent) || ts.isTemplateExpression(root.parent)) root = root.parent
+  const pieces: string[] = []
+  const collect = (current: ts.Node): void => {
+    if (isPlus(current)) {
+      collect(current.left)
+      collect(current.right)
+    } else if (ts.isTemplateExpression(current)) {
+      pieces.push(current.head.text, ...current.templateSpans.flatMap(span => ['${}', span.literal.text]))
+    } else if (ts.isJsxText(current)) pieces.push(jsxTextOf(current))
+    else pieces.push(ts.isStringLiteralLike(current) ? current.text : '${}')
+  }
+  collect(root)
+  return pieces.join('')
+}
+
+/**
+ * 文件里唯一讲「仍要重启」的那句，从「改好或删掉」截到句号。
+ *
+ * @param file 仓库相对路径
+ * @returns `object` 是「删掉」与「后」之间的宾语，`rest` 是「后」之后到句号为止
+ */
+const restartSentence = (file: string): { object: string, rest: string } => {
+  const hits = textNodes(file).filter(hit => hit.text.includes('仍要重启'))
+  expect(hits.map(hit => hit.line), `${file} 里讲「仍要重启」的文字`).toHaveLength(1)
+  const match = /改好或删掉([^后。]*)后([^。]*。)/.exec(joinedText(hits[0].node))
+  expect(match, `${file} 里那句要从「改好或删掉…后」写到句号`).not.toBeNull()
+  return { object: match?.[1] ?? '', rest: match?.[2] ?? '' }
+}
+
 describe('组间说明', () => {
   it('有 note 的组与清单一致，快手、小红书没有可写的就不带', () => {
     const payload: SettingsData = buildSettingsPayload(read)
@@ -422,7 +527,45 @@ describe('组间说明', () => {
   })
 
   it('要重启的项按显式期望表钉住', () => {
-    expect(SETTING_ITEMS.filter(item => item.needsRestart).map(item => item.name)).toEqual(['放出API服务', 'API服务端口'])
+    const restart = SETTING_ITEMS.filter(item => item.needsRestart)
+    expect(restart.map(item => `${item.file}.${item.key}`)).toEqual(RESTART_KEYS)
+    expect(restart.map(item => item.name)).toEqual(['放出API服务', 'API服务端口'])
+  })
+
+  it('降级日志与运行诊断卡点名的「仍要重启」项正是期望表，两句措辞一致', () => {
+    const log = restartSentence(DEGRADE_LOG_FILE)
+    const card = restartSentence(RUNTIME_CARD_FILE)
+    expect(namedFields(log.rest), DEGRADE_LOG_FILE).toEqual([...RESTART_KEYS].sort())
+    expect(namedFields(card.rest), RUNTIME_CARD_FILE).toEqual([...RESTART_KEYS].sort())
+    expect(card.rest).toBe(log.rest)
+    // 日志一次只报一个文件、卡片列的是全部坏文件，宾语只许差这一处
+    expect([log.object, card.object]).toEqual(['该文件', ''])
+  })
+
+  it('锅巴面板上要重启的项，说明文字都提到重启', () => {
+    const schemas = Object.values(guobaSchemas).flat()
+    for (const field of RESTART_KEYS) {
+      const found = schemas.filter(schema => schema.field === field)
+      expect(found, field).toHaveLength(1)
+      expect(found[0].bottomHelpMessage, field).toContain('重启')
+    }
+    // 反向只查 catalog 里的项：upload.ts 里「重启下载」那几条不是 #kkk设置 能改的
+    const catalogFields = new Set(SETTING_ITEMS.map(item => `${item.file}.${item.key}`))
+    const extra = schemas.filter(schema => catalogFields.has(String(schema.field)) && !RESTART_KEYS.includes(String(schema.field)) && String(schema.bottomHelpMessage ?? '').includes('重启'))
+    expect(extra.map(schema => schema.field)).toEqual([])
+  })
+
+  it('src 与模板里提到重启的文字，点名的项都在期望表里', () => {
+    const named = [
+      ...readWorkingSources('src', isSourceFile).sources,
+      ...readWorkingSources('ktr/template', file => /\.tsx?$/.test(file)).sources
+    ].flatMap(([file, code]) => code.includes('重启')
+      ? textNodes(file, code).filter(hit => hit.text.includes('重启')).map(hit => ({ file, line: hit.line, fields: namedFields(hit.text) }))
+      : [])
+      .filter(hit => hit.fields.length > 0)
+    // 对照组：上面钉住的两句必须被扫到，扫描范围或名字表坏了先在这里红
+    expect(named.map(hit => hit.file)).toEqual(expect.arrayContaining([DEGRADE_LOG_FILE, RUNTIME_CARD_FILE]))
+    expect(named.filter(hit => hit.fields.some(field => !RESTART_KEYS.includes(field)))).toEqual([])
   })
 
   it.each([
