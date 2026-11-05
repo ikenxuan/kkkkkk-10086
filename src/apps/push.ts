@@ -12,6 +12,7 @@ import { isRecord, readPath, readString } from '@/module/utils/primitives/record
 import { isDefaultTool } from '@/module/utils/config/app-config'
 import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { rejectGroupRoleInPrivate, toRulePermission } from '@/module/utils/host/rule-permission'
+import { kkkLogger } from '@/module/utils/primitives/logger'
 
 // 沿用「取不到就抛」，不静默把 undefined 传给下游
 const requireData = (response: unknown, label: string): unknown => {
@@ -24,6 +25,40 @@ const toGroupIds = (list: string[] | undefined): string[] => {
   return (list || [])
     .map(item => String(item).split(':')[0])
     .filter((groupId): groupId is string => Boolean(groupId))
+}
+
+type PushPlatform = 'douyin' | 'bilibili'
+
+const PUSH_LABEL: Record<PushPlatform, string> = { douyin: '抖音', bilibili: 'B站' }
+
+// 挂 globalThis 不放模块顶层：热重载重新求值本文件时旧代那一轮可能还在跑，新代必须看到同一张表
+const PUSH_RUNNING_KEY = Symbol.for('kkkkkk-10086.push.running')
+
+const pushStore = globalThis as typeof globalThis & {
+  [PUSH_RUNNING_KEY]?: Map<PushPlatform, number>
+}
+
+/**
+ * 同一平台同时只跑一轮推送，上一轮没结束就跳过本轮。
+ * @param platform 推送平台
+ * @param run 一整轮推送（含构造推送实例，构造抛错也要放锁）
+ * @returns 本轮执行了返回 true，被跳过返回 false
+ */
+const runPushExclusive = async (platform: PushPlatform, run: () => Promise<unknown>): Promise<boolean> => {
+  const running = (pushStore[PUSH_RUNNING_KEY] ??= new Map())
+  const startedAt = running.get(platform)
+  if (startedAt !== undefined) {
+    const label = PUSH_LABEL[platform]
+    kkkLogger.warn(`[推送] 上一轮${label}推送已运行 ${Math.round((Date.now() - startedAt) / 1000)} 秒仍未结束，本轮跳过`)
+    return false
+  }
+  running.set(platform, Date.now())
+  try {
+    await run()
+  } finally {
+    running.delete(platform)
+  }
+  return true
 }
 
 export class kkkPush extends plugin<'message'> {
@@ -75,13 +110,11 @@ export class kkkPush extends plugin<'message'> {
   }
 
   async douyinPush (): Promise<boolean> {
-    await new DouYinpush().action()
-    return true
+    return await runPushExclusive('douyin', () => new DouYinpush().action())
   }
 
   async bilibiliPush (): Promise<boolean> {
-    await new Bilibilipush().action()
-    return true
+    return await runPushExclusive('bilibili', () => new Bilibilipush().action())
   }
 
   /**
@@ -89,10 +122,10 @@ export class kkkPush extends plugin<'message'> {
    */
   async forcePush (e: CommandEvent): Promise<boolean> {
     if (e.msg.includes('抖音')) {
-      await new DouYinpush().action()
+      if (!await this.douyinPush()) await e.reply!(`上一轮${PUSH_LABEL.douyin}推送还没跑完，这次没有执行`)
       return true
     } else if (/[bB]站/.test(e.msg)) {
-      await new Bilibilipush().action()
+      if (!await this.bilibiliPush()) await e.reply!(`上一轮${PUSH_LABEL.bilibili}推送还没跑完，这次没有执行`)
       return true
     }
     return true
