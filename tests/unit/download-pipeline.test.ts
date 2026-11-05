@@ -559,6 +559,48 @@ describe('低速看守的重试预算门控', () => {
 
   const slowVerdicts = (): string[] => logs.warn.filter(line => line.includes('下载速度持续低于下限'))
 
+  /** 钉背压信号的三种方式（一直钉 / 一格钉一格不钉 / 不钉），其余完全一致的一次慢下载 */
+  const runSlow = async (pin: 'always' | 'alternate' | 'never'): Promise<{ slow: string[], resolved: boolean, retries: number }> => {
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    try {
+      const server = createServer([slowReply])
+      const run = startPipeline(server, {
+        url: URL_A,
+        options: { candidates: [URL_B] },
+        maxRetries: 1,
+        retry: 'stop'
+      })
+      await server.waitForStream(1)
+      const stream = server.streams[0] as ManualStream
+      await waitUntil(() => writeStream.mock.results.length > 0, () => 'writer 还没建出来')
+      // 取返回值而不是第二个实参：`calls[0][1]` 是 createWriteStream 的 options
+      const writer: unknown = writeStream.mock.results[0]?.value
+      let needDrain = pin === 'always'
+      // pipeline 只读流内部的 needDrain 状态，不读这个 getter，所以钉住它不影响真实写盘
+      if (pin !== 'never') Object.defineProperty(writer, 'writableNeedDrain', { get: () => needDrain })
+
+      const warnedBefore = logs.warn.length
+      if (pin === 'alternate') {
+        for (let tick = 0; tick < TICKS_TO_VERDICT + 2; tick++) {
+          await driveTicks(stream, SLOW_PER_TICK, 1)
+          needDrain = !needDrain
+        }
+      } else {
+        await driveTicks(stream, SLOW_PER_TICK, TICKS_TO_VERDICT + 2)
+      }
+      if (!stream.destroyed) stream.push(null)
+      const outcome = await run.outcome
+
+      return {
+        slow: logs.warn.slice(warnedBefore).filter(line => line.includes('下载速度持续低于下限')),
+        resolved: outcome.status === 'resolved',
+        retries: run.retries.length
+      }
+    } finally {
+      writeStream.mockRestore()
+    }
+  }
+
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
   })
@@ -630,45 +672,30 @@ describe('低速看守的重试预算门控', () => {
     expect(slowVerdicts()).toEqual([])
   })
   it('背压期间不把慢盘算成慢节点', async () => {
-    /** 钉不钉背压信号，其余完全一致的两次下载 */
-    const runSlow = async (pin: boolean): Promise<{ slow: string[], resolved: boolean, retries: number }> => {
-      const writeStream = vi.spyOn(fs, 'createWriteStream')
-      try {
-        const server = createServer([slowReply])
-        const run = startPipeline(server, {
-          url: URL_A,
-          options: { candidates: [URL_B] },
-          maxRetries: 1,
-          retry: 'stop'
-        })
-        await server.waitForStream(1)
-        const stream = server.streams[0] as ManualStream
-        await waitUntil(() => writeStream.mock.results.length > 0, () => 'writer 还没建出来')
-        // 取返回值而不是第二个实参：`calls[0][1]` 是 createWriteStream 的 options
-        const writer: unknown = writeStream.mock.results[0]?.value
-        // pipeline 只读流内部的 needDrain 状态，不读这个 getter，所以钉住它不影响真实写盘
-        if (pin) Object.defineProperty(writer, 'writableNeedDrain', { get: () => true })
-
-        const warnedBefore = logs.warn.length
-        await driveTicks(stream, SLOW_PER_TICK, TICKS_TO_VERDICT + 2)
-        if (!stream.destroyed) stream.push(null)
-        const outcome = await run.outcome
-
-        return {
-          slow: logs.warn.slice(warnedBefore).filter(line => line.includes('下载速度持续低于下限')),
-          resolved: outcome.status === 'resolved',
-          retries: run.retries.length
-        }
-      } finally {
-        writeStream.mockRestore()
-      }
-    }
-
     // 盘排不空写缓冲时源侧被暂停：字节停住而网络是好的，这一路必须照常下完，既不换地址也不给节点记账
-    expect(await runSlow(true)).toEqual({ slow: [], resolved: true, retries: 0 })
+    expect(await runSlow('always')).toEqual({ slow: [], resolved: true, retries: 0 })
 
     // 对照组：同一个时间轴、同样的数据量，只是不钉背压信号 —— 判定必须响，红绿差别来自这个信号本身
-    expect((await runSlow(false)).slow).toHaveLength(1)
+    expect((await runSlow('never')).slow).toHaveLength(1)
+  })
+
+  it('背压一格有一格没有时，判定与不钉时一样准时', async () => {
+    expect((await runSlow('alternate')).slow).toHaveLength(1)
+    // 第一次判慢已经把 URL_A 记进地址簿，不清的话第二次的起始地址会变，对照就不是同一条时间轴
+    resetCdnRegistry()
+    expect((await runSlow('never')).slow).toHaveLength(1)
+  })
+
+  it('单流用的是配置里的阈值', async () => {
+    config.upload = { downloadSlowDiskRatio: 0.4 }
+    // 一半的背压占比够得着 0.4：背压格都跳掉，16 格内攒不满持续窗口
+    expect(await runSlow('alternate')).toEqual({ slow: [], resolved: true, retries: 0 })
+  })
+
+  it('下载落定后不留定时器', async () => {
+    const timersBefore = vi.getTimerCount()
+    await runSlow('always')
+    expect(vi.getTimerCount()).toBe(timersBefore)
   })
 })
 
@@ -696,6 +723,17 @@ describe('分片下载也套同一道门控', () => {
     expect(multipart.download).toHaveBeenCalledWith(
       expect.objectContaining({ slowFloorBytesPerSecond: expected })
     )
+  })
+
+  it('分片调用点把写盘背压阈值交下去', async () => {
+    config.upload = { downloadMultiThread: true, downloadSlowDiskRatio: 0.4 }
+    const server = createServer([rangeProbe])
+    const run = startPipeline(server, { url: URL_A, maxRetries: 1 })
+
+    await run.outcome
+
+    // 分片那边是可选字段，漏传编译照过，只能在这里钉
+    expect(multipart.download).toHaveBeenCalledWith(expect.objectContaining({ slowBackpressureSkipRatio: 0.4 }))
   })
 })
 

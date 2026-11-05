@@ -32,6 +32,9 @@ export const DEFAULT_GRACE_MS = 8000
  */
 export const DEFAULT_SUSTAIN_MS = 20000
 
+/** 慢盘实测的背压占比在 0.8 以上、慢节点叠上盘停在 0.78 以下，取中间留两侧余量；配置缺省或填错时回落到它 */
+export const DEFAULT_BACKPRESSURE_SKIP_RATIO = 0.6
+
 /**
  * 剩这么点就不重启了。就算真被限在 0.1 MB/s 也只剩 20 秒，而重启要重新握手、
  * 跨主机时还要丢掉已下的字节 —— 收尾阶段判定「慢」在算术上成立，动手却一定是亏的。
@@ -67,6 +70,8 @@ export interface SlowSpeedGuardOptions {
   sustainMs?: number
   /** 剩余字节少于这个数就不再判定 */
   minRemainingBytes?: number
+  /** 本格与窗口的背压占比都不低于它才跳过这一格，默认 DEFAULT_BACKPRESSURE_SKIP_RATIO；须在 (0, 1) 内，由调用方归一化（见 `normalizeSlowGuard`） */
+  backpressureSkipRatio?: number
 }
 
 export interface SlowSpeedSample {
@@ -79,6 +84,12 @@ export interface SlowSpeedSample {
   totalBytes: number
   /** 采样时刻 */
   now: number
+  /**
+   * 这一格里写盘背压的累计毫秒数。本格与窗口的占比都够高（见 SlowSpeedGuardOptions.backpressureSkipRatio）时，
+   * 这一格既不计速率也不累计时长：源侧被暂停，字节不动而网络可能很好。已累计的 `slowForMs` 不清，
+   * 慢线路叠上慢盘时，慢的那部分仍要攒得到 `sustainMs`。
+   */
+  backpressureMs?: number
 }
 
 export interface SlowSpeedVerdict {
@@ -95,11 +106,6 @@ export interface SlowSpeedGuard {
   sample: (input: SlowSpeedSample) => SlowSpeedVerdict
   /** 重启下载后重新计时 */
   reset: (now: number) => void
-  /**
-   * 背压期间推进基线：这段时间源侧被暂停，字节不动而网络可能很好，既不计速率也不累计时长；
-   * 已累计的 `slowForMs` 不清，慢线路叠上慢盘时慢的那部分仍要攒得到 `sustainMs`。
-   */
-  skip: (now: number, downloadedBytes: number) => void
 }
 
 const NOT_TRIGGERED = (bytesPerSecond: number, slowForMs: number): SlowSpeedVerdict => ({
@@ -119,6 +125,9 @@ export const createSlowSpeedGuard = (options: SlowSpeedGuardOptions): SlowSpeedG
   const graceMs = options.graceMs ?? DEFAULT_GRACE_MS
   const sustainMs = options.sustainMs ?? DEFAULT_SUSTAIN_MS
   const minRemainingBytes = options.minRemainingBytes ?? MIN_REMAINING_BYTES
+  const skipRatio = options.backpressureSkipRatio ?? DEFAULT_BACKPRESSURE_SKIP_RATIO
+  // 分母取现有最密的采样方（ExternalDownloader 每秒一次），将来有人采得更密时窗口也不会跟着涨
+  const recentLimit = Math.ceil(sustainMs / 1000) + 1
 
   let startedAt = -1
   let lastAt = -1
@@ -126,6 +135,7 @@ export const createSlowSpeedGuard = (options: SlowSpeedGuardOptions): SlowSpeedG
   let slowForMs = 0
   /** 判定过一次就闭嘴，等 reset()。否则同一次低速会在每个采样点重复触发。 */
   let latched = false
+  let recent: Array<{ elapsed: number, bpMs: number }> = []
 
   return {
     reset: (now: number): void => {
@@ -134,8 +144,9 @@ export const createSlowSpeedGuard = (options: SlowSpeedGuardOptions): SlowSpeedG
       lastBytes = 0
       slowForMs = 0
       latched = false
+      recent = []
     },
-    sample: ({ downloadedBytes, totalBytes, now }: SlowSpeedSample): SlowSpeedVerdict => {
+    sample: ({ downloadedBytes, totalBytes, now, backpressureMs }: SlowSpeedSample): SlowSpeedVerdict => {
       // 地板速为 0 表示关掉看守
       if (floor <= 0 || latched) return NOT_TRIGGERED(0, slowForMs)
 
@@ -155,8 +166,20 @@ export const createSlowSpeedGuard = (options: SlowSpeedGuardOptions): SlowSpeedG
       lastAt = now
       lastBytes = downloadedBytes
 
+      const bpMs = Math.min(backpressureMs ?? 0, elapsed)
+      recent.push({ elapsed, bpMs })
+      let recentMs = recent.reduce((sum, entry) => sum + entry.elapsed, 0)
+      // 先推后裁：裁掉头元素后仍够 sustainMs 才裁，窗口始终覆盖最近一整个持续判定窗口
+      while (recent.length > 1 && (recentMs - recent[0]!.elapsed >= sustainMs || recent.length > recentLimit)) {
+        recentMs -= recent.shift()!.elapsed
+      }
+
       // 宽限期内只更新基线，不累计
       if (now - startedAt < graceMs) return NOT_TRIGGERED(bytesPerSecond, 0)
+
+      const recentBpMs = recent.reduce((sum, entry) => sum + entry.bpMs, 0)
+      // 跳格不清 slowForMs：慢线路叠上慢盘时，慢的那部分仍要攒得到 sustainMs
+      if (bpMs / elapsed >= skipRatio && recentBpMs / recentMs >= skipRatio) return NOT_TRIGGERED(bytesPerSecond, slowForMs)
 
       if (bytesPerSecond >= floor) {
         slowForMs = 0
@@ -172,13 +195,35 @@ export const createSlowSpeedGuard = (options: SlowSpeedGuardOptions): SlowSpeedG
 
       latched = true
       return { triggered: true, bytesPerSecond, slowForMs }
-    },
-    skip: (now: number, downloadedBytes: number): void => {
-      // 首次采样之前还没有上一格可推进，硬推等于凭空造一个起点
-      if (startedAt < 0) return
-      lastAt = now
-      lastBytes = downloadedBytes
     }
+  }
+}
+
+/**
+ * 定时器归调用方而不放进守卫：守卫要能在单测里被逐个采样驱动。
+ * `take()` 先补读一次，所以与采样定时器谁先触发无关。
+ *
+ * @param isBackpressured 此刻算不算写盘背压
+ * @param pollMs 轮询间隔，毫秒
+ * @returns `take()` 取走并清零上次取走以来的背压毫秒数；`stop()` 停止轮询
+ */
+export const watchBackpressure = (isBackpressured: () => boolean, pollMs = 200): { take: () => number, stop: () => void } => {
+  let lastReadAt = Date.now()
+  let accumulated = 0
+  const read = (): void => {
+    const now = Date.now()
+    if (isBackpressured()) accumulated += now - lastReadAt
+    lastReadAt = now
+  }
+  const timer = setInterval(read, pollMs)
+  return {
+    take: (): number => {
+      read()
+      const taken = accumulated
+      accumulated = 0
+      return taken
+    },
+    stop: (): void => clearInterval(timer)
   }
 }
 

@@ -10,7 +10,8 @@ import { clampConcurrency, tryAcquireDownloadSlots } from './DownloadBudget'
 import {
   createSlowDownloadError,
   createSlowSpeedGuard,
-  SAMPLE_INTERVAL_MS
+  SAMPLE_INTERVAL_MS,
+  watchBackpressure
 } from './DownloadWatchdog'
 import { getErrorCode } from '@/module/utils/primitives/error-message'
 import { readErrorStatus } from './request-guard'
@@ -64,6 +65,8 @@ interface MultipartDownloadOptions {
   slowFloorBytesPerSecond?: number
   /** 持续低速多久才判定 */
   slowSustainMs?: number
+  /** 写盘背压占比不低于它的格子不计入低速，不传用守卫默认值 */
+  slowBackpressureSkipRatio?: number
   onProgress: (downloaded: number, total: number, isLive: boolean) => void
   /** 调用方的取消信号：联动内部 controller 掐掉所有分片，取消后分片不再重试，直接抛它的 reason */
   signal?: AbortSignal
@@ -174,6 +177,7 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
   )
   const controller = new AbortController()
   const progress = new Array<number>(ranges.length).fill(0)
+  const writers = new Array<fs.WriteStream | undefined>(ranges.length)
   let lastPct = -1
 
   const downloadedSoFar = (): number => progress.reduce((sum, value) => sum + value, 0)
@@ -191,18 +195,23 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
   // 这条路也得有低速看守：多线程命中时是直接 return 的，只在单线程那边判等于开了多线程就把「限速自动重下」整个关掉，而分片下载恰恰更容易撞上限速（同一个节点开几条连接本来就更招限）；判的是所有分片的合计速率，分片之间快慢不均是正常的，用户感知到的只有总速率
   const slowFloor = Math.round(options.slowFloorBytesPerSecond ?? 0)
   const slowGuard = slowFloor > 0
-    ? createSlowSpeedGuard({ floorBytesPerSecond: slowFloor, sustainMs: options.slowSustainMs })
+    ? createSlowSpeedGuard({ floorBytesPerSecond: slowFloor, sustainMs: options.slowSustainMs, backpressureSkipRatio: options.slowBackpressureSkipRatio })
     : undefined
   let slowAbort: Error | undefined
   let slowCheckInterval: NodeJS.Timeout | undefined
+  let backpressure: ReturnType<typeof watchBackpressure> | undefined
   if (slowGuard) {
     slowGuard.reset(Date.now())
+    // 任一分片排不空写缓冲就说明共用的盘此刻是瓶颈：下完的 writer 恒为 false、退避中的没有 writer，用 every 永远不成立
+    const meter = watchBackpressure(() => writers.some(writer => writer?.writableNeedDrain))
+    backpressure = meter
     slowCheckInterval = setInterval(() => {
       // 分片重试会把自己那格清零（`progress[index] = 0`）让合计值往回跳，看守拿 `Math.max(0, delta)` 收下界，那一跳只会得到一次 0 速率采样，而判定要连续低速满 sustainMs 才动手
       const verdict = slowGuard.sample({
         downloadedBytes: downloadedSoFar(),
         totalBytes: options.total,
-        now: Date.now()
+        now: Date.now(),
+        backpressureMs: meter.take()
       })
       if (!verdict.triggered) return
       slowAbort = createSlowDownloadError(verdict.bytesPerSecond, slowFloor)
@@ -211,11 +220,6 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
       if (slowCheckInterval) clearInterval(slowCheckInterval)
     }, SAMPLE_INTERVAL_MS)
   }
-
-  await fs.promises.mkdir(path.dirname(options.filepath), { recursive: true })
-  const staging = await fs.promises.open(stagingPath, 'w')
-  await staging.truncate(options.total)
-  await staging.close()
 
   const downloadPart = async (range: ByteRange, index: number): Promise<void> => {
     for (let attempt = 0; attempt <= options.maxRetries; attempt++) {
@@ -246,10 +250,15 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
         const writer = fs.createWriteStream(stagingPath, {
           flags: 'r+',
           start: range.start,
-          autoClose: true
+          autoClose: true,
+          // 看守按写盘背压的时长占比判盘慢，缓冲形状要与单流一致（两侧各 1MB），16KB 时慢盘占比落在阈值附近
+          highWaterMark: MB
         })
+        writers[index] = writer
         let received = 0
         const counter = new Transform({
+          // 看守按写盘背压的时长占比判盘慢，缓冲形状要与单流一致（两侧各 1MB），16KB 时慢盘占比落在阈值附近
+          highWaterMark: MB,
           transform (chunk: Buffer, _encoding, callback): void {
             received += chunk.length
             updateProgress(index, received)
@@ -278,7 +287,16 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
   const onCallerAbort = (): void => controller.abort()
   options.signal?.addEventListener('abort', onCallerAbort, { once: true })
   try {
-    // 建临时文件那几步 await 期间取消的，listener 不会补派，只能显式判
+    await fs.promises.mkdir(path.dirname(options.filepath), { recursive: true })
+    const staging = await fs.promises.open(stagingPath, 'w')
+    try {
+      await staging.truncate(options.total)
+    } catch (error: unknown) {
+      await staging.close().catch(() => {})
+      throw error
+    }
+    await staging.close()
+    // listener 这时已经挂上，但建临时文件那几步不看 controller，期间取消了也照样走完，所以发分片请求前仍要显式判一次
     options.signal?.throwIfAborted()
     await Promise.all(ranges.map(downloadPart))
     const stats = await fs.promises.stat(stagingPath)
@@ -295,6 +313,7 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
   } finally {
     options.signal?.removeEventListener('abort', onCallerAbort)
     if (slowCheckInterval) clearInterval(slowCheckInterval)
+    backpressure?.stop()
     for (const slot of shardSlots) slot.release()
   }
 }

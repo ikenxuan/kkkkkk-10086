@@ -1,11 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs'
+import fs, { mkdtempSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import type { Transform } from 'node:stream'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MockInstance } from 'vitest'
 
 import {
   acquireDownloadSlot,
+  getDownloadBudgetSnapshot,
   resetDownloadBudget,
   setDownloadBudgetLimitResolver
 } from '../../src/module/utils/Network/DownloadBudget'
@@ -386,6 +390,16 @@ describe('分片下载的合计低速看守', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
   })
 
+  /** 这个桶此刻占着几格额度 */
+  const runningOf = (bucket: string): number =>
+    getDownloadBudgetSnapshot().buckets.find(entry => entry.bucket === bucket)?.running ?? 0
+
+  /** 把前 count 个分片 writer 的背压信号接到 read 上：pipeline 只读流内部状态，不读这个 getter，所以不影响真实写盘 */
+  const pinWriters = async (writeStream: MockInstance<typeof fs.createWriteStream>, read: () => boolean, count = 2): Promise<void> => {
+    await waitUntil(() => writeStream.mock.results.length >= 2, () => 'writer 还没建出来')
+    for (const result of writeStream.mock.results.slice(0, count)) Object.defineProperty(result.value, 'writableNeedDrain', { get: read })
+  }
+
   it('合计速率持续低于地板速时掐掉，并抛自己那份低速错误', async () => {
     const server = createShardServer(TOTAL)
     const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR })
@@ -481,6 +495,204 @@ describe('分片下载的合计低速看守', () => {
     // 在同一个目录里越堆越多，而它们都是整个文件那么大
     expect(existsSync(run.filepath)).toBe(false)
     expect(readdirSync(workspace).filter(name => name.endsWith('.part'))).toEqual([])
+  })
+
+  it('全部分片背压期间不把慢盘判成慢节点', async () => {
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    try {
+      const server = createShardServer(TOTAL)
+      const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR })
+      try {
+        await server.waitForShards(2)
+        await pinWriters(writeStream, () => true)
+        await driveTicks(server, SLOW_PER_TICK, TICKS_TO_VERDICT + 2)
+        finishAllShards(server)
+        const outcome = await run.outcome
+        expect(outcome.status).toBe('resolved')
+        expect(readFileSync(run.filepath)).toHaveLength(TOTAL)
+      } finally {
+        // 断言红时下载还挂着，不收尾的话 .part 和定时器都漏给下一条用例
+        finishAllShards(server)
+        await run.outcome
+      }
+
+      // 对照：同样的速率不钉背压，16 格内必须判，证明上面那次是背压救下来的
+      const control = createShardServer(TOTAL)
+      const controlRun = startMultipart(control, { total: TOTAL, slowFloorBytesPerSecond: FLOOR })
+      try {
+        await control.waitForShards(2)
+        await driveTicks(control, SLOW_PER_TICK, TICKS_TO_VERDICT + 2)
+        finishAllShards(control)
+        const outcome = await controlRun.outcome
+        expect(outcome.status).toBe('rejected')
+        if (outcome.status !== 'rejected') return
+        expect(isSlowDownloadAbort(outcome.error)).toBe(true)
+      } finally {
+        finishAllShards(control)
+        await controlRun.outcome
+      }
+    } finally {
+      writeStream.mockRestore()
+    }
+  })
+
+  it('只有一个分片背压也算', async () => {
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    const server = createShardServer(TOTAL)
+    const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR })
+    try {
+      await server.waitForShards(2)
+      await pinWriters(writeStream, () => true, 1)
+      await driveTicks(server, SLOW_PER_TICK, TICKS_TO_VERDICT + 2)
+      finishAllShards(server)
+      expect((await run.outcome).status).toBe('resolved')
+    } finally {
+      finishAllShards(server)
+      await run.outcome
+      writeStream.mockRestore()
+    }
+  })
+
+  it('背压解除后照常判，冻结期不摊进解除后的格子', async () => {
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    const server = createShardServer(TOTAL)
+    const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR })
+    try {
+      await server.waitForShards(2)
+      let pinned = true
+      await pinWriters(writeStream, () => pinned)
+      await driveTicks(server, SLOW_PER_TICK, 10)
+      pinned = false
+      // 解钉后要重新攒满整段持续窗口：差一格还不判，说明冻结期没被算进去
+      await driveTicks(server, SLOW_PER_TICK, 9)
+      expect(server.shards.some(shard => shard.stream.destroyed)).toBe(false)
+      await driveTicks(server, SLOW_PER_TICK, 1)
+      expect(server.shards.every(shard => shard.stream.destroyed)).toBe(true)
+      const outcome = await run.outcome
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status !== 'rejected') return
+      expect(isSlowDownloadAbort(outcome.error)).toBe(true)
+    } finally {
+      finishAllShards(server)
+      await run.outcome
+      writeStream.mockRestore()
+    }
+  })
+
+  /**
+   * 背压一格有一格没有地推满 16 格再收尾，交回下载结局。
+   *
+   * @param overrides 额外传给 `downloadMultipart` 的选项
+   */
+  const runAlternating = async (overrides: Partial<Parameters<typeof downloadMultipart>[0]> = {}): Promise<Awaited<RunHandle['outcome']>> => {
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    const server = createShardServer(TOTAL)
+    const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR, ...overrides })
+    try {
+      await server.waitForShards(2)
+      let pressured = false
+      await pinWriters(writeStream, () => pressured)
+      for (let tick = 0; tick < TICKS_TO_VERDICT + 2; tick++) {
+        await driveTicks(server, SLOW_PER_TICK, 1)
+        pressured = !pressured
+      }
+      // 不判的话分片还开着，不收尾就要挂到 testTimeout
+      finishAllShards(server)
+      return await run.outcome
+    } finally {
+      finishAllShards(server)
+      await run.outcome
+      writeStream.mockRestore()
+    }
+  }
+
+  it('背压一格有一格没有时照常判', async () => {
+    const outcome = await runAlternating()
+    expect(outcome.status).toBe('rejected')
+    if (outcome.status !== 'rejected') return
+    expect(isSlowDownloadAbort(outcome.error)).toBe(true)
+  })
+
+  it('分片把 θ 交给守卫', async () => {
+    // 窗口占比约 0.5，压得过 0.4、够不着默认的 0.6：θ 没传到守卫手里就按 0.6 判，第 13 格就掐了
+    expect((await runAlternating({ slowBackpressureSkipRatio: 0.4 })).status).toBe('resolved')
+  })
+
+  it('分片缓冲形状与单流一致', async () => {
+    const createWriteStream = fs.createWriteStream
+    const sources: Transform[] = []
+    // 'pipe' 在 pipeline(...) 调用当刻同步发出，等 waitUntil 拿到 writer 已经发过了，所以在建 writer 的当场挂 listener
+    const writeStream = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+      const writer = createWriteStream(...args)
+      writer.once('pipe', source => sources.push(source as Transform))
+      return writer
+    })
+    const server = createShardServer(TOTAL)
+    const run = startMultipart(server, { total: TOTAL })
+    try {
+      await server.waitForShards(2)
+      finishAllShards(server)
+      expect((await run.outcome).status).toBe('resolved')
+      for (const call of writeStream.mock.calls) expect(call[1]).toMatchObject({ highWaterMark: 1024 * 1024 })
+      expect(sources).toHaveLength(2)
+      for (const source of sources) {
+        expect(source.readableHighWaterMark).toBe(1024 * 1024)
+        expect(source.writableHighWaterMark).toBe(1024 * 1024)
+      }
+    } finally {
+      finishAllShards(server)
+      await run.outcome
+      writeStream.mockRestore()
+    }
+  })
+
+  it('建临时文件时 open 失败：抛原错误，额度、定时器、.part 都回到调用前', async () => {
+    const server = createShardServer(TOTAL)
+    const timersBefore = vi.getTimerCount()
+    const runningBefore = runningOf('douyin')
+    const failure = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+    const open = vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(failure)
+    try {
+      const outcome = await startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR }).outcome
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status !== 'rejected') return
+      expect(outcome.error).toBe(failure)
+      expect(readdirSync(workspace).filter(name => name.endsWith('.part'))).toEqual([])
+      expect(vi.getTimerCount()).toBe(timersBefore)
+      expect(runningOf('douyin')).toBe(runningBefore)
+    } finally {
+      open.mockRestore()
+    }
+  })
+
+  it('open 成功、truncate 失败：先关句柄，额度、定时器、.part 同样回到调用前', async () => {
+    const server = createShardServer(TOTAL)
+    const timersBefore = vi.getTimerCount()
+    const runningBefore = runningOf('douyin')
+    const failure = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+    const realOpen = fs.promises.open
+    const opened: FileHandle[] = []
+    const open = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...args)
+      handle.truncate = () => Promise.reject(failure)
+      opened.push(handle)
+      return handle
+    })
+    try {
+      const outcome = await startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR }).outcome
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status !== 'rejected') return
+      expect(outcome.error).toBe(failure)
+      expect(readdirSync(workspace).filter(name => name.endsWith('.part'))).toEqual([])
+      expect(vi.getTimerCount()).toBe(timersBefore)
+      expect(runningOf('douyin')).toBe(runningBefore)
+      // Win32 上句柄开着 rm 照样删掉目录项，只看 .part 抓不到「没关句柄」
+      expect(opened[0]?.fd).toBe(-1)
+    } finally {
+      // 没关的句柄补关，免得漏给后面的用例；已关的再关会被 catch 吞掉
+      await opened[0]?.close().catch(() => {})
+      open.mockRestore()
+    }
   })
 })
 

@@ -57,6 +57,7 @@ const APP_UPLOAD_KEYS = new Set([
   'downloadSlowRestart',
   'downloadSlowFloor',
   'downloadSlowSustain',
+  'downloadSlowDiskRatio',
   'downloadExternalTool',
   'downloadExternalMinSize'
 ])

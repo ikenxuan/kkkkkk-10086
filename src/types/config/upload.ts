@@ -48,6 +48,8 @@ export interface UploadConfig {
    * 不做成即判即断：一次采样撞上对端的短暂停顿就重启，是把抖动当故障。
    */
   downloadSlowSustain?: number
+  /** 写盘背压占比不低于它的采样格不计入低速，0 到 1 之间（不含两端），默认 0.6，填错回落默认 */
+  downloadSlowDiskRatio?: number | string
   /**
    * 外部下载器：`auto` / `off` / `curl` / `wget`。默认 `off`。
    *

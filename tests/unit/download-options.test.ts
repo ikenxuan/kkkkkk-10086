@@ -3,6 +3,7 @@ import { Networks, normalizeDownloadOptions, toAxiosError } from '../../src/modu
 import { clampConcurrency } from '../../src/module/utils/Network/DownloadBudget'
 // 默认值从源头 import，不抄字面量：抄了之后改常量测试照样绿，这组用例的意义就没了
 import {
+  DEFAULT_BACKPRESSURE_SKIP_RATIO,
   DEFAULT_SLOW_FLOOR_BYTES,
   DEFAULT_SUSTAIN_MS,
   SAMPLE_INTERVAL_MS
@@ -80,7 +81,8 @@ describe('normalizeDownloadOptions', () => {
       slowGuard: {
         enabled: true,
         floorBytesPerSecond: DEFAULT_SLOW_FLOOR_BYTES,
-        sustainMs: 20000
+        sustainMs: 20000,
+        backpressureSkipRatio: 0.6
       }
     })
   })
@@ -111,7 +113,8 @@ describe('normalizeDownloadOptions', () => {
       slowGuard: {
         enabled: true,
         floorBytesPerSecond: DEFAULT_SLOW_FLOOR_BYTES,
-        sustainMs: 20000
+        sustainMs: 20000,
+        backpressureSkipRatio: 0.6
       }
     })
   })
@@ -177,7 +180,8 @@ describe('低速看守的参数归一化', () => {
     expect(normalizeDownloadOptions({}, { downloadSlowRestart: false }).slowGuard).toEqual({
       enabled: false,
       floorBytesPerSecond: 0,
-      sustainMs: DEFAULT_SUSTAIN_MS
+      sustainMs: DEFAULT_SUSTAIN_MS,
+      backpressureSkipRatio: DEFAULT_BACKPRESSURE_SKIP_RATIO
     })
 
     // 地板速填 0 是 YAML 注释写明的另一种关法：开关留着，只是暂时不判
@@ -203,7 +207,8 @@ describe('低速看守的参数归一化', () => {
     expect(slowGuard).toEqual({
       enabled: true,
       floorBytesPerSecond: 0.25 * 1024 * 1024 / 2,
-      sustainMs: DEFAULT_SUSTAIN_MS
+      sustainMs: DEFAULT_SUSTAIN_MS,
+      backpressureSkipRatio: DEFAULT_BACKPRESSURE_SKIP_RATIO
     })
     expect(slowGuard.floorBytesPerSecond).toBeLessThan(DEFAULT_SLOW_FLOOR_BYTES)
   })
@@ -236,5 +241,28 @@ describe('低速看守的参数归一化', () => {
       enabled: false,
       floorBytesPerSecond: 0
     })
+  })
+
+  it('慢盘占比阈值的合法值原样透传', () => {
+    expect(normalizeDownloadOptions({}, { downloadSlowDiskRatio: 0.8 }).slowGuard.backpressureSkipRatio).toBe(0.8)
+    // 手改 yaml 写成带引号的字符串也认
+    expect(normalizeDownloadOptions({}, { downloadSlowDiskRatio: '0.8' }).slowGuard.backpressureSkipRatio).toBe(0.8)
+  })
+
+  it.each([
+    ['缺省', undefined],
+    ['null', null as never],
+    ['空串', ''],
+    ['非数字', 'abc'],
+    ['0', 0],
+    ['负数', -0.1],
+    ['1', 1],
+    ['大于 1', 1.5],
+    ['Infinity', Infinity],
+    ['布尔值', true as never]
+  ])('慢盘占比阈值填%s时回落默认', (_label, downloadSlowDiskRatio) => {
+    // 两端都不收：0 等于每格都跳，1 等于永不跳，都不是「按占比判盘慢」
+    expect(normalizeDownloadOptions({}, { downloadSlowDiskRatio }).slowGuard.backpressureSkipRatio)
+      .toBe(DEFAULT_BACKPRESSURE_SKIP_RATIO)
   })
 })

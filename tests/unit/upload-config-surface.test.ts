@@ -26,10 +26,12 @@ import {
   MIN_DOWNLOAD_CONCURRENCY
 } from '../../src/module/utils/Network/DownloadBudget'
 import {
+  DEFAULT_BACKPRESSURE_SKIP_RATIO,
   DEFAULT_SLOW_FLOOR_BYTES,
   DEFAULT_SUSTAIN_MS,
   SAMPLE_INTERVAL_MS
 } from '../../src/module/utils/Network/DownloadWatchdog'
+import { normalizeDownloadOptions } from '../../src/module/utils/Network/download-options'
 import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDownloader'
 import { parseBytesPerSecond } from '../../src/module/utils/Network/units'
 import { Cfg } from '../../src/module/utils/config/Config'
@@ -62,6 +64,7 @@ const UPLOAD_CONFIG_KEYS = {
   downloadSlowRestart: null,
   downloadSlowFloor: null,
   downloadSlowSustain: null,
+  downloadSlowDiskRatio: null,
   downloadExternalTool: null,
   downloadExternalMinSize: null
 } satisfies Record<keyof UploadConfig, null>
@@ -69,7 +72,7 @@ const UPLOAD_CONFIG_KEYS = {
 /**
  * 允许「没有面板表单项」的 yaml 键。
  *
- * 现在是空的：upload.yaml 的 21 个键在面板上都有对应表单项。留着这个常量是为了
+ * 现在是空的：upload.yaml 的 22 个键在面板上都有对应表单项。留着这个常量是为了
  * 让将来真有一个纯内部键时，有地方写下「为什么它不该出现在面板上」，而不是把
  * 下面的断言改松。
  */
@@ -246,6 +249,15 @@ describe('upload panel bounds match the runtime clamps', () => {
     })
   })
 
+  it('keeps the disk-ratio slider inside the runtime open interval', () => {
+    expect(panelRowByKey.get('downloadSlowDiskRatio')?.component).toBe('Slider')
+    const { min, max } = componentPropsOf('downloadSlowDiskRatio')
+    // 拖到两端要原样收下：运行时只认 (0, 1)，端点落在外面就会被静默回落成默认值
+    for (const edge of [min, max]) {
+      expect(normalizeDownloadOptions({}, { downloadSlowDiskRatio: edge as number }).slowGuard.backpressureSkipRatio).toBe(edge)
+    }
+  })
+
   it('floors the external-tool size gate at the multipart threshold', () => {
     expect(componentPropsOf('downloadExternalMinSize')).toMatchObject({
       min: MULTIPART_MIN_SIZE / MB,
@@ -277,6 +289,7 @@ describe('upload defaults agree across yaml, runtime constants, and panel copy',
     // 比解析后的字节数而不是字面量：yaml 里写的是 `1mb/s`，等价写法（`1024`、`1MB`）都该算对
     expect(parseBytesPerSecond(config.downloadSlowFloor)).toBe(DEFAULT_SLOW_FLOOR_BYTES)
     expect(config.downloadSlowSustain).toBe(DEFAULT_SUSTAIN_MS / 1000)
+    expect(config.downloadSlowDiskRatio).toBe(DEFAULT_BACKPRESSURE_SKIP_RATIO)
     expect(config.downloadExternalTool).toBe('off')
     expect(config.downloadExternalMinSize).toBe(64)
   })
@@ -290,6 +303,8 @@ describe('upload defaults agree across yaml, runtime constants, and panel copy',
       .toContain(String(config.downloadSlowFloor))
     expect(panelRowByKey.get('downloadSlowSustain')?.bottomHelpMessage)
       .toContain(`${String(config.downloadSlowSustain)} 秒`)
+    expect(panelRowByKey.get('downloadSlowDiskRatio')?.bottomHelpMessage)
+      .toContain(String(config.downloadSlowDiskRatio))
     expect(panelRowByKey.get('downloadExternalMinSize')?.bottomHelpMessage)
       .toContain(`${String(config.downloadExternalMinSize)}MB`)
   })

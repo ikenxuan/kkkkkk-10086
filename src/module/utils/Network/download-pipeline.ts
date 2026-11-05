@@ -33,7 +33,8 @@ import {
   createSlowDownloadError,
   createSlowSpeedGuard,
   isSlowDownloadAbort,
-  SAMPLE_INTERVAL_MS
+  SAMPLE_INTERVAL_MS,
+  watchBackpressure
 } from './DownloadWatchdog'
 import {
   downloadWithTool,
@@ -221,6 +222,7 @@ export const attemptDownloadStream = async (
         // 低速阈值和另外几条路同源，判的是所有分片的合计速率 —— 细节见 MultipartDownloader。
         slowFloorBytesPerSecond: judgeSlow ? normalized.slowGuard.floorBytesPerSecond : 0,
         slowSustainMs: normalized.slowGuard.sustainMs,
+        slowBackpressureSkipRatio: normalized.slowGuard.backpressureSkipRatio,
         onProgress: progressCallback,
         // 分片路用自己的 controller，挂在这里的那个停不了它
         signal
@@ -359,20 +361,19 @@ export const attemptDownloadStream = async (
     }, 5000)
 
     // 和上面的断流看守并存：断流盯「连接死了」，低速盯「连接活着但被掐着脖子」，后者数据一直在来、断流看守永远不会响；直播一律不判，那种下载的速率就是对端推流码率，本来就可能低于任何地板速
-    const { floorBytesPerSecond, sustainMs } = normalized.slowGuard
+    const { floorBytesPerSecond, sustainMs, backpressureSkipRatio } = normalized.slowGuard
     const slowGuard = judgeSlow && !isLiveStream
-      ? createSlowSpeedGuard({ floorBytesPerSecond, sustainMs })
+      ? createSlowSpeedGuard({ floorBytesPerSecond, sustainMs, backpressureSkipRatio })
       : undefined
     let slowCheckInterval: NodeJS.Timeout | undefined
+    let backpressure: ReturnType<typeof watchBackpressure> | undefined
     if (slowGuard) {
       slowGuard.reset(Date.now())
+      // 本地盘排不空写缓冲时源侧被暂停，这期间字节不动、网络却可能是好的，算进去就是把慢盘判成慢节点
+      const meter = watchBackpressure(() => writer.writableNeedDrain)
+      backpressure = meter
       slowCheckInterval = setInterval(() => {
-        // 本地盘排不空写缓冲时源侧被暂停，这期间字节不动、网络却可能是好的，算进去就是把慢盘判成慢节点
-        if (writer.writableNeedDrain) {
-          slowGuard.skip(Date.now(), downloadedBytes)
-          return
-        }
-        const verdict = slowGuard.sample({ downloadedBytes, totalBytes, now: Date.now() })
+        const verdict = slowGuard.sample({ downloadedBytes, totalBytes, now: Date.now(), backpressureMs: meter.take() })
         if (!verdict.triggered) return
         const reason = createSlowDownloadError(verdict.bytesPerSecond, normalized.slowGuard.floorBytesPerSecond)
         slowAbort = reason
@@ -392,6 +393,7 @@ export const attemptDownloadStream = async (
     } finally {
       if (stuckCheckInterval) clearInterval(stuckCheckInterval)
       if (slowCheckInterval) clearInterval(slowCheckInterval)
+      backpressure?.stop()
     }
     // `abort()` 和流的自然结束是并发的，掐掉的那一刻可能正好是最后一个块落盘，于是 pipeline 照样 resolve 而文件其实是完整的，所以只在真的没下完时才认领这次中断
     const complete = totalBytes > 0 && downloadedBytes >= totalBytes

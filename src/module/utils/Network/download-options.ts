@@ -6,6 +6,7 @@ import type {
 } from '@/types/platform'
 import { clampConcurrency } from './DownloadBudget'
 import {
+  DEFAULT_BACKPRESSURE_SKIP_RATIO,
   DEFAULT_SLOW_FLOOR_BYTES,
   DEFAULT_SUSTAIN_MS,
   SAMPLE_INTERVAL_MS
@@ -77,10 +78,14 @@ const normalizeSlowGuard = (uploadConfig: DownloadUploadConfig): NormalizedSlowG
   const sustainMs = sustainSeconds === undefined
     ? DEFAULT_SUSTAIN_MS
     : Math.max(SAMPLE_INTERVAL_MS, Number(sustainSeconds) * 1000 || DEFAULT_SUSTAIN_MS)
+  const ratio = Number(uploadConfig.downloadSlowDiskRatio)
+  // 回落而不夹取：两端都会把功能静默关掉（近 0 每格都跳，近 1 慢盘豁免失效）
+  const backpressureSkipRatio = Number.isFinite(ratio) && ratio > 0 && ratio < 1 ? ratio : DEFAULT_BACKPRESSURE_SKIP_RATIO
   return {
     enabled: enabled && floorBytesPerSecond > 0,
     floorBytesPerSecond,
-    sustainMs
+    sustainMs,
+    backpressureSkipRatio
   }
 }
 

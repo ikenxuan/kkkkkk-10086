@@ -65,6 +65,8 @@ export interface NormalizedSlowGuardOptions {
   enabled: boolean
   floorBytesPerSecond: number
   sustainMs: number
+  /** 已校验在 (0, 1) 内，填错时已回落默认 */
+  backpressureSkipRatio: number
 }
 
 export interface NormalizedDownloadOptions {
@@ -111,5 +113,5 @@ export interface VideoDownloadOptions extends CdnFallbackOptions {
 
 export type DownloadUploadConfig = Pick<
   UploadConfig,
-  'downloadMultiThread' | 'downloadConcurrency' | 'downloadThrottle' | 'downloadMaxSpeed' | 'downloadMinSpeed' | 'downloadAutoReduce' | 'downloadSlowRestart' | 'downloadSlowFloor' | 'downloadSlowSustain' | 'downloadExternalTool' | 'downloadExternalMinSize'
+  'downloadMultiThread' | 'downloadConcurrency' | 'downloadThrottle' | 'downloadMaxSpeed' | 'downloadMinSpeed' | 'downloadAutoReduce' | 'downloadSlowRestart' | 'downloadSlowFloor' | 'downloadSlowSustain' | 'downloadSlowDiskRatio' | 'downloadExternalTool' | 'downloadExternalMinSize'
 >

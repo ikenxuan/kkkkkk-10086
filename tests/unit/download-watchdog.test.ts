@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createSlowDownloadError,
@@ -9,7 +9,8 @@ import {
   isSlowDownloadAbort,
   MIN_REMAINING_BYTES,
   SAMPLE_INTERVAL_MS,
-  SLOW_DOWNLOAD_ABORT_CODE
+  SLOW_DOWNLOAD_ABORT_CODE,
+  watchBackpressure
 } from '../../src/module/utils/Network/DownloadWatchdog'
 import type { SlowSpeedGuard, SlowSpeedVerdict } from '../../src/module/utils/Network/DownloadWatchdog'
 import { formatSpeed, MB, parseBytesPerSecond } from '../../src/module/utils/Network/units'
@@ -245,28 +246,29 @@ describe('背压期间跳过采样', () => {
    * 把时间轴显式摆出来：每一格自己给时刻与累计字节，好把背压那一段单独切出去。
    * 窗口按小尺寸建（零点宽限、不豁免收尾），这样几格就能走到判定。
    */
-  const timeline = (sustainMs = DEFAULT_SUSTAIN_MS) => {
+  const timeline = (sustainMs = DEFAULT_SUSTAIN_MS, backpressureSkipRatio?: number) => {
     const guard = createSlowSpeedGuard({
       floorBytesPerSecond: FLOOR,
       graceMs: 0,
       sustainMs,
-      minRemainingBytes: 0
+      minRemainingBytes: 0,
+      backpressureSkipRatio
     })
     let now = T0
     let downloadedBytes = 0
     guard.reset(now)
     return {
       /** 推一格采样 */
-      sample: (stepMs: number, bytes: number): SlowSpeedVerdict => {
+      sample: (stepMs: number, bytes: number, backpressureMs = 0): SlowSpeedVerdict => {
         now += stepMs
         downloadedBytes += bytes
-        return guard.sample({ downloadedBytes, totalBytes: -1, now })
+        return guard.sample({ downloadedBytes, totalBytes: -1, now, backpressureMs })
       },
-      /** 推一格背压：时钟照走，速率与时长都不进判定 */
-      hold: (stepMs: number, bytes = 0): void => {
+      /** 推一格满背压：时钟照走，窗口占比够时速率与时长都不进判定 */
+      hold: (stepMs: number, bytes = 0): SlowSpeedVerdict => {
         now += stepMs
         downloadedBytes += bytes
-        guard.skip(now, downloadedBytes)
+        return guard.sample({ downloadedBytes, totalBytes: -1, now, backpressureMs: stepMs })
       }
     }
   }
@@ -282,27 +284,27 @@ describe('背压期间跳过采样', () => {
     // 冻结的一毫秒都不进账，只多出紧接这一格自己的 2 秒
     expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).slowForMs).toBe(SAMPLE_INTERVAL_MS * 3)
 
-    // 反例：同一条时间轴不调 skip，那 56 秒照旧算进累计，直接越过 sustain 判定
+    // 反例：同一条时间轴不报背压，那 56 秒照旧算进累计，直接越过 sustain 判定
     const control = timeline()
     control.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
     control.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
     expect(control.sample(56_000, 0).triggered).toBe(true)
   })
 
-  it('skip 推进基线，冻结期的字节不摊进后面的窗口', () => {
+  it('跳格推进基线，冻结期的字节不摊进后面的窗口', () => {
     const line = timeline()
-    line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
-    // skip 时报的累计字节比上一格大得多：基线真被推进的话，这段增量不该再出现在后面的窗口里
+    // 开局就跳：前面垫一格不背压的采样，窗口占比只剩 0.5，这一格就不跳了
+    // 跳格时报的累计字节比上一格大得多：基线真被推进的话，这段增量不该再出现在后面的窗口里
     line.hold(SAMPLE_INTERVAL_MS, SLOW_STEP * 100)
 
     const next = line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP)
 
     // 基线没推进时这里会按 100 格 ÷ 4 秒算出远在地板速之上的速率，累计跟着被清零
     expect(next.bytesPerSecond).toBe(SLOW_STEP / (SAMPLE_INTERVAL_MS / 1000))
-    expect(next.slowForMs).toBe(SAMPLE_INTERVAL_MS * 2)
+    expect(next.slowForMs).toBe(SAMPLE_INTERVAL_MS)
   })
 
-  it('skip 不动 latched，判过的守卫不再开口', () => {
+  it('跳格不动 latched，判过的守卫不再开口', () => {
     const line = timeline(SAMPLE_INTERVAL_MS * 2)
     expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).triggered).toBe(false)
     expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).triggered).toBe(true)
@@ -317,18 +319,108 @@ describe('背压期间跳过采样', () => {
     })
   })
 
-  it('建基线之前 skip 是空操作', () => {
+  it('首采样带背压也只立基线', () => {
     const guard = createSlowSpeedGuard({ floorBytesPerSecond: FLOOR, graceMs: 0, minRemainingBytes: 0 })
 
-    // 没 reset()、也没有过任何采样时没有上一格可推进
-    guard.skip(T0 + 60_000, SLOW_STEP * 5)
-
-    // 第一次采样照常建基线：这 60 秒既不产出速率也不累计时长
-    expect(guard.sample({ downloadedBytes: SLOW_STEP * 5, totalBytes: -1, now: T0 + 60_000 })).toEqual({
+    // 没 reset()、也没有过任何采样时没有上一格，报多少背压都只能拿来建基线：这 60 秒既不产出速率也不累计时长
+    expect(guard.sample({ downloadedBytes: SLOW_STEP * 5, totalBytes: -1, now: T0 + 60_000, backpressureMs: 60_000 })).toEqual({
       triggered: false,
       bytesPerSecond: 0,
       slowForMs: 0
     })
+
+    // 基线真立在这一格上：下一格只按它之后的一格字节算速率
+    const next = guard.sample({ downloadedBytes: SLOW_STEP * 6, totalBytes: -1, now: T0 + 60_000 + SAMPLE_INTERVAL_MS })
+    expect(next.bytesPerSecond).toBe(SLOW_STEP / (SAMPLE_INTERVAL_MS / 1000))
+  })
+
+  it('稀疏背压攒不够占比，慢的照样按时判', () => {
+    const line = timeline()
+    // 一格背压一格不背压：本格占比够的那些格，窗口占比只有一半上下，一格都跳不掉
+    const verdicts = Array.from({ length: 10 }, (_, index) => line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP, index % 2 === 0 ? 0 : SAMPLE_INTERVAL_MS))
+    expect(verdicts[8]?.triggered).toBe(false)
+    expect(verdicts[9]?.triggered).toBe(true)
+  })
+
+  it('窗口高、本格为 0 的格子照常计', () => {
+    const line = timeline()
+    for (let index = 0; index < 10; index++) line.hold(SAMPLE_INTERVAL_MS, SLOW_STEP)
+    // 窗口里几乎全是背压，但这一格自己一毫秒都没堵：慢就是网慢
+    expect(line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP).slowForMs).toBe(SAMPLE_INTERVAL_MS)
+  })
+
+  it('阈值边界取等号', () => {
+    // 1200 / 2000 正好是 0.6：本格与窗口都落在阈值上，算跳
+    const onEdge = timeline()
+    const edgeVerdicts = Array.from({ length: 12 }, () => onEdge.sample(SAMPLE_INTERVAL_MS, SLOW_STEP, 1200))
+    expect(edgeVerdicts[11]?.slowForMs).toBe(0)
+
+    // 差 20 毫秒就不跳，照常第 10 格判
+    const below = timeline()
+    const belowVerdicts = Array.from({ length: 12 }, () => below.sample(SAMPLE_INTERVAL_MS, SLOW_STEP, 1180))
+    expect(belowVerdicts[8]?.triggered).toBe(false)
+    expect(belowVerdicts[9]?.triggered).toBe(true)
+  })
+
+  it('窗口按 sustainMs 裁', () => {
+    const line = timeline()
+    for (let index = 0; index < 30; index++) line.hold(SAMPLE_INTERVAL_MS, SLOW_STEP)
+    // 一分钟满背压之后改成一格背压一格不背压：早先那段还留在窗口里的话，后段的背压格会一直被它托着跳掉
+    const verdicts = Array.from({ length: 14 }, (_, index) => line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP, index % 2 === 0 ? 0 : SAMPLE_INTERVAL_MS))
+    expect(verdicts[12]?.triggered).toBe(false)
+    expect(verdicts[13]?.triggered).toBe(true)
+  })
+
+  it('窗口元素有硬上限', () => {
+    const line = timeline()
+    // 采样比 1 秒还密时 18 秒攒不满按时长裁的门槛，只有元素上限能把这段满背压挤出窗口
+    for (let index = 0; index < 180; index++) line.hold(100)
+    const verdicts = Array.from({ length: 30 }, (_, index) => line.sample(100, SLOW_STEP, index % 2 === 0 ? 0 : 100))
+    expect(verdicts[29]?.slowForMs).toBe(2200)
+  })
+
+  it('守卫用的是传进来的阈值', () => {
+    // 0.6 的占比在默认阈值下每格都跳，阈值调到 0.7 就一格都跳不掉
+    const line = timeline(DEFAULT_SUSTAIN_MS, 0.7)
+    const verdicts = Array.from({ length: 12 }, () => line.sample(SAMPLE_INTERVAL_MS, SLOW_STEP, 1200))
+    expect(verdicts[8]?.triggered).toBe(false)
+    expect(verdicts[9]?.triggered).toBe(true)
+  })
+})
+
+describe('watchBackpressure', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('只记谓词为真的时长，取走后清零', () => {
+    let pressured = true
+    const meter = watchBackpressure(() => pressured)
+    vi.advanceTimersByTime(1000)
+    pressured = false
+    vi.advanceTimersByTime(1000)
+    expect(meter.take()).toBe(1000)
+
+    pressured = true
+    vi.advanceTimersByTime(1900)
+    // 9 次轮询记下 1800，最后 100 靠 take() 先补读的那一下
+    expect(meter.take()).toBe(1900)
+    meter.stop()
+  })
+
+  it('stop() 之后不再读谓词', () => {
+    const predicate = vi.fn(() => false)
+    const meter = watchBackpressure(predicate)
+    meter.stop()
+    const callsAfterStop = predicate.mock.calls.length
+
+    vi.advanceTimersByTime(2000)
+
+    expect(predicate).toHaveBeenCalledTimes(callsAfterStop)
   })
 })
 
