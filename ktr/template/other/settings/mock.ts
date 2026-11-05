@@ -110,34 +110,34 @@ const patch = (name: string, next: (row: Row) => Row): Group[] =>
 
 /** 只看总览：开关有开有关、带重启角标、快手组没有 note */
 export const otherSettingsOverview: SettingsData = {
-  total: 62,
+  total: 63,
   groups: groups()
 }
 
 /** 刚打开 API 服务：开关行高亮，页头补一句要重启 */
 export const otherSettingsChangedSwitch: SettingsData = {
-  total: 62,
+  total: 63,
   changed: { name: '放出API服务', display: '开启', needsRestart: true },
   groups: patch('放出API服务', row => ({ ...row, on: true, command: '#kkk设置放出API服务 关闭', changed: true }))
 }
 
 /** 刚关掉抖音推送：高亮底色上的关态开关，页头不提重启 */
 export const otherSettingsChangedSwitchOff: SettingsData = {
-  total: 62,
+  total: 63,
   changed: { name: '抖音推送', display: '关闭', needsRestart: false },
   groups: patch('抖音推送', row => ({ ...row, on: false, command: '#kkk设置抖音推送 开启', changed: true }))
 }
 
 /** 刚改了一个数值项，不需要重启 */
 export const otherSettingsChangedNumber: SettingsData = {
-  total: 62,
+  total: 63,
   changed: { name: '渲染精度', display: '120%', needsRestart: false },
   groups: patch('渲染精度', row => ({ ...row, value: '120%', command: '#kkk设置渲染精度 120', changed: true }))
 }
 
 /** 刚改了 11 档的 B站 画质：右侧只印当前项，全部候选折行排在说明下面；页头是最长的那一档字号 */
 export const otherSettingsChangedChoice: SettingsData = {
-  total: 62,
+  total: 63,
   changed: { name: 'B站画质偏好', display: '1080P60 高帧率', needsRestart: false },
   groups: patch('B站画质偏好', () => ({
     ...choice('B站画质偏好', '固定档位或按体积自动挑选；高档位要登录或大会员', 'quality', BILIBILI_QUALITY_OPTIONS, '1080P60 高帧率'),
@@ -150,7 +150,7 @@ export const otherSettingsChangedChoice: SettingsData = {
  * >3 候选（渲染主题）的告警顶替右侧当前项；顺带一条没配的数值项印「未设置」。
  */
 export const otherSettingsUnknownValue: SettingsData = {
-  total: 62,
+  total: 63,
   groups: groups().map(group => ({
     ...group,
     items: group.items.map(row => {

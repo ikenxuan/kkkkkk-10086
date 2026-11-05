@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import YAML from 'yaml'
 
-import { getUpdateNotifyChannels, UPDATE_NOTIFY_CHANNELS } from '../../src/module/utils/config/app-config'
+import { getMirrorKeys, getUpdateNotifyChannels, UPDATE_NOTIFY_CHANNELS } from '../../src/module/utils/config/app-config'
 import type { AppConfig } from '../../src/types/config'
 
 /**
@@ -34,6 +34,30 @@ describe('getUpdateNotifyChannels', () => {
   it('输出顺序固定为 stable → rc → beta，与传入顺序无关', () => {
     expect(getUpdateNotifyChannels(appWith(['beta', 'rc', 'stable']))).toEqual(['stable', 'rc', 'beta'])
     expect(UPDATE_NOTIFY_CHANNELS).toEqual(['stable', 'rc', 'beta'])
+  })
+})
+
+// 期望手写，不从被测表取：表里少一对或拼错大小写，这里才会红
+describe('getMirrorKeys', () => {
+  it.each([
+    ['app.videoTool', ['videotool']],
+    ['douyin.switch', ['douyintool']],
+    ['douyin.numcomment', ['numcomments']],
+    ['bilibili.switch', ['bilibilitool']],
+    ['bilibili.numcomment', ['bilibilinumcomments']],
+    ['kuaishou.switch', ['kuaishoutool']],
+    ['kuaishou.numcomment', ['kuaishounumcomments']]
+  ])('%s → %j', (field, expected) => {
+    expect(getMirrorKeys(field)).toEqual(expected)
+  })
+
+  it.each(['xiaohongshu.switch', 'app.videotool', 'douyin.push.switch', 'videoTool', 'constructor', 'app.toString', ''])('未登记的 %j 返回空数组', field => {
+    expect(getMirrorKeys(field)).toEqual([])
+  })
+
+  it('改返回值不会改到表本身', () => {
+    getMirrorKeys('douyin.switch').push('x')
+    expect(getMirrorKeys('douyin.switch')).toEqual(['douyintool'])
   })
 })
 

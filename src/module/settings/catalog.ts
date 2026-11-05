@@ -5,14 +5,14 @@
  * 锅巴 schema 现取（`src/module/guoba/schemas/`），免得手写的映射表和 yaml 各走各的。
  *
  * 另外三件事值得记一笔：
- * - `mirrors` 是新旧同义键。写入时一并落盘，否则改了新键而旧键留着旧值，
- *   `testPush.ts:38` 这类仍在裸读旧键的地方会读到和用户看到的相反的值。
+ * - 新旧同义键写入时一并落盘，表与理由在 `utils/config/app-config.ts` 的 `CONFIG_MIRRORS`。
  * - 密钥类（cookies、`app.APIServerAuthKey`）、数组、cron、推送列表一律不收：
  *   聊天窗口里设不了，也不该在图上印出来。
  * - 「改完要重启」只认清单条目上显式写的 `restart`，不从锅巴说明的措辞里猜：
  *   措辞一改（「重启生效」写成「需重载 Bot」），重启角标就会静默消失。
  */
 import * as sections from '@/module/guoba/schemas/index'
+import { getMirrorKeys } from '@/module/utils/config/app-config'
 import { isRecord } from '@/module/utils/primitives/record'
 
 import type { ConfigName } from '@/types/config'
@@ -27,7 +27,7 @@ export type SettingKind = 'switch' | 'number' | 'choice'
  */
 export type SettingIcon = 'power' | 'zap' | 'order' | 'tip' | 'parallel' | 'emoji' | 'trash' | 'update' | 'forward' | 'theme' | 'scale' | 'timer' | 'server' | 'port' | 'link' | 'comment' | 'count' | 'images' | 'audio' | 'quality' | 'size' | 'text' | 'bell' | 'video' | 'log' | 'shield' | 'info' | 'layout' | 'binary' | 'send' | 'image-send' | 'filter' | 'compress' | 'gauge' | 'folder' | 'globe'
 
-/** 清单里的一条登记：字段路径、命令里用的名字，以及要跟着一起写的同义键 */
+/** 清单里的一条登记：字段路径与命令里用的名字 */
 interface SettingEntry {
   /** 锅巴 schema 的 field，形如 `douyin.push.switch` */
   field: string
@@ -39,8 +39,6 @@ interface SettingEntry {
   icon: SettingIcon
   /** 旧命令名；只参与匹配，不出现在图上 */
   aliases?: string[]
-  /** 新旧同义键里的另外那些，写入时一并落盘 */
-  mirrors?: string[]
   /** 改完要重启 Bot 才生效：只在启动时用一次（只起一次的 API 服务） */
   restart?: true
 }
@@ -53,7 +51,7 @@ interface SettingEntry {
  * 「#kkk设置抖音推送开启」），旧的 `抖音推送开关` 退为别名。
  */
 const SETTING_ENTRIES: readonly SettingEntry[] = [
-  { field: 'app.videoTool', name: '视频解析工具总开关', description: '只关自动识别，#解析/#kkk解析/#弹幕解析 + 链接照旧按各平台开关解析', icon: 'power', mirrors: ['app.videotool'] },
+  { field: 'app.videoTool', name: '视频解析工具总开关', description: '只关自动识别，#解析/#kkk解析/#弹幕解析 + 链接照旧按各平台开关解析', icon: 'power' },
   { field: 'app.defaulttool', name: '默认解析', description: '以最高优先级识别链接，抢在其它插件之前', icon: 'zap' },
   { field: 'app.priority', name: '自定义优先级', description: '「默认解析」关闭后才生效，数值越小越先响应', icon: 'order', aliases: ['优先级'] },
   { field: 'app.parseTip', name: '解析提示', description: '开始解析前先发一句「检测到链接，开始解析」', icon: 'tip' },
@@ -68,8 +66,8 @@ const SETTING_ENTRIES: readonly SettingEntry[] = [
   { field: 'app.APIServer', name: '放出API服务', description: '放出解析 API 与视频预览，不含网页配置面板', icon: 'server', restart: true },
   { field: 'app.APIServerPort', name: 'API服务端口', description: 'API 服务监听的端口，需「放出API服务」打开才生效', icon: 'port', restart: true },
 
-  { field: 'douyin.switch', name: '抖音解析开关', description: '抖音链接解析的单独开关，受总开关影响', icon: 'link', mirrors: ['douyin.douyintool'] },
-  { field: 'douyin.numcomment', name: '抖音评论数量', description: '评论图里放多少条评论，需在发送内容里勾选评论图', icon: 'comment', mirrors: ['douyin.numcomments'] },
+  { field: 'douyin.switch', name: '抖音解析开关', description: '抖音链接解析的单独开关，受总开关影响', icon: 'link' },
+  { field: 'douyin.numcomment', name: '抖音评论数量', description: '评论图里放多少条评论，需在发送内容里勾选评论图', icon: 'comment' },
   { field: 'douyin.realCommentCount', name: '抖音真实评论数量', description: '评论图显示作品的真实评论总数，关闭则显示解析到的条数', icon: 'count' },
   { field: 'douyin.commentImageCollection', name: '抖音收集评论图片', description: '把评论区里的图片一并收进评论图', icon: 'images' },
   { field: 'douyin.sendHDrecord', name: '抖音高清语音', description: '图集 BGM 用高清语音发送，iOS 与 PC 端无法播放', icon: 'audio' },
@@ -83,8 +81,8 @@ const SETTING_ENTRIES: readonly SettingEntry[] = [
   { field: 'douyin.push.pushVideoQuality', name: '抖音推送画质', description: '推送单独的画质偏好，需「抖音推送解析」打开', icon: 'quality' },
   { field: 'douyin.push.pushMaxAutoVideoSize', name: '抖音推送大小', description: '推送画质为「自动」时的体积上限', icon: 'size' },
 
-  { field: 'bilibili.switch', name: 'B站解析开关', description: 'B站链接解析的单独开关，受总开关影响', icon: 'link', mirrors: ['bilibili.bilibilitool'] },
-  { field: 'bilibili.numcomment', name: 'B站评论数量', description: '评论图里放多少条评论，需在发送内容里勾选评论图', icon: 'comment', mirrors: ['bilibili.bilibilinumcomments'] },
+  { field: 'bilibili.switch', name: 'B站解析开关', description: 'B站链接解析的单独开关，受总开关影响', icon: 'link' },
+  { field: 'bilibili.numcomment', name: 'B站评论数量', description: '评论图里放多少条评论，需在发送内容里勾选评论图', icon: 'comment' },
   { field: 'bilibili.realCommentCount', name: 'B站真实评论数量', description: '评论图显示作品的真实评论总数，关闭则显示解析到的条数', icon: 'count' },
   { field: 'bilibili.commentImageCollection', name: 'B站收集评论图片', description: '把评论区里的图片一并收进评论图', icon: 'images' },
   { field: 'bilibili.videopriority', name: 'B站内容优先', description: '优先保证视频能上传成功，可能会降低分辨率', icon: 'shield' },
@@ -98,10 +96,10 @@ const SETTING_ENTRIES: readonly SettingEntry[] = [
   { field: 'bilibili.push.pushVideoQuality', name: 'B站推送画质', description: '推送单独的画质偏好，需「B站推送解析」打开', icon: 'quality' },
   { field: 'bilibili.push.pushMaxAutoVideoSize', name: 'B站推送大小', description: '推送画质为「自动」时的体积上限', icon: 'size' },
 
-  { field: 'kuaishou.switch', name: '快手解析开关', description: '快手链接解析的单独开关，受总开关影响', icon: 'link', mirrors: ['kuaishou.kuaishoutool'] },
+  { field: 'kuaishou.switch', name: '快手解析开关', description: '快手链接解析的单独开关，受总开关影响', icon: 'link' },
   { field: 'kuaishou.kuaishoutip', name: '快手解析提示', description: '开始解析前先发一句「检测到快手链接，开始解析」', icon: 'tip' },
   { field: 'kuaishou.comment', name: '快手评论解析', description: '解析时附上评论图', icon: 'comment' },
-  { field: 'kuaishou.numcomment', name: '快手评论数量', description: '评论图里放多少条评论，需「快手评论解析」打开', icon: 'count', mirrors: ['kuaishou.kuaishounumcomments'] },
+  { field: 'kuaishou.numcomment', name: '快手评论数量', description: '评论图里放多少条评论，需「快手评论解析」打开', icon: 'count' },
 
   { field: 'xiaohongshu.switch', name: '小红书解析开关', description: '小红书链接解析的单独开关，受总开关影响', icon: 'link' },
   { field: 'xiaohongshu.numcomment', name: '小红书评论数量', description: '评论图里放多少条评论，填 0 不发评论图', icon: 'comment' },
@@ -270,7 +268,7 @@ const resolveItem = (entry: SettingEntry): SettingItem | undefined => {
     kind,
     file,
     key: parts.join('.'),
-    mirrorKeys: (entry.mirrors ?? []).map(mirror => mirror.split('.').slice(1).join('.')).filter(key => key.length > 0),
+    mirrorKeys: getMirrorKeys(entry.field),
     ...(kind === 'number' ? { min: numberProp(schema.componentProps, 'min'), max: numberProp(schema.componentProps, 'max') } : {}),
     ...(unit ? { unit } : {}),
     ...(kind === 'choice' ? { options: optionsProp(schema.componentProps) } : {}),

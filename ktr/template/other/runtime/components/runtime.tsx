@@ -341,7 +341,7 @@ export const RuntimeReport: React.FC<PosterProps<RuntimeReportData>> = React.mem
                 <div className="text-[44px] font-bold leading-tight">{configHealth.files.length} 份配置正在退回默认值</div>
                 <div className="mt-3 text-[34px] font-semibold leading-[1.55] opacity-70">
                   这些文件解析失败，里面写的设置全部没有生效。插件不会自动覆盖它们（覆盖会清掉你写的内容），
-                  改好或删掉后重启才会恢复。
+                  改好或删掉后会自动重新读取；放出API服务、API服务端口，以及 Miao 等宿主上的命令开关仍要重启。
                 </div>
               </div>
             </div>

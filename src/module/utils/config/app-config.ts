@@ -1,7 +1,7 @@
-import type { AppConfig, UpdateNotifyChannel } from '@/types/config'
+import type { AppConfig, ConfigName, PluginConfigMap, UpdateNotifyChannel } from '@/types/config'
 
 /**
- * `app.yaml` 里不能裸读的那几个键（新旧同义键、手写的数组）的读取规则。
+ * 配置里不能裸读、裸写的那几个键（新旧同义键、手写的数组）的读写规则。
  *
  * 单独一个文件、不进 `utils/index` 的桶：`apps/*.ts` 的单测普遍用
  * `vi.mock('utils/index.js')` 把整个桶换成手写字面量，往桶里加导出会让
@@ -27,6 +27,35 @@ export const isVideoToolEnabled = (app: AppConfig | undefined): boolean =>
  */
 export const isDefaultTool = (app: AppConfig | undefined): boolean =>
   getConfigValue(app?.defaulttool, app?.videoTool) !== false
+
+/**
+ * 新旧同义键：每个文件里「新键 → 同文件的旧键」。
+ *
+ * 写新键时旧键要一并落盘：读取方在新键缺失时会退到旧键（`getConfigValue`、`resolveCommentLimit`），
+ * 锅巴面板也仍把旧键单列成一项，旧键留着旧值，两边就会显示不一样的值。
+ * 两头的键名都按该文件的配置类型收窄，拼错是 typecheck 红，不会往 yaml 里写垃圾键。
+ */
+const CONFIG_MIRRORS = {
+  app: { videoTool: ['videotool'] },
+  douyin: { switch: ['douyintool'], numcomment: ['numcomments'] },
+  bilibili: { switch: ['bilibilitool'], numcomment: ['bilibilinumcomments'] },
+  kuaishou: { switch: ['kuaishoutool'], numcomment: ['kuaishounumcomments'] }
+} as const satisfies { [F in ConfigName]?: { [K in keyof PluginConfigMap[F]]?: readonly (keyof PluginConfigMap[F])[] } }
+
+/**
+ * 查一个键的同义旧键。
+ *
+ * @param field 形如 `douyin.switch` 的「文件.新键」
+ * @returns 同文件内的旧键列表（不带文件名前缀），未登记时为空数组；每次返回新数组
+ */
+export const getMirrorKeys = (field: string): string[] => {
+  const [file = '', ...rest] = field.split('.')
+  const table: Partial<Record<string, Partial<Record<string, readonly string[]>>>> = CONFIG_MIRRORS
+  // 两层都走 Object.hasOwn：裸取 `app.toString` 这类字段会拿到原型上的函数
+  const byKey = Object.hasOwn(table, file) ? table[file] : undefined
+  const key = rest.join('.')
+  return byKey && Object.hasOwn(byKey, key) ? [...byKey[key] ?? []] : []
+}
 
 /** 可订阅的更新渠道，顺序就是提醒文案里的排列顺序 */
 export const UPDATE_NOTIFY_CHANNELS = ['stable', 'rc', 'beta'] as const satisfies readonly UpdateNotifyChannel[]

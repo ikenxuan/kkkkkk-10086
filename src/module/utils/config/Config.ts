@@ -729,7 +729,8 @@ export class Cfg {
       recordConfigParseFailure(file, error)
       kkkLogger.error(
         `[Config] 解析配置文件失败，该文件的配置已全部退回默认值: ${file}\n` +
-        '  插件不会自动修复它（覆盖会清掉你写的内容），改好或删掉该文件再重启才会恢复。' +
+        '  插件不会自动修复它（覆盖会清掉你写的内容），改好或删掉该文件后会自动重新读取；' +
+        '放出API服务、API服务端口，以及 Miao 等不支持重建的宿主上的命令开关仍要重启。' +
         '发送 #kkk版本 可以看到当前所有退回默认值的配置',
         error
       )
