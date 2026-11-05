@@ -139,8 +139,9 @@ export class kkkPush extends plugin<'message'> {
     const query = e.msg.replace(/^#设置抖音推送/, '').trim()
     if (query === '开启' || query === '关闭') {
       const enable = query === '开启'
-      Config.modify('douyin', 'push.switch', enable)
-      await e.reply!(`抖音推送已${enable ? '开启' : '关闭'}，几秒内自动生效`)
+      await e.reply!(Config.modify('douyin', 'push.switch', enable)
+        ? `抖音推送已${enable ? '开启' : '关闭'}，几秒内自动生效（不支持重建的宿主上要重启 Bot）`
+        : '抖音推送开关没能写入 config/config/douyin.yaml，这个文件可能有语法错误，修好后再试')
       return true
     }
 
@@ -171,8 +172,9 @@ export class kkkPush extends plugin<'message'> {
 
     if (query === '开启' || query === '关闭') {
       const enable = query === '开启'
-      Config.modify('bilibili', 'push.switch', enable)
-      await e.reply!(`B站推送已${enable ? '开启' : '关闭'}，几秒内自动生效`)
+      await e.reply!(Config.modify('bilibili', 'push.switch', enable)
+        ? `B站推送已${enable ? '开启' : '关闭'}，几秒内自动生效（不支持重建的宿主上要重启 Bot）`
+        : 'B站推送开关没能写入 config/config/bilibili.yaml，这个文件可能有语法错误，修好后再试')
       return true
     }
 
@@ -231,10 +233,19 @@ export class kkkPush extends plugin<'message'> {
     }
 
     // 走 update 而不是读快照再 modify：整份覆盖会把这期间新订阅的博主抹掉
-    Config.update('pushlist', 'douyin', (current: DouyinPushItem[] | undefined) => updateGroupIds(current))
-    Config.update('pushlist', 'bilibili', (current: BilibiliPushItem[] | undefined) => updateGroupIds(current))
+    const written: Record<PushPlatform, boolean> = {
+      douyin: Config.update('pushlist', 'douyin', (current: DouyinPushItem[] | undefined) => updateGroupIds(current)),
+      bilibili: Config.update('pushlist', 'bilibili', (current: BilibiliPushItem[] | undefined) => updateGroupIds(current))
+    }
 
-    await e.reply!(`推送机器人已修改为${newBotId}`)
+    const failed = (Object.keys(written) as PushPlatform[]).filter(platform => !written[platform]).map(platform => PUSH_LABEL[platform])
+    if (failed.length === 0) {
+      await e.reply!(`推送机器人已修改为${newBotId}`)
+    } else if (failed.length === 1) {
+      await e.reply!(`推送机器人已修改为${newBotId}，但${failed[0]}推送列表没能写入 config/config/pushlist.yaml，再发一次这条命令补上`)
+    } else {
+      await e.reply!('推送机器人没能写入 config/config/pushlist.yaml，这个文件可能有语法错误，修好后再试')
+    }
     return true
   }
 

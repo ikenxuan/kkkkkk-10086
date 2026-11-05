@@ -203,7 +203,7 @@ describe('推送全局忽略的 getid 边界', () => {
 })
 
 describe('设置推送命令落在群主/群管理员档时的私聊守卫', () => {
-  const modify = vi.fn()
+  const modify = vi.fn(() => true)
   const createSetEvent = (msg: string, isMaster: boolean) => ({ msg, user_id: 1, isPrivate: true, isMaster, reply: vi.fn() })
 
   beforeEach(() => {
@@ -234,7 +234,7 @@ describe('设置推送命令落在群主/群管理员档时的私聊守卫', () 
     await expect(new KkkPush().setdyPush(event)).resolves.toBe(true)
 
     expect(modify).toHaveBeenCalledExactlyOnceWith('douyin', 'push.switch', false)
-    expect(event.reply).toHaveBeenCalledExactlyOnceWith('抖音推送已关闭，几秒内自动生效')
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('抖音推送已关闭，几秒内自动生效（不支持重建的宿主上要重启 Bot）')
   })
 
   it('B站 group.owner：私聊非主人被拦，主人照常开关', async () => {
@@ -250,6 +250,45 @@ describe('设置推送命令落在群主/群管理员档时的私聊守卫', () 
 
     await expect(app.setbiliPush(master)).resolves.toBe(true)
     expect(modify).toHaveBeenCalledExactlyOnceWith('bilibili', 'push.switch', true)
-    expect(master.reply).toHaveBeenCalledExactlyOnceWith('B站推送已开启，几秒内自动生效')
+    expect(master.reply).toHaveBeenCalledExactlyOnceWith('B站推送已开启，几秒内自动生效（不支持重建的宿主上要重启 Bot）')
+  })
+})
+
+describe('推送开关与推送机器人的写入结果', () => {
+  const modify = vi.fn<(name: string, key: string, value: unknown) => boolean>()
+  const update = vi.fn<(name: string, key: string, mutate: (current: unknown) => unknown) => boolean>()
+  const createMasterEvent = (msg: string) => ({ msg, user_id: 1, isPrivate: true, isMaster: true, reply: vi.fn() })
+
+  beforeEach(() => {
+    Object.assign(config, { modify, update })
+  })
+
+  it.each([
+    { method: 'setdyPush', msg: '#设置抖音推送开启', file: 'douyin', reply: '抖音推送开关没能写入 config/config/douyin.yaml，这个文件可能有语法错误，修好后再试' },
+    { method: 'setbiliPush', msg: '#设置B站推送关闭', file: 'bilibili', reply: 'B站推送开关没能写入 config/config/bilibili.yaml，这个文件可能有语法错误，修好后再试' }
+  ] as const)('$method：modify 返回 false 时回写入失败，不回已开启/已关闭', async ({ method, msg, file, reply }) => {
+    modify.mockReturnValue(false)
+    const event = createMasterEvent(msg)
+
+    await expect(new KkkPush()[method](event)).resolves.toBe(true)
+
+    expect(modify).toHaveBeenCalledExactlyOnceWith(file, 'push.switch', msg.endsWith('开启'))
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith(reply)
+  })
+
+  it.each([
+    { douyin: true, bilibili: true, reply: '推送机器人已修改为bot-9' },
+    { douyin: false, bilibili: true, reply: '推送机器人已修改为bot-9，但抖音推送列表没能写入 config/config/pushlist.yaml，再发一次这条命令补上' },
+    { douyin: true, bilibili: false, reply: '推送机器人已修改为bot-9，但B站推送列表没能写入 config/config/pushlist.yaml，再发一次这条命令补上' },
+    { douyin: false, bilibili: false, reply: '推送机器人没能写入 config/config/pushlist.yaml，这个文件可能有语法错误，修好后再试' }
+  ])('changeBotID：抖音写入 $douyin、B站写入 $bilibili', async ({ douyin, bilibili, reply }) => {
+    update.mockImplementation((_name, key) => key === 'douyin' ? douyin : bilibili)
+    const event = createMasterEvent('#kkk设置推送机器人bot-9')
+
+    await expect(new KkkPush().changeBotID(event)).resolves.toBe(true)
+
+    expect(update.mock.calls.map(([name, key]) => [name, key])).toEqual([['pushlist', 'douyin'], ['pushlist', 'bilibili']])
+    expect(update.mock.calls[0]![2]([{ sec_uid: 'sec-1', group_id: ['100:bot-1'] }])).toEqual([{ sec_uid: 'sec-1', group_id: ['100:bot-9'] }])
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith(reply)
   })
 })

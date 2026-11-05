@@ -4,6 +4,8 @@
  * 派发照宿主 loader：取第一条 `reg.test(msg)` 为真的 rule 调它的 fnc，下一条消息经 `dispatchWithContext` 走上下文钩子。
  * 不按方法名调，命令换 app、换方法名时用例只换被测类。`Config` 全部替身：真 Config 的 `modify` 会改写用户的 cookies.yaml。
  */
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { dispatchWithContext, PluginContextDouble, resetPluginContexts } from '../helpers/plugin-context'
@@ -59,6 +61,9 @@ const { kkkAdmin: LegacyAdmin } = await import('../../src/apps/admin')
 interface Rule { reg: RegExp, fnc: string, permission?: string }
 type AppInstance = PluginContextDouble & { rule: Rule[] } & Record<string, unknown>
 const newApp = (): AppInstance => new AppUnderTest() as unknown as AppInstance
+
+/** 从本测试文件的位置推插件根，不取 src 里的路径常量，免得自己对自己 */
+const PLUGIN_ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\\/g, '/').replace(/\/$/, '')
 
 const SELF_ID = 10001
 const USER_ID = 20002
@@ -163,23 +168,41 @@ describe('#设置xxck：录入提示与写入', () => {
     expect(doubles.modify.mock.calls).toEqual([['cookies', 'bilibili', 'fake-cookie']])
   })
 
-  it('现状缺陷，CK-FIX 修：modify 返回 false 仍回设置成功', async () => {
+  it('modify 返回 false：回 cookies.yaml 写入失败，不回设置成功，上下文结束', async () => {
     doubles.modify.mockReturnValue(false)
     await dispatchRule(createEvent('#kkk设置抖音ck'))
     const next = createEvent('fake-cookie')
-    await dispatchWithContext(AppUnderTest, next)
-    expect(next.reply).toHaveBeenCalledExactlyOnceWith('设置成功！', false, {})
+    await expect(dispatchWithContext(AppUnderTest, next)).resolves.toBe(true)
+    expect(doubles.modify).toHaveBeenCalledExactlyOnceWith('cookies', 'douyin', 'fake-cookie')
+    expect(next.reply).toHaveBeenCalledExactlyOnceWith('ck 没能写入 config/config/cookies.yaml，这个文件可能有语法错误，修好后再试', false, {})
+    await expect(dispatchWithContext(AppUnderTest, createEvent('普通消息'))).resolves.toBeUndefined()
   })
 
-  it('现状缺陷，CK-FIX 修：纯图片消息 msg 为 undefined 时写入字面量 undefined', async () => {
+  it.each([
+    { label: '纯图片消息（宿主只拼 text 段，msg 为 undefined）', msg: undefined },
+    { label: '只有空白的消息（TRSS 与 Miao 都先 trim 文字段，到这里是空串）', msg: '' }
+  ])('$label：不写入、提示发文字，上下文保留，补发文字后照常写入', async ({ msg }) => {
     await dispatchRule(createEvent('#kkk设置B站ck'))
-    await dispatchWithContext(AppUnderTest, createEvent(undefined))
-    expect(doubles.modify).toHaveBeenCalledExactlyOnceWith('cookies', 'bilibili', 'undefined')
+    const noText = createEvent(msg)
+    await expect(dispatchWithContext(AppUnderTest, noText)).resolves.toBe(true)
+    expect(doubles.modify).not.toHaveBeenCalled()
+    expect(noText.reply).toHaveBeenCalledExactlyOnceWith('这条消息里没有文字，请把 ck 作为文字直接发送', false, {})
+
+    const text = createEvent('fake-cookie')
+    await expect(dispatchWithContext(AppUnderTest, text)).resolves.toBe(true)
+    expect(doubles.modify).toHaveBeenCalledExactlyOnceWith('cookies', 'bilibili', 'fake-cookie')
+    expect(text.reply).toHaveBeenCalledExactlyOnceWith('设置成功！', false, {})
   })
 
-  it('现状缺陷，CK-FIX 修：快手教程图路径拿 Version 对象拼成 [object Object]', async () => {
+  it('快手教程图走插件 resources/image/pic1.png 的 file:// 绝对路径，文件真实存在', async () => {
     await dispatchRule(createEvent('#kkk设置快手ck'))
-    expect(doubles.image).toHaveBeenCalledExactlyOnceWith('[object Object]/plugins/kkkkkk-10086/resources/image/pic1.png')
+    expect(doubles.image).toHaveBeenCalledOnce()
+    const file = String(doubles.image.mock.calls[0]![0])
+    expect(file).toMatch(/^file:\/\//)
+    expect(file).not.toContain('[object Object]')
+    const local = file.slice('file://'.length)
+    expect(local.replace(/\\/g, '/')).toBe(`${PLUGIN_ROOT}/resources/image/pic1.png`)
+    expect(existsSync(local)).toBe(true)
   })
 })
 /** HEAD（ffaeb5a8）admin.ts 的四条 ck 正则，冻结成字面量，不从源码 import */

@@ -1,4 +1,6 @@
-import { Config, Version } from '@/module/utils/index'
+import { join } from 'node:path'
+import { ResourcePath } from '@/dir'
+import { Config } from '@/module/utils/index'
 import { bilibiliLogin, bilibiliRefreshLogin } from '@/module/platform/bilibili/login'
 import { dylogin } from '@/module/platform/douyin/login'
 import { kuaishouLogin } from '@/module/platform/kuaishou/login'
@@ -24,7 +26,7 @@ interface CookieTarget {
 const COOKIE_TARGETS: Record<string, CookieTarget> = {
   抖音: { key: 'douyin', quote: true, prompt: () => '请在120秒内发送抖音ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies' },
   b站: { key: 'bilibili', prompt: () => '请在120秒内发送B站ck\n教程：https://ikenxuan.github.io/kkkkkk-10086/docs/intro/other#%E9%85%8D%E7%BD%AE%E4%B8%8D%E5%90%8C%E5%B9%B3%E5%8F%B0%E7%9A%84-cookies' },
-  快手: { key: 'kuaishou', prompt: () => ['请发送快手ck\n', '教程：https://docs.qq.com/doc/DRExRWUh1a3l4bnlI\n', segment.image(`${Version}/plugins/kkkkkk-10086/resources/image/pic1.png`)] },
+  快手: { key: 'kuaishou', prompt: () => ['请发送快手ck\n', '教程：https://docs.qq.com/doc/DRExRWUh1a3l4bnlI\n', segment.image(`file://${join(ResourcePath, 'image', 'pic1.png')}`)] },
   小红书: { key: 'xiaohongshu', prompt: () => '请在120秒内发送小红书ck' }
 }
 
@@ -84,8 +86,13 @@ export class kkkCookie extends plugin<'message'> {
 
   /** @param original 发起 #设置xxck 的原事件（宿主把它当上下文实参传进来）；平台从它重新取，不存模块级状态，热重载后照样取得到 */
   saveCookie (original: CommandEvent): boolean {
-    Config.modify('cookies', cookieTargetOf(original.msg)!.key, String(this.e.msg))
-    this.reply('设置成功！')
+    // 宿主只拼 text 段并 trim，非文字或纯空白的消息到这里是 undefined 或空串；不 finish，录入窗口剩下的时间里还能补发文字
+    if (!this.e.msg) {
+      this.reply('这条消息里没有文字，请把 ck 作为文字直接发送')
+      return true
+    }
+    const written = Config.modify('cookies', cookieTargetOf(original.msg)!.key, String(this.e.msg))
+    this.reply(written ? '设置成功！' : 'ck 没能写入 config/config/cookies.yaml，这个文件可能有语法错误，修好后再试')
     this.finish('saveCookie')
     return true
   }
