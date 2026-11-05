@@ -15,7 +15,7 @@ import type { CommandEvent } from '../../src/types/message'
  *   网络不通时天天都会撞上；这两个在定时任务路径上多发一条就是给主人刷屏。
  * - **图片段必须摊平**。`Render()` 返回 `ImageMessage[]`，套一层数组序列化出来的段
  *   没有 `type`、`data` 里还多一层数字键，适配器认不出、图被静默吞掉
- *   （实测现场记在 `utils/host/master-message.ts:88-102`）。断言里因此逐段检查没有嵌套数组。
+ *   （实测现场记在 `utils/host/master-message.ts` 的 `sendMasterMessage` 里）。断言里因此逐段检查没有嵌套数组。
  * - **`rule[]` 是加载期快照**。`Config.app.updateCheck` 只在构造函数里读一次，
  *   关掉配置必须真的让 `this.task` 里没有那条 cron。
  *
@@ -177,6 +177,8 @@ describe('定时任务的提醒条件', () => {
     expect(sendMasterMsg).toHaveBeenCalledTimes(1)
     const segments = sendMasterMsg.mock.calls[0]?.[0] as unknown[]
     expect(String(segments[0])).toContain('2.42.0')
+    // sendToMasters 在 TRSS 上返回 []，误判成 undefined 就会多打这条
+    expect(doubles.loggerWarn).not.toHaveBeenCalledWith(expect.stringContaining('宿主没有'))
   })
 
   for (const status of ['locked', 'latest'] as const) {
@@ -320,6 +322,32 @@ describe('提醒消息的形状', () => {
 
     await expect((tasksOf(app)[0]?.fnc as () => Promise<void>)()).resolves.toBeUndefined()
     expect(doubles.loggerWarn).toHaveBeenCalled()
+  })
+
+  it('没装全局 Bot 时只打「宿主没有」那条 warn，不因 ReferenceError 落进 catch', async () => {
+    Reflect.deleteProperty(globalThis, 'Bot')
+
+    await notice()
+
+    expect(doubles.loggerWarn).toHaveBeenCalledWith('[更新检测] 宿主没有 Bot.sendMasterMsg，更新提醒未能发出')
+    expect(doubles.loggerError).not.toHaveBeenCalled()
+  })
+
+  it('Miao：没有 sendMasterMsg 时按 masterQQ 逐个私聊，一个失败不连累另一个', async () => {
+    vi.doMock('../../src/runtime/config', () => ({ default: { masterQQ: ['10001', '10002'] } }))
+    const sendMsg = vi.fn(async (_segments: unknown) => ({ message_id: 'm1' }))
+    const pickFriend = vi.fn((qq: unknown) => ({ sendMsg: qq === '10001' ? async () => { throw new Error('不是好友') } : sendMsg }))
+    globalWithHost.Bot = { pickFriend }
+
+    try {
+      await notice()
+    } finally {
+      vi.doUnmock('../../src/runtime/config')
+    }
+
+    expect(sendMsg).toHaveBeenCalledTimes(1)
+    expect(sendMsg).toHaveBeenCalledWith(expect.arrayContaining([expect.stringContaining('2.42.0')]))
+    expect(doubles.loggerWarn).toHaveBeenCalledWith('[更新检测] 更新提醒没能私聊到主人 10001')
   })
 })
 

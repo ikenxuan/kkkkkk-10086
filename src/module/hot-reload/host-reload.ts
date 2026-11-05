@@ -3,8 +3,8 @@ import { basename } from 'node:path'
 import _ from 'lodash'
 import { PluginPath } from '@/dir'
 import { getDegradedConfigSnapshot } from '@/module/utils/config/config-health'
+import { sendToMasters } from '@/module/utils/host/master-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { sendToEachMaster } from '@/module/utils/primitives/send-result'
 import type { ConfigName } from '@/types/config'
 import { registerDisposer } from './disposers'
 import { currentGeneration, getRuntime } from './runtime'
@@ -449,25 +449,13 @@ const resultNotice = (result: HostReloadResult, changed: ConfigName[]): string |
 /**
  * 私聊主人一句话。
  *
- * 取 `globalThis.Bot` 不写裸 `Bot`：没装全局 Bot 时（多数单测）裸标识符直接抛 ReferenceError，可选链拦不住。
- * Miao 的 Bot 没有 `sendMasterMsg`，退回 `masterQQ` 逐个 `pickFriend`；`@/runtime/config` 只在这时动态 import，
- * 它顶层 await 宿主 `lib/config/config.js`，静态引会让一大批引了 Config 的单测收集失败。
+ * 静态引 `sendToMasters` 不会把 `@/runtime/config` 带进本模块的静态闭包：它只在 Miao 分支里动态 import。
  * @param text 不带插件前缀的正文
  */
 const notifyMaster = async (text: string): Promise<void> => {
-  const message = `[${basename(PluginPath)}] ${text}`
-  const bot = globalThis.Bot
-  if (typeof bot?.sendMasterMsg === 'function') {
-    await bot.sendMasterMsg(message)
-    return
-  }
-  if (typeof bot?.pickFriend === 'function') {
-    const { default: cfg } = await import('@/runtime/config')
-    const failed = await sendToEachMaster(cfg.masterQQ ?? [], qq => bot.pickFriend(qq)?.sendMsg(message))
-    if (failed.length > 0) kkkLogger.warn(`[热重载] 改配置后自动重建的提示没能私聊到主人 ${failed.join('、')}`)
-    return
-  }
-  kkkLogger.warn('[热重载] 宿主没有 Bot.sendMasterMsg，改配置后自动重建的提示未能私聊主人')
+  const failed = await sendToMasters(`[${basename(PluginPath)}] ${text}`)
+  if (!failed) kkkLogger.warn('[热重载] 宿主没有 Bot.sendMasterMsg，改配置后自动重建的提示未能私聊主人')
+  else if (failed.length > 0) kkkLogger.warn(`[热重载] 改配置后自动重建的提示没能私聊到主人 ${failed.join('、')}`)
 }
 
 /**

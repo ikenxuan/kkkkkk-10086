@@ -4,6 +4,7 @@ import { PluginPath } from '@/dir'
 import { getInstallState, getReleaseChannel } from '@/module/tooling/release-channel'
 import { Config, Render } from '@/module/utils/index'
 import { getUpdateNotifyChannels } from '@/module/utils/config/app-config'
+import { sendToMasters } from '@/module/utils/host/master-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import {
   checkRemoteVersion,
@@ -151,7 +152,7 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
     return [text]
   }
 
-  // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉（实测现场记在 `utils/host/master-message.ts:88-102`）
+  // 图片段必须摊平，不能整个塞进去：套一层数组会让适配器认不出段、图被静默吞掉（实测现场记在 `utils/host/master-message.ts` 的 `sendMasterMessage` 里）
   return [text, ...img]
 }
 
@@ -227,20 +228,14 @@ const buildUpdateHelpData = () => {
 /**
  * 私聊主人。
  *
- * 没复用 `utils/host/master-message.ts` 的 `sendMasterMessage`：它的文案是硬编码的
- * 「推送任务出错」，那是推送错误路径在用的，跟更新提醒不是一回事。
- *
- * 判方法在不在而不是判 `Version.BotName`：要的就是 `sendMasterMsg` 本身，
- * 拿名字反推等于多一层猜测。
+ * 用 `sendToMasters` 而不是 `sendMasterMessage`：后者的文案硬编码成「推送任务出错」，是推送错误路径专用的。
  *
  * @param segments 已经摊平好的消息段
  */
 const sendToMaster = async (segments: unknown[]): Promise<void> => {
-  if (typeof Bot?.sendMasterMsg !== 'function') {
-    kkkLogger.warn('[更新检测] 宿主没有 Bot.sendMasterMsg，更新提醒未能发出')
-    return
-  }
-  await Bot.sendMasterMsg(segments as never)
+  const failed = await sendToMasters(segments)
+  if (!failed) kkkLogger.warn('[更新检测] 宿主没有 Bot.sendMasterMsg，更新提醒未能发出')
+  else if (failed.length > 0) kkkLogger.warn(`[更新检测] 更新提醒没能私聊到主人 ${failed.join('、')}`)
 }
 
 export class kkkUpdate extends plugin<'message'> {

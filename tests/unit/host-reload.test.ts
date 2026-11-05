@@ -746,6 +746,8 @@ describe('自动重建没生效时私聊主人', () => {
 
     expect(sendMasterMsg).toHaveBeenCalledTimes(1)
     expect(sendMasterMsg.mock.calls[0]?.[0]).toBe(`${pluginPrefix}改了配置后自动重建命令表失败，已回滚到旧命令表：宿主 importPlugin 报告加载失败。新改的开关暂未生效，可以发 #kkk重载 再试，或重启 Bot`)
+    // sendToMasters 在 TRSS 上返回 []，误判成 undefined 就会多打这条
+    expect(loggerMock.warn).not.toHaveBeenCalledWith(expect.stringContaining('宿主没有'))
   })
 
   it('同一句失败只私聊一次，中间成功过一次就再发', async () => {

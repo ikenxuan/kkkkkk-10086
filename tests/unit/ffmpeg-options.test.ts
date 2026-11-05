@@ -62,7 +62,8 @@ vi.mock('../../src/module/utils/render/Render', () => ({
 // 推送路径的投递出口。这份用例只关心「卡片有没有被渲出来」，不关心发给了谁；
 // 不挡掉它就会去碰宿主的 globalThis.Bot，在这里是 undefined。
 vi.mock('../../src/module/utils/host/master-message', () => ({
-  sendMasterMessage: vi.fn(async () => undefined)
+  sendMasterMessage: vi.fn(async () => undefined),
+  sendToMasters: vi.fn(async () => [])
 }))
 
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
