@@ -53,6 +53,9 @@ interface ScopeEvent {
   user_id?: unknown
 }
 
+/** 平台事件类型要补上的三个 id，满足 {@link episodeSelectionScope} / {@link episodeSelectionOwner}；QQBot-Plugin 给字符串、ICQQ 给数字 */
+export type EpisodeSelectionEventIds = Partial<Record<'self_id' | 'group_id' | 'user_id', string | number>>
+
 export interface CreateEpisodeSessionOptions {
   scope: string
   platform: EpisodeSelectionPlatform
@@ -78,8 +81,8 @@ export interface CreateEpisodeSessionOptions {
  * 一次番剧 / 合集选集会话。
  *
  * 用 class 而不是对象字面量：平台层把它塞进 `ParseAttempt` 的 value，以 unknown 走一圈后
- * apps 层要靠 `instanceof` 认回来。同一 scope 里所有人共用一份（翻页状态、上一张海报），
- * 所以可变状态挂在会话上而不是登记者身上。
+ * apps 层要靠 `instanceof` 认回来。只有发起人能翻页和选集（{@link isEpisodeSelectionOwner}），
+ * 可变状态仍挂在会话上而不是宿主槽上：按钮可能点在槽已换走的旧会话上，翻页状态得跟着 token 走。
  */
 export class EpisodeSession {
   page = 1
@@ -138,8 +141,14 @@ export class EpisodeSession {
 }
 
 const sessions = new Map<string, EpisodeSession>()
+/** 到表里最早的过期时刻跑一次清扫；表非空时有且只有一个，表空即撤 */
+let sweepTimer: ReturnType<typeof setTimeout> | undefined
 // Node 的 ESM 缓存不驱逐旧代模块实例，不清的话旧代会话连同海报 Buffer 永远不释放
-registerDisposer('episodeSelection:sessions', () => sessions.clear())
+registerDisposer('episodeSelection:sessions', () => {
+  sessions.clear()
+  clearTimeout(sweepTimer)
+  sweepTimer = undefined
+})
 
 /**
  * 中文数字转阿拉伯数字（只用到千位以内的集号与页码）。
@@ -255,7 +264,7 @@ export const isEpisodeSelectionOwner = (session: EpisodeSession, e: ScopeEvent):
   session.ownerId === undefined || session.ownerId === episodeSelectionOwner(e)
 
 /**
- * 只在 QQBot 群挂按钮。私聊不挂（偏离上游）：私聊设不了按群上下文，点击只能靠「回调 operator_id = 私聊 openid」这个没实测的前提。
+ * 只在 QQBot 群挂按钮。私聊不挂（偏离上游）：私聊里的点击要认回发起人，只能靠「回调 operator_id = 私聊 openid」这个没实测的前提。
  * @param botadapter `Base#botadapter`
  * @param e 消息事件
  * @returns 选集模式
@@ -270,13 +279,26 @@ const createToken = (): string => {
   }
 }
 
-/** 删过期会话并清它的海报：会话的渲染闭包和海报 Buffer 不能等到下一次首解析才放 */
+/** 删过期会话并清它的海报；建会话、读会话时顺手调，此外 {@link scheduleSweep} 的定时器到点也调，没人再发消息也放得掉 */
 const sweepExpiredSessions = (now: number): void => {
   for (const [token, session] of sessions) {
     if (session.expiresAt > now) continue
     sessions.delete(token)
     session.posters.clear()
   }
+  scheduleSweep(now)
+}
+
+/** 按表里最早的过期时刻重挂清扫定时器，表空就撤；不能改成「已有定时器就不动」：换过真假时钟后旧句柄已失效，那样会永远不挂 */
+const scheduleSweep = (now: number): void => {
+  clearTimeout(sweepTimer)
+  sweepTimer = undefined
+  let earliest = Infinity
+  for (const session of sessions.values()) earliest = Math.min(earliest, session.expiresAt)
+  if (earliest === Infinity) return
+  // 封顶一个 TTL：测试注入的 now 可能离真实时钟很远，超过 2^31-1 毫秒 Node 会改成 1 毫秒并告警
+  const delay = Math.min(Math.max(earliest - now, 0), EPISODE_SELECTION_TTL_SECONDS * 1000)
+  sweepTimer = setTimeout(() => sweepExpiredSessions(Date.now()), delay).unref()
 }
 
 /**
@@ -288,8 +310,13 @@ export const createEpisodeSession = (options: CreateEpisodeSessionOptions): Epis
   const now = options.now ?? Date.now()
   sweepExpiredSessions(now)
   if (sessions.size >= MAX_SESSIONS) {
-    const oldest = sessions.keys().next().value
-    if (oldest !== undefined) sessions.delete(oldest)
+    const oldest = sessions.values().next().value
+    // 被挤掉的会话可能还挂在某个文字槽上：不清海报就要陪槽多活 120 秒，不标 ended 在途的翻页渲染还会把海报写回去
+    if (oldest) {
+      oldest.ended = true
+      sessions.delete(oldest.token)
+      oldest.posters.clear()
+    }
   }
   const session = new EpisodeSession(
     createToken(),
@@ -306,6 +333,7 @@ export const createEpisodeSession = (options: CreateEpisodeSessionOptions): Epis
     options.compose
   )
   sessions.set(session.token, session)
+  scheduleSweep(now)
   return session
 }
 
@@ -350,6 +378,7 @@ export const endEpisodeSession = (token: string, scope: string, now = Date.now()
   session.ended = true
   sessions.delete(token)
   session.posters.clear()
+  scheduleSweep(now)
   return true
 }
 

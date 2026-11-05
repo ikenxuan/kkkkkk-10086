@@ -12,6 +12,8 @@ import {
   episodeSelectionOwner,
   episodeSelectionScope,
   resolveSelectionMode,
+  type EpisodeSelectionEventIds,
+  type EpisodeSelectionMode,
   type EpisodeSession
 } from '@/module/platform/common/episode-selection'
 import { narrowApiResponse } from './content-guard'
@@ -27,7 +29,7 @@ const MIX_EPISODE_LIMIT = 200
  * @returns `DouyinMixData`；剧集按集号倒序，最新一集在前
  * @throws 列表为空（合集已删或设为私密）
  */
-export const buildDouyinMixPayload = (awemeList: NonNullable<DouyinMixResponse['data']['aweme_list']>, selectionMode: 'text' | 'button') => {
+export const buildDouyinMixPayload = (awemeList: NonNullable<DouyinMixResponse['data']['aweme_list']>, selectionMode: EpisodeSelectionMode) => {
   const first = awemeList[0]
   if (!first) {
     throw new Error('获取合集作品列表失败，可能是因为该合集已被删除或设置为私密。')
@@ -83,7 +85,7 @@ export const runDouyinMixWork = async (
   data: DouyinConstructorData,
   io: DouyinParseBranchIo & {
     // 会话 scope 与发起人要读这三个键，DouyinRuntimeEvent 没声明它们（同 BilibiliEvent 的补法）
-    e: DouyinParseBranchIo['e'] & Partial<Record<'self_id' | 'group_id' | 'user_id', string | number>>
+    e: DouyinParseBranchIo['e'] & EpisodeSelectionEventIds
     botadapter: string
     forceBurnDanmaku: boolean
   }

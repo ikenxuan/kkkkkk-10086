@@ -441,6 +441,31 @@ describe('kkkTools episode selection state', () => {
     setContext.mockRestore()
   })
 
+  it('登记那一刻把会话续满：建会话 30 秒后才登记，再过 100 秒发「第3集」仍选中', async () => {
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
+    const { session } = createSelectionSession(owner)
+    bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded(session))
+    vi.advanceTimersByTime(30_000)
+    await createApp(owner)._bilibili(owner)
+    vi.advanceTimersByTime(100_000)
+
+    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第3集' })).resolves.toBe(true)
+    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(expect.objectContaining({ Episode: '3' }))
+  })
+
+  it('会话 scope 与登记者不符（同群同一人、另一个 Bot 拿到共享结果）：不登记槽', async () => {
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    getBilibiliIDMock.mockResolvedValue(parseSucceeded(BANGUMI))
+    const { session } = createSelectionSession(owner)
+    bilibiliResourcesMock.mockResolvedValueOnce(parseSucceeded(session))
+    const viaOtherBot = { ...owner, self_id: 'bot-2' }
+    await createApp(viaOtherBot)._bilibili(viaOtherBot)
+
+    expect(createApp(viaOtherBot).getContext('kkkSelection')).toBeUndefined()
+    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+  })
+
   it('发起人点按钮选集：选中第 3 集、记一次统计、槽不 finish，再点第 5 集静默', async () => {
     const owner = { ...createButtonEvent('owner', BILIBILI_LINK, { callback: false }), msg: BILIBILI_LINK }
     const { session } = await primeEpisodeSelection(owner, { mode: 'button' })
@@ -609,6 +634,23 @@ describe('kkkTools episode selection state', () => {
     expect(recallMsg).toHaveBeenCalledExactlyOnceWith('m1')
     expect(session.page).toBe(2)
     expect(createApp(owner).getContext('kkkSelection')).toBe(click)
+  })
+
+  it('同群两份按钮会话、槽指向 B：在 A 的旧海报上点 page:2 不重登 B 的槽、不续 B 的期', async () => {
+    const firstLink = { ...createButtonEvent('owner', BILIBILI_LINK, { callback: false }), msg: BILIBILI_LINK }
+    const { session: a } = await primeEpisodeSelection(firstLink, { mode: 'button' })
+    vi.advanceTimersByTime(10_000)
+    const secondLink = { ...createButtonEvent('owner', BILIBILI_LINK, { callback: false }), msg: BILIBILI_LINK }
+    const { session: b } = await primeEpisodeSelection(secondLink, { mode: 'button' })
+    expect(createApp(firstLink).getContext('kkkSelection')).toBe(secondLink)
+    vi.advanceTimersByTime(10_000)
+    const bExpiresAt = b.expiresAt
+
+    await expect(dispatchWithContext(ToolsApp, createButtonEvent('owner', `#kkk选集 ${a.token} page:2`))).resolves.toBe(true)
+
+    expect(a.page).toBe(2)
+    expect(b.expiresAt).toBe(bExpiresAt)
+    expect(createApp(firstLink).getContext('kkkSelection')).toBe(secondLink)
   })
 
   it('撤回决策线：上一张发出 110 001 ms 不撤回，110 000 ms 撤回', async () => {
@@ -826,6 +868,62 @@ describe('kkkTools episode selection state', () => {
 
     expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' })
     expect(vi.mocked(parserConstructors.douyin).mock.calls.map(call => call[2]?.forceBurnDanmaku)).toEqual(expected)
+  })
+
+  it.each([
+    ['bilibili', 'text', 'B站解析未开启'],
+    ['bilibili', 'button', 'B站解析未开启'],
+    ['douyin-mix', 'text', '抖音解析未开启'],
+    ['douyin-mix', 'button', '抖音解析未开启']
+  ] as const)('%s 会话 %s 路径选集时平台开关已关：回「%s」、不解析、会话结束', async (platform, mode, expected) => {
+    const link = platform === 'bilibili' ? BILIBILI_LINK : 'https://www.douyin.com/collection/7620377442435205166'
+    const owner = mode === 'button'
+      ? { ...createButtonEvent('owner', link, { callback: false }), msg: link }
+      : { ...createEvent('owner'), msg: link }
+    let session
+    if (platform === 'bilibili') {
+      session = (await primeEpisodeSelection(owner, { mode })).session
+    } else {
+      session = createSelectionSession(owner, { mode, platform, title: '测试合集' }).session
+      getDouyinIDMock.mockResolvedValueOnce(parseSucceeded({ type: 'mix_work', mix_id: '7620377442435205166' }))
+      douyinResourcesMock.mockResolvedValueOnce(parseSucceeded(session))
+      await createApp(owner)._douyin(owner)
+    }
+    bilibiliResourcesMock.mockClear()
+    douyinResourcesMock.mockClear()
+    const switchKey = platform === 'bilibili' ? 'bilibili' : 'douyin'
+    config[switchKey].switch = false
+    try {
+      const pick = mode === 'button'
+        ? createButtonEvent('owner', `#kkk选集 ${session.token} 3`)
+        : { ...createEvent('owner'), msg: '第3集' }
+      await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
+
+      expect(pick.reply).toHaveBeenCalledExactlyOnceWith(expected)
+      expect(bilibiliResourcesMock).not.toHaveBeenCalled()
+      expect(douyinResourcesMock).not.toHaveBeenCalled()
+      expect(getEpisodeSession(session.token, session.scope)).toBeUndefined()
+      expect(createApp(owner).getContext('kkkSelection')).toBe(mode === 'button' ? owner : undefined)
+    } finally {
+      config[switchKey].switch = true
+    }
+  })
+
+  it('平台开关已关时选不存在的集号：照上游先回集号不在，会话留着', async () => {
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    const { session } = await primeEpisodeSelection(owner)
+    bilibiliResourcesMock.mockClear()
+    config.bilibili.switch = false
+    try {
+      const pick = { ...createEvent('owner'), msg: '第99集' }
+      await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
+
+      expect(pick.reply).toHaveBeenCalledExactlyOnceWith('第99集不在可解析的剧集里，请重新选择')
+      expect(bilibiliResourcesMock).not.toHaveBeenCalled()
+      expect(getEpisodeSession(session.token, session.scope)).toBe(session)
+    } finally {
+      config.bilibili.switch = true
+    }
   })
 })
 

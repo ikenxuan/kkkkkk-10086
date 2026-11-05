@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { listDisposers, runDisposers } from '../../src/module/hot-reload/index'
 import {
@@ -246,15 +246,18 @@ describe('会话表', () => {
     expect(getEpisodeSession(live.token, SCOPE)).toBe(live)
   })
 
-  it('建第 501 个时最旧的被删', () => {
+  it('建第 501 个时最旧的被删，连同它的海报，并标成已结束', async () => {
     const now = 1_000_000
     const first = session({ now })
+    await first.buildReply(1)
     const second = session({ now })
     for (let index = 2; index < 500; index++) session({ now })
     expect(getEpisodeSession(first.token, SCOPE, now)).toBe(first)
 
     session({ now })
     expect(getEpisodeSession(first.token, SCOPE, now)).toBeUndefined()
+    expect(first.posters.size).toBe(0)
+    expect(first.ended).toBe(true)
     expect(getEpisodeSession(second.token, SCOPE, now)).toBe(second)
   })
 
@@ -554,5 +557,59 @@ describe('session.buildReply 海报缓存', () => {
     expect(live.lastMessage).toEqual({ ids: ['a', 'b'], sentAt: 123 })
     live.recordMessage([], 456)
     expect(live.lastMessage).toEqual({ ids: [], sentAt: 0 })
+  })
+})
+
+describe('过期会话的定时清扫', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // 前面几组按真实时钟建的会话，推 10 分钟再读一次就全清掉，表从空开始
+    vi.advanceTimersByTime(600_000)
+    getEpisodeSession('Unknown1', SCOPE)
+  })
+
+  afterEach(() => {
+    // 本例中途失败时留下的会话按本例的假时钟过期，在换回真时钟前清掉，不连累下一例
+    vi.advanceTimersByTime(600_000)
+    getEpisodeSession('Unknown1', SCOPE)
+    vi.useRealTimers()
+  })
+
+  it('建会话后没人再建或读：到点由定时器清掉海报，表空即撤', async () => {
+    expect(vi.getTimerCount()).toBe(0)
+    const live = session()
+    expect(vi.getTimerCount()).toBe(1)
+    await live.buildReply(1)
+    session()
+    expect(vi.getTimerCount()).toBe(1)
+
+    vi.advanceTimersByTime(119_999)
+    expect(live.posters.size).toBe(1)
+    vi.advanceTimersByTime(1)
+    expect(live.posters.size).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('续期推后了过期时刻：旧时刻扫不到就按新时刻重挂', async () => {
+    const live = session()
+    await live.buildReply(1)
+    vi.advanceTimersByTime(60_000)
+    expect(touchEpisodeSession(live.token, SCOPE)).toBe(true)
+
+    vi.advanceTimersByTime(60_000)
+    expect(live.posters.size).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
+    vi.advanceTimersByTime(60_000)
+    expect(live.posters.size).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('最后一个会话被结束后定时器撤掉', () => {
+    const first = session()
+    const second = session()
+    expect(endEpisodeSession(first.token, SCOPE)).toBe(true)
+    expect(vi.getTimerCount()).toBe(1)
+    expect(endEpisodeSession(second.token, SCOPE)).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

@@ -853,6 +853,7 @@ export class kkkTools extends plugin<'message'> {
 
   /**
    * 选中一集：先原子结束会话再解析，连点两个集号只认第一个。
+   * 平台开关关着时照样结束会话，只回一句「X解析未开启」：槽在宿主里能比重建后的 `rule[]` 多活 120 秒。
    * @param e 这条消息
    * @param session 选集会话
    * @param episode 集号（1 起）
@@ -873,6 +874,12 @@ export class kkkTools extends plugin<'message'> {
     if (session.mode === 'text' && pending?.platform === 'episode' && pending.session === session) {
       this.finish(SELECTION_CONTEXT)
       pendingSelections.delete(slot)
+    }
+    // 与 resolveBiliCard 同一判据：只看平台开关，不看总开关
+    const platform = session.platform === 'bilibili' ? 'bilibili' : 'douyin'
+    if (SUPPORTED_PLATFORM_REGISTRY.find(registration => registration.platform === platform)?.isEnabled() !== true) {
+      await e.reply?.(platform === 'bilibili' ? 'B站解析未开启' : '抖音解析未开启')
+      return true
     }
     if (session.platform === 'bilibili') {
       const stored = bilibiliEpisodeOrigins.get(session)

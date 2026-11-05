@@ -8,6 +8,7 @@
 
 import type { RichTextInlineStyle } from '@kkk/richtext'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
+import type { EpisodeSelectionEventIds } from '@/module/platform/common/episode-selection'
 import type { Render } from '@/module/utils/index'
 import type { BaseEvent } from '@/module/utils/primitives/types'
 import type { MessageEvent } from '@/types/message'
@@ -47,7 +48,7 @@ export interface BilibiliConstructorData extends Partial<BilibiliResourceIdData>
  * `parse()` 开头还要把它换成计数用的包装。另带三个可选 id：番剧建选集会话要拿 scope 和发起人，
  * QQBot-Plugin 给的是字符串、ICQQ 是数字。
  */
-export type BilibiliEvent = BaseEvent & Required<Pick<BaseEvent, 'reply'>> & Partial<Record<'self_id' | 'group_id' | 'user_id', string | number>>
+export type BilibiliEvent = BaseEvent & Required<Pick<BaseEvent, 'reply'>> & EpisodeSelectionEventIds
 
 export interface BilibiliDash {
   video?: Array<BilibiliVideoStream & { base_url: string }>
