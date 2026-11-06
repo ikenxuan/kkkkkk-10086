@@ -723,6 +723,8 @@ describe('分片下载也套同一道门控', () => {
     expect(multipart.download).toHaveBeenCalledWith(
       expect.objectContaining({ slowFloorBytesPerSecond: expected })
     )
+    // 断流看守与重试预算无关，0 预算那一行才抓得住「只在判低速时才传」
+    expect(multipart.download).toHaveBeenCalledWith(expect.objectContaining({ stallTimeoutMs: 30_000 }))
   })
 
   it('分片调用点把写盘背压阈值交下去', async () => {

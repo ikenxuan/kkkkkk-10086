@@ -67,6 +67,8 @@ interface MultipartDownloadOptions {
   slowSustainMs?: number
   /** 写盘背压占比不低于它的格子不计入低速，不传用守卫默认值 */
   slowBackpressureSkipRatio?: number
+  /** 合计进度停住这么久就掐掉全部分片，不传不装断流看守 */
+  stallTimeoutMs?: number
   onProgress: (downloaded: number, total: number, isLive: boolean) => void
   /** 调用方的取消信号：联动内部 controller 掐掉所有分片，取消后分片不再重试，直接抛它的 reason */
   signal?: AbortSignal
@@ -179,11 +181,13 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
   const progress = new Array<number>(ranges.length).fill(0)
   const writers = new Array<fs.WriteStream | undefined>(ranges.length)
   let lastPct = -1
+  let lastProgressAt = Date.now()
 
   const downloadedSoFar = (): number => progress.reduce((sum, value) => sum + value, 0)
 
   // 整数百分点变化才往上报：这个回调每个分片每个 TCP 数据块都要走一次；比的是合计进度，所以分片重试把自己那格清零时百分点会回退，那一格照样重新报
   const updateProgress = (index: number, bytes: number): void => {
+    lastProgressAt = Date.now()
     progress[index] = bytes
     const downloaded = downloadedSoFar()
     const pct = Math.floor(downloaded / Math.max(1, options.total) * 100)
@@ -219,6 +223,17 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
       controller.abort()
       if (slowCheckInterval) clearInterval(slowCheckInterval)
     }, SAMPLE_INTERVAL_MS)
+  }
+
+  let stallCheckInterval: NodeJS.Timeout | undefined
+  const stallTimeoutMs = options.stallTimeoutMs
+  // 分片请求不设超时，收尾豁免又会挡住低速看守，最后一片断流时只有这道看守能掐
+  if (stallTimeoutMs) {
+    stallCheckInterval = setInterval(() => {
+      if (Date.now() - lastProgressAt <= stallTimeoutMs) return
+      controller.abort()
+      if (stallCheckInterval) clearInterval(stallCheckInterval)
+    }, 5000)
   }
 
   const downloadPart = async (range: ByteRange, index: number): Promise<void> => {
@@ -277,6 +292,7 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
       } catch (error: unknown) {
         // 取消后 axios 抛的 ERR_CANCELED 没有状态码，isRetryable 会判它可重试，于是退避后拿同一个已取消的 controller 一直试到 maxRetries
         if (options.signal?.aborted) throw options.signal.reason
+        if (controller.signal.aborted) throw error
         const structural = (getErrorCode(error) ?? '').startsWith('MULTIPART_')
         if (structural || !isRetryable(error) || attempt >= options.maxRetries) throw error
         await new Promise<void>(resolve => setTimeout(resolve, Math.min(3000, 500 * 2 ** attempt)))
@@ -313,6 +329,7 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
   } finally {
     options.signal?.removeEventListener('abort', onCallerAbort)
     if (slowCheckInterval) clearInterval(slowCheckInterval)
+    if (stallCheckInterval) clearInterval(stallCheckInterval)
     backpressure?.stop()
     for (const slot of shardSlots) slot.release()
   }

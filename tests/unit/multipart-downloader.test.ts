@@ -694,6 +694,82 @@ describe('分片下载的合计低速看守', () => {
       open.mockRestore()
     }
   })
+
+  it('分片断流在不判低速时也会被掐', async () => {
+    const server = createShardServer(TOTAL)
+    const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: 0, stallTimeoutMs: 30_000 })
+    try {
+      await server.waitForShards(2)
+      // 这一格在 t=0 被数过，之后两片都不再喂，时钟停在 2000
+      await driveTicks(server, HEALTHY_PER_TICK, 1)
+      await vi.advanceTimersByTimeAsync(28_000)
+      // 超过阈值才掐，停了正好 30 秒还不算
+      expect(server.shards.some(shard => shard.stream.destroyed)).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(server.shards.every(shard => shard.stream.destroyed)).toBe(true)
+      const outcome = await run.outcome
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status !== 'rejected') return
+      // 断流按普通失败重试，认成低速就会白罚节点、换地址
+      expect(isSlowDownloadAbort(outcome.error)).toBe(false)
+    } finally {
+      // 断言红时下载还挂着，不收尾就要等到 testTimeout
+      finishAllShards(server)
+      await run.outcome
+    }
+  })
+
+  it('收尾豁免挡不住断流看守', async () => {
+    const server = createShardServer(TOTAL)
+    // 占比恒 ≤1，取 2 等于关掉背压跳格：整文件跑时 7MB 写盘排不空会让前十格全被跳过，挡下判定的就不再是收尾豁免
+    const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR, slowBackpressureSkipRatio: 2, stallTimeoutMs: 30_000 })
+    try {
+      await server.waitForShards(2)
+      const [first, second] = server.shards
+      if (!first || !second) throw new Error('分片没建出来')
+      // first 整片喂完收尾，second 留 1MB 不喂：合计剩余压在收尾豁免线（2MB）以下
+      const firstLength = first.end - first.start + 1
+      first.stream.push(Buffer.alloc(firstLength, 1))
+      first.pushed = firstLength
+      first.stream.push(null)
+      const fed = second.end - second.start + 1 - 1024 * 1024
+      second.stream.push(Buffer.alloc(fed, 1))
+      second.pushed = fed
+      await waitUntil(() => first.stream.readableLength === 0 && second.stream.readableLength === 0, () => '数据没被取走')
+
+      // 不用 driveTicks：它会往 first 已收尾的流里接着 push
+      await vi.advanceTimersByTimeAsync(28_000)
+      // 低速看守在第 26 秒攒满持续窗口，被收尾豁免挡下
+      expect(second.stream.destroyed).toBe(false)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(second.stream.destroyed).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(second.stream.destroyed).toBe(true)
+      const outcome = await run.outcome
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status !== 'rejected') return
+      expect(isSlowDownloadAbort(outcome.error)).toBe(false)
+    } finally {
+      finishAllShards(server)
+      await run.outcome
+    }
+  })
+
+  // 退避用的是真 setTimeout：await outcome 本身就把退避等完了，所以不把它加进 toFake、也不补 advance
+  it('内部掐断之后分片不再退避重试', async () => {
+    const server = createShardServer(TOTAL)
+    const run = startMultipart(server, { total: TOTAL, slowFloorBytesPerSecond: FLOOR, maxRetries: 2 })
+    await server.waitForShards(2)
+
+    await driveTicks(server, SLOW_PER_TICK, TICKS_TO_VERDICT + 2)
+
+    const outcome = await run.outcome
+    expect(outcome.status).toBe('rejected')
+    if (outcome.status !== 'rejected') return
+    expect(isSlowDownloadAbort(outcome.error)).toBe(true)
+    // 请求先计数再判 aborted，分片在判过之后才登记：拿已取消的 signal 再发一次就会让两边不等
+    expect(server.requests).toBe(server.shards.length)
+  })
 })
 
 describe('分片一致性校验', () => {

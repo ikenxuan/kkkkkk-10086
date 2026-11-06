@@ -223,6 +223,7 @@ export const attemptDownloadStream = async (
         slowFloorBytesPerSecond: judgeSlow ? normalized.slowGuard.floorBytesPerSecond : 0,
         slowSustainMs: normalized.slowGuard.sustainMs,
         slowBackpressureSkipRatio: normalized.slowGuard.backpressureSkipRatio,
+        stallTimeoutMs: STALL_TIMEOUT_MS,
         onProgress: progressCallback,
         // 分片路用自己的 controller，挂在这里的那个停不了它
         signal
