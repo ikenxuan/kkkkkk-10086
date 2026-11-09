@@ -21,6 +21,7 @@ test/
 /.vitest/
 /temp/
 .claude/
+/.omc/
 .truecourse/
 graphify-out/
 .graphifyignore
