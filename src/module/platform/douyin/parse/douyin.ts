@@ -71,7 +71,7 @@ export class DouYin extends Base {
       if (this.type === 'undefined') return parseUnresolved('无法识别的抖音链接，getid 判为 type: undefined（原始链接见 [抖音链接] 那条 warn）')
       let outputCount = 0
       const reply = this.e.reply.bind(this.e)
-      // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
+      // 宿主 loader 把发送异常吞成 `{ error: [err] }`（TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），空消息直接返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
       const send = async (...args: Parameters<DouyinRuntimeEvent['reply']>): Promise<unknown> => {
         if (!hasReplyPayload(args[0])) return undefined
         const result = await reply(...args)

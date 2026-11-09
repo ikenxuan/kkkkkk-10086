@@ -273,9 +273,9 @@ describe('kkkTools getid 未解析边界', () => {
 })
 
 /**
- * 选集不再是常驻 rule，而是宿主 setContext：只有真有待选集的那个用户的下一条消息才会进
- * `kkkSelection`，其它情况宿主根本不会调本插件。下面用 dispatchWithContext 照
- * loader.js:236-249 的形状派消息，`undefined` 就是「没有上下文、走普通规则」。
+ * 选集由宿主 setContext 接续，待选用户的下一条消息交给 `kkkSelection`；未命中上下文仍可走普通规则。
+ * dispatchWithContext 对照宿主 fa0a404 的 `loader.js:253-266`；它返回 undefined 也可能是 handler
+ * 没有返回值，不能仅凭这个值认定未命中上下文。
  */
 describe('kkkTools episode selection state', () => {
   // createEvent 的默认正文是快手链接，而 `_bilibili` 现在按平台严格抽链接：
@@ -1028,8 +1028,8 @@ describe('kkkTools 直播间链接样本', () => {
 })
 
 /**
- * `#kkk录直播` 的正文自带平台链接，而平台规则的正则不锚定；宿主按 `rule[]` 顺序逐条试
- * （lib/plugins/loader.js:283），所以「排在第几位」是这条命令唯一的可达性开关。
+ * `#kkk录直播` 的正文含平台链接，平台正则又不锚定；录直播规则要排在平台规则前，避免先按普通链接处理。
+ * 宿主 fa0a404 的 `lib/plugins/loader.js:300-320` 按 `rule[]` 顺序试匹配，handler 返回 false 时仍继续派发。
  */
 describe('kkkTools 录直播规则', () => {
   it('规则排在所有平台规则之前，否则命令会被平台链接规则先吃掉', () => {

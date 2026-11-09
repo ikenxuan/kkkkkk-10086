@@ -60,7 +60,7 @@ const hostAvatarUrl = (pick: () => unknown): string | undefined => {
 /**
  * 宿主给出的群头像。
  *
- * `pickGroup` 必须带 strict：非 strict 版查不到群时会随机挑一个 Bot（宿主 `lib/bot.js:532-534`），
+ * `pickGroup` 必须带 strict：非 strict 版查不到群时会随机挑一个 Bot（宿主 fa0a404 的 `lib/bot.js:556-559`），
  * 拿回来的是另一个协议端按同一串群号合成的地址，看着正常实际打不开。
  *
  * @param groupId 群号
@@ -72,7 +72,7 @@ export const hostGroupAvatarUrl = (groupId: string): string | undefined =>
 /**
  * 宿主给出的群成员头像。
  *
- * 不用 `Bot.pickMember()`：它内部那次 `pickGroup` 不带 strict（宿主 `lib/bot.js:537-539`），
+ * 不用 `Bot.pickMember()`：它内部那次 `pickGroup` 不带 strict（宿主 fa0a404 的 `lib/bot.js:562-564`），
  * 群不在任何 Bot 上时会落到随机 Bot 再取成员，而 OneBotv11 的成员对象拿不到缓存头像就按
  * 用户号合成 qlogo 地址 —— QQBot 的 openid 走到那里会得到一个必然 404 却非空的链接，
  * 正好把调用方的兜底绕过去。所以先 strict 取群，再从群对象上取成员。

@@ -161,7 +161,7 @@ import { buildDouyinWorkImageMessages } from '../../src/module/platform/douyin/s
  * 适配器汇报发送成功的形状（见 tests/unit/upload-send-result.test.ts）。
  *
  * 不能让 reply 返回 undefined：宿主 loader 把发送异常吞成 `{ error: [err] }`
- * （lib/plugins/loader.js:471-475），所以解析侧的产出判据是 `wasMessageSent(result)`
+ * （TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），所以解析侧的产出判据是 `wasMessageSent(result)`
  * 而不是「reply 调过了」。下面每条用例都要求那几张卡真到用户手上，替身得照实汇报。
  */
 const sentOk = (): Record<string, unknown> => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })

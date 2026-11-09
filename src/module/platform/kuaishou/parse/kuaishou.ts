@@ -244,7 +244,7 @@ export default class KuaiShou extends Base {
             AuthorAvatar: photo.headUrl
           }
         )
-        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
+        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），空消息直接返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
         const replyResult = await this.e!.reply!(img)
         if (wasMessageSent(replyResult)) producedOutput = true
       }

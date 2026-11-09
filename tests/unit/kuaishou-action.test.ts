@@ -115,7 +115,7 @@ const emptyComments = () => ({ result: 1, rootComments: [] })
 
 const createEvent = () => ({ reply: vi.fn().mockResolvedValue({ message_id: 1 }) })
 
-/** 宿主 loader 把发送异常吞成这个形状（lib/plugins/loader.js:471-475），不抛也没发出去 */
+/** 宿主 loader 把发送异常吞成这个形状（TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），不抛也没发出去 */
 const failedSend = () => ({ message_id: [], data: [], error: [new Error('发送消息错误')] })
 
 /** 适配器汇报发送成功的形状，见 tests/unit/upload-send-result.test.ts */

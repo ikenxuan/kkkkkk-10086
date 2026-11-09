@@ -103,7 +103,7 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: api.buildAmagiRequestConfig
 }))
 
-/** 宿主 loader 把发送异常吞成这个形状（lib/plugins/loader.js:471-475），不抛也没发出去 */
+/** 宿主 loader 把发送异常吞成这个形状（TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），不抛也没发出去 */
 const failedSend = () => ({ message_id: [], data: [], error: [new Error('发送消息错误')] })
 
 /** 适配器汇报发送成功的形状，见 tests/unit/upload-send-result.test.ts */
@@ -267,7 +267,7 @@ describe('Xiaohongshu guarded Amagi integration', () => {
 
 /*
   宿主 loader 发送抛错时 reply 返回 `{ error: [err] }` 而不是抛出去
-  （lib/plugins/loader.js:471-475），所以「reply 调过了」不等于内容到了用户手上。
+  （TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），所以「reply 调过了」不等于内容到了用户手上。
   判据统一走 wasMessageSent，四个平台一致。
 */
 describe('Xiaohongshu 只把真发出去的 reply 算作产出', () => {

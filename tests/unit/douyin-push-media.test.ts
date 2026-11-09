@@ -274,7 +274,7 @@ beforeEach(() => {
   mocks.shouldFilter.mockResolvedValue(false)
   mocks.downloadVideo.mockResolvedValue(true)
   mocks.buildImages.mockResolvedValue({ messages: imageMessages, tempFiles: [], generatedLivePhoto: false })
-  // 同步返回，照抄 TRSS 宿主：lib/common/common.js:48 落到 lib/bot.js:636 的同步 makeForwardMsg
+  // 同步替身对应宿主 common.makeForwardMsg 的 Bot 兜底分支（TRSS-Yunzai d94cb7f8，lib/common/common.js:48-56；lib/bot.js:661-663），不把它假定为 Promise
   mocks.makeForwardMsg.mockImplementation((_bot: unknown, messages: unknown[], title: string) => ({
     type: 'forward',
     messages,

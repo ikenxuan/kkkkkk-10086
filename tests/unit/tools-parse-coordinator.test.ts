@@ -459,7 +459,7 @@ describe('kkkTools bilibili episode selection coordination', () => {
   })
 
   it('同群两人并发发同一条番剧链接：后到的那位共享解析结果但不登记待选集', async () => {
-    // 宿主每条消息新建实例并把 this.e 设成那条消息（`loader.js:283`），setContext 存的就是 this.e，所以两个人要用两个实例摆
+    // 宿主命中规则后新建实例并设置 this.e，setContext 再存该事件（TRSS-Yunzai d94cb7f8，lib/plugins/loader.js:306；lib/plugins/plugin.js:105-106），所以两个人要用两个实例摆
     const first = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const second = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const link = 'https://www.bilibili.com/bangumi/play/ep6006'

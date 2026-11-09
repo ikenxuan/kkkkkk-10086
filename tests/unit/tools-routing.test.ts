@@ -516,8 +516,8 @@ type RuleCarrier = { rule: Array<{ reg: RegExp, fnc: string }> }
 const PLATFORM_FNCS: readonly string[] = ['douyin', 'bilibili', 'kuaishou', 'xiaohongshu']
 
 /**
- * 宿主按 `rule[]` 的数组顺序逐条 `reg.test(e.msg)`（lib/plugins/loader.js:283），
- * 所以「谁接走这条消息」就是第一条命中的平台规则，一条都不命中就是插件毫无反应。
+ * 宿主按 `rule[]` 的数组顺序逐条 `reg.test(e.msg)`（TRSS-Yunzai d94cb7f8，lib/plugins/loader.js:299-305）。
+ * 这里只测平台规则的命中顺序；宿主 handler 返回 false 后还会续派（同版本 :319-320），首个正则命中不等于最终处理者。
  */
 const routePlatform = (rules: RuleCarrier['rule'], text: string): string | null =>
   rules.find(item => PLATFORM_FNCS.includes(item.fnc) && item.reg.test(text))?.fnc ?? null

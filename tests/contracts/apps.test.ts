@@ -283,7 +283,7 @@ describe('app 契约的结构约束', () => {
     }
   })
 
-  // 群级 disable/enable 按 name 查（宿主 `loader.js:676-677`），裸名会和同名插件共用开关：`update` 的 `更新` 曾和宿主 `plugins/other/update.js` 逼字撞名
+  // 群级 disable/enable 按 name 查（TRSS-Yunzai d94cb7f8，`lib/plugins/loader.js:697-698`），裸名会和同名插件共用开关：`update` 的 `更新` 曾和宿主 `plugins/other/update.js` 逼字撞名
   it('每个 app 的 name 互不相同，且都带 kkk 标识', () => {
     const names = Object.entries(contract).map(([fileName, app]) => [fileName, String(app.name)] as const)
     const unique = new Set(names.map(([, name]) => name))

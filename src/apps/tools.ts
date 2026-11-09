@@ -106,7 +106,7 @@ interface PlatformParser {
 }
 
 /**
- * 待选集的上下文名，也是宿主回调的方法名（`loader.js:246` 按 `stateArr` 里的键调同名方法）。
+ * 待选集的上下文名，也是宿主回调的方法名（TRSS-Yunzai d94cb7f8，`lib/plugins/loader.js:262-263` 按上下文键调同名方法）。
  * 番剧 / 合集会话、抖音主页、B站卡片候选共用一个 type：一个人同一时刻只会有一份待选集，宿主对同 type 再设会清掉旧的。
  */
 const SELECTION_CONTEXT = 'kkkSelection'
@@ -370,7 +370,7 @@ export class kkkTools extends plugin<'message'> {
       event: 'message',
       priority: isDefaultTool(app) ? -Infinity : app.priority,
       rule: [
-        // 本条与下面的 prefix 都必须排在 `generateRules()` 前面：宿主按 `i.plugin.rule` 的数组顺序逐条试（lib/plugins/loader.js:305），本 app 在「默认解析」开启时是 -Infinity，没有数值优先级能救，放后面的话 `#kkk录直播 <直播间链接>` 会先被平台链接规则吃掉、用户拿到普通直播卡片而不是录像，`#弹幕解析 <链接>` 也会被平台规则接走、丢掉 forceBurnDanmaku；`^` 和 `(?![一-龥])` 两个锚也不能少，否则正文里带这几个字的任何消息、以及 `#kkk录直播列表` 这种更长的中文命令都会被截走。
+        // 本条与下面的 prefix 都必须排在 `generateRules()` 前面：宿主按 `i.plugin.rule` 的数组顺序逐条试（TRSS-Yunzai d94cb7f8，lib/plugins/loader.js:299-305），本 app 在「默认解析」开启时是 -Infinity，没有数值优先级能救，放后面的话 `#kkk录直播 <直播间链接>` 会先被平台链接规则吃掉、用户拿到普通直播卡片而不是录像，`#弹幕解析 <链接>` 也会被平台规则接走、丢掉 forceBurnDanmaku；`^` 和 `(?![一-龥])` 两个锚也不能少，否则正文里带这几个字的任何消息、以及 `#kkk录直播列表` 这种更长的中文命令都会被截走。
         { reg: /^#?kkk录直播(?![一-龥])/, fnc: 'recordLive' },
         // 关键字后面不能紧跟汉字：这条规则没有结尾锚点，少了否定断言 `#kkk解析统计` 会被一起吃掉 —— 本 app 比 statistics 先派发，而 prefix() 无论有没有匹配到平台都返回 true，统计卡片就永远出不来。
         { reg: /^#?(解析|kkk解析|弹幕解析)(?![一-龥])/, fnc: 'prefix' },
@@ -700,7 +700,7 @@ export class kkkTools extends plugin<'message'> {
   /**
    * 宿主上下文回调：用户发了待选集之后的下一条消息。
    *
-   * 参数是 setContext 时存下的原事件，也就是本人的按用户槽，`this.e` 才是这条新消息（`loader.js:246`）。
+   * 参数是 setContext 时存下的原事件，也就是本人的按用户槽，`this.e` 才是这条新消息（TRSS-Yunzai d94cb7f8，`lib/plugins/loader.js:263`）。
    * 只有返回字符串 `'continue'` 宿主才会把消息继续派给别的插件，其它返回值整条消息被吞，
    * 所以「不是选集」的消息一律 `'continue'` 且不 finish——用户中途聊两句不该把待选集取消掉。
    *

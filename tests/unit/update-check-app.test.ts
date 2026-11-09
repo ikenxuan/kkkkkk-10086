@@ -145,7 +145,7 @@ describe('更新检测定时任务', () => {
 
     expect(tasks).toHaveLength(1)
     expect(tasks[0]?.cron).toBe('0 0 */6 * * *')
-    // 宿主 loader.js:573 按空白切后取前 6 段，段数不对会静默按错的时间跑
+    // 宿主按空白切分并只把前 6 段交给 scheduleJob（TRSS-Yunzai d94cb7f8，lib/plugins/loader.js:594）；固定六段，避免多出的字段被截掉
     expect(String(tasks[0]?.cron).split(/\s+/)).toHaveLength(6)
     expect(tasks[0]?.name).toBe('[kkkkkk-10086] 插件更新检测')
     expect(tasks[0]?.log).toBe(true)

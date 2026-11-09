@@ -83,7 +83,7 @@ const pickGroupCalls: Array<[string | number, boolean | undefined]> = []
 
 /**
  * 造一个只有 `pickGroup` 的假宿主 Bot。
- * @param groups 群号 -> 群对象；表里没有的群号在 strict 下返回 false、非 strict 下返回一个随机 Bot 的群对象，与宿主 `lib/bot.js:522-534` 一致
+ * @param groups 群号 -> 群对象；表里没有的群号在 strict 下返回 false、非 strict 下返回一个随机 Bot 的群对象，与宿主 fa0a404 的 `lib/bot.js:543-559` 一致
  */
 const stubBot = (groups: Record<string, unknown>): void => {
   pickGroupCalls.length = 0

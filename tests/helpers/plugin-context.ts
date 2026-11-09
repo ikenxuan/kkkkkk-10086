@@ -1,5 +1,5 @@
 /**
- * 宿主 `plugin` 基类里上下文那几个方法的替身，语义照抄 `E:\Yunzai\lib\plugins\plugin.js:72-117`：
+ * 宿主 `plugin` 上下文方法的替身，语义对照宿主 fa0a404 的 `E:\Yunzai\lib\plugins\plugin.js:86-131`：
  * `stateArr[conKey][type] = this.e`、同 type 再设会清掉旧的、超时后按 `timeout` 文案回话
  * （空串时 `reply` 因 `!msg` 直接返回 false，即静默超时）。
  *
@@ -85,10 +85,9 @@ interface ContextHolder {
 }
 
 /**
- * 照 `loader.js:236-249` 派一条消息：先查该用户 / 该群的上下文，对每个 fnc 调
- * `Object.assign(new cls(e), { e })[fnc](原事件)`。返回值 `'continue'` 表示宿主会继续
- * 把消息交给后面的规则；`undefined` 表示没有任何上下文命中（也就是走普通 rule 派发）；
- * 其它值都会让宿主吞掉这条消息。
+ * 按宿主 fa0a404 的 `loader.js:253-266` 调上下文：handler 接收原事件，实例的 `this.e` 是新消息。
+ * `ret ||=` 取得首个真值后不再调用后续 handler；有上下文时，只有 `'continue'` 会让宿主继续派发。
+ * 此 helper 的 undefined 既可能表示无上下文，也可能来自 handler 无返回值；后一种情况宿主仍结束派发。
  */
 export const dispatchWithContext = async (
   AppClass: new () => ContextHolder,

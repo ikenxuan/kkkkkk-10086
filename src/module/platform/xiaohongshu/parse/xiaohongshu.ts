@@ -366,7 +366,7 @@ export class Xiaohongshu extends Base {
             : (card.image_list || []).map(item => pickXiaohongshuImageUrl(item)).filter((item): item is string => Boolean(item)),
           is_video: Boolean(card.video)
         })
-        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（lib/plugins/loader.js:471-475），空消息才返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
+        // 宿主 loader 把发送异常吞成 `{ error: [err] }`（TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），空消息直接返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
         if (wasMessageSent(await this.e!.reply!(noteInfoImg))) emittedContent = true
       }
       : undefined

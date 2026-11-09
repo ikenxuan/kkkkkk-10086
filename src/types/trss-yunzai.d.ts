@@ -16,7 +16,7 @@
 declare module 'trss-yunzai' {
   interface Client {
     /**
-     * 适配器挂上来的 WebSocket 连接（宿主 plugins/adapter/OneBotv11.js:931 `ws: ws`）。
+     * 适配器挂上来的 WebSocket 连接（TRSS-Yunzai d94cb7f8，plugins/adapter/OneBotv11.js:976 `ws: ws`）。
      *
      * 本插件靠它判「通信方式」那一格是 webSocketServer 还是 webSocketClient
      * （`ws` 包只在主动外连的客户端实例上写 `url`，服务端 accept 出来的连接没有，实测确认）。
@@ -34,14 +34,14 @@ declare module 'trss-yunzai' {
      * 机器人自身账号。
      *
      * 宿主 plugins/adapter/Satori.js:465 读的就是 `data.bot.self_id`；
-     * 而 OneBotv11 的 bot 对象上只有 `uin` getter（同目录 OneBotv11.js:958），
+     * 而 OneBotv11 的 bot 对象上只有 `uin` getter（TRSS-Yunzai d94cb7f8，plugins/adapter/OneBotv11.js:1003-1005），
      * 所以取值点一律写成 `self_id || uin` 的兜底链，两边都得声明。
      */
     self_id?: string | number
     /**
      * 直接调协议端接口。
      *
-     * 宿主 plugins/adapter/OneBotv11.js:932 `sendApi: this.sendApi.bind(this, data, ws)`，
+     * 宿主 TRSS-Yunzai d94cb7f8 的 plugins/adapter/OneBotv11.js:977 `sendApi: this.sendApi.bind(this, data, ws)`，
      * ComWeChat 同理。表情回应和取引用消息在没有专用方法时靠它兜底。
      */
     sendApi?: (action: string, params: Record<string, unknown>) => Promise<unknown>
@@ -61,7 +61,7 @@ declare module 'trss-yunzai' {
     /**
      * 撤回消息。两个 login 流程用它把过期的二维码收掉。
      *
-     * 出处未定位：本机宿主树里 OneBotv11 的 bot 对象上没有（plugins/adapter/OneBotv11.js:929
+     * 出处未定位：本机宿主树里 OneBotv11 的 bot 对象上没有（TRSS-Yunzai d94cb7f8，plugins/adapter/OneBotv11.js:974
      * 起那个字面量里只有 pickFriend / pickGroup 这类方法，撤回挂在它们的返回值上），
      * icqq 的 `Client` 上也只有 `deleteMsg`。所以取值点一路写成可选链，取不到就跳过撤回。
      */
