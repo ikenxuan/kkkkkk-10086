@@ -16,19 +16,17 @@ export interface PosterContext extends RenderContext {
     /**
      * 构建这份产物时的源码短提交号（不带 `g` 前缀，例如 `f5f8315`）。
      *
-     * 本仓库相对上游 DefaultLayout 的本地增量：页脚在版本号后面补一段
-     * `-g{commitId}`，好让用户报 bug 时一眼说清跑的是哪次提交。
+     * 本仓库相对上游 DefaultLayout 的本地增量：页脚在版本号后面跟一段淡色哈希，
+     * 好让用户报 bug 时一眼说清跑的是哪次提交。
      * 取的是构建时烘进 `lib/build-metadata.json` 的源码提交 ——
      * master / preview 分支上的 git 历史是产物历史，问它拿不到源码提交号。
      */
     commitId?: string
     /**
-     * 本地领先远程的提交数，大于 0 时页脚在版本号后面插一段 `-{n}`。
-     * 对应 `git describe` 里 `v3.1.0-2-g...` 那个 `2`（那边数的是距上一个 tag 的提交数，
-     * 这里数的是 `@{upstream}..HEAD`，同样表达「比参照点多出几个提交」）。
+     * 本地领先远程的提交数（`@{upstream}..HEAD`），大于 0 时页脚状态行追加「本地已修改」，不印数字。
      */
     commitsAhead?: number
-    /** 安装目录里已跟踪文件有未提交的改动，页脚追加 `-dirty` */
+    /** 安装目录里已跟踪文件有未提交的改动，页脚状态行追加「本地已修改」 */
     dirty?: boolean
     /** 发布类型：由安装目录跟踪的远程分支推导（release/master→Stable，preview→Preview，其余→Dev）；读不到分支时为 `Local` */
     releaseType: 'Stable' | 'Preview' | 'Dev' | 'Local'

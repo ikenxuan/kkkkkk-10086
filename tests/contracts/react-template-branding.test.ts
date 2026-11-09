@@ -105,12 +105,14 @@ describe('React template branding contract', () => {
 
     expect(defaultLayout).toContain(`src="${FRAMEWORK_LOGO}"`)
     expect(countOf(defaultLayout, FRAMEWORK_LOGO)).toBe(1)
-    // 框架名走 version.poweredBy（本仓库填 Yunzai），不写死在模板里，
+    // 框架名走 version.poweredBy（本仓库填 TRSS-Yunzai / Miao-Yunzai，显示层再拆成标识与主名），不写死在模板里，
     // 所以照搬上游也不会把 Karin 的字样带进来。
-    // 剥注释再扫：讲「这里为什么偏离上游」的注释绕不开指名上游框架，而注释不进渲染产物；
-    // 不剥的话这条就从「渲染不出 Karin」退化成「连提都不许提」，逼着注释说不清话。
-    expect(defaultLayout).toContain('{version.poweredBy}')
-    expect(stripComments(defaultLayout)).not.toMatch(/Karin/)
+    // 剥注释再扫：讲「这里为什么偏离上游」的注释绕不开指名框架，而注释不进渲染产物；
+    // 不剥的话正向那条会被注释里的 version.poweredBy 骗绿，负向那条会逼着注释说不清话。
+    // 负向带 /i：写死 <span>MIAO</span> 不会命中 Miao。Yunzai 只许出现在拆分正则里那一处（主名固定认它）。
+    expect(stripComments(defaultLayout)).toMatch(/version\.poweredBy/)
+    expect(stripComments(defaultLayout)).not.toMatch(/Karin|TRSS|Miao/i)
+    expect(stripComments(defaultLayout).match(/Yunzai/gi)).toEqual(['yunzai'])
 
     // 框架图的第二处在 handlerError 正文的版本网格：那份是出错环境信息，与页脚的品牌带用途不同
     expect(filesReferencing(FRAMEWORK_LOGO)).toEqual([DEFAULT_LAYOUT, HANDLER_ERROR])
