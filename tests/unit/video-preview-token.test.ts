@@ -168,6 +168,41 @@ describe('登记表的淘汰', () => {
     expect(Common.getVideoPreview(a.token)).toBeDefined()
   })
 
+  it('墙钟前跳后直到再次登记才淘汰预览，文件仍在', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_700_000_000_000)
+    const fileA = writeVideo('k3_wall_a.mp4')
+    const a = Common.registerVideoPreview(fileA, true, 600_000)
+
+    vi.setSystemTime(1_700_000_600_001)
+    expect(Common.getVideoPreview(a.token)).toBeDefined()
+    expect(Common.validateVideoRequest(a.token)).toBe(resolve(fileA))
+    expect(fs.existsSync(fileA)).toBe(true)
+
+    Common.registerVideoPreview(writeVideo('k3_wall_b.mp4'), true, 600_000)
+    expect(Common.getVideoPreview(a.token)).toBeUndefined()
+    expect(Common.validateVideoRequest(a.token)).toBeNull()
+    expect(fs.existsSync(fileA)).toBe(true)
+  })
+
+  it.each([
+    { ttlMs: 0, boundary: 1_700_000_000_000 },
+    { ttlMs: 60_000, boundary: 1_700_000_060_000 }
+  ])('TTL=$ttlMs：等号时保留，下一毫秒登记时淘汰', ({ ttlMs, boundary }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_700_000_000_000)
+    const a = Common.registerVideoPreview(fakePath(`k3_equal_${ttlMs}_a.mp4`), true, ttlMs)
+    expect(Common.getVideoPreview(a.token)).toBeDefined()
+
+    vi.setSystemTime(boundary)
+    Common.registerVideoPreview(fakePath(`k3_equal_${ttlMs}_b.mp4`), true, ttlMs)
+    expect(Common.getVideoPreview(a.token)).toBeDefined()
+
+    vi.setSystemTime(boundary + 1)
+    Common.registerVideoPreview(fakePath(`k3_equal_${ttlMs}_c.mp4`), true, ttlMs)
+    expect(Common.getVideoPreview(a.token)).toBeUndefined()
+  })
+
   it('超过 256 条淘汰最旧的', () => {
     const first = Common.registerVideoPreview(fakePath('cap_first.mp4'), false)
     let last = first

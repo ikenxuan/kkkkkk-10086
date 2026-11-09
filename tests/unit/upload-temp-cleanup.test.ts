@@ -176,6 +176,42 @@ describe('uploadFile 的临时文件收尾', () => {
     expect(existsSync(compressed)).toBe(false)
   })
 
+  it('墙钟前跳不提前删除，相对十分钟到期才清理文件', async () => {
+    state.removeCache = true
+    state.upload = { compress: false }
+    const source = writeSource('k3_wall_cleanup.mp4')
+    const resultStart = removeFileMock.mock.results.length
+    const wallClock = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    try {
+      expect(await uploadFile(createEvent(replyOk()), { filepath: source, totalBytes: 1 }, '')).toBe(true)
+
+      wallClock.mockReturnValue(1_700_000_600_001)
+      expect(removeFileMock).not.toHaveBeenCalled()
+      expect(existsSync(source)).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(599_999)
+      expect(removeFileMock).not.toHaveBeenCalled()
+      expect(existsSync(source)).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(removeFileMock).toHaveBeenCalledTimes(1)
+      expect(removeFileMock).toHaveBeenCalledWith(source)
+      const deletion = removeFileMock.mock.results[resultStart]
+      expect(deletion?.type).toBe('return')
+      if (deletion?.type === 'return') await deletion.value
+      expect(existsSync(source)).toBe(false)
+    } finally {
+      try {
+        const started = removeFileMock.mock.results.slice(resultStart)
+          .filter(result => result.type === 'return')
+          .map(result => result.value)
+        await Promise.allSettled(started)
+      } finally {
+        wallClock.mockRestore()
+      }
+    }
+  })
+
   it('TRSS + LagrangeCore 早返回时，下载的视频照样在 10 分钟后删掉', async () => {
     const source = writeSource('tmp_lagrange.mp4')
 

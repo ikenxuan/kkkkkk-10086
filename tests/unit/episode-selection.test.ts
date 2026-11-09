@@ -525,7 +525,8 @@ describe('session.buildReply 海报缓存', () => {
   it('缓存最多 3 页，渲染第 4 页时淘汰最旧的', async () => {
     const renderPage = vi.fn(async (page: number) => [`poster-${page}`])
     const live = session({ renderPage, episodes: episodes(75) })
-    for (const page of [1, 2, 3, 4]) await live.buildReply(page)
+    for (const page of [1, 2, 3, 1, 4]) await live.buildReply(page)
+    expect(renderPage).toHaveBeenCalledTimes(4)
     expect([...live.posters.keys()]).toEqual([2, 3, 4])
     await live.buildReply(1)
     expect(renderPage).toHaveBeenCalledTimes(5)

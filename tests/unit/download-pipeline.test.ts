@@ -108,6 +108,7 @@ import {
   type DownloadPipelineContext
 } from '../../src/module/utils/Network/download-pipeline'
 import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDownloader'
+import { ThrottleStream } from '../../src/module/utils/Network/ThrottleStream'
 import type { DownloadOptions, FileInfo } from '../../src/types/platform'
 
 const logs = { warn: [] as string[], debug: [] as string[] }
@@ -953,19 +954,40 @@ describe('内建单流的缓冲上限', () => {
     pipelineCalls.list = []
   })
 
-  const runBody = async (headers?: Record<string, string>): Promise<{ writer: unknown, transform: Transform | undefined }> => {
+  const runBody = async (headers?: Record<string, string>, server = createServer([{ kind: 'manual', headers }])): Promise<{
+    writer: unknown
+    transform: Transform | undefined
+    throttle: ThrottleStream | undefined
+    response: unknown
+  }> => {
+    const request = vi.spyOn(server, 'axiosInstance')
     const writeStream = vi.spyOn(fs, 'createWriteStream')
+    let run: PipelineRun | undefined
     try {
-      const server = createServer([{ kind: 'body', bytes: Buffer.alloc(4096, 1), headers }])
-      const run = startPipeline(server, { url: URL_A })
+      run = startPipeline(server, { url: URL_A })
+      await Promise.race([
+        server.waitForStream(1),
+        run.outcome.then(outcome => {
+          if (outcome.status === 'rejected') throw outcome.error
+        })
+      ])
+      const stream = server.streams[0]
+      if (stream === undefined) throw new Error('假服务端没有创建手动流')
+      stream.push(Buffer.alloc(4096, 1))
+      stream.push(null)
 
       expect((await run.outcome).status).toBe('resolved')
       const args = pipelineCalls.list[0] ?? []
       return {
         writer: writeStream.mock.calls[0]?.[1],
-        transform: args.find((stream): stream is Transform => stream instanceof Transform && stream !== args[0])
+        transform: args.find((stream): stream is Transform => stream instanceof Transform && stream !== args[0] && !(stream instanceof ThrottleStream)),
+        throttle: args.find((stream): stream is ThrottleStream => stream instanceof ThrottleStream),
+        response: await request.mock.results[0]?.value
       }
     } finally {
+      for (const stream of server.streams) stream.destroy()
+      await run?.outcome
+      request.mockRestore()
       writeStream.mockRestore()
     }
   }
@@ -979,10 +1001,52 @@ describe('内建单流的缓冲上限', () => {
   })
 
   it('不知道体积时同样是 1MB', async () => {
-    const { writer, transform } = await runBody()
+    const { writer, transform, response } = await runBody()
 
+    expect(response).toHaveProperty('headers')
+    expect(response).not.toHaveProperty(['headers', 'content-length'])
     expect(writer).toMatchObject({ highWaterMark: 1048576 })
     expect(transform?.writableHighWaterMark).toBe(1048576)
     expect(transform?.readableHighWaterMark).toBe(1048576)
+  })
+
+  it('启用限速时仍取统计 Transform 的 1MB 缓冲', async () => {
+    config.upload = { downloadThrottle: true, downloadMaxSpeed: 64 }
+    const { writer, transform, throttle } = await runBody({ 'content-length': '4096' })
+
+    expect(throttle).toBeInstanceOf(ThrottleStream)
+    expect(writer).toMatchObject({ highWaterMark: 1048576 })
+    expect(transform?.writableHighWaterMark).toBe(1048576)
+    expect(transform?.readableHighWaterMark).toBe(1048576)
+    expect(transform).not.toBe(throttle)
+  })
+
+  it('成流前失败时抛出原错误并恢复两个 spy', async () => {
+    const server = createServer([{ kind: 'manual' }])
+    const originalAxios = server.axiosInstance
+    const originalWriteStream = fs.createWriteStream
+    const error = new Error('probe failed')
+    external.resolve.mockRejectedValueOnce(error)
+    const body = runBody(undefined, server)
+    let settled = false
+    const completion = body.then(
+      () => { settled = true },
+      () => { settled = true }
+    )
+
+    try {
+      await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1000 })
+      await expect(body).rejects.toBe(error)
+      expect(server.requests).toHaveLength(0)
+      expect(server.streams).toHaveLength(0)
+      expect(server.axiosInstance).toBe(originalAxios)
+      expect(fs.createWriteStream).toBe(originalWriteStream)
+    } finally {
+      // 等首流卡住时也要唤醒并收尾，避免失败用例留下悬空等待。
+      if (!settled && server.streams.length === 0) await originalAxios({ url: URL_A })
+      for (const stream of server.streams) stream.destroy()
+      await completion
+      vi.restoreAllMocks()
+    }
   })
 })
