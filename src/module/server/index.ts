@@ -310,18 +310,31 @@ export const startPluginServer = (
     ...dependencies
   } = options
   const app = createPluginServer(dependencies)
-  serverInstance = app.listen(port, () => {
+  const server = app.listen(port, () => {
     // 取实际绑定的端口而不是入参：传 0 让系统分配时，入参那个 0 印出来是错的
-    const bound = serverInstance?.address()
+    const bound = server.address()
     const boundPort = bound && typeof bound !== 'string' ? bound.port : port
     // `listen` 不传 host 绑的是全部网卡，只印 127.0.0.1 会让人以为外面连不上，而扫码登录正是要从局域网连
     kkkLogger.info(`[${Version.pluginName}] API 服务已启动：http://127.0.0.1:${boundPort}（局域网 http://${getLocalIP()}:${boundPort}）`)
     kkkLogger.info(`[${Version.pluginName}] 视频预览：http://127.0.0.1:${boundPort}${SSR_PREFIX}/video/<令牌>（每次上传视频时日志里会给出完整路径）`)
   })
-  serverInstance.on('error', error => {
+  serverInstance = server
+  server.on('error', error => {
+    if (serverInstance === server && !server.listening) serverInstance = null
     kkkLogger.error(`[${Version.pluginName}] API 服务启动失败`, error)
   })
-  return serverInstance
+  return server
+}
+
+/**
+ * 只认已经监听的实例，避免把配置端口或失败启动的实例编进二维码。
+ * @returns 实际监听端口；未监听或不是 TCP 地址时为 undefined
+ */
+export const pluginServerPort = (): number | undefined => {
+  const server = serverInstance
+  if (!server?.listening) return undefined
+  const bound = server.address()
+  return bound && typeof bound !== 'string' ? bound.port : undefined
 }
 
 /**

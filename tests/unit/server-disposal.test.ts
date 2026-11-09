@@ -42,13 +42,20 @@ vi.mock('../../src/module/utils/host/Common', () => ({
  * @returns 替身及其调用计数
  */
 const createFakeServer = (autoClose: boolean) => {
+  const listeners = new Map<string, (error: Error) => void>()
   const fake = {
+    listening: false,
+    address: vi.fn<() => { port: number } | string | null>(() => null),
+    listeners,
     close: vi.fn((callback?: () => void) => {
       if (autoClose) callback?.()
       return fake
     }),
     closeAllConnections: vi.fn(),
-    on: vi.fn(() => fake)
+    on: vi.fn((event: string, listener: (error: Error) => void) => {
+      listeners.set(event, listener)
+      return fake
+    })
   }
   return fake
 }
@@ -64,13 +71,24 @@ let listenSpy: ReturnType<typeof vi.spyOn> | null = null
  * express 只能在这里动态取：`vi.resetModules()` 之后被测模块 import 到的是新的 express
  * 实例，顶层 import 那份的 `application` 原型跟它不是同一个对象，spy 会脱靶。
  * @param fake `createFakeServer` 的产物
+ * @param capture 需要核延迟 listen 回调时收下它；不传时保持原替身路径
  * @returns `startPluginServer` 交回的实例
  */
-const startWithFake = async (fake: ReturnType<typeof createFakeServer>): Promise<Server> => {
+const startWithFake = async (
+  fake: ReturnType<typeof createFakeServer>,
+  capture?: (callback: unknown) => void
+): Promise<Server> => {
   const express = (await import('express')).default
   // 复用同一个 spy：重开那条用例要数总共 listen 了几次
   listenSpy ??= vi.spyOn(express.application, 'listen')
-  listenSpy.mockReturnValue(fake as unknown as Server)
+  if (capture) {
+    listenSpy.mockImplementation((_port: unknown, callback: unknown) => {
+      capture(callback)
+      return fake as unknown as Server
+    })
+  } else {
+    listenSpy.mockReturnValue(fake as unknown as Server)
+  }
   // amagiRoutes 必须注入：默认那条 require('@ikenxuan/amagi') 在 vitest 下会解析到
   // 包里不存在的 src/index.ts（development 条件），createPluginServer 直接抛
   return serverModule.startPluginServer({
@@ -148,5 +166,62 @@ describe('stopPluginServer', () => {
 
     expect(restarted).toBe(second as unknown as Server)
     expect(listenSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('返回实例实际监听的端口', async () => {
+    const fake = createFakeServer(true)
+    fake.listening = true
+    fake.address.mockReturnValue({ port: 5678 })
+    await startWithFake(fake)
+
+    expect(serverModule.pluginServerPort()).toBe(5678)
+  })
+
+  it('未监听实例不提供端口，启动失败后可以重开', async () => {
+    const fake = createFakeServer(true)
+    fake.address.mockReturnValue({ port: 5678 })
+    await startWithFake(fake)
+    fake.listening = false
+
+    expect(serverModule.pluginServerPort()).toBeUndefined()
+
+    const onError = fake.listeners.get('error')
+    expect(onError).toBeDefined()
+    onError?.(new Error('EADDRINUSE'))
+    expect(serverModule.pluginServerPort()).toBeUndefined()
+
+    await startWithFake(fake)
+    expect(listenSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('旧实例迟到的 error 不清掉同代重开的实例', async () => {
+    const first = createFakeServer(true)
+    first.listening = true
+    await startWithFake(first)
+    await serverModule.stopPluginServer()
+
+    const second = createFakeServer(true)
+    second.listening = true
+    second.address.mockReturnValue({ port: 6789 })
+    await startWithFake(second)
+
+    first.listening = false
+    const onError = first.listeners.get('error')
+    expect(onError).toBeDefined()
+    onError?.(new Error('迟到的 error'))
+    expect(serverModule.pluginServerPort()).toBe(6789)
+  })
+
+  it('listen 迟到回调仍读取自己的实际端口', async () => {
+    const fake = createFakeServer(true)
+    fake.listening = true
+    fake.address.mockReturnValue({ port: 7001 })
+    let captured: unknown
+    await startWithFake(fake, callback => { captured = callback })
+    await serverModule.stopPluginServer()
+
+    expect(typeof captured).toBe('function')
+    if (typeof captured === 'function') captured()
+    expect(logger.info).toHaveBeenNthCalledWith(1, expect.stringContaining('127.0.0.1:7001'))
   })
 })

@@ -18,7 +18,7 @@ import { sendUnauthorized } from './response'
  * `Config.modify` 拒写时用的进程内密钥。
  *
  * 用户 yaml 解析不动时写回必然失败，每次都现生成一把新的等于让刚发出去的二维码立刻失效；
- * 整个进程共用一把，重启才换。
+ * 每一代热重载都从空串重来，同一代内不变；写回成功时密钥在 app.yaml 里，用不到这把。
  */
 let fallbackKey = ''
 
@@ -69,8 +69,7 @@ export const ensureAPIServerAuthKey = (): string => {
 /**
  * 逐请求读密钥，好让锅巴里改完立即生效。
  *
- * 读不到密钥时一律拒绝，不放行：`ensureAPIServerAuthKey` 在启动时已经跑过，
- * 到这里还是空说明配置被清掉了，此时「谁都进得来」比「谁都进不来」危险得多。
+ * 读不到密钥时一律拒绝：密钥由 #kkk登录 生成或用户手填，两者都没有就是空，空密钥放行等于把接口敞开
  * @returns 可直接 `app.use` 的守卫
  */
 export const createApiAuthGuard = (): RequestHandler => (req, res, next) => {

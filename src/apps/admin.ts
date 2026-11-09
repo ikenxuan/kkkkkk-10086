@@ -90,32 +90,41 @@ export class kkkAdmin extends plugin<'message'> {
   }
 
   /**
-   * 重新求值插件自己的模块图，并让宿主重建本插件的命令表。
+   * 模块换代成功后，宿主命令表重建失败也返回 true，回复按 `result.host` 区分。
    *
-   * 两步是分开成败的：模块代次换成功了、宿主那步没成，整体仍算成功，只是退回
-   * 「命令表照旧」—— 所以回复要按 `result.host` 分情况写。只在宿主那步没成时才提
-   * 「命令要重启才生效」，成了还这么说会让用户白重启一次。
+   * 撤过副作用后入口加载失败，旧服务不能回滚，需提示重启 Bot。
+   * 命令表回滚会混用旧命令表和新版服务，必须单独说明，不能沿用重载成功的前缀。
+   * 命令表重建成功时不提示重启；未重建时说明新增或改名的命令仍需重启才生效。
    * @param e 触发命令的事件
-   * @returns 重载成功时为 true
+   * @returns 模块代次切换成功时为 true
    */
   async hotReload (e: CommandEvent): Promise<boolean> {
     const { reloadPlugin } = await import('@/module/hot-reload/index')
-    const result = await reloadPlugin()
+    const result = await reloadPlugin({ callerExplainsSwap: true })
 
     if (!result.ok) {
-      await e.reply!(`重载失败：${result.reason ?? '未知原因'}`)
+      await e.reply!(result.tornDown
+        ? `重载失败，部分服务已停止，请重启 Bot（${result.reason ?? '未知原因'}）`
+        : `重载失败：${result.reason ?? '未知原因'}`)
       return false
+    }
+
+    if (result.host?.status === 'rolledBack') {
+      await e.reply!(`重载失败，命令表回滚到旧版本，与新版服务混用，请重启 Bot（${result.host.reason ?? '未知原因'}）`)
+      return true
     }
 
     const failedNote = result.failed > 0 ? `，${result.failed} 处撤销失败（详见日志）` : ''
     const hostNote = ((): string => {
       switch (result.host?.status) {
         case 'reloaded':
-          return `命令表已重建（${result.host.registered} 个 app），新增或改名的命令已生效`
-        case 'rolledBack':
-          return `命令表重建失败已回滚（${result.host.reason ?? '未知原因'}），仍按旧命令表工作，改过命令的话要重启 Bot`
+          return result.host.swapped
+            ? `命令处理已换到新代（${result.host.registered} 个 app）；定时任务仍是旧代，改了推送相关的代码要重启 Bot`
+            : `命令表已重建（${result.host.registered} 个 app），新增或改名的命令已生效`
         case 'failed':
-          return `命令表重建中途出错（${result.host.reason ?? '未知原因'}），宿主状态可能不一致，建议重启 Bot`
+          return result.host.hostUntouched
+            ? `命令处理没换到新代（${result.host.reason ?? '未知原因'}），仍按旧命令表工作，与新版服务混用，请重启 Bot`
+            : `命令表重建中途出错（${result.host.reason ?? '未知原因'}），宿主状态可能不一致，建议重启 Bot`
         default:
           return `命令表未重建（${result.host?.reason ?? '未执行'}），新增或改名的命令仍需重启 Bot 才生效`
       }

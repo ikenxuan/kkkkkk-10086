@@ -169,7 +169,7 @@ type ConfigService = PluginConfigMap & {
 
 /** 只有模块单例传；tmp 根的 Cfg 不传，改配置不会排自动重建 */
 interface CfgOptions {
-  /** 用户配置变化（change / add / unlink）后调用；change / add 在重新解析之后才调 */
+  /** 配置变化后调用：用户配置 change / add / unlink，默认配置只有 change / add；change / add 在重新解析之后才调 */
   onUserConfigChange?: (name: ConfigName) => void
 }
 
@@ -401,11 +401,11 @@ export class Cfg {
       if (this.watchersClosed) return
       delete this.config[key]
       kkkLogger.mark(`[${Version.pluginName}][修改配置文件][${type}][${name}]`)
-      const notify = type === 'config' ? this.onUserConfigChange : undefined
+      const notify = this.onUserConfigChange
       // unlink 后文件还不存在，同步只会拿到空表，等紧随其后的 add / change
       if (event === 'unlink') {
         // 文件没了运行时读默认值，不再算解析失败；不摘的话删掉坏文件这一补救会让自动重建永远跳过
-        if (notify) {
+        if (type === 'config' && notify) {
           recordConfigParseSuccess(file)
           notify(name)
         }

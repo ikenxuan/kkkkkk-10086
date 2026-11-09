@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** `node:module` 的替身：要模拟「这个 Node 没有 registerHooks」和「装钩子时抛错」两种 */
 const registerHooks = vi.hoisted(() => vi.fn())
@@ -8,6 +8,9 @@ const loggerMock = vi.hoisted(() => ({
   trace: vi.fn(), debug: vi.fn(), mark: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn()
 }))
 vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: loggerMock }))
+
+const sendToMasters = vi.hoisted(() => vi.fn(async (_message: unknown): Promise<Array<string | number> | undefined> => []))
+vi.mock('../../src/module/utils/host/master-message', () => ({ sendToMasters }))
 
 const runtimeKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
 
@@ -39,10 +42,19 @@ const withoutRegisterHooks = async (fn: () => Promise<void> | void): Promise<voi
   }
 }
 
+let originalRuntime: PropertyDescriptor | undefined
+
 beforeEach(() => {
+  originalRuntime = Object.getOwnPropertyDescriptor(globalThis, runtimeKey)
   resetRuntime()
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   vi.resetModules()
+})
+
+afterEach(() => {
+  if (originalRuntime) Object.defineProperty(globalThis, runtimeKey, originalRuntime)
+  else resetRuntime()
+  vi.resetAllMocks()
 })
 
 describe('Node 版本不足时降级', () => {
@@ -70,6 +82,7 @@ describe('Node 版本不足时降级', () => {
       expect(result.reason).toContain('22.15.0')
       expect(result.generation).toBe(0)
       expect(result.disposed).toBe(0)
+      expect(result.tornDown).toBe(false)
     })
   })
 
@@ -79,8 +92,24 @@ describe('Node 版本不足时降级', () => {
 
       expect(installGenerationHooks()).toBe(true)
       expect(installGenerationHooks()).toBe(true)
-      // 每调一次 registerHooks 就往链上多挂一层，而钩子读的是跨代共享的当前代次，
-      // 换代不需要换钩子
+      // 跳板只挂一次，换代只换规则
+      expect(registerHooks).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('旧 runtime 已装 H0 时仍补装一次跳板', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      (globalThis as Record<PropertyKey, unknown>)[runtimeKey] = {
+        generation: 0,
+        disposers: new Map(),
+        hooksInstalled: true,
+        supported: true,
+        reloading: false
+      }
+      const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
+
+      expect(installGenerationHooks()).toBe(true)
+      expect(installGenerationHooks()).toBe(true)
       expect(registerHooks).toHaveBeenCalledTimes(1)
     })
   })
@@ -216,6 +245,47 @@ describe('resolve 钩子的行为', () => {
       expect(resolve('./Config.js', { parentURL: parent }, () => ({ url: child })).url).toContain('kkk=2')
     })
   })
+
+  it('原始 specifier 的新代次覆盖旧钩子改写后的 URL', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const resolve = await captureResolveHook()
+      const { CodePath } = await import('../../src/dir')
+      const { pathToFileURL } = await import('node:url')
+      const { readGeneration } = await import('../../src/module/hot-reload/runtime')
+      const entry = pathToFileURL(`${CodePath}/index.js`).href
+      const parent = `${pathToFileURL(`${CodePath}/module/hot-reload/reload.js`).href}?kkk=2`
+
+      const result = resolve(`${entry}?kkk=3`, { parentURL: parent }, () => ({ url: `${entry}?kkk=2` }))
+      expect(readGeneration(result.url)).toBe(3)
+    })
+  })
+
+  it('跳板每次 resolve 都现取 runtime 规则', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const resolve = await captureResolveHook()
+      const { getRuntime } = await import('../../src/module/hot-reload/runtime')
+      getRuntime().resolveHook = () => ({ url: 'file:///stub' })
+
+      const result = resolve('./a.js', {}, () => ({ url: 'file:///original' }))
+      expect(result.url).toBe('file:///stub')
+    })
+  })
+
+  it('换代更新规则引用但不叠加跳板', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      await captureResolveHook()
+      const { getRuntime } = await import('../../src/module/hot-reload/runtime')
+      const r1 = getRuntime().resolveHook
+
+      vi.resetModules()
+      const { installGenerationHooks } = await import('../../src/module/hot-reload/hooks')
+      expect(installGenerationHooks()).toBe(true)
+      const r2 = getRuntime().resolveHook
+
+      expect(r2).not.toBe(r1)
+      expect(registerHooks).toHaveBeenCalledTimes(1)
+    })
+  })
 })
 
 describe('reloadPlugin 编排顺序', () => {
@@ -250,6 +320,32 @@ describe('reloadPlugin 编排顺序', () => {
     })
   })
 
+  it('代次钩子未就位', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      (globalThis as Record<PropertyKey, unknown>)[runtimeKey] = {
+        generation: 0,
+        disposers: new Map(),
+        hooksInstalled: true,
+        supported: true,
+        reloading: false
+      }
+      registerHooks.mockImplementationOnce(() => { throw new Error('hooks 被环境摘掉了') })
+      const { reloadPlugin } = await loadReload()
+      const { registerDisposer } = await import('@/module/hot-reload/disposers')
+      const dispose = vi.fn()
+      const importEntry = vi.fn(async () => ({}))
+      registerDisposer('old-service', dispose)
+
+      const result = await reloadPlugin({ importEntry })
+
+      expect(result.ok).toBe(false)
+      expect(result.reason).toContain('代次钩子未就位')
+      expect(dispose).not.toHaveBeenCalled()
+      expect(importEntry).not.toHaveBeenCalled()
+      expect(result.tornDown).toBe(false)
+    })
+  })
+
   it('入口加载失败时如实返回，不把异常抛给调用点', async () => {
     await withNodeVersion('22.18.0', async () => {
       const { reloadPlugin } = await loadReload()
@@ -261,6 +357,7 @@ describe('reloadPlugin 编排顺序', () => {
       expect(result.ok).toBe(false)
       expect(result.reason).toContain('新代有语法错误')
       expect(loggerMock.error).toHaveBeenCalled()
+      expect(result.tornDown).toBe(true)
     })
   })
 
@@ -284,6 +381,7 @@ describe('reloadPlugin 编排顺序', () => {
 
       releaseDisposer?.()
       expect((await first).ok).toBe(true)
+      expect(second.tornDown).toBe(false)
     })
   })
 
@@ -315,6 +413,7 @@ describe('reloadPlugin 编排顺序', () => {
       // 反过来的话宿主那次 import 会真把入口副作用（建库、装补丁、起服务）跑第二遍
       expect(order).toEqual(['import', 'host'])
       expect(result.host).toEqual({ status: 'reloaded', registered: 6 })
+      expect(result.tornDown).toBe(true)
     })
   })
 
@@ -374,6 +473,131 @@ describe('reloadPlugin 编排顺序', () => {
       const result = await reloadPlugin({ importEntry: async () => ({}) })
       expect(result.ok).toBe(true)
       expect(result.host).toBeUndefined()
+    })
+  })
+
+  it('入口返回的 apps 透传给宿主调用', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      class A { name = 'kkkA' }
+      const apps = { kkkA: A }
+      const order: string[] = []
+      const reloadHost = vi.fn(async (_apps?: Record<string, unknown>) => {
+        order.push('host')
+        return { status: 'reloaded' as const, registered: 1 }
+      })
+
+      await reloadPlugin({
+        importEntry: async () => { order.push('import'); return { apps } },
+        reloadHost
+      })
+
+      expect(reloadHost).toHaveBeenCalledTimes(1)
+      expect(reloadHost).toHaveBeenCalledWith(apps)
+      expect(reloadHost.mock.calls[0]?.[0]).toBe(apps)
+      expect(order).toEqual(['import', 'host'])
+    })
+  })
+
+  it('旧 admin 换类成功后私聊一次定时任务仍旧的提示', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const { getRuntime } = await import('@/module/hot-reload/runtime')
+      const runtime = getRuntime()
+      const host = { status: 'reloaded' as const, swapped: true as const, registered: 2 }
+      const baseline = { ok: true, generation: 1, disposed: 0, failed: 0, tornDown: true, host }
+      const { promise: sending, resolve: releaseSending } = Promise.withResolvers<Awaited<ReturnType<typeof sendToMasters>>>()
+      sendToMasters.mockReturnValueOnce(sending)
+
+      let returned = false
+      const reloading = reloadPlugin({ importEntry: async () => ({}), reloadHost: async () => host }).then(result => {
+        returned = true
+        return result
+      })
+
+      try {
+        await vi.waitFor(() => {
+          expect(returned).toBe(true)
+          expect(runtime.reloading).toBe(false)
+        }, { timeout: 1000 })
+        const result = await reloading
+
+        expect(sendToMasters).toHaveBeenCalledTimes(1)
+        const notice = sendToMasters.mock.calls[0]?.[0]
+        expect(notice).toMatch(/^\[/)
+        expect(notice).toContain('#kkk重载 已把消息命令换到新版（2 个 app）')
+        expect(notice).toContain('推送、清缓存、检查更新这些定时任务仍是旧版，要重启 Bot 才换')
+        expect(result).toStrictEqual(baseline)
+      } finally {
+        releaseSending([])
+        await sending
+        await reloading
+      }
+    })
+  })
+
+  it('新 admin 自己解释换类后不再私聊', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const host = { status: 'reloaded' as const, swapped: true as const, registered: 2 }
+      const baseline = { ok: true, generation: 1, disposed: 0, failed: 0, tornDown: true, host }
+      sendToMasters.mockResolvedValueOnce([])
+
+      const result = await reloadPlugin({
+        importEntry: async () => ({}),
+        reloadHost: async () => host,
+        callerExplainsSwap: true
+      })
+
+      expect(sendToMasters).not.toHaveBeenCalled()
+      expect(result).toStrictEqual(baseline)
+    })
+  })
+
+  it('TRSS 重建不发送 Miao 定时任务提示', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const host = { status: 'reloaded' as const, registered: 2 }
+      const baseline = { ok: true, generation: 1, disposed: 0, failed: 0, tornDown: true, host }
+      sendToMasters.mockResolvedValueOnce([])
+
+      const result = await reloadPlugin({ importEntry: async () => ({}), reloadHost: async () => host })
+
+      expect(sendToMasters).not.toHaveBeenCalled()
+      expect(result).toStrictEqual(baseline)
+    })
+  })
+
+  it('换类提示私聊抛错只记 warn，不改变重载结果', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const host = { status: 'reloaded' as const, swapped: true as const, registered: 2 }
+      const baseline = { ok: true, generation: 1, disposed: 0, failed: 0, tornDown: true, host }
+      const error = new Error('send boom')
+      sendToMasters.mockRejectedValueOnce(error)
+
+      const result = await reloadPlugin({ importEntry: async () => ({}), reloadHost: async () => host })
+
+      expect(result).toStrictEqual(baseline)
+      await vi.waitFor(() => {
+        expect(loggerMock.warn).toHaveBeenCalledWith('[热重载] 换类后的定时任务提示私聊失败', error)
+      })
+    })
+  })
+
+  it('部分主人没收到换类提示时 warn 使用对应标签', async () => {
+    await withNodeVersion('22.18.0', async () => {
+      const { reloadPlugin } = await loadReload()
+      const host = { status: 'reloaded' as const, swapped: true as const, registered: 2 }
+      const baseline = { ok: true, generation: 1, disposed: 0, failed: 0, tornDown: true, host }
+      sendToMasters.mockResolvedValueOnce(['10001'])
+
+      const result = await reloadPlugin({ importEntry: async () => ({}), reloadHost: async () => host })
+
+      expect(result).toStrictEqual(baseline)
+      await vi.waitFor(() => {
+        expect(loggerMock.warn).toHaveBeenCalledWith('[热重载] 换类后的定时任务提示没能私聊到主人 10001')
+      })
     })
   })
 })

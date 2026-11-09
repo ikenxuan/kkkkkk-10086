@@ -807,7 +807,7 @@ describe('自动重建没生效时私聊主人', () => {
     const text = String(sendMasterMsg.mock.calls[0]?.[0])
     expect(text).toContain('default_config/app.yaml 解析失败')
     expect(text).not.toContain('会自动重建')
-    expect(text).toContain('要更新或重装插件后重启 Bot')
+    expect(text).toContain('通常更新插件后发 #kkk重载 即可恢复，不行就重启 Bot')
   })
 
   it('同一个坏文件只私聊一次，中间好过一次再坏就再发', async () => {
@@ -952,6 +952,21 @@ describe('Miao 形状的宿主（条目不带 plugin）', () => {
     return { configMock, apps: { kkkA, kkkB }, loader }
   }
 
+  it('Miao 默认配置变坏仍提示更新或重装后重启', async () => {
+    const { scheduleConfigRebuild, recordConfigParseFailure } = await loadAll()
+    const sendMasterMsg = installBot()
+    const { loader } = makeMiao()
+    recordConfigParseFailure(yamlPath('default_config', 'douyin.yaml'), new Error('bad indentation'))
+
+    await save(scheduleConfigRebuild, loader, 'douyin')
+
+    expect(sendMasterMsg).toHaveBeenCalledTimes(1)
+    const text = String(sendMasterMsg.mock.calls[0]?.[0])
+    expect(text).toContain('default_config/douyin.yaml 解析失败')
+    expect(text).toContain('要更新或重装插件后重启 Bot')
+    expect(text).not.toContain('#kkk重载')
+  })
+
   it('改了跟命令表无关的配置：不私聊', async () => {
     const { scheduleConfigRebuild, recordCommandShapeBaseline } = await loadAll()
     const sendMasterMsg = installBot()
@@ -1084,5 +1099,132 @@ describe('Miao 形状的宿主（条目不带 plugin）', () => {
 
     expect(pickFriend).not.toHaveBeenCalled()
     expect(getRuntime().reloading).toBe(false)
+  })
+
+  it('同名 app 换类并按新优先级排序，不重建任务', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader } = makeMiao()
+    const NewA = appClass('kkkA', () => ({ priority: -Infinity }))
+    const NewB = appClass('kkkB', () => ({ priority: 200 }))
+    const other = loader.priority.find(item => item.key === 'other-plugin')
+    const createTask = vi.spyOn(loader, 'createTask')
+    const changePlugin = vi.spyOn(loader, 'changePlugin')
+    const importPlugin = vi.spyOn(loader, 'importPlugin')
+
+    const result = await reloadHostPlugin({ loader, apps: { kkkA: NewA, kkkB: NewB } })
+
+    expect(result.status).toBe('reloaded')
+    expect(result.swapped).toBe(true)
+    expect(result.registered).toBe(2)
+    expect(loader.priority.find(item => item.key === KEY && item.name === 'kkkA')?.class).toBe(NewA)
+    expect(loader.priority.find(item => item.key === KEY && item.name === 'kkkB')?.class).toBe(NewB)
+    expect(loader.priority.find(item => item.key === KEY && item.name === 'kkkB')?.priority).toBe(200)
+    expect(loader.priority.find(item => item.key === 'other-plugin')).toBe(other)
+    expect(loader.priority.map(item => item.name)).toEqual(['kkkA', 'other', 'kkkB'])
+    expect(createTask).not.toHaveBeenCalled()
+    expect(changePlugin).not.toHaveBeenCalled()
+    expect(importPlugin).not.toHaveBeenCalled()
+  })
+
+  it('新代增删 app 时不动宿主数组', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader } = makeMiao()
+    const NewA = appClass('kkkA', () => ({ priority: -Infinity }))
+    const priorityBefore = loader.priority
+    const entriesBefore = [...loader.priority]
+
+    const result = await reloadHostPlugin({ loader, apps: { kkkA: NewA } })
+
+    expect(result.status).toBe('unsupported')
+    expect(result.reason).toBe('新代增删了 app')
+    expect(loader.priority).toBe(priorityBefore)
+    expect(loader.priority).toHaveLength(entriesBefore.length)
+    entriesBefore.forEach((item, index) => { expect(loader.priority[index]).toBe(item) })
+  })
+
+  it('带原型 init 的新 app 不做换类', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader } = makeMiao()
+    class NewA extends appClass('kkkA', () => ({ priority: -Infinity })) {
+      init () { return undefined }
+    }
+    const NewB = appClass('kkkB', () => ({ priority: 200 }))
+    const priorityBefore = loader.priority
+    const entriesBefore = [...loader.priority]
+
+    const result = await reloadHostPlugin({ loader, apps: { kkkA: NewA, kkkB: NewB } })
+
+    expect(result.status).toBe('unsupported')
+    expect(result.reason).toBe('新代 app 带 init 或 handler，换类不会执行它们')
+    expect(loader.priority).toBe(priorityBefore)
+    expect(loader.priority).toHaveLength(entriesBefore.length)
+    entriesBefore.forEach((item, index) => { expect(loader.priority[index]).toBe(item) })
+  })
+
+  it('带实例 handler 的新 app 不做换类', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader } = makeMiao()
+    const NewA = appClass('kkkA', () => ({ priority: -Infinity }))
+    class NewB extends appClass('kkkB', () => ({ priority: 200 })) {
+      handler = {}
+    }
+    const priorityBefore = loader.priority
+    const entriesBefore = [...loader.priority]
+
+    const result = await reloadHostPlugin({ loader, apps: { kkkA: NewA, kkkB: NewB } })
+
+    expect(result.status).toBe('unsupported')
+    expect(result.reason).toBe('新代 app 带 init 或 handler，换类不会执行它们')
+    expect(loader.priority).toBe(priorityBefore)
+    expect(loader.priority).toHaveLength(entriesBefore.length)
+    entriesBefore.forEach((item, index) => { expect(loader.priority[index]).toBe(item) })
+  })
+
+  it('构造抛错时保留宿主原数组并带回原因', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader } = makeMiao()
+    const NewA = appClass('kkkA', () => ({ priority: 10 }))
+    const NewB = appClass('kkkB', () => { throw new Error('boom') })
+    const priorityBefore = loader.priority
+    const entriesBefore = [...loader.priority]
+    const aBefore = loader.priority.find(item => item.key === KEY && item.name === 'kkkA')
+    const bBefore = loader.priority.find(item => item.key === KEY && item.name === 'kkkB')
+    expect(aBefore).toBeDefined()
+    expect(bBefore).toBeDefined()
+    const aClassBefore = aBefore?.class
+    const aPriorityBefore = aBefore?.priority
+    const bClassBefore = bBefore?.class
+    const bPriorityBefore = bBefore?.priority
+
+    const result = await reloadHostPlugin({ loader, apps: { kkkA: NewA, kkkB: NewB } })
+
+    expect(result.status).toBe('failed')
+    expect(result.hostUntouched).toBe(true)
+    expect(result.reason).toBe('新代 app 构造抛错：boom')
+    const aAfter = loader.priority.find(item => item.key === KEY && item.name === 'kkkA')
+    const bAfter = loader.priority.find(item => item.key === KEY && item.name === 'kkkB')
+    expect(aAfter?.class).toBe(aClassBefore)
+    expect(aAfter?.priority).toBe(aPriorityBefore)
+    expect(bAfter?.class).toBe(bClassBefore)
+    expect(bAfter?.priority).toBe(bPriorityBefore)
+    expect(loader.priority).toBe(priorityBefore)
+    expect(loader.priority).toHaveLength(entriesBefore.length)
+    entriesBefore.forEach((item, index) => { expect(loader.priority[index]).toBe(item) })
+  })
+
+  it('构造抛错优先于新代增删 app', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader } = makeMiao()
+    const NewA = appClass('kkkA', () => ({ priority: -Infinity }))
+    const ThrowingB = appClass('kkkB', () => { throw new Error('boom') })
+    const readC = vi.fn(() => ({ priority: 300 }))
+    const NewC = appClass('kkkC', readC)
+
+    const result = await reloadHostPlugin({ loader, apps: { kkkA: NewA, kkkB: ThrowingB, kkkC: NewC } })
+
+    expect(result.status).toBe('failed')
+    expect(result.hostUntouched).toBe(true)
+    expect(result.reason).toBe('新代 app 构造抛错：boom')
+    expect(readC).not.toHaveBeenCalled()
   })
 })

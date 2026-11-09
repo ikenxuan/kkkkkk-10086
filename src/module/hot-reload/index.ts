@@ -10,7 +10,7 @@ export { reloadPlugin, type ReloadOptions, type ReloadResult } from './reload'
 export {
   currentGeneration,
   GENERATION_QUERY,
-  generationFor,
+  generationForSpecifier,
   MIN_NODE_VERSION,
   readGeneration,
   satisfiesVersion,

@@ -10,9 +10,6 @@ import { resolveTriggerAvatarUrl } from '@/module/utils/primitives/avatar'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { CommandEvent } from '@/types/message'
 
-/** 与 `server/index.ts` 的兜底端口一致，两边读的是同一份配置 */
-const DEFAULT_API_PORT = 4567
-
 /**
  * 只走私聊发二维码。
  * @param e 触发事件
@@ -57,9 +54,15 @@ export class kkkQrLogin extends plugin<'message'> {
       return true
     }
 
+    const { pluginServerPort } = await import('@/module/server/index')
+    const port = pluginServerPort()
+    if (port === undefined) {
+      await e.reply!('API 服务没在监听，或插件命令还是旧版本，请重启 Bot')
+      return true
+    }
+
     const authKey = ensureAPIServerAuthKey()
     const host = await resolveQrLoginHost()
-    const port = Number(Config.app.APIServerPort || DEFAULT_API_PORT)
     const serverUrl = `http://${host}:${port}`
 
     const rendered = await Render('other/qrlogin', {

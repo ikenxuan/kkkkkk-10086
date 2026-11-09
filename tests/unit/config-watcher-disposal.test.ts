@@ -238,17 +238,50 @@ describe('用户配置变化的回调（onUserConfigChange）', () => {
     expect(getDegradedConfigSnapshot()).toEqual([])
   })
 
-  it('default_config 的变化不回调', async () => {
+  it('default_config 的变化先重解析再回调', async () => {
     const root = await createConfigRoot()
-    const spy = vi.fn()
-    const cfg = new Cfg(root, { onUserConfigChange: spy }).initCfg()
-    // 先读一次默认值：default_config 的监听只在读过之后才挂，不读的话「不回调」恒真
+    const seen: unknown[] = []
+    const spy = vi.fn((name: string) => { seen.push(name, cfg.config['default_config.app']) })
+    const cfg: InstanceType<typeof Cfg> = new Cfg(root, { onUserConfigChange: spy }).initCfg()
+    // default_config 的监听只在读过之后才挂，先读再发事件才能测到回调链
     cfg.getdefSet('app')
     expect(chokidarMock.watch).toHaveBeenCalledWith(yamlFile(root, 'default_config', 'app'), expect.anything())
+    await writeFile(yamlFile(root, 'default_config', 'app'), 'priority: 123\n')
 
     await emit(yamlFile(root, 'default_config', 'app'), 'change')
 
+    expect(spy).toHaveBeenCalledWith('app')
+    expect(seen).toEqual(['app', { priority: 123 }])
+  })
+
+  it('默认配置变坏后回调能读到本次降级登记', async () => {
+    const root = await createConfigRoot()
+    let seen: ReturnType<typeof getDegradedConfigSnapshot> = []
+    const cfg = new Cfg(root, { onUserConfigChange: () => { seen = getDegradedConfigSnapshot() } }).initCfg()
+    cfg.getdefSet('app')
+    await writeFile(yamlFile(root, 'default_config', 'app'), 'priority: [\n')
+    expect(getDegradedConfigSnapshot()).toEqual([])
+
+    await emit(yamlFile(root, 'default_config', 'app'), 'change')
+
+    expect(seen).toEqual([expect.objectContaining({ file: 'app.yaml', directory: 'default_config' })])
+  })
+
+  it('默认配置 unlink 不回调也不清降级登记', async () => {
+    const root = await createConfigRoot()
+    const spy = vi.fn()
+    const cfg = new Cfg(root, { onUserConfigChange: spy }).initCfg()
+    const file = yamlFile(root, 'default_config', 'app')
+    await writeFile(file, 'priority: [\n')
+    cfg.getdefSet('app')
+    expect(getDegradedConfigSnapshot()).toEqual([expect.objectContaining({ file: 'app.yaml', directory: 'default_config' })])
+    spy.mockClear()
+
+    await rm(file)
+    await emit(file, 'unlink')
+
     expect(spy).not.toHaveBeenCalled()
+    expect(getDegradedConfigSnapshot()).toEqual([expect.objectContaining({ file: 'app.yaml', directory: 'default_config' })])
   })
 
   it('不传 options 的 Cfg 改配置不碰降级登记、也不排自动重建', async () => {

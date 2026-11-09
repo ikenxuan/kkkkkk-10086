@@ -1,9 +1,10 @@
 // 不能具名导入 registerHooks：原生 ESM 在链接期校验具名导出，低于 22.15 的 Node 没有它会让整个插件加载失败，降级判断根本走不到
 import * as nodeModule from 'node:module'
+import type { ResolveHookSync } from 'node:module'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import {
   currentGeneration,
-  generationFor,
+  generationForSpecifier,
   MIN_NODE_VERSION,
   satisfiesVersion,
   shouldTagUrl,
@@ -37,18 +38,32 @@ export const isHotReloadSupported = (): boolean => {
 }
 
 /**
- * 装上代次传播钩子。
+ * 先沿现有钩子链解析，再用原始 specifier 选代次，覆盖旧 H0 可能写回的标记。
+ * @param specifier 本次 resolve 的原始模块标识
+ * @param context 包含父模块 URL 的解析上下文
+ * @param nextResolve 钩子链中的下一步解析
+ * @returns 原解析结果，或只覆盖了 URL 代次的结果
+ */
+const tagResolved: ResolveHookSync = (specifier, context, nextResolve) => {
+  const resolved = nextResolve(specifier, context)
+  if (!shouldTagUrl(resolved.url)) return resolved
+  // 显式标记优先：入口是 reload.js 以旧代身份请求新代
+  const generation = generationForSpecifier(specifier, context.parentURL, currentGeneration())
+  if (generation <= 0) return resolved
+  return { ...resolved, url: tagUrl(resolved.url, generation) }
+}
+
+/**
+ * 单跳板现取跨代规则，避免每次换代都往钩子链上多挂一层。
  *
- * 全进程只装一次：`registerHooks` 每调一次就往链上多挂一层，而钩子本身读的是
- * 跨代共享的 `currentGeneration()`，换代不需要换钩子。装第二次只会让每次 resolve
- * 多走一遍同样的逻辑。
+ * 每一代的 resolve 规则都要能正确加载下一版模块图。
+ * 换类失败后旧代仍可能重新安装规则，不能假定规则引用只会向新代移动。
  *
  * 版本不够时不抛错 —— 热重载是增益功能，不该让整个插件加载不起来。
- * @returns 钩子已就位时为 true；版本不足或已装过都不重复装
+ * @returns 钩子已就位时为 true；运行时不支持或安装失败时为 false
  */
 export const installGenerationHooks = (): boolean => {
   const runtime = getRuntime()
-  if (runtime.hooksInstalled) return true
 
   if (!isHotReloadSupported()) {
     if (isNodeVersionTooLow()) {
@@ -62,16 +77,12 @@ export const installGenerationHooks = (): boolean => {
     return false
   }
 
+  runtime.resolveHook = tagResolved
+  if (runtime.trampolineInstalled) return true
+
   try {
     nodeModule.registerHooks({
-      resolve: (specifier, context, nextResolve) => {
-        const resolved = nextResolve(specifier, context)
-        if (!shouldTagUrl(resolved.url)) return resolved
-        // 跟随父模块的代次，入口才落到当前代：一个模块图必须整体同代，否则同一个单例会在新旧两代里各存一份
-        const generation = generationFor(context.parentURL, currentGeneration())
-        if (generation <= 0) return resolved
-        return { ...resolved, url: tagUrl(resolved.url, generation) }
-      }
+      resolve: (s, c, n) => (getRuntime().resolveHook ?? tagResolved)(s, c, n)
     })
   } catch (error) {
     runtime.supported = false
@@ -79,6 +90,7 @@ export const installGenerationHooks = (): boolean => {
     return false
   }
 
+  runtime.trampolineInstalled = true
   runtime.hooksInstalled = true
   return true
 }

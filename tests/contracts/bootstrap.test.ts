@@ -11,6 +11,8 @@
  * 的日志行为。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { listDisposers } from '../../src/module/hot-reload/disposers'
+import { getRuntime } from '../../src/module/hot-reload/runtime'
 
 interface FailedFile {
   file: string
@@ -134,6 +136,7 @@ describe('plugin bootstrap', () => {
     state.calls.length = 0
     state.livePreviewImportFails = false
     state.serverImportFails = false
+    getRuntime().disposers.clear()
   })
 
   it('initialises the database, then the directories, then the loader patch, then the apps', async () => {
@@ -153,6 +156,7 @@ describe('plugin bootstrap', () => {
 
     expect(state.serverModuleLoaded).toBe(false)
     expect(spies.startPluginServer).not.toHaveBeenCalled()
+    expect(listDisposers()).not.toContain('pluginServer')
   })
 
   it('starts the API server last when APIServer is on', async () => {
@@ -162,6 +166,11 @@ describe('plugin bootstrap', () => {
 
     expect(state.serverModuleLoaded).toBe(true)
     expect(state.calls).toEqual(['database', 'directory', 'directory', 'loaderPatch', 'apps', 'livePreview', 'server'])
+    expect(listDisposers()).toContain('pluginServer')
+    const entry = getRuntime().disposers.get('pluginServer')
+    expect(entry).toBeDefined()
+    await entry?.dispose()
+    expect(spies.stopPluginServer).toHaveBeenCalledTimes(1)
   })
 
   it('logs each failed app instead of aborting the whole startup', async () => {

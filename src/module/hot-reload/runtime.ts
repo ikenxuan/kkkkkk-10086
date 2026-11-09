@@ -1,3 +1,4 @@
+import type { ResolveHookSync } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { CodePath } from '@/dir'
 
@@ -35,6 +36,10 @@ interface HotReloadRuntime {
   generation: number
   disposers: Map<string, DisposerEntry>
   hooksInstalled: boolean
+  /** 当前代的 resolve 规则；跳板每次 resolve 都现取，换代就换规则 */
+  resolveHook?: ResolveHookSync
+  /** 跳板只挂一次，不认 `hooksInstalled`：旧代置过它，认它就永远装不上新钩子 */
+  trampolineInstalled?: boolean
   /** `undefined` 表示还没判过；判过之后缓存，免得每次重载都重新解析版本号 */
   supported?: boolean
   reloading: boolean
@@ -134,14 +139,24 @@ export const readGeneration = (url: string | undefined): number | undefined => {
 }
 
 /**
- * 计算一次 resolve 该用哪一代。
+ * 入口由旧代请求新代，显式标记必须先于父代；子模块才跟随父代。
  *
- * 优先跟随父模块：一个模块图必须整体同代，否则 `tools.ts` 拿到的是新代的
- * `Config`、旧代的 `ParseCoordinator`，两边的模块级单例对不上。
- * 只有入口（没有父、或父不带标记）才落到当前代。
+ * 不读 `nextResolve` 的结果：旧 H0 仍在链上时，返回 URL 已可能被改写。
+ * @param specifier 本次 resolve 的原始模块标识
  * @param parentUrl 父模块 URL
  * @param fallback 当前代次
  * @returns 应当使用的代次
  */
-export const generationFor = (parentUrl: string | undefined, fallback: number): number =>
-  readGeneration(parentUrl) ?? fallback
+export const generationForSpecifier = (
+  specifier: string,
+  parentUrl: string | undefined,
+  fallback: number
+): number => {
+  let explicit: number | undefined
+  try {
+    explicit = readGeneration(new URL(specifier, parentUrl).href)
+  } catch {
+    explicit = undefined
+  }
+  return explicit ?? readGeneration(parentUrl) ?? fallback
+}

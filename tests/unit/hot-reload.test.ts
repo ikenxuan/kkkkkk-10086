@@ -10,7 +10,7 @@ globalThis.logger = {
 
 import {
   currentGeneration,
-  generationFor,
+  generationForSpecifier,
   listDisposers,
   readGeneration,
   registerDisposer,
@@ -80,10 +80,12 @@ describe('代次标记', () => {
   })
 
   // 一个模块图必须整体同代，否则 tools 拿到新代的 Config、旧代的 ParseCoordinator
-  it('子模块跟随父模块的代次，入口才落到当前代', () => {
-    expect(generationFor(tagUrl(srcUrl('index.js'), 2), 5)).toBe(2)
-    expect(generationFor(srcUrl('index.js'), 5)).toBe(5)
-    expect(generationFor(undefined, 5)).toBe(5)
+  it('specifier 自带代次时以它为准，否则跟父模块，入口落到当前代', () => {
+    expect(generationForSpecifier('./a.js', tagUrl(srcUrl('index.js'), 2), 5)).toBe(2)
+    expect(generationForSpecifier('./a.js', srcUrl('index.js'), 5)).toBe(5)
+    expect(generationForSpecifier('./a.js', undefined, 5)).toBe(5)
+    expect(generationForSpecifier(tagUrl(srcUrl('index.js'), 3), tagUrl(srcUrl('reload.js'), 2), 5)).toBe(3)
+    expect(generationForSpecifier('node:fs', tagUrl(srcUrl('a.js'), 2), 5)).toBe(2)
   })
 })
 
