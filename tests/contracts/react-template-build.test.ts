@@ -66,13 +66,14 @@ describe('React template distribution contract', () => {
     expect(packageJson.scripts?.['template:build'] ?? '').not.toContain('vite.template')
   })
 
-  it('按固定五步先生成元数据再构建模板', () => {
+  it('按固定六步先生成元数据再构建模板与 WebUI', () => {
     expect(stepsOf(packageJson.scripts?.build ?? '')).toEqual([
       'pnpm exec rimraf lib',
       'node ./node_modules/typescript7/bin/tsc -p tsconfig.json',
       'pnpm exec tsc-alias -p tsconfig.json',
       'node lib/module/tooling/build-metadata.js',
-      'pnpm template:build'
+      'pnpm template:build',
+      'pnpm web:build'
     ])
   })
 

@@ -16,4 +16,8 @@ test('root entries are exact distribution bridges', async () => {
     normalizeLineEndings(await readFile(join(repositoryRoot, 'guoba.support.js'), 'utf8')),
     "export * from './lib/module/guoba/index.js'\n"
   )
+  assert.equal(
+    normalizeLineEndings(await readFile(join(repositoryRoot, 'webadapter', 'index.js'), 'utf8')),
+    "export * from '../lib/module/webui/index.js'\n"
+  )
 })

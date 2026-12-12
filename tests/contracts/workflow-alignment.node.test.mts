@@ -655,6 +655,8 @@ test('release configuration and package file contract are present', () => {
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'lib',
+    'webadapter/index.js',
+    'webadapter/kkk.html',
     'resources',
     'config/default_config'
   ])

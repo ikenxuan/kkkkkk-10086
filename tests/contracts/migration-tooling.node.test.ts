@@ -67,6 +67,7 @@ test('default checks run the committed test tree', () => {
     'pnpm typecheck:template',
     'pnpm typecheck:render',
     'pnpm typecheck:test',
+    'pnpm typecheck:web',
     'pnpm build',
     'pnpm audit:runtime-deps',
     'pnpm test',
@@ -104,6 +105,10 @@ test('TS6/TS7 显式接线 C03：四套类型检查使用 TS7 且保留配置与
     packageJson.scripts?.['typecheck:template'],
     'node ./node_modules/typescript7/bin/tsc -p tsconfig.template.json --noEmit'
   )
+  assert.equal(
+    packageJson.scripts?.['typecheck:web'],
+    'node ./node_modules/typescript7/bin/tsc -p tsconfig.web.json --noEmit && node ./node_modules/typescript7/bin/tsc -p tsconfig.web.node.json --noEmit'
+  )
 })
 
 test('TS6/TS7 显式接线 C04：build 仅用一个 TS7 编译入口且保留原步骤顺序', () => {
@@ -112,7 +117,8 @@ test('TS6/TS7 显式接线 C04：build 仅用一个 TS7 编译入口且保留原
     'node ./node_modules/typescript7/bin/tsc -p tsconfig.json',
     'pnpm exec tsc-alias -p tsconfig.json',
     'node lib/module/tooling/build-metadata.js',
-    'pnpm template:build'
+    'pnpm template:build',
+    'pnpm web:build'
   ])
 })
 

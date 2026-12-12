@@ -11,7 +11,7 @@
  * - 「改完要重启」只认清单条目上显式写的 `restart`，不从锅巴说明的措辞里猜：
  *   措辞一改（「重启生效」写成「需重载 Bot」），重启角标就会静默消失。
  */
-import * as sections from '@/module/guoba/schemas/index'
+import { numberProp, optionsProp, schemaByField } from '@/module/guoba/schema-lookup'
 import { getMirrorKeys } from '@/module/utils/config/app-config'
 import { isRecord } from '@/module/utils/primitives/record'
 
@@ -235,43 +235,7 @@ export interface SettingGroup {
   note?: string
 }
 
-const schemaByField = ((): Map<string, GuobaSchema> => {
-  const map = new Map<string, GuobaSchema>()
-  for (const schema of Object.values(sections).flat()) {
-    if (typeof schema.field === 'string') map.set(schema.field, schema)
-  }
-  return map
-})()
-
 const isSettingFile = (value: string): value is SettingFile => value in GROUP_TITLES
-
-/**
- * 从锅巴 schema 的 `componentProps` 里取一个数字。
- *
- * 宿主把 `componentProps` 声明成 `object`，取值都得自己收窄。
- *
- * @param props 锅巴 schema 的 componentProps
- * @param key 要取的键
- * @returns 该键是有限数字时返回它，否则 undefined
- */
-const numberProp = (props: unknown, key: string): number | undefined => {
-  if (!isRecord(props)) return undefined
-  const value = props[key]
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-/**
- * 从锅巴 schema 的 `componentProps.options` 里取候选项。
- *
- * @param props 锅巴 schema 的 componentProps
- * @returns 形状合法的候选项数组，没有则 undefined
- */
-const optionsProp = (props: unknown): GuobaSchemaOption[] | undefined => {
-  if (!isRecord(props) || !Array.isArray(props.options)) return undefined
-  const options = props.options.filter((option): option is GuobaSchemaOption =>
-    isRecord(option) && typeof option.label === 'string' && (typeof option.value === 'string' || typeof option.value === 'number'))
-  return options.length > 0 ? options : undefined
-}
 
 /**
  * 判断锅巴 schema 的控件类型。多选 `Select`（`componentProps.mode === 'multiple'`）

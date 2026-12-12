@@ -147,23 +147,19 @@ interface FilterDatabase<TId extends string | number> {
   addFilterTag?: (id: TId, tag: string) => Promise<unknown>
 }
 
-type CompleteConfig = Partial<PluginConfigMap> & {
-  app?: AppConfig & UploadConfig
-  amagi: AmagiConfig
-}
-
 type BilibiliCredentialPair = { bilibili: string; bilibiliRefreshToken: string }
 
 type ConfigService = PluginConfigMap & {
   amagi: AmagiConfig
   bilibiliRefreshToken: Cfg['bilibiliRefreshToken']
-  All: Cfg['All']
   modify: Cfg['modify']
+  modifyLeaves: Cfg['modifyLeaves']
   update: Cfg['update']
   ModifyPro: Cfg['ModifyPro']
   saveBilibiliCredentialsIfCurrent: Cfg['saveBilibiliCredentialsIfCurrent']
   /** 运行时的 Proxy 会转发这个方法，业务代码里以 `Config.getConfig?.(name)` 的形式调用 */
   getConfig: Cfg['getConfig']
+  getDefOrConfig: Cfg['getDefOrConfig']
   syncConfigToDatabase: Cfg['syncConfigToDatabase']
   pushlistParseFailed: Cfg['pushlistParseFailed']
   initCfg: Cfg['initCfg']
@@ -293,61 +289,6 @@ export class Cfg {
     }
   }
 
-  async All (): Promise<CompleteConfig> {
-    const rawConfig: Record<string, unknown> = {}
-    const files = fs.readdirSync(this.configDirectory('default_config')).filter(file => file.endsWith('.yaml'))
-
-    for (const file of files) {
-      const name = file.slice(0, -'.yaml'.length)
-      if (isConfigName(name)) rawConfig[name] = this.getDefOrConfig(name)
-    }
-
-    const config = rawConfig as Partial<PluginConfigMap>
-    if (config.pushlist) {
-      const { getDouyinDB, getBilibiliDB } = await import('@/module/db/index')
-      const douyinDB = await getDouyinDB()
-      const bilibiliDB = await getBilibiliDB()
-      try {
-        if (config.pushlist.douyin) {
-          for (const item of config.pushlist.douyin) {
-            const filterWords = await callLegacyLookup<string[]>(douyinDB, douyinDB.getFilterWords, item.sec_uid)
-            const filterTags = await callLegacyLookup<string[]>(douyinDB, douyinDB.getFilterTags, item.sec_uid)
-            const userInfo = await callLegacyLookup<{ filterMode?: 'blacklist' | 'whitelist' }>(
-              douyinDB,
-              douyinDB.getDouyinUser,
-              item.sec_uid
-            )
-            if (userInfo) item.filterMode = userInfo.filterMode || 'blacklist'
-            item.Keywords = filterWords
-            item.Tags = filterTags
-          }
-        }
-        if (config.pushlist.bilibili) {
-          for (const item of config.pushlist.bilibili) {
-            const filterWords = await bilibiliDB.getFilterWords(item.host_mid)
-            const filterTags = await bilibiliDB.getFilterTags(item.host_mid)
-            const userInfo = await bilibiliDB.getOrCreateBilibiliUser(item.host_mid)
-            if (userInfo) item.filterMode = userInfo.filterMode || 'blacklist'
-            item.Keywords = filterWords
-            item.Tags = filterTags
-          }
-        }
-      } catch (error: unknown) {
-        kkkLogger.error(`从数据库获取过滤配置时出错: ${String(error)}`)
-      }
-    }
-
-    const result: CompleteConfig = { ...config, amagi: this.amagi }
-    if (config.app && config.upload) {
-      result.app = {
-        ...config.app,
-        ...config.upload,
-        videoSendMode: config.upload.videoSendMode || (config.upload.sendbase64 ? 'base64' : 'file')
-      }
-    }
-    return result
-  }
-
   /**
    * 深拷贝不是防御性编程：一层展开时嵌套数组仍是缓存里那份，而缓存一旦命中就不再重读，
    * 原地改动会让内存和磁盘从此不一致且不自愈。实测两条现场：`setting()` 退订先 splice 再 await，
@@ -465,12 +406,23 @@ export class Cfg {
    * 锅巴就会无条件回「保存成功」。写失败不删缓存，文件没动内存那份仍是对的。
    */
   modify<K extends ConfigName> (name: K, key: string, value: unknown, type: ConfigSource = 'config'): boolean {
-    if (name === 'cookies' && key === 'bilibili' && type === 'config') {
-      return this.writeModuleConfig(name, { bilibili: value }, type)
-    }
-    const ok = new YamlReader(this.configFile(type, name)).set(key, value)
-    if (ok) delete this.config[`${type}.${name}`]
-    return ok
+    return this.modifyLeaves(name, [[key, value]], type)
+  }
+
+  /**
+   * 单次读盘、按叶写入并落盘；损坏文件拒写且不清缓存。
+   *
+   * @param name 配置名
+   * @param leaves 点分叶子路径与新值的列表
+   * @param type 配置来源目录
+   * @returns 是否真的写进了磁盘
+   */
+  modifyLeaves<K extends ConfigName> (
+    name: K,
+    leaves: ReadonlyArray<readonly [string, unknown]>,
+    type: ConfigSource = 'config'
+  ): boolean {
+    return this.writeLeaves(name, leaves, type)
   }
 
   /**
@@ -508,18 +460,8 @@ export class Cfg {
     return ok
   }
 
-  ModifyPro (name: ConfigName | 'amagi', value: Record<string, unknown>, type: ConfigSource = 'config'): boolean {
+  ModifyPro (name: ConfigName, value: Record<string, unknown>, type: ConfigSource = 'config'): boolean {
     if (!isRecord(value)) return false
-    if (name === 'amagi') {
-      if ('timeout' in value) this.modify('request', 'timeout', value.timeout, type)
-      if ('User-Agent' in value) this.modify('request', 'User-Agent', value['User-Agent'], type)
-      if ('proxy' in value) this.modify('request', 'proxy', value.proxy, type)
-      if (isRecord(value.cookies)) this.ModifyPro('cookies', value.cookies, type)
-      if ('APIServer' in value) this.modify('app', 'APIServer', value.APIServer, type)
-      if ('APIServerMount' in value) this.modify('app', 'APIServerMount', value.APIServerMount, type)
-      if ('APIServerPort' in value) this.modify('app', 'APIServerPort', value.APIServerPort, type)
-      return true
-    }
 
     if (name === 'app') {
       const appValue: Record<string, unknown> = {}
@@ -763,23 +705,57 @@ export class Cfg {
   }
 
   private writeModuleConfig (name: ConfigName, value: Record<string, unknown>, type: ConfigSource, currentReader?: YamlReader): boolean {
+    return this.writeLeaves(name, flattenLeaves(value), type, currentReader)
+  }
+
+  private writeLeaves (
+    name: ConfigName,
+    leaves: ReadonlyArray<readonly [string, unknown]>,
+    type: ConfigSource,
+    currentReader?: YamlReader
+  ): boolean {
     const path = this.configFile(type, name)
     if (!fs.existsSync(path)) return false
     const reader = currentReader ?? new YamlReader(path)
     if (!reader.writable) return reader.write()
-    const patch = Object.fromEntries(Object.entries(value))
-    if (name === 'cookies' && type === 'config' && Object.hasOwn(patch, 'bilibili')) {
-      const cookie = asCookieString(patch.bilibili)
-      const hasRefreshToken = Object.hasOwn(patch, 'bilibiliRefreshToken')
-      if (!cookie) {
-        if (hasRefreshToken && asCookieString(patch.bilibiliRefreshToken)) return false
-        patch.bilibili = ''
-        patch.bilibiliRefreshToken = ''
-      } else if (!hasRefreshToken && cookie !== asCookieString(reader.document.get('bilibili'))) {
-        patch.bilibiliRefreshToken = ''
+
+    const entries: Array<[string, unknown]> = leaves.map(([key, item]) => [key, item])
+
+    if (name === 'upload') {
+      const videoSendModeEntry = entries.find(([key]) => key === 'videoSendMode')
+      const hasSendBase64 = entries.some(([key]) => key === 'sendbase64')
+      if (videoSendModeEntry && !hasSendBase64) {
+        entries.push(['sendbase64', videoSendModeEntry[1] === 'base64'])
       }
     }
-    for (const [key, item] of Object.entries(patch)) reader.document.set(key, item)
+
+    if (name === 'cookies' && type === 'config') {
+      const bilibiliIdx = entries.findIndex(([key]) => key === 'bilibili')
+      if (bilibiliIdx !== -1) {
+        const cookie = asCookieString(entries[bilibiliIdx]?.[1])
+        const refreshIdx = entries.findIndex(([key]) => key === 'bilibiliRefreshToken')
+        const hasRefreshToken = refreshIdx !== -1
+        if (!cookie) {
+          if (hasRefreshToken && asCookieString(entries[refreshIdx]?.[1])) return false
+          entries[bilibiliIdx] = ['bilibili', '']
+          if (hasRefreshToken) entries[refreshIdx] = ['bilibiliRefreshToken', '']
+          else entries.push(['bilibiliRefreshToken', ''])
+        } else if (!hasRefreshToken && cookie !== asCookieString(reader.document.get('bilibili'))) {
+          entries.push(['bilibiliRefreshToken', ''])
+        }
+      }
+    }
+
+    try {
+      for (const [key, item] of entries) {
+        if (key.includes('.')) reader.document.setIn(key.split('.'), item)
+        else reader.document.set(key, item)
+      }
+    } catch (error: unknown) {
+      kkkLogger.error(`设置YAML配置失败 (${name}):`, error)
+      return false
+    }
+
     const success = reader.write()
     if (success) delete this.config[`${type}.${name}`]
     return success
@@ -812,13 +788,17 @@ export default new Proxy({} as ConfigService, {
   }
 })
 
-async function callLegacyLookup<TResult> (
-  receiver: unknown,
-  method: unknown,
-  id: string | undefined
-): Promise<TResult | undefined> {
-  if (typeof method !== 'function') return undefined
-  return await Reflect.apply(method, receiver, [id]) as TResult
+function flattenLeaves (value: Record<string, unknown>, prefix = ''): Array<[string, unknown]> {
+  const result: Array<[string, unknown]> = []
+  for (const [key, item] of Object.entries(value)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (isRecord(item) && Object.keys(item).length > 0) {
+      result.push(...flattenLeaves(item, path))
+    } else {
+      result.push([path, item])
+    }
+  }
+  return result
 }
 
 function isConfigName (value: string): value is ConfigName {

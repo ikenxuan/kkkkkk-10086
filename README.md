@@ -131,11 +131,12 @@ pnpm install
 - `beta` 只在 GitHub Releases 里标为 Pre-release，不推送到任何安装分支。
 - `#kkk更新` 只更新当前安装的分支；更新提醒默认也只看它，可在锅巴「额外提醒的渠道」里另外订阅其他分支。
 
-## WebUI（开发中）
+## WebUI
 
-WebUI 主要提供扩展页面，仅支持 [QQBot-Web-Adapter](https://gitcode.com/wind-trace/QQBot-Web-Adapter) 和 [guoba-plugin-next](https://github.com/cchanlan/guoba-plugin-next)，不替代旧版锅巴的配置入口。
-
-旧版 Guoba-Plugin 不注入 WebUI，继续使用锅巴原有的 Vue 配置组件；可配置项与 WebUI 同步，不要求照搬扩展页面。
+- **支持宿主**：仅支持 [QQBot-Web-Adapter](https://gitcode.com/wind-trace/QQBot-Web-Adapter) 与 [guoba-plugin-next](https://github.com/cchanlan/guoba-plugin-next)。旧版 Guoba-Plugin 继续保留原有 Vue 配置页面，设置项与 WebUI 同步维护。
+- **启用方式**：首次启用需重启 bot，重启后在宿主导航栏打开「kkk 配置」。
+- **两层鉴权**：先通过宿主自身登录，再在「kkk 配置」页使用 API 服务密钥（`app.yaml` 中的 `APIServerAuthKey`）登录。登录会话保持 7 天，bot 重启不掉线；修改或重新生成 `APIServerAuthKey` 后，所有已登录页面立即失效。
+- **鉴权边界**：锅巴二级密码不覆盖本页；QQBot 关闭登录（`login.enabled: false`）时宿主侧放行，但本页仍需输入 API 服务密钥。
 
 ## 开发说明 🛠️
 
@@ -162,7 +163,7 @@ pnpm install
 pnpm --dir ./plugins/kkkkkk-10086 check
 ```
 
-`pnpm check` 会依次执行代码风格检查（oxlint + eslint）、源码 / 模板 / 渲染契约 / 测试四套类型检查、完整构建、运行时依赖审计，最后跑单元测试（vitest）和契约测试（node --test）。开发期间如需持续编译，可运行：
+`pnpm check` 会依次执行代码风格检查（oxlint + eslint）、源码 / 模板 / 渲染契约 / 测试 / WebUI 类型检查、完整构建、运行时依赖审计，最后跑单元测试（vitest）和契约测试（node --test）。开发期间如需持续编译，可运行：
 
 ```bash
 pnpm --dir ./plugins/kkkkkk-10086 build:watch

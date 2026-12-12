@@ -15,6 +15,7 @@ amagi/node_modules/*
 test/
 .eslintrc
 /lib/
+/webadapter/kkk.html
 /.generated/
 /.artifacts/
 /.ktr/

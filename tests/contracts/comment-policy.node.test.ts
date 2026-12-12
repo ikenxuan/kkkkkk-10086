@@ -9,7 +9,7 @@ import { analyzeSource, auditCommentPolicy, historyCoverage, sameSyntax, type Au
 import { isExcluded, readWorkingSources } from '../helpers/source-files.ts'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
-const codeDirectories = new Set(['src', 'scripts', 'contracts', 'tests', 'ktr'])
+const codeDirectories = new Set(['src', 'scripts', 'contracts', 'tests', 'ktr', 'web', 'webadapter'])
 const codeExtensions = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
 const isCodeFile = (file: string): boolean => !isExcluded(file) && codeExtensions.has(extname(file)) &&
   (!file.includes('/') || codeDirectories.has(file.split('/')[0]))

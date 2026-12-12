@@ -8,7 +8,7 @@
  * 露出去等于把账号交出去；而 `/kkk/v1/stream`、`/kkk/v1/video` 与 `/kkk/ssr/video`
  * 下面那几条是发在聊天里给人点开看的预览页，加上鉴权反而用不了。
  */
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { RequestHandler } from 'express'
 import Config from '@/module/utils/config/Config'
 import { kkkLogger } from '@/module/utils/primitives/logger'
@@ -94,4 +94,77 @@ export const createApiAuthGuard = (): RequestHandler => (req, res, next) => {
   }
 
   next()
+}
+
+const WEB_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const WEB_SESSION_PREFIX = 'kkk-webui-session:'
+
+const signWebSession = (expiresAt: number, key: string): string =>
+  createHmac('sha256', key).update(`${WEB_SESSION_PREFIX}${expiresAt}`).digest('hex')
+
+/**
+ * 轮换 API 服务密钥并写回 `config/config/app.yaml`。
+ *
+ * 写盘失败时不改动 `fallbackKey`，确保既有密钥与会话令牌不受影响。
+ * @returns 写回成功时为 true
+ */
+export const rotateAPIServerAuthKey = (): boolean => {
+  const generated = generateAuthKey()
+  if (Config.modify('app', 'APIServerAuthKey', generated)) {
+    fallbackKey = ''
+    kkkLogger.mark('[API 服务] 已轮换鉴权密钥并写入 config/config/app.yaml')
+    return true
+  }
+  kkkLogger.warn('[API 服务] 轮换鉴权密钥写回 app.yaml 失败，保留原有密钥')
+  return false
+}
+
+/**
+ * 校验调用方提交的密钥是否与当前生效的 API 服务密钥一致。
+ *
+ * 当前无生效密钥时一律返回 false，与 `createApiAuthGuard` 保持同一安全口径。
+ * @param provided 调用方提交的密钥
+ * @returns 校验通过时为 true
+ */
+export const checkAPIServerAuthKey = (provided: string): boolean => {
+  const expected = resolveAPIServerAuthKey()
+  if (!expected || !provided) return false
+  return isSameKey(provided, expected)
+}
+
+/**
+ * 基于当前生效密钥签发 7 天有效期的无状态 WebUI 会话令牌。
+ *
+ * @returns 含令牌与过期时间戳（毫秒）的对象
+ * @throws 当前未配置有效 API 服务密钥时抛出错误
+ */
+export const issueWebSession = (): { token: string; expiresAt: number } => {
+  const key = resolveAPIServerAuthKey()
+  if (!key) throw new Error('API 服务未配置鉴权密钥，无法签发会话令牌')
+  const expiresAt = Date.now() + WEB_SESSION_TTL_MS
+  const sig = signWebSession(expiresAt, key)
+  return { token: `${expiresAt}.${sig}`, expiresAt }
+}
+
+/**
+ * 校验无状态 WebUI 会话令牌：格式、过期时间与基于当前密钥的 HMAC 签名须同时通过。
+ *
+ * @param token 待校验的令牌字符串
+ * @returns 有效时为 true
+ */
+export const verifyWebSession = (token: string): boolean => {
+  const key = resolveAPIServerAuthKey()
+  if (!key || !token) return false
+
+  const dotIndex = token.indexOf('.')
+  if (dotIndex <= 0 || dotIndex !== token.lastIndexOf('.')) return false
+
+  const expiresStr = token.slice(0, dotIndex)
+  const sig = token.slice(dotIndex + 1)
+  if (!/^\d+$/.test(expiresStr) || !sig) return false
+
+  const expiresAt = Number(expiresStr)
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false
+
+  return isSameKey(sig, signWebSession(expiresAt, key))
 }
