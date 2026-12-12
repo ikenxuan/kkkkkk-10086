@@ -32,6 +32,7 @@ export interface LikedSelection {
 }
 
 export type DouyinVideoCodec = 'h264' | 'h265' | 'av1'
+export type DouyinAudioCodec = 'copy' | 'aac-lc'
 export type DouyinVerticalMode = 'off' | 'standard' | 'force'
 export type DouyinDanmakuFontSize = 'small' | 'medium' | 'large'
 
@@ -80,6 +81,7 @@ export interface DouyinDanmakuOptions {
   fontName?: string
   removeSource?: boolean
   videoCodec?: DouyinVideoCodec
+  audioCodec?: DouyinAudioCodec
   danmakuFontSize?: DouyinDanmakuFontSize
   /** ASS / HTML / PNG 中间产物的目录，缺省优先取当前受管媒体目录、无受管作用域时回退 `DEFAULT_DANMAKU_TEMP_DIR`；自定义时也要在宿主根（ClientPath）之下，否则 runtime/puppeteer.ts 的 dealTpl 替身判越界返回 false，弹幕条截图随之被放弃 */
   tempDir?: string
@@ -150,6 +152,7 @@ export interface DouyinFfmpegPlanInput {
   scrollTime?: number
   verticalMode?: DouyinVerticalMode
   encoder?: string
+  audioCodec?: DouyinAudioCodec
 }
 
 export interface DouyinFfmpegPlan {
@@ -323,7 +326,8 @@ export async function burnDouyinDanmaku (
       overlays: result.overlays,
       scrollTime: options.scrollTime,
       verticalMode: options.verticalMode,
-      encoder
+      encoder,
+      audioCodec: options.audioCodec
     })
     temporaryFiles.push(...plan.tempFiles)
     if (plan.filterScriptPath && plan.filterComplex) {

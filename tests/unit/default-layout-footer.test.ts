@@ -437,7 +437,7 @@ describe('页脚缩放只在页脚行', () => {
     }
 
     expect(offenders).toEqual([])
-    expect({ files: files.size, ...counts }).toEqual({ files: 41, tags: 41, styleObjects: 15, styleOther: 0, classLiterals: 28, classOther: 0, spreads: 7 })
+    expect({ files: files.size, ...counts }).toEqual({ files: 41, tags: 41, styleObjects: 16, styleOther: 0, classLiterals: 28, classOther: 0, spreads: 7 })
   })
 
   it('DefaultLayout.tsx 里 transform / zoom 只写在页脚行的 style 上', () => {

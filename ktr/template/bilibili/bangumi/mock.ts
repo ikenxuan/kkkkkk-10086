@@ -202,3 +202,19 @@ export const bilibiliBangumiNoUpNoMaker: BangumiBilibiliData = {
   seasonID: 0,
   Staff: '脚本：桜井正明\n导演：ムトウユージ\n原作：臼井儀人'
 }
+
+// 制作行缺换行把下一职务粘在公司名末尾：截掉职务后缀后保留公司名
+export const bilibiliBangumiGluedStaffRole: BangumiBilibiliData = {
+  ...bilibiliBangumiNoUp,
+  Title: '犬夜叉',
+  seasonID: 1587,
+  Staff: '原作：高桥留美子\n监督：池田成\n制作：读卖电视台、SUNRISE舞台设定'
+}
+
+// 制作行剥离职务后缀后只剩空串：跳过该行，不渲染空制作标签
+export const bilibiliBangumiPureRoleMaker: BangumiBilibiliData = {
+  ...bilibiliBangumiNoUp,
+  Title: '犬夜叉（纯职务兜底）',
+  seasonID: 1587,
+  Staff: '原作：高桥留美子\n制作：舞台设定\n监督：池田成'
+}

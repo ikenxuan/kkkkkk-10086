@@ -1,4 +1,3 @@
-import convert from 'heic-convert'
 import {
   createEmojiNode,
   createMentionNode,
@@ -11,12 +10,13 @@ import {
   type RichTextMatcher
 } from '@kkk/richtext'
 import type { DouyinCommentsPayload, RawDouyinComment } from '@/module/platform/douyin/types'
-import { Config, Networks, baseHeaders } from '@/module/utils/index'
-import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { processDouyinImageUrl } from '@/module/platform/douyin/shared/work-images'
+import { Config } from '@/module/utils/index'
 import { firstUrl } from '@/module/utils/primitives/record'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import type { DouyinComment, DouyinSubComment, ExtraSearchText, RawTextExtra } from '@/module/utils/template-contracts'
+import { pickChromiumImageUrl } from '@/module/utils/template-contracts/image-url'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 /** 表情项 */
@@ -179,53 +179,20 @@ const buildDouyinRichText = async (
   return createRichTextDocument(nodes, { platform: 'douyin' })
 }
 
-/**
- * 单张评论图片的 HEIC 转 JPG（沿用本仓库既有的 heic-convert）。不抛：取不到或转不动就退回原图地址，探测失败多半是网络抖动，且 `heic-convert` 拿到非 HEIC 输入也会抛 TypeError。
- * 裸抛的代价是整批评论图一起没：调用点在 `for...of` 里，异常一穿透 `Render` 压根不执行，用户侧连一句提示都没有。
- */
-const processCommentImage = async (imageUrl: string | null | undefined): Promise<string | null> => {
-  if (!imageUrl) return null
-
-  try {
-    const headers = await new Networks({
-      url: imageUrl,
-      type: 'arraybuffer',
-      headers: { ...baseHeaders, Referer: 'https://www.douyin.com/', Cookie: '' },
-      // 只为读 content-type，失败就当非 HEIC 走下去；不重试：默认 3 秒 × 4 次 + 退避最坏 18 秒，而评论是串行探测的
-      headersTimeout: 8000,
-      maxRetries: 0
-    }).getHeaders()
-
-    if (headers['content-type'] !== 'image/heic') return imageUrl
-
-    const response = await new Networks({
-      url: imageUrl,
-      type: 'arraybuffer',
-      headers: { ...baseHeaders, Referer: 'https://www.douyin.com/', Cookie: '' }
-    }).request()
-
-    const jpegBuffer = await convert({
-      buffer: response.data as never,
-      format: 'JPEG'
-    })
-
-    return `data:image/jpeg;base64,${Buffer.from(jpegBuffer).toString('base64')}`
-  } catch (error: unknown) {
-    // 只记一句话：这条路上的 AxiosError 直接交给 logger 会把 ClientRequest / Agent 整棵对象树打出来，几百行噪声盖掉真正要看的东西
-    kkkLogger.warn(`[抖音] 评论配图处理失败，按原图渲染：${getErrorMessage(error)}`)
-    return imageUrl
-  }
-}
-
-const processCommentImages = async (images: RawDouyinComment['image_list']): Promise<string[]> => {
+const processCommentImages = async (
+  images: RawDouyinComment['image_list']
+): Promise<{ images: string[], livePhotos: boolean[] }> => {
   const processedImages: string[] = []
+  const livePhotos: boolean[] = []
   for (const image of images ?? []) {
-    const imageUrl = firstUrl(image.origin_url)
+    const imageUrl = pickChromiumImageUrl(image.origin_url?.url_list) ?? firstUrl(image.origin_url)
     if (!imageUrl) continue
-    const processedImage = await processCommentImage(imageUrl)
-    if (processedImage) processedImages.push(processedImage)
+    // 复用共享 HEIC 转换；探测或转码失败时退回原图地址，避免整批评论图丢失
+    const processedImage = (await processDouyinImageUrl(imageUrl)) || imageUrl
+    processedImages.push(processedImage)
+    livePhotos.push(Boolean(image.live_video))
   }
-  return processedImages
+  return { images: processedImages, livePhotos }
 }
 
 /** 把 data URL 换成宿主收得下的 base64:// 直链，其余原样 */
@@ -269,12 +236,14 @@ const fetchReplyComments = async (
     const replySearchTokens = extractSearchTokens(reply.text_extra, reply.text)
     const replyRichText = await buildDouyinRichText(reply.text, emojiData, replyUserintextlongid, replySearchTokens)
 
-    const replyImages = await processCommentImages(reply.image_list)
+    const { images: replyImages, livePhotos: replyLivePhotos } = await processCommentImages(reply.image_list)
     const replyStickerUrl = reply.sticker?.animate_url?.url_list?.[0]
 
     let replyImageList: string[] | null = null
+    let replyImageLivePhotos: boolean[] | undefined
     if (replyImages.length > 0) {
       replyImageList = replyImages
+      replyImageLivePhotos = replyLivePhotos.some(Boolean) ? replyLivePhotos : undefined
       imageUrls.push(...replyImages.map(toSendableImage))
     } else if (replyStickerUrl) {
       replyImageList = [replyStickerUrl]
@@ -284,13 +253,14 @@ const fetchReplyComments = async (
     replyComments.push({
       create_time: reply.create_time,
       nickname: reply.user.nickname ?? '',
-      userimageurl: firstUrl(reply.user.avatar_thumb),
+      userimageurl: pickChromiumImageUrl(reply.user.avatar_thumb?.url_list) ?? '',
       text: replyRichText,
       digg_count: reply.digg_count,
       ip_label: reply.ip_label ?? '未知',
       text_extra: reply.text_extra ?? [],
       label_text: reply.label_text ?? '',
       image_list: replyImageList,
+      imageLivePhotos: replyImageLivePhotos,
       cid: reply.cid ?? '',
       reply_to_reply_id: reply.reply_to_reply_id ?? '',
       reply_to_username: reply.reply_to_username ?? ''
@@ -322,7 +292,7 @@ export async function douyinComments (
     const searchTokens = extractSearchTokens(comment.text_extra, text)
     const richText = await buildDouyinRichText(text, emojidata, userintextlongid, searchTokens)
 
-    const processedImages = await processCommentImages(comment.image_list)
+    const { images: processedImages, livePhotos: commentImageLivePhotos } = await processCommentImages(comment.image_list)
 
     // 收集评论图片与表情包，供「评论图片收集」合并转发
     imageUrls.push(...processedImages.map(toSendableImage))
@@ -336,13 +306,14 @@ export async function douyinComments (
       cid: comment.cid,
       aweme_id: comment.aweme_id,
       nickname: comment.user.nickname ?? '',
-      userimageurl: firstUrl(comment.user.avatar_thumb),
+      userimageurl: pickChromiumImageUrl(comment.user.avatar_thumb?.url_list) ?? '',
       text: richText,
       digg_count: comment.digg_count,
       ip_label: comment.ip_label ?? '未知',
       // 时间戳原样透传（秒）：在这里格式化成「3分钟前」，模板拿到字符串再走 fromUnixTime 只会得到 Invalid Date
       create_time: comment.create_time,
       commentimage: processedImages.length > 0 ? processedImages : undefined,
+      commentImageLivePhotos: commentImageLivePhotos.some(Boolean) ? commentImageLivePhotos : undefined,
       label_type: comment.label_type ?? -1,
       sticker: sticker ?? undefined,
       status_label: comment.label_list?.[0]?.text ?? undefined,

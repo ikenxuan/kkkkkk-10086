@@ -159,6 +159,7 @@ export const uploadFile = async (
     }
   }
   await acquireManagedFile(sourcePath)
+  let transcodedPath: string | undefined
   try {
     let newFileSize = file.totalBytes
     const isActiveMessage = options?.active && options?.activeOption
@@ -178,6 +179,7 @@ export const uploadFile = async (
       const compressedPath = await mergeFile('压缩视频', {
         path: file.filepath,
         targetBitrate,
+        compatibleOutput: Boolean(options?.forceH264),
         resultPath: join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
       })
       file.filepath = String(compressedPath)
@@ -203,6 +205,21 @@ export const uploadFile = async (
         }
       } catch (error) {
         kkkLogger.warn(`压缩完成通知发送失败，继续上传视频: ${getErrorMessage(error)}`)
+      }
+    } else if (options?.forceH264 === true) {
+      const { transcodeVideoToH264 } = await import('@/module/utils/media/ffmpeg')
+      const candidatePath = join(Common.tempDri.video, `tmp_h264_${Date.now()}_${randomUUID()}.mp4`)
+      const transcoded = await transcodeVideoToH264(sourcePath, candidatePath, {
+        deadlineMs: options.deadlineMs,
+        signal: options.signal
+      })
+      if (transcoded) {
+        transcodedPath = candidatePath
+        file.filepath = candidatePath
+        await acquireManagedFile(candidatePath)
+        newFileSize = await Common.getVideoFileSize(candidatePath)
+      } else {
+        kkkLogger.warn(`ByteVC1 视频转码 H.264 失败，回退发送原视频: ${sourcePath}`)
       }
     }
 
@@ -233,78 +250,88 @@ export const uploadFile = async (
      * 结果不要写回 `options.useGroupFile`：仓库里没有任何地方在 uploadFile 返回后读这个字段
      * （调用点传的都是临时字面量对象），写回只会悄悄改写调用方的入参。
      */
-    const requiredByCaller = options?.useGroupFile === true
-    const preferredByConfig = Boolean(Config.upload?.usegroupfile) && newFileSize > (Config.upload?.groupfilevalue || 1536)
-    const useGroupFile = requiredByCaller || preferredByConfig
+    const sendCurrentFile = async (currentPath: string, currentSize: number): Promise<boolean> => {
+      const requiredByCaller = options?.useGroupFile === true
+      const preferredByConfig = Boolean(Config.upload?.usegroupfile) && currentSize > (Config.upload?.groupfilevalue || 1536)
+      const useGroupFile = requiredByCaller || preferredByConfig
 
-    let File
-    const useBase64Video = Config.upload.videoSendMode === 'base64' || Config.upload.sendbase64
-    if (useBase64Video && !useGroupFile) {
-      if (Common.canEncodeBase64((await fs.promises.stat(file.filepath)).size)) {
-        File = `base64://${fs.readFileSync(file.filepath).toString('base64')}`
-        kkkLogger.mark('已开启base64转换...')
-      } else {
-        File = `file://${file.filepath}`
-        kkkLogger.warn('视频 base64 编码将超过字符串长度上限，尝试使用本地文件路径')
-      }
-    } else {
-      File = useGroupFile ? file.filepath : `file://${file.filepath}`
-    }
-    const effectiveRemoveCache = resolveEffectiveRemoveCache()
-    const previewManager = [currentMediaCacheManager(), getCurrentCacheManager()].find(m => m?.isManaged(file.filepath)) ?? currentMediaCacheManager() ?? getCurrentCacheManager()
-    const preview = previewManager !== undefined
-      ? Common.registerVideoPreview(file.filepath, effectiveRemoveCache, undefined, previewManager)
-      : Common.registerVideoPreview(file.filepath, effectiveRemoveCache)
-    // 预览按随机令牌寻址，不在这里印出来就没人拿得到入口
-    if (Config.app.APIServer && preview) kkkLogger.mark(`临时预览地址：/kkk/ssr/video/${preview.token}`)
-
-    try {
-      const msgType = isActiveMessage ? '主动' : '被动'
-      const uploadType = useGroupFile ? '群文件' : '消息'
-      kkkLogger.mark(`${msgType}消息: ${newFileSize.toFixed(1)}MB 通过${uploadType}上传`)
-
-      const bot = isActiveMessage && options?.activeOption ? Bot?.[options.activeOption.uin] : e.bot
-      const target = isActiveMessage && options?.activeOption?.uin
-        ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
-        : toMessageTarget(e.isGroup ? e.group : e.friend)
-
-      if (useGroupFile) {
-        /**
-         * 发之前先确认群文件接口真的存在。
-         *
-         * 三条分支都不能写成可选链（`await target!.fs?.upload?.(File)`）：接口缺失时整句被
-         * 静默吞掉，紧接着照样 `return true` —— 文件没发出去，却向上报成功。
-         * ICQQ 的私聊必然踩中：icqq 里只有 Group 挂着群文件系统（lib/group.d.ts 的
-         * `readonly fs: Gfs`），Friend 上压根没有 fs 这个属性。
-         *
-         * 「通道不可用」必须如实报出来，让日志和返回值都能看见。
-         */
-        if (botAdapter === 'ICQQ') {
-          if (!target?.fs?.upload) return failGroupFileChannel(botAdapter, newFileSize)
-          await withVideoSend(bot, 'video-file', () => target.fs!.upload!(File))
-        } else if (['LagrangeCore', 'OneBotv11', 'Lagrange.OneBot'].includes(botAdapter)) {
-          if (!target?.sendFile) return failGroupFileChannel(botAdapter, newFileSize)
-          await withVideoSend(bot, 'video-file', () => target.sendFile!(File))
+      let File
+      const useBase64Video = Config.upload.videoSendMode === 'base64' || Config.upload.sendbase64
+      if (useBase64Video && !useGroupFile) {
+        if (Common.canEncodeBase64((await fs.promises.stat(currentPath)).size)) {
+          File = `base64://${fs.readFileSync(currentPath).toString('base64')}`
+          kkkLogger.mark('已开启base64转换...')
         } else {
-          if (!target?.sendMsg) return failGroupFileChannel(botAdapter, newFileSize)
-          await withVideoSend(bot, 'video-file', () => target.sendMsg!(segment.file(File)))
+          File = `file://${currentPath}`
+          kkkLogger.warn('视频 base64 编码将超过字符串长度上限，尝试使用本地文件路径')
         }
-        return true
       } else {
-        const status = await withVideoSend(bot, 'video', () => isActiveMessage
-          ? target?.sendMsg?.(segment.video(File) || videoUrl)
-          : e.reply!(segment.video(File) || videoUrl))
-        return wasMessageSent(status)
+        File = useGroupFile ? currentPath : `file://${currentPath}`
       }
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code
-      if (code === 'CACHE_CLOSED' || code === 'CACHE_CLAIMED' || code === 'CACHE_IDENTITY') throw error
-      if (options && options.active === false) {
-        await e.reply?.('视频文件上传失败' + JSON.stringify(error, null, 2))
+      const effectiveRemoveCache = resolveEffectiveRemoveCache()
+      const previewManager = [currentMediaCacheManager(), getCurrentCacheManager()].find(m => m?.isManaged(currentPath)) ?? currentMediaCacheManager() ?? getCurrentCacheManager()
+      const preview = previewManager !== undefined
+        ? Common.registerVideoPreview(currentPath, effectiveRemoveCache, undefined, previewManager)
+        : Common.registerVideoPreview(currentPath, effectiveRemoveCache)
+      // 预览按随机令牌寻址，不在这里印出来就没人拿得到入口
+      if (Config.app.APIServer && preview) kkkLogger.mark(`临时预览地址：/kkk/ssr/video/${preview.token}`)
+
+      try {
+        const msgType = isActiveMessage ? '主动' : '被动'
+        const uploadType = useGroupFile ? '群文件' : '消息'
+        kkkLogger.mark(`${msgType}消息: ${currentSize.toFixed(1)}MB 通过${uploadType}上传`)
+
+        const bot = isActiveMessage && options?.activeOption ? Bot?.[options.activeOption.uin] : e.bot
+        const target = isActiveMessage && options?.activeOption?.uin
+          ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
+          : toMessageTarget(e.isGroup ? e.group : e.friend)
+
+        if (useGroupFile) {
+          /**
+           * 发之前先确认群文件接口真的存在。
+           *
+           * 三条分支都不能写成可选链（`await target!.fs?.upload?.(File)`）：接口缺失时整句被
+           * 静默吞掉，紧接着照样 `return true` —— 文件没发出去，却向上报成功。
+           * ICQQ 的私聊必然踩中：icqq 里只有 Group 挂着群文件系统（lib/group.d.ts 的
+           * `readonly fs: Gfs`），Friend 上压根没有 fs 这个属性。
+           *
+           * 「通道不可用」必须如实报出来，让日志和返回值都能看见。
+           */
+          if (botAdapter === 'ICQQ') {
+            if (!target?.fs?.upload) return failGroupFileChannel(botAdapter, currentSize)
+            await withVideoSend(bot, 'video-file', () => target.fs!.upload!(File))
+          } else if (['LagrangeCore', 'OneBotv11', 'Lagrange.OneBot'].includes(botAdapter)) {
+            if (!target?.sendFile) return failGroupFileChannel(botAdapter, currentSize)
+            await withVideoSend(bot, 'video-file', () => target.sendFile!(File))
+          } else {
+            if (!target?.sendMsg) return failGroupFileChannel(botAdapter, currentSize)
+            await withVideoSend(bot, 'video-file', () => target.sendMsg!(segment.file(File)))
+          }
+          return true
+        } else {
+          const status = await withVideoSend(bot, 'video', () => isActiveMessage
+            ? target?.sendMsg?.(segment.video(File) || videoUrl)
+            : e.reply!(segment.video(File) || videoUrl))
+          return wasMessageSent(status)
+        }
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code
+        if (code === 'CACHE_CLOSED' || code === 'CACHE_CLAIMED' || code === 'CACHE_IDENTITY') throw error
+        if (options && options.active === false) {
+          await e.reply?.('视频文件上传失败' + JSON.stringify(error, null, 2))
+        }
+        kkkLogger.error('视频文件上传错误,' + String(error))
+        return false
       }
-      kkkLogger.error('视频文件上传错误,' + String(error))
-      return false
     }
+
+    const sent = await sendCurrentFile(file.filepath, newFileSize)
+    if (!sent && transcodedPath && file.filepath === transcodedPath) {
+      kkkLogger.warn(`转码后视频发送失败，回退尝试发送原视频: ${sourcePath}`)
+      file.filepath = sourcePath
+      return await sendCurrentFile(sourcePath, file.totalBytes)
+    }
+    return sent
   } finally {
     while (releaseHandles.length > 0) {
       const release = releaseHandles.pop()
@@ -312,7 +339,7 @@ export const uploadFile = async (
     }
     // 用 if 而不是 `a && b && c` 链：宿主的 logger.info 落到 log4js 的 `Logger.prototype[levelMethod]`，那个函数没有 return，&& 链会在第二项短路、后面的 setTimeout 从来没注册过 —— removeCache 默认是 true，而普通解析路径（downloadVideo -> uploadFile）的缓存视频就靠这一处删，于是只增不减
     if (resolveEffectiveRemoveCache()) {
-      for (const filepath of new Set([sourcePath, file.filepath])) {
+      for (const filepath of new Set([sourcePath, file.filepath, ...(transcodedPath ? [transcodedPath] : [])])) {
         if (
           currentMediaCacheManager()?.isManaged(filepath) ||
           getCurrentCacheManager()?.isManaged(filepath) ||
@@ -431,7 +458,7 @@ export const downloadVideo = async (
    */
   const remoteUrlRequestedByUser = Config.upload.videoSendMode === 'url'
   const blockedBySize = !remoteUrlRequestedByUser && isRemoteVideoTooLargeForUrlSend(parseFloat(fileSizeInMB))
-  const canSendRemoteVideo = downloadOpt.video_url && !uploadOpt?.forceLocal && !Config.upload.compress && !blockedBySize && (botAdapter === 'QQBot' || remoteUrlRequestedByUser)
+  const canSendRemoteVideo = downloadOpt.video_url && !uploadOpt?.forceLocal && !uploadOpt?.forceH264 && !Config.upload.compress && !blockedBySize && (botAdapter === 'QQBot' || remoteUrlRequestedByUser)
 
   if (blockedBySize) {
     kkkLogger.mark(`视频大小 (${fileSizeInMB} MB) 超出 ${botAdapter} 消息段上限，跳过URL直发，改走下载上传`)

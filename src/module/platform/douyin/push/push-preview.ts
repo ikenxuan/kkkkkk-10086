@@ -2,8 +2,9 @@ import { Base, Common, Config, Render } from '@/module/utils/index'
 import { getDouyinID } from '@/module/platform/douyin/getid'
 import { buildDouyinLivePayload } from '@/module/platform/douyin/shared/live'
 import { buildDouyinWorkShareUrl, toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'
+import { resolveDouyinWorkCoverUrl } from '@/module/platform/douyin/shared/work-images'
 import type { DouyinLiveItem, DouyinRoomData } from '@/module/platform/douyin/types'
-import { getDouyinWorkCoverUrl, type DouyinAweme } from '@/module/platform/douyin/work-type'
+import type { DouyinAweme } from '@/module/platform/douyin/work-type'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { isParseUnresolved } from '@/module/utils/parse/parse-outcome'
 
@@ -120,7 +121,7 @@ export class DouyinPushPreview extends Base {
     const user = getUser(userInfo)
 
     const image = await Render('douyin/dynamic', {
-      image_url: getDouyinWorkCoverUrl(aweme),
+      image_url: await resolveDouyinWorkCoverUrl(aweme),
       desc: aweme.desc || '该作品没有描述',
       dianzan: Common.count(aweme.statistics?.digg_count),
       pinglun: Common.count(aweme.statistics?.comment_count),
@@ -169,7 +170,7 @@ export class DouyinPushPreview extends Base {
     }
     const author = getUser(authorInfo)
     const image = await Render('douyin/dynamic', {
-      image_url: getDouyinWorkCoverUrl(aweme),
+      image_url: await resolveDouyinWorkCoverUrl(aweme),
       desc: aweme.desc || '该作品没有描述',
       dianzan: Common.count(aweme.statistics?.digg_count),
       pinglun: Common.count(aweme.statistics?.comment_count),

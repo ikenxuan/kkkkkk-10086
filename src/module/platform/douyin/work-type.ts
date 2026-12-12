@@ -1,4 +1,5 @@
 import { isRecord } from '@/module/utils/primitives/record'
+import { pickChromiumImageUrl } from '@/module/utils/template-contracts/image-url'
 /** 抖音作品中被类型判定读取的字段 */
 export interface DouyinAweme {
   aweme_type?: number
@@ -50,36 +51,14 @@ export const isDouyinVideo = (aweme: DouyinAweme | undefined): boolean => !isDou
 export const isDouyinImage = (aweme: DouyinAweme | undefined): boolean =>
   !isDouyinArticle(aweme) && !isDouyinVideo(aweme) && (aweme?.images?.length ?? 0) > 0
 
-const isHeicOrHeifUrl = (url: string): boolean => {
-  let decoded = url
-  try {
-    decoded = decodeURIComponent(url)
-  } catch {
-    decoded = url
-  }
-  if (/^data:image\/hei[cf](?:;|,)/i.test(decoded)) return true
-  try {
-    const parsed = new URL(decoded, 'https://douyin-image.invalid')
-    if (/\.hei[cf]$/i.test(parsed.pathname)) return true
-    for (const [key, value] of parsed.searchParams) {
-      if (/^(?:fmt|format|image[_-]?format|file[_-]?format|type|image[_-]?type|mime(?:[_-]?type)?|content[_-]?type)$/i.test(key) &&
-        /^hei[cf]$|^image\/(?:x-)?hei[cf](?:\s*;|$)|\.hei[cf]$/i.test(value.trim())) return true
-    }
-    return false
-  } catch {
-    return /\.hei[cf]$/i.test(decoded)
-  }
-}
-
 export const getDouyinArticleCoverUrl = (aweme: DouyinAweme | undefined): string => {
   for (const text of [aweme?.article_info?.fe_data, aweme?.article_info?.article_content]) {
     const data = parseJsonSafely<unknown>(text)
     if (!isRecord(data) || !isRecord(data.head_poster_list)) continue
     const urls = data.head_poster_list.url_list
     if (!Array.isArray(urls)) continue
-    for (const url of urls) {
-      if (typeof url === 'string' && url.trim() && !isHeicOrHeifUrl(url)) return url
-    }
+    const match = pickChromiumImageUrl(urls)
+    if (match) return match
   }
   return ''
 }
@@ -91,38 +70,46 @@ export const getDouyinArticleCoverUrl = (aweme: DouyinAweme | undefined): string
  */
 const LOW_RES_COVER_PATTERN = /~tplv-[^/?]*(?:270p|360p|480p|540p)/i
 
-export const getDouyinWorkCoverUrl = (aweme: DouyinAweme | undefined): string => {
+/** 获取作品封面候选 URL，按各类作品既有封面优先级排序（非低清模板优先）。 */
+export const getWorkCoverCandidates = (aweme: DouyinAweme | undefined): string[] => {
+  const nonEmpty = (urls: Array<string | undefined>): string[] =>
+    urls.filter((url): url is string => typeof url === 'string' && url.trim().length > 0)
+
   if (isDouyinVideo(aweme)) {
-    // 旧实现直接取第一个字段的 url_list[0]，命中 cover_original_scale 的降质模板时就把糊图当封面。
-    const candidates = [
+    const candidates = nonEmpty([
       aweme?.video?.animated_cover,
       aweme?.video?.dynamic_cover,
       aweme?.video?.cover_original_scale,
       aweme?.video?.cover,
       aweme?.video?.origin_cover
-    ].flatMap(field => field?.url_list ?? [])
-    return candidates.find(url => !LOW_RES_COVER_PATTERN.test(url)) ?? candidates[0] ?? ''
+    ].flatMap(field => field?.url_list ?? []))
+    return [
+      ...candidates.filter(url => !LOW_RES_COVER_PATTERN.test(url)),
+      ...candidates.filter(url => LOW_RES_COVER_PATTERN.test(url))
+    ]
   }
 
   if (isDouyinImage(aweme)) {
-    return aweme?.images?.[0]?.url_list?.[2] ||
-      aweme?.images?.[0]?.url_list?.[1] ||
-      aweme?.images?.[0]?.url_list?.[0] ||
-      ''
+    const urlList = aweme?.images?.[0]?.url_list ?? []
+    return nonEmpty([urlList[2], urlList[1], urlList[0], ...urlList.slice(3)])
   }
 
   if (isDouyinArticle(aweme)) {
     const feData = parseJsonSafely<ArticleFeData>(aweme?.article_info?.fe_data)
     const content = parseJsonSafely<ArticleContent>(aweme?.article_info?.article_content)
-    return feData?.image_list?.[0]?.url_list?.[0] ||
-      feData?.image_list?.[0]?.url ||
-      content?.head_poster_list?.url_list?.[0] ||
-      aweme?.video?.cover?.url_list?.[0] ||
-      ''
+    return nonEmpty([
+      ...(feData?.image_list?.[0]?.url_list ?? []),
+      feData?.image_list?.[0]?.url,
+      ...(content?.head_poster_list?.url_list ?? []),
+      ...(aweme?.video?.cover?.url_list ?? [])
+    ])
   }
 
-  return ''
+  return []
 }
+
+export const getDouyinWorkCoverUrl = (aweme: DouyinAweme | undefined): string =>
+  pickChromiumImageUrl(getWorkCoverCandidates(aweme)) ?? ''
 
 /** 图集里的单张实况图，取视频地址时读到的字段 */
 export interface DouyinLiveImageVideo {
@@ -167,11 +154,18 @@ export const normalizeArticleImages = (imageList: unknown[] | undefined) => {
     typeof record[key] === 'string' ? record[key] as string : ''
   return (Array.isArray(imageList) ? imageList : [])
     .filter(isRecord)
-    .map(record => ({
-      ai_high_image_url: pick(record, 'ai_high_image_url'),
-      high_image_url: pick(record, 'high_image_url'),
-      markdown_url: pick(record, 'markdown_url'),
-      origin_image_url: pick(record, 'origin_image_url')
-    }))
+    .map(record => {
+      const aiHigh = pick(record, 'ai_high_image_url')
+      const high = pick(record, 'high_image_url')
+      const origin = pick(record, 'origin_image_url')
+      const markdown = pick(record, 'markdown_url')
+      const fallback = pickChromiumImageUrl(aiHigh, high, origin, markdown) ?? ''
+      return {
+        ai_high_image_url: pickChromiumImageUrl(aiHigh) ?? (aiHigh ? fallback : ''),
+        high_image_url: pickChromiumImageUrl(high) ?? (high ? fallback : ''),
+        markdown_url: markdown,
+        origin_image_url: pickChromiumImageUrl(origin) ?? (origin ? fallback : '')
+      }
+    })
     .filter(image => image.markdown_url)
 }

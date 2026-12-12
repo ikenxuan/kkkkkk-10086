@@ -157,6 +157,7 @@ vi.mock('../../src/module/platform/douyin/parse/emoji-res', async (importOrigina
 }))
 vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => 'https://example.com/cover.jpg'),
+  getWorkCoverCandidates: vi.fn(() => ['https://example.com/cover.jpg']),
   isDouyinArticle: vi.fn(() => false),
   isDouyinVideo: vi.fn(() => true),
   normalizeArticleImages: vi.fn(() => []),

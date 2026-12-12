@@ -3,6 +3,7 @@ import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { type ParseAttempt, parseSucceeded } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { getSentMessageIds } from '@/module/utils/primitives/send-result'
+import { pickChromiumImageUrl } from '@/module/utils/template-contracts/image-url'
 import {
   buildEpisodeKeyboardRows,
   buildEpisodeSelectionText,
@@ -11,6 +12,7 @@ import {
   EPISODE_SELECTION_TTL_SECONDS,
   episodeSelectionOwner,
   episodeSelectionScope,
+  notifyEpisodeSelectionTimeout,
   resolveSelectionMode,
   type EpisodeSelectionEventIds,
   type EpisodeSelectionMode,
@@ -44,20 +46,20 @@ export const buildDouyinMixPayload = (awemeList: NonNullable<DouyinMixResponse['
     // 末尾的话题标签对选集没用
     title: aweme.desc.replace(/#\S+/g, '').trim(),
     duration: aweme.video.duration,
-    cover: aweme.video.cover?.url_list?.[0] ?? '',
-    originCover: aweme.video.origin_cover?.url_list?.[0] ?? ''
+    cover: pickChromiumImageUrl(aweme.video.cover?.url_list) ?? '',
+    originCover: pickChromiumImageUrl(aweme.video.origin_cover?.url_list) ?? ''
   })).sort((a, b) => b.episode - a.episode)
   return {
     kind: isPlaylet ? 'playlet' as const : 'collection' as const,
     mix_name: mixInfo.mix_name,
-    image_url: mixInfo.cover_url.url_list[0] ?? '',
+    image_url: pickChromiumImageUrl(mixInfo.cover_url.url_list) ?? '',
     // 短剧每集文案都是同一段剧情简介；普通合集每集文案就是各自的标题，没有合集级简介
     desc: isPlaylet ? (episodes[0]?.title ?? '') : '',
     total_episode: isPlaylet ? total : mixInfo.statis.updated_to_episode,
     updated_to_episode: mixInfo.statis.updated_to_episode,
     author: {
       nickname: author.nickname,
-      avatar: author.avatar_thumb.url_list[0] ?? '',
+      avatar: pickChromiumImageUrl(author.avatar_thumb.url_list) ?? '',
       short_id: author.unique_id === '' ? author.short_id : author.unique_id,
       follower_count: author.follower_count,
       verified: !!author.custom_verify || !!author.enterprise_verify_reason
@@ -100,8 +102,9 @@ export const runDouyinMixWork = async (
     kkkLogger.warn(`[抖音合集] ${data.mix_id} 翻页中途失败，只拿到 ${response.data.aweme_list?.length ?? 0} 集：kind=${incomplete.kind} code=${incomplete.code} ${incomplete.message}`)
   }
   const mode = resolveSelectionMode(io.botadapter, io.e)
+  const isGroup = Boolean(io.e.isGroup || io.e.group_id)
   const payload = buildDouyinMixPayload(response.data.aweme_list ?? [], mode)
-  // 下面两个闭包不许提 response：同作用域闭包共享上下文，提了整份原始 aweme_list 就跟着会话活到过期
+  // 下面闭包不许提 response：同作用域闭包共享上下文，提了整份原始 aweme_list 就跟着会话活到过期
   const session = createEpisodeSession({
     scope: episodeSelectionScope(io.e),
     platform: 'douyin-mix',
@@ -116,7 +119,8 @@ export const runDouyinMixWork = async (
       ? { episode: item.episode, target: item.aweme_id }
       : { episode: item.episode, target: item.aweme_id, label: item.title }),
     renderPage: page => Render('douyin/mix', { ...payload, posterPage: page }),
-    compose: (poster, page, s) => io.mkMsg([...poster, buildEpisodeSelectionText(s, page)], mode === 'button' ? buildEpisodeKeyboardRows(s, page) : [])
+    compose: (poster, page, s) => io.mkMsg([...poster, buildEpisodeSelectionText(s, page)], mode === 'button' ? buildEpisodeKeyboardRows(s, page) : []),
+    onTimeout: s => notifyEpisodeSelectionTimeout(io.send, s, isGroup)
   })
   const sentAt = Date.now()
   const res = await io.send(await session.buildReply(1))

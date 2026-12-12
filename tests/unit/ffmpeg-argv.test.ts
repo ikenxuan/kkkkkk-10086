@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +16,15 @@ globalThis.logger = {
   warn: vi.fn()
 } as unknown as typeof logger
 
-const { ffmpeg, ffprobe, durationProbeArgs } = await import('../../src/module/utils/media/ffmpeg')
+const {
+  ffmpeg,
+  ffprobe,
+  durationProbeArgs,
+  normalizeCompressionOptions,
+  DEFAULT_H264_TRANSCODE_TIMEOUT_MS,
+  buildTranscodeH264Args,
+  transcodeVideoToH264
+} = await import('../../src/module/utils/media/ffmpeg')
 
 /**
  * 一个假的「ffmpeg」：把收到的 argv 原样打成 JSON。
@@ -227,5 +235,60 @@ describe('exec 的错误序列化（诊断日志）', () => {
 
     expect(String(info.message)).toContain('[91m')
     expect(info.code).toBe(4)
+  })
+})
+
+describe('SYNC-02 compatibleOutput 与 transcodeVideoToH264 (S06/S07)', () => {
+  it('normalizeCompressionOptions 保留 compatibleOutput 并默认 false', () => {
+    expect(normalizeCompressionOptions({
+      path: 'in.mp4',
+      resultPath: 'out.mp4',
+      targetBitrate: 1000
+    }).compatibleOutput).toBe(false)
+
+    expect(normalizeCompressionOptions({
+      path: 'in.mp4',
+      resultPath: 'out.mp4',
+      targetBitrate: 1000,
+      compatibleOutput: true
+    }).compatibleOutput).toBe(true)
+  })
+
+  it('buildTranscodeH264Args 包含兼容编码参数与自适应 threads', () => {
+    const args = buildTranscodeH264Args('/in/a.mp4', '/out/b.mp4', 2)
+    expect(args).toEqual([
+      '-y',
+      '-i', '/in/a.mp4',
+      '-map', '0:v:0',
+      '-map', '0:a?',
+      '-c:v', 'libx264',
+      '-preset', 'medium',
+      '-crf', '23',
+      '-pix_fmt', 'yuv420p',
+      '-tag:v', 'avc1',
+      '-threads', '2',
+      '-c:a', 'aac',
+      '-profile:a', 'aac_low',
+      '-b:a', '128k',
+      '-movflags', '+faststart',
+      '/out/b.mp4'
+    ])
+    expect(DEFAULT_H264_TRANSCODE_TIMEOUT_MS).toBe(180_000)
+  })
+
+  it('transcodeVideoToH264 在 deadlineMs 已过期、外部取消或非 0 退出时返回 false 并清理半成品', async () => {
+    const out = join(workDirectory, 'expired-out.mp4')
+    writeFileSync(out, 'stale')
+    expect(await transcodeVideoToH264('in.mp4', out, { deadlineMs: Date.now() - 10 })).toBe(false)
+    expect(existsSync(out)).toBe(false)
+
+    const controller = new AbortController()
+    controller.abort()
+    expect(await transcodeVideoToH264('in.mp4', out, { signal: controller.signal })).toBe(false)
+
+    // process.execPath 收到未知参数 -y 会以非 0 退出，验证非 0 退出同样删除 outputPath 并返回 false
+    writeFileSync(out, 'partial-on-fail')
+    expect(await transcodeVideoToH264('in.mp4', out, { timeoutMs: 5000 })).toBe(false)
+    expect(existsSync(out)).toBe(false)
   })
 })

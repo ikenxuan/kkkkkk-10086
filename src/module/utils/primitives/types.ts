@@ -38,6 +38,9 @@ export interface UploadFileOptions {
     group_id: string
   }
   forceLocal?: boolean
+  forceH264?: boolean
+  deadlineMs?: number
+  signal?: AbortSignal
 }
 
 export interface UploadFileDependencies {

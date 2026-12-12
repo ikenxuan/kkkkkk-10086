@@ -14,6 +14,15 @@ const svgProps = (size: number | undefined, { weight: _weight, ...props }: Omit<
   ...props
 })
 
+/** 抖音实况图标：复用图文作品模板中的实况图片标志。 */
+export const DouyinLivePhotoIcon = ({ size = 28, ...props }: IconProps) => (
+  <svg viewBox="0 0 100 100" {...svgProps(size, props)}>
+    <circle cx="50" cy="50" r="37" stroke="currentColor" strokeWidth="6" strokeDasharray="2 9" strokeLinecap="round" />
+    <circle cx="50" cy="50" r="25" stroke="currentColor" strokeWidth="6" />
+    <circle cx="50" cy="50" r="10" fill="currentColor" />
+  </svg>
+)
+
 /** 抖音官方点赞图标，提取自 packages/template/icon.html。 */
 export const DouyinLikeIcon = ({ size = 36, ...props }: IconProps) => (
   <svg viewBox="0 0 891 816" {...svgProps(size, props)}>

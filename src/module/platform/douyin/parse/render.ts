@@ -30,9 +30,9 @@ import type { ImageMessage } from '@/module/utils/render/image-payload'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { buildDouyinResolutionInfo, type DouyinBitRateItem, isDouyinHdrStream } from '@/module/platform/douyin/shared/video-quality'
+import { resolveDouyinWorkCoverUrl } from '@/module/platform/douyin/shared/work-images'
 import {
   getDouyinArticleCoverUrl,
-  getDouyinWorkCoverUrl,
   isDouyinArticle,
   isDouyinImage,
   isDouyinVideo,
@@ -550,7 +550,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
     return images || []
   }
 
-  const coverUrl = getDouyinWorkCoverUrl(aweme)
+  const coverUrl = await resolveDouyinWorkCoverUrl(aweme)
   if (isDouyinVideo(aweme)) {
     const rawDesc: string = Detail_Data.desc ?? ''
     // 视频作品把整段描述放在 title 上、desc 留空：模板里 title 是大字标题、desc 是副文本，抖音视频只有一段 desc，塞进 title 才是上游的排版意图

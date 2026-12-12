@@ -7,7 +7,8 @@ import {
   type ExecFileException,
   type ExecFileOptions
 } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { rm, stat } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 export interface FFmpegExecResult {
@@ -47,6 +48,7 @@ export interface CompressionOptions extends BaseFFmpegOptions {
   maxRate?: number
   bufSize?: number
   crf?: number
+  compatibleOutput?: boolean
 }
 
 export interface NormalizedCompressionOptions extends BaseFFmpegOptions {
@@ -54,6 +56,7 @@ export interface NormalizedCompressionOptions extends BaseFFmpegOptions {
   maxRate: number
   bufSize: number
   crf: number
+  compatibleOutput: boolean
 }
 
 export interface LoopVideoContext {
@@ -96,7 +99,8 @@ export const normalizeCompressionOptions = (
     targetBitrate: options.targetBitrate,
     maxRate: options.maxRate ?? options.targetBitrate * 1.5,
     bufSize: options.bufSize ?? options.targetBitrate * 2,
-    crf: options.crf ?? 35
+    crf: options.crf ?? 35,
+    compatibleOutput: Boolean(options.compatibleOutput)
   }
 }
 
@@ -198,9 +202,23 @@ class FFmpeg {
       }
       case '压缩视频': {
         const normalized = normalizeCompressionOptions(opt)
+        const compatibilityArgs: string[] = []
+        if (normalized.compatibleOutput) {
+          compatibilityArgs.push(
+            '-map', '0:v:0',
+            '-map', '0:a?',
+            '-pix_fmt', 'yuv420p',
+            '-tag:v', 'avc1',
+            '-c:a', 'aac',
+            '-profile:a', 'aac_low',
+            '-b:a', '128k',
+            '-movflags', '+faststart'
+          )
+        }
         const result = await ffmpeg([
           '-y',
           '-i', normalized.path,
+          ...compatibilityArgs,
           '-b:v', `${normalized.targetBitrate}k`,
           '-maxrate', `${normalized.maxRate}k`,
           '-bufsize', `${normalized.bufSize}k`,
@@ -723,6 +741,103 @@ export const recordLiveStream = async (
 
   kkkLogger.error(`${operation}失败：${outputPath} 没有任何内容`, result)
   return { success: false, filePath: outputPath, durationMs, bytes }
+}
+
+/** 未传 `deadlineMs`（如定时推送）时的 H.264 兼容性转码独立超时上限（毫秒） */
+export const DEFAULT_H264_TRANSCODE_TIMEOUT_MS = 180_000
+
+export interface TranscodeH264Options {
+  /** 截止时刻（毫秒时间戳）；传入时按剩余预算定时终止 ffmpeg */
+  deadlineMs?: number
+  /** 外部取消信号 */
+  signal?: AbortSignal
+  /** 未传 `deadlineMs` 时的独立超时上限（毫秒），默认 `DEFAULT_H264_TRANSCODE_TIMEOUT_MS` */
+  timeoutMs?: number
+  /** 可选覆盖 `-threads`（测试用） */
+  threads?: number
+}
+
+const adaptiveTranscodeThreads = (): number => {
+  const cores = availableParallelism()
+  return cores <= 2 ? 1 : Math.min(4, cores - 1)
+}
+
+/**
+ * 构造 H.264/AAC-LC 兼容性转码的 ffmpeg 参数数组（不改变分辨率）。
+ * @param inputPath 输入视频路径
+ * @param outputPath 输出视频路径
+ * @param threads 编码线程数，缺省按本机可用核心数自适应取值
+ * @returns ffmpeg 参数数组
+ */
+export const buildTranscodeH264Args = (
+  inputPath: string,
+  outputPath: string,
+  threads: number = adaptiveTranscodeThreads()
+): string[] => [
+  '-y',
+  '-i', inputPath,
+  '-map', '0:v:0',
+  '-map', '0:a?',
+  '-c:v', 'libx264',
+  '-preset', 'medium',
+  '-crf', '23',
+  '-pix_fmt', 'yuv420p',
+  '-tag:v', 'avc1',
+  '-threads', String(Math.max(1, Math.floor(threads))),
+  '-c:a', 'aac',
+  '-profile:a', 'aac_low',
+  '-b:a', '128k',
+  '-movflags', '+faststart',
+  outputPath
+]
+
+/**
+ * 将视频转为高兼容性 H.264/AAC-LC（不改变画面尺寸），受预算截止线或独立默认超时保护。
+ * @param inputPath 输入视频路径
+ * @param outputPath 输出视频路径
+ * @param options 截止线、取消信号与超时配置
+ * @returns 转码成功返回 true；超时、取消、非 0 退出或异常时清理未完成输出并返回 false
+ */
+export const transcodeVideoToH264 = async (
+  inputPath: string,
+  outputPath: string,
+  options: TranscodeH264Options = {}
+): Promise<boolean> => {
+  if (options.signal?.aborted) return false
+
+  const effectiveTimeoutMs = options.deadlineMs !== undefined
+    ? options.deadlineMs - Date.now()
+    : (options.timeoutMs ?? DEFAULT_H264_TRANSCODE_TIMEOUT_MS)
+
+  if (effectiveTimeoutMs <= 0) {
+    kkkLogger.warn(`视频兼容性转码跳过（剩余时间预算不足），保留原文件: ${inputPath}`)
+    await rm(outputPath, { force: true }).catch(() => {})
+    return false
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs)
+  timer.unref?.()
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+
+  try {
+    const result = await ffmpeg(buildTranscodeH264Args(inputPath, outputPath, options.threads), {
+      signal,
+      timeout: 0
+    })
+    if (result.status && !signal.aborted) {
+      kkkLogger.debug(`视频兼容性转码成功: ${outputPath}`)
+      return true
+    }
+    kkkLogger.warn(`视频兼容性转码失败，保留原文件: ${inputPath}`, result)
+  } catch (error) {
+    kkkLogger.warn(`视频兼容性转码异常，保留原文件: ${inputPath}`, error)
+  } finally {
+    clearTimeout(timer)
+  }
+
+  await rm(outputPath, { force: true }).catch(() => {})
+  return false
 }
 
 /**

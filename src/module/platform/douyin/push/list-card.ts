@@ -1,4 +1,5 @@
 import { Common } from '@/module/utils/index'
+import { pickChromiumImageUrl } from '@/module/utils/template-contracts/image-url'
 
 /**
  * 喜欢 / 推荐列表两张推送卡片的数据构造，照搬上游 `karin-plugin-kkk` 的 `renderFavoriteImage` / `renderRecommendImage`。语义是「甲喜欢/推荐了乙的作品」：订阅者甲在 `Detail_Data.source_user_info`，作品作者乙在 `user_info`，与上游命名正好相反（上游 `user_info` 是订阅者、`author_user_info` 是作者）。
@@ -29,7 +30,8 @@ const listCardDouyinId = (user: DouyinListCardUser | undefined): string =>
 /** 头像：`url_list` 是直链，只有 `uri` 时才拼 CDN 前缀（同 `live.ts` 的 `liveAvatarUrl`）；上游一律 `cdnAvatar(uri)`，但作者对象常只有 `avatar_thumb.url_list`，拿 uri 拼会得到空路径 */
 const listCardAvatar = (user: DouyinListCardUser | undefined): string => {
   for (const avatar of [user?.avatar_larger, user?.avatar_thumb]) {
-    if (avatar?.url_list?.[0]) return avatar.url_list[0]
+    const direct = pickChromiumImageUrl(avatar?.url_list)
+    if (direct) return direct
     if (avatar?.uri) return `https://p3-pc.douyinpic.com/aweme/1080x1080/${avatar.uri}`
   }
   return ''

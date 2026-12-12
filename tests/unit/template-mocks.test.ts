@@ -327,7 +327,7 @@ const renderSourceTemplate = async (
 }
 
 const articleBodyOf = (html: string) => {
-  const body = html.match(/<section class="mt-12 select-text">([\s\S]*?)<\/section>/)?.[1]
+  const body = html.match(/<section class="mt-20 select-text">([\s\S]*?)<\/section>/)?.[1]
   if (body === undefined) throw new Error('未定位到文章正文 section')
   return body
 }
@@ -520,8 +520,8 @@ describe('A2 文章与 dynamic 模板消费', () => {
     const original = structuredClone(data)
     const html = await renderSourceTemplate('douyin/article-work', data)
     const body = articleBodyOf(html)
-    const backgrounds = imageTagsOf(html, '').filter((tag) => tag.includes('blur-[120px]'))
-    expect(backgrounds).toEqual(expected ? [expect.stringContaining(`src="${expected}"`)] : [])
+    const covers = imageTagsOf(html, '文章封面')
+    expect(covers).toEqual(expected ? [expect.stringContaining(`src="${expected}"`)] : [])
     expect(html).toMatch(/<h1\b[^>]*>文章封面与正文<\/h1>/)
     expect(visibleTextOf(body)).toContain('图前文字')
     expect(visibleTextOf(body)).toContain('图后文字')
@@ -556,7 +556,7 @@ describe('A2 文章与 dynamic 模板消费', () => {
       cover_url: ''
     }
     const html = await renderSourceTemplate('douyin/article-work', data)
-    expect(imageTagsOf(html, '').filter((tag) => tag.includes('blur-[120px]'))).toEqual([
+    expect(imageTagsOf(html, '文章封面')).toEqual([
       expect.stringContaining(`src="${expected}"`)
     ])
     expect(imageTagsOf(articleBodyOf(html), '正文首图')).toEqual([expect.stringContaining(`src="${expected}"`)])
@@ -782,14 +782,14 @@ describe.each(['light', 'dark'] as const)('B1 评论源模板 %s', (mode) => {
     const sources = imageTagsOf(html, '评论图片').map((tag) => tag.match(/\ssrc="([^"]*)"/)?.[1])
     expect(sources).toEqual(expected)
     expect(html).not.toMatch(/<img\b[^>]*\ssrc=""/)
-    const mainImageBlocks = html.match(/<div class="my-6 overflow-hidden shadow-sm rounded-2xl max-w-200">[\s\S]*?<\/div>/g) ?? []
+    const mainImageBlocks = html.match(/<div class="relative overflow-hidden my-6 shadow-sm rounded-2xl max-w-200">[\s\S]*?<\/div>/g) ?? []
     expect(mainImageBlocks).toHaveLength(mainBlocks)
     for (const block of mainImageBlocks) {
       expect(imageTagsOf(block, '评论图片')).toEqual([
         expect.stringContaining('class="object-contain w-full h-auto rounded-2xl"')
       ])
     }
-    expect(html.match(/<div class="my-4 overflow-hidden shadow-sm rounded-xl max-w-150">/g) ?? []).toHaveLength(replyBlocks)
+    expect(html.match(/<div class="relative overflow-hidden my-4 shadow-sm rounded-xl max-w-150">/g) ?? []).toHaveLength(replyBlocks)
     expect(visibleTextOf(html)).toMatch(/回退主评正文.*回退回复正文.*后续楼层正文/)
   })
 })

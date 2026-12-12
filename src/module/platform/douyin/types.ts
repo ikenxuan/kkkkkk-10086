@@ -35,14 +35,17 @@ export interface PlayAddress extends UrlResource {
   /** 该码率下的实际宽高，评论图页头的「分辨率」用这两个字段 */
   width?: number
   height?: number
+  url_key?: string
 }
 
 export interface DyVideo {
   FPS?: number
   format: string
+  is_bytevc1?: number
   play_addr: PlayAddress
   /** 梯级名，`definition` 缺失时的兜底判据，也是 HDR 标记的所在 */
   gear_name?: string
+  v_gear_id?: string
   /** 位深，HDR 档为 `'10'` */
   HDR_bit?: string
   HDR_type?: string
@@ -133,6 +136,7 @@ export interface DouyinVideo {
   origin_cover?: UrlResource
   play_addr: PlayAddress
   play_addr_h264: PlayAddress
+  play_addr_265?: PlayAddress
   ratio?: string
   width?: number
 }
@@ -202,7 +206,7 @@ export interface RawDouyinComment {
   label_text?: string
   sticker?: { animate_url?: { url_list?: string[] } }
   digg_count: number
-  image_list?: Array<{ origin_url?: { url_list?: string[] } }>
+  image_list?: Array<{ origin_url?: { url_list?: string[] }, live_video?: unknown }>
   label_list?: Array<{ text?: string }>
   text_extra?: RawTextExtra[]
   reply_comment_total?: number

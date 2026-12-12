@@ -18,7 +18,25 @@
 | 工具 / 错误处理 | `ba32b48a` | 2026-10-16 | 2.45.0 | `ccb7911c` `d980b8a2` `b6b3d573` `a33a7d0a` | v7 分层错误、调用栈高亮（`6b7a9555`）、`rawBody` 均已对齐，本仓的 `rawBody` 还额外过了脱敏链。**请求轨迹刻意不移植** —— trace 里每条 URL 都带签名参数，而错误卡片要发回群里；信封里的结构化字段走 `ErrorHandler/diagnostics.ts` 的 `collectApiDiagnostics` 已经够用。风控自动过码（`dce1f124` `ba32b48a`）已移植（`ccb7911c`），只装在有消息事件的解析链上；失败即降级的副请求不进验证（`d980b8a2`），偏离上游，见「刻意不跟上游的地方」第 10 条。`0fc91a22` 起的 `Common.ts`、`coverTheme.ts`、`EpisodeSelection.ts` 相关改动归 M3 / M4；其中番剧分页选集与发起人限制已移植（`b6b3d573`），抖音合集 / 短剧分页选集已移植（`a33a7d0a`），M4 真机验收未完成 |
 | 帮助 / 命令 | `2ed7335d` | 2026-10-07 | 2.44.1 | 本次 `003267e3` `13549326` | `#kkk更新帮助` 与 `other/updateHelp` 面板已移植成简化版：只展示 `tooling/release-channel.ts` 已有的数据（分支、通道、本地版本）加上 `utils/diagnostics/update-check.ts` 落盘的远端版本，**不查 npm dist-tag**（用户 2026-10-15 拍板）。另有**明确不跟一条**：`7ac86556`（上游移除 `#kkk设置推送机器人`，本仓没有 Web 面板可替代，跟着删是净减功能）。`269949c8` 的登录命令落在 `apps/cookie.ts`：`#快手登录` `#小红书登录`（`13549326`），`#B站续期`（`003267e3`） |
 
-上游基准：分支 `main`，**上游 HEAD** 是 `08627f10`（2026-10-30，v2.45.2）。各平台对齐点按上表逐行记，不记全局 sha —— 把「本仓对齐到哪」和「上游 HEAD 是什么」写成一句会误导，这里曾经就是那样写的，而两者之间差了 112 条提交。
+上游基准：分支 `main`，**上游 HEAD** 是 `bc83e9d4`（2026-12-12，v2.46.0-beta.5 之后）。各平台对齐点按上表逐行记，不记全局 sha —— 把「本仓对齐到哪」和「上游 HEAD 是什么」写成一句会误导，这里曾经就是那样写的，而两者之间差了 112 条提交。
+
+### 清账：`08627f10..bc83e9d4` 共 32 条（2026-12-12）
+
+条数取 `compare/08627f10...bc83e9d4` 的 `total_commits`（32 条）。其中 9 条不依赖未发版 `@ikenxuan/amagi` 的提交已完成移植（待提交）；5 条受阻于 npm registry 尚未发布新版 `@ikenxuan/amagi`（归入 Q7 跟进）；3 条本仓已覆盖；其余 15 条为上游专属或发版与 CI 噪声。
+
+| 提交 | 内容 | 处置 |
+|---|---|---|
+| `d83e0149` `4a1228e6` | HEIC/HEIF 图像过滤与全 HEIC 封面兜底转 JPEG | 已移植（零新增依赖）：`template-contracts/image-url.ts` + `ktr/utils/imageUrl.ts` 提供 `isHeicImageUrl` / `pickChromiumImageUrl`；`douyin/shared/work-images.ts` 复用既有 `heic-convert` 串行兜底全 HEIC 封面，覆盖作品、图集、合集、评论、文章与推送卡片，全部失败返回空串 |
+| `41dfb2c7` `a873283d` | 抖音视频排除 ByteVC2，ByteVC1 转码 H.264/AAC | 已移植：选源排除 ByteVC2 且优先 H.264，仅无 H.264 源落到 ByteVC1 时强制本地转码；`downloadVideo` 的 `canSendRemoteVideo` 以 `!uploadOpt?.forceH264` 跳过远程直发；超压缩阈值经 `CompressionOptions.compatibleOutput` 输出 H.264/`yuv420p`/`avc1`/`aac_low`/`+faststart`，未触发压缩走 `transcodeVideoToH264`（接入 `ffmpeg-budget`、自适应线程、`AbortSignal` 与默认 180 秒超时，失败回退原片并清理临时文件）；弹幕烧录 ByteVC1 强制 `h264` + `aac-lc`；解析与推送均开启，不新增配置项 |
+| `72fdc494` | 抖音文章 Apple emoji 渲染 | 已移植：`ktr/utils/appleEmoji.ts` 复用 `src/richtext/parse/appleEmojiFiles` 渲染带 `kkk-apple-emoji` 类名的图片（跳过 `code`/`pre`/`script`/`style`/`textarea`），`urlTransform` 仅对该类名放行 PNG data URL；`karin.template.ts` 仅 `serve` 模式挂静态资源插件 |
+| `e220708d` | 抖音文章新版头图与 `douyinApp` 解析增强 | **部分移植（纯 UI）**：文章模板更新为头图渐进模糊与双杂色层，`ctx.coverColor` 缺省回退 `var(--background)`，保留本仓有状态 `rehypeArticleLineBreaks`；不碰 `cover-theme.ts`、`theme-decision.ts` 与 `Render.ts`。`douyinApp` 接口部分受阻于 `@ikenxuan/amagi` 未发版，归入 Q7 跟进 |
+| `199c6df3` | 抖音评论配图宫格与实况图标 | 已移植：抽离复用 `DouyinLivePhotoIcon`，按嵌套深度折列与 `+N` 折叠，贴纸不进宫格且不挂实况标；`douyin/parse/comments.ts` 从 `image_list` 被动提取 `live_video` 布尔标记（不调 App 接口、不下载实况视频），`Comment.tsx` 按 `(image, idx)` 成对过滤防错位并守卫空头像 |
+| `bc83e9d4` | 选集超时引用最新海报并提醒发起人 | 已移植（范围限定番剧与抖音合集 `EpisodeSession`，`bili-card` 与抖音主页选集保持原状）：复用单共享 `sweepTimer` 触发 `onTimeout`，引用最新海报并群聊 `@` 发起人；带 `reply` 段发送失败时去 `reply` 补发一次；热重载 disposer、`endEpisodeSession` 与容量驱逐静默清表 |
+| `b342faa0` | 番剧 Staff 粘连职务后缀剥离 + 订阅命令正则 | 已移植模板部分：`bangumi.tsx` 的 `parseMaker` 剥离粘连在制作公司名末尾的职务后缀，截空跳过；订阅命令正则本仓已有对应写法 |
+| `4eb9bc71` `84b9cbc1` `c2065fd4` `43e45afd` `b5edd0bf` | 抖音口令解析、v7 默认客户端与会话 API 同步、图片贴字渲染 | **待跟进（Q7）**：受阻于 npm registry 尚未发布新版 `@ikenxuan/amagi`（含 `e220708d` 的 `douyinApp` 部分），发版后再评估移植 |
+| `00cf2d8b` `5e859f04` `074419b5` | B站清晰度判断、CDN 选线分段下载、core 目录重构 | 本仓已覆盖或目录已先按职责拆分，无需重复移植 |
+| `806b4307` `a58c1037` `6871ec39` `99459ac3` | Web 面板校验修复、金丝雀版本比较、`#kkk更新帮助` 文案、上游依赖构建约束 | 上游专属 |
+| `e97c1c8b` `3af47570` `e9dd96d0` `cfeb935a` `9cb06b2c` `ea51d4bd` `4ed65d01` `69352657` `19b242c7` `ad04bc16` `6a8c0c9b` | v2.45.3、v2.46.0-beta.0..5 发版与预览包 CI | 发版与 CI 噪声 |
 
 ### 清账：`43958528..08627f10` 共 10 条（2026-11-01）
 

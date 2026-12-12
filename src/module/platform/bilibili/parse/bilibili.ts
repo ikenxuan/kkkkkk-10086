@@ -10,6 +10,7 @@ import {
   EPISODE_SELECTION_PAGE_SIZE,
   episodeSelectionOwner,
   episodeSelectionScope,
+  notifyEpisodeSelectionTimeout,
   parseEpisodeNumber,
   resolveSelectionMode,
   type EpisodeSession
@@ -450,6 +451,8 @@ export class Bilibili extends Base {
       const sourceIndex = linkedEpId === undefined ? -1 : sourceEpisodes.findIndex(item => String(item.ep_id) === linkedEpId)
       const displayIndex = sourceIndex >= 0 ? sourceEpisodes.length - 1 - sourceIndex : -1
       const initialPage = displayIndex >= 0 ? Math.floor(displayIndex / EPISODE_SELECTION_PAGE_SIZE) + 1 : 1
+      const replyTimeout = this.e.reply.bind(this.e)
+      const isGroup = Boolean(this.e.isGroup || this.e.group_id)
       const session = createEpisodeSession({
         scope: episodeSelectionScope(this.e),
         platform: 'bilibili',
@@ -459,7 +462,8 @@ export class Bilibili extends Base {
         forceBurnDanmaku: this.forceBurnDanmaku,
         episodes,
         renderPage: page => Render('bilibili/bangumi', buildBangumiPayload(result, { selectionMode: mode, posterPage: page })),
-        compose: (poster, page, s) => this.mkMsg([...poster, buildEpisodeSelectionText(s, page)], mode === 'button' ? buildEpisodeKeyboardRows(s, page) : [])
+        compose: (poster, page, s) => this.mkMsg([...poster, buildEpisodeSelectionText(s, page)], mode === 'button' ? buildEpisodeKeyboardRows(s, page) : []),
+        onTimeout: s => notifyEpisodeSelectionTimeout(replyTimeout, s, isGroup)
       })
       const sentAt = Date.now()
       const message = await session.buildReply(initialPage)

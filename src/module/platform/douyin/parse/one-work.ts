@@ -128,6 +128,8 @@ interface DouyinOneWorkContext {
   g_video_candidates: string[]
   /** 按画质配置选中、即将下载发送的那一路视频源，卡片上的清晰度从它派生 */
   selectedVideo: DyVideo | undefined
+  /** 选中或回退的视频源是否为 ByteVC1（H.265） */
+  isByteVc1: boolean
   FPS: number | undefined
   /** 评论图页头「视频大小」；必须每次调用新建，模块级会被并发解析互相覆盖 */
   mp4size: string
@@ -198,6 +200,7 @@ const createOneWorkContext = async (
     g_video_url: '',
     g_video_candidates: [],
     selectedVideo: undefined,
+    isByteVc1: false,
     FPS: undefined,
     mp4size: '',
     video: null,
@@ -471,6 +474,7 @@ const pickWorkVideoSource = (ctx: DouyinOneWorkContext): void => {
         fallbackOrder: ['h264']
       })
       ctx.g_video_url = source.url
+      ctx.isByteVc1 = source.isByteVc1
       if (source.selected) {
         // 回写 bit_rate 只留选中那一路，下游（卡片分辨率、体积）不会再读回接口给的第一条
         video.bit_rate = [source.selected]
@@ -621,6 +625,10 @@ const buildVideoTask = (
       let danmakuList: DanmakuList = []
       // 原视频与烧弹幕下的是同一条，共用一次读取：测速结果按主机名缓存，先走哪条都只付一次开销
       const probeCdn = Config.douyin.douyinCdnProbe === true
+      const getTranscodeDeadlineMs = (): number | undefined => {
+        const remainingMs = getVideoBudgetRemainingMs()
+        return remainingMs === undefined ? undefined : Date.now() + remainingMs
+      }
       const sendOriginalVideo = async (): Promise<void> => {
         ctx.videoSent = await downloadVideo(
           io.e,
@@ -641,7 +649,8 @@ const buildVideoTask = (
             signal
           },
           {
-            message_id: io.e.message_id === undefined ? undefined : String(io.e.message_id)
+            message_id: io.e.message_id === undefined ? undefined : String(io.e.message_id),
+            ...(ctx.isByteVc1 ? { forceH264: true, deadlineMs: getTranscodeDeadlineMs(), signal } : {})
           }
         )
       }
@@ -695,7 +704,8 @@ const buildVideoTask = (
             const burnSucceeded = await burnDouyinDanmaku(downloadedVideoPath, danmakuList, resultPath, {
               danmakuArea: Config.douyin.danmakuArea,
               verticalMode: Config.douyin.verticalMode,
-              videoCodec: Config.douyin.videoCodec,
+              videoCodec: ctx.isByteVc1 ? 'h264' : Config.douyin.videoCodec,
+              audioCodec: ctx.isByteVc1 ? 'aac-lc' : 'copy',
               danmakuFontSize: Config.douyin.danmakuFontSize,
               danmakuOpacity: Config.douyin.danmakuOpacity,
               emojiList,
@@ -722,7 +732,12 @@ const buildVideoTask = (
               } else {
                 // 删除交给 uploadFile 的 finally，与 downloadVideo → uploadFile 同一种归属
                 handedOff = true
-                ctx.videoSent = await uploadFile(io.e, { filepath: downloadedVideoPath, totalBytes: size, originTitle: ctx.g_title }, '')
+                ctx.videoSent = await uploadFile(
+                  io.e,
+                  { filepath: downloadedVideoPath, totalBytes: size, originTitle: ctx.g_title },
+                  '',
+                  ctx.isByteVc1 ? { forceH264: true, deadlineMs: getTranscodeDeadlineMs(), signal } : undefined
+                )
                 return
               }
             }

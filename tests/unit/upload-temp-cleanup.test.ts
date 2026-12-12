@@ -23,6 +23,9 @@ const state = vi.hoisted(() => ({
   removeCache: true,
   apiServer: false,
   failPcmTranscode: false,
+  failH264Transcode: false,
+  hangH264Transcode: false,
+  lastFfmpegArgs: [] as string[],
   upload: {} as Record<string, unknown>,
   /** 每次压缩收到的输入路径，以及当时它在不在盘上 */
   compressInputs: [] as Array<{ path: string, existed: boolean }>
@@ -111,6 +114,7 @@ vi.mock('node:child_process', () => ({
   ) => {
     if (args.includes('-version')) return callback(null, 'ffmpeg version test', '')
     if (args.includes('-show_entries')) return callback(null, '10', '')
+    state.lastFfmpegArgs = [...args]
     const input = args[args.indexOf('-i') + 1] ?? ''
     const output = args[args.length - 1] ?? ''
     const existed = existsSync(input)
@@ -119,6 +123,24 @@ vi.mock('node:child_process', () => ({
     if (state.failPcmTranscode && args.includes('s16le')) {
       writeFileSync(output, 'partial-pcm')
       return callback(new Error('pcm transcode failed'), '', 'pcm transcode failed')
+    }
+    if (state.hangH264Transcode && args.includes('avc1')) {
+      writeFileSync(output, 'partial-h264')
+      const opts = _options as { signal?: AbortSignal } | undefined
+      const onAbort = () => {
+        const err = Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR' })
+        callback(err, '', '')
+      }
+      if (opts?.signal?.aborted) {
+        onAbort()
+      } else {
+        opts?.signal?.addEventListener('abort', onAbort, { once: true })
+      }
+      return
+    }
+    if (state.failH264Transcode && args.includes('avc1')) {
+      writeFileSync(output, 'partial-h264')
+      return callback(new Error('h264 transcode failed'), '', 'h264 transcode failed')
     }
     writeFileSync(output, args.includes('s16le') ? Buffer.alloc(1920) : (args.includes('amr') ? '#!AMR\namr-data' : 'compressed'))
     return callback(null, '', '')
@@ -193,6 +215,9 @@ beforeEach(() => {
   state.removeCache = true
   state.apiServer = false
   state.failPcmTranscode = false
+  state.failH264Transcode = false
+  state.hangH264Transcode = false
+  state.lastFfmpegArgs = []
   registerPreviewMock.mockReset().mockReturnValue({ token: 'token' })
   state.upload = {}
   state.compressInputs.length = 0
@@ -743,6 +768,101 @@ describe('CE06 UploadRecord 受管目录与工作区回收', () => {
       unlinkSpy.mockRestore()
       unlinkSyncSpy.mockRestore()
     }
+  })
+})
+
+describe('SYNC-02 forceH264 远程直发拦截、压缩透传与转码回退 (S05–S07)', () => {
+  it('S05 downloadVideo 在 videoSendMode=url 或 QQBot 时，forceH264: true 跳过远程直发走下载，普通 H.264 仍直发', async () => {
+    state.upload = { videoSendMode: 'url', compress: false }
+    const reply = vi.fn().mockResolvedValue({ message_id: 'ok' })
+    const event = { reply, bot: { adapter: { id: 'QQBot' } } } as unknown as BaseEvent
+    network.headers.mockResolvedValue({ 'content-range': 'bytes 0-1048575/1048576' })
+
+    const remoteSent = await downloadVideo(event, {
+      video_url: 'https://v.example.com/h264.mp4',
+      title: { timestampTitle: 'h264.mp4', originTitle: 'h264.mp4' }
+    })
+    expect(remoteSent).toBe(true)
+    expect(network.download).not.toHaveBeenCalled()
+    expect(reply).toHaveBeenCalledWith({ type: 'video', file: 'https://v.example.com/h264.mp4' })
+
+    reply.mockClear()
+    network.download.mockClear()
+    network.download.mockImplementationOnce(async (config?: { filepath?: string }) => {
+      const target = config?.filepath ?? join(state.dir, 'bvc1-dl.mp4')
+      writeFileSync(target, 'bytevc1-data')
+      return { filepath: target, totalBytes: 1024 * 1024 }
+    })
+
+    const localSent = await downloadVideo(event, {
+      video_url: 'https://v.example.com/bvc1.mp4',
+      title: { timestampTitle: 'bvc1.mp4', originTitle: 'bvc1.mp4' }
+    }, { forceH264: true })
+    expect(localSent).toBe(true)
+    expect(network.download).toHaveBeenCalledOnce()
+    expect(state.lastFfmpegArgs).toContain('libx264')
+    expect(state.lastFfmpegArgs).toContain('avc1')
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining({ type: 'video', file: expect.stringContaining('tmp_h264_') }))
+  })
+
+  it('S06 forceH264: true 且超压缩阈值时向压缩分支透传 compatibleOutput: true', async () => {
+    state.upload = { compress: true, compresstrigger: 50, compressvalue: 40 }
+    const source = join(state.dir, 'large-bvc1.mp4')
+    writeFileSync(source, 'large-bvc1')
+    const reply = vi.fn().mockResolvedValue({ message_id: 'ok' })
+    const event = { reply } as unknown as BaseEvent
+
+    const ok = await uploadFile(event, { filepath: source, totalBytes: 80, originTitle: 'large' }, '', { forceH264: true })
+    expect(ok).toBe(true)
+    expect(state.lastFfmpegArgs).toEqual(expect.arrayContaining([
+      '-map', '0:v:0',
+      '-map', '0:a?',
+      '-pix_fmt', 'yuv420p',
+      '-tag:v', 'avc1',
+      '-c:a', 'aac',
+      '-profile:a', 'aac_low',
+      '-b:a', '128k',
+      '-movflags', '+faststart'
+    ]))
+  })
+
+  it('S07 转码失败或无 deadlineMs 触发默认超时上限时回退发送原片并清理半成品', async () => {
+    state.upload = { compress: false }
+    state.failH264Transcode = true
+    const source = join(state.dir, 'bvc1-fail.mp4')
+    writeFileSync(source, 'origin-bvc1')
+    const reply = vi.fn().mockResolvedValue({ message_id: 'ok' })
+    const event = { reply } as unknown as BaseEvent
+    const beforeFiles = new Set(readdirSync(state.dir))
+
+    expect(await uploadFile(event, { filepath: source, totalBytes: 10, originTitle: 'fail' }, '', { forceH264: true })).toBe(true)
+    expect(reply).toHaveBeenCalledWith({ type: 'video', file: `file://${source}` })
+    expect(readdirSync(state.dir).filter(name => name.startsWith('tmp_h264_') && !beforeFiles.has(name))).toHaveLength(0)
+
+    // 未传 deadlineMs 时走 DEFAULT_H264_TRANSCODE_TIMEOUT_MS (180_000ms) 独立超时兜底
+    reply.mockClear()
+    state.failH264Transcode = false
+    state.hangH264Transcode = true
+    const pending = uploadFile(event, { filepath: source, totalBytes: 10, originTitle: 'timeout' }, '', { forceH264: true })
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(await pending).toBe(true)
+    expect(reply).toHaveBeenCalledWith({ type: 'video', file: `file://${source}` })
+    expect(readdirSync(state.dir).filter(name => name.startsWith('tmp_h264_') && !beforeFiles.has(name))).toHaveLength(0)
+  })
+
+  it('S07 转码产物发送失败时回退尝试发送原片一次', async () => {
+    state.upload = { compress: false }
+    const source = join(state.dir, 'bvc1-send-fallback.mp4')
+    writeFileSync(source, 'origin-bvc1')
+    const reply = vi.fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce({ message_id: 'fallback-ok' })
+    const event = { reply } as unknown as BaseEvent
+
+    expect(await uploadFile(event, { filepath: source, totalBytes: 10, originTitle: 'fallback' }, '', { forceH264: true })).toBe(true)
+    expect(reply).toHaveBeenCalledTimes(2)
+    expect(reply.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ type: 'video', file: expect.stringContaining('tmp_h264_') }))
+    expect(reply.mock.calls[1]?.[0]).toEqual({ type: 'video', file: `file://${source}` })
   })
 })
 

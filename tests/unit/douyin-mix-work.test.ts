@@ -448,6 +448,32 @@ describe('runDouyinMixWork', () => {
 
     expect(mocks.logger.warn).not.toHaveBeenCalled()
   })
+
+  it('选集超时：群聊经 io.send 引用海报并 @ 发起人，私聊不带 at', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+    try {
+      const group = await runMix(listOf(3), groupEvent())
+      const privateEvent = { self_id: 10001, user_id: 30003, isGroup: false, reply: vi.fn(async () => sentOk()) }
+      const priv = await runMix(listOf(3), privateEvent)
+
+      await vi.advanceTimersByTimeAsync(120_000)
+
+      expect(group.send).toHaveBeenCalledTimes(2)
+      expect(group.send).toHaveBeenNthCalledWith(2, [
+        { type: 'reply', id: 'msg-1' },
+        { type: 'at', qq: '30003' },
+        '本次选集已超时，请重新发送原链接'
+      ])
+      expect(priv.send).toHaveBeenCalledTimes(2)
+      expect(priv.send).toHaveBeenNthCalledWith(2, [
+        { type: 'reply', id: 'msg-1' },
+        '本次选集已超时，请重新发送原链接'
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('DouYin.parse 的 mix_work 分派', () => {

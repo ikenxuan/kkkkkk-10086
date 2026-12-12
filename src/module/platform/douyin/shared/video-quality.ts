@@ -56,6 +56,8 @@ const DEFINITION_TO_LEVEL: Record<string, DouyinQualityLevel> = {
 export interface DouyinBitRateItem {
   format?: string
   gear_name?: string
+  is_bytevc1?: number
+  v_gear_id?: string
   /** 位深，HDR 档为 `'10'` */
   HDR_bit?: string
   HDR_type?: string
@@ -66,6 +68,7 @@ export interface DouyinBitRateItem {
     width?: number
     height?: number
     uri?: string
+    url_key?: string
     url_list?: string[]
   }
 }
@@ -73,7 +76,48 @@ export interface DouyinBitRateItem {
 /** 拼播放地址用得到的 `play_addr` 字段 */
 export interface DouyinPlayAddrLike {
   uri?: string
+  url_key?: string
   url_list?: string[]
+}
+
+/** `pickDouyinVideoSource` 读取的视频对象最小契约 */
+export interface DouyinVideoLike<T extends DouyinBitRateItem = DouyinBitRateItem> {
+  bit_rate?: T[]
+  play_addr_h264?: DouyinPlayAddrLike
+  play_addr_265?: DouyinPlayAddrLike
+}
+
+/** 判断 URL 或 `url_key` 是否包含 ByteVC2 标识（不区分大小写） */
+export const isByteVc2Url = (url: string | undefined): boolean => {
+  if (!url) return false
+  const lower = url.toLowerCase()
+  return lower.includes('bytevc2') || lower.includes('bvc2')
+}
+
+/** 判断 `bit_rate` 档位是否为 ByteVC2 编码 */
+export const isByteVc2Item = (item: DouyinBitRateItem | undefined | null): boolean => {
+  if (!item) return false
+  if (typeof item.is_bytevc1 === 'number' && item.is_bytevc1 > 1) return true
+  if (isByteVc2Url(item.play_addr?.url_key)) return true
+  if (item.v_gear_id && /bvc2/i.test(item.v_gear_id)) return true
+  const extra = parseJsonSafely<{ v_gear_id?: unknown }>(item.video_extra)
+  if (typeof extra?.v_gear_id === 'string' && /bvc2/i.test(extra.v_gear_id)) return true
+  return false
+}
+
+const isByteVc1Item = (item: DouyinBitRateItem | undefined | null): boolean =>
+  item?.is_bytevc1 === 1
+
+const isByteVc2Address = (
+  addr: DouyinPlayAddrLike | undefined | null,
+  byteVc2Videos: readonly DouyinBitRateItem[]
+): boolean => {
+  if (!addr) return false
+  if (isByteVc2Url(addr.url_key)) return true
+  if (addr.url_list?.some(url => isByteVc2Url(url))) return true
+  return byteVc2Videos.some(source =>
+    addr.url_list?.some(url => source.play_addr?.url_list?.includes(url))
+  )
 }
 
 /**
@@ -301,14 +345,19 @@ export const douyinProcessVideos = <T extends DouyinBitRateItem>(
   videos: T[],
   options: DouyinVideoPickOptions = {}
 ): T => {
+  const supportedVideos = videos.filter(video => !isByteVc2Item(video))
   // dash 是 App 端流媒体专用，下载和 Web 播放都只认 mp4
-  const candidates = videos.filter(video => video.format !== 'dash')
-  if (candidates.length === 0) {
-    // 只剩 dash（或压根没给源）时没得挑，回退第一条让调用方自己判；这里不能走 reduce，空数组会抛「Reduce of empty array」，报错信息看不出是接口没给源
-    const fallback = videos[0]
+  const mp4Candidates = supportedVideos.filter(video => video.format !== 'dash')
+  if (mp4Candidates.length === 0) {
+    // 只剩 dash（或压根没给源）时没得挑，回退第一条非 ByteVC2 源让调用方自己判；空数组不能走 reduce
+    const fallback = supportedVideos.find(video => !isByteVc1Item(video)) ?? supportedVideos[0]
     if (!fallback) throw new Error('接口没有返回任何视频源')
     return fallback
   }
+
+  // 优先筛选 H.264 源，仅当不存在可用 H.264 源时才落到 ByteVC1 集合
+  const h264Candidates = mp4Candidates.filter(video => !isByteVc1Item(video))
+  const candidates = h264Candidates.length > 0 ? h264Candidates : mp4Candidates
 
   const quality = options.videoQuality || 'adapt'
   const filelimit = options.filelimit
@@ -366,6 +415,8 @@ export interface DouyinVideoSourceResult<T extends DouyinBitRateItem> {
   selected?: T
   /** `url` 取自哪个 play_addr：候选清单必须从它生成，拿别的 play_addr 凑会让主地址与备胎指向不同转码结果 */
   playAddr?: DouyinPlayAddrLike
+  /** 选中或回退的源是否为 ByteVC1（H.265） */
+  isByteVc1: boolean
 }
 
 /**
@@ -374,30 +425,49 @@ export interface DouyinVideoSourceResult<T extends DouyinBitRateItem> {
  * 两边的差异全部参数化（空列表守卫、回退取址顺序、debug 文案、画质配置键），
  * 行为与合并前逐字一致。**选中那一路回写 `video.bit_rate` 只有解析侧要做**，
  * 那是调用点的副作用，不下沉进来。
- * @param video - `aweme_detail.video`，只读 `bit_rate` 与 `play_addr_h264`
+ * @param video - `aweme_detail.video`，读 `bit_rate`、`play_addr_h264` 与 `play_addr_265`
  * @param options - 两条链路的差异都在这里
- * @returns 下载地址、它来自的 play_addr，以及自动挑选选中的那一路视频源
+ * @returns 下载地址、它来自的 play_addr、自动挑选选中的视频源以及是否为 ByteVC1
  * @throws 自动挑选内部抛出的错误原样向上抛，由调用方的 try/catch 接住
  */
 export const pickDouyinVideoSource = <T extends DouyinBitRateItem> (
-  video: { bit_rate?: T[], play_addr_h264?: DouyinPlayAddrLike },
+  video: DouyinVideoLike<T>,
   options: DouyinVideoSourceOptions
 ): DouyinVideoSourceResult<T> => {
-  const bitRates = video.bit_rate ?? []
-  const skipAuto = options.skipAutoWhenEmptyBitRate === true && bitRates.length === 0
+  const rawBitRates = video.bit_rate ?? []
+  const byteVc2Videos = rawBitRates.filter(isByteVc2Item)
+  const usableBitRates = rawBitRates.filter(item => !isByteVc2Item(item))
+  const skipAuto = usableBitRates.length === 0 && (options.skipAutoWhenEmptyBitRate === true || byteVc2Videos.length > 0)
   if (options.autoResolution && !skipAuto) {
-    if (options.describeSources) kkkLogger.debug(options.describeSources(bitRates.length))
-    const picked = douyinProcessVideos(bitRates, {
+    if (options.describeSources) kkkLogger.debug(options.describeSources(usableBitRates.length))
+    const picked = douyinProcessVideos(usableBitRates, {
       videoQuality: options.videoQuality,
       maxAutoVideoSize: options.maxAutoVideoSize,
       filelimit: options.filelimit
     })
-    return { url: pickDouyinPlayUrl(picked.play_addr), selected: picked, playAddr: picked.play_addr }
+    return {
+      url: pickDouyinPlayUrl(picked.play_addr),
+      selected: picked,
+      playAddr: picked.play_addr,
+      isByteVc1: isByteVc1Item(picked)
+    }
   }
   for (const addr of options.fallbackOrder) {
-    const playAddr = addr === 'firstBitRate' ? at(bitRates)?.play_addr : video.play_addr_h264
-    const url = pickDouyinPlayUrl(playAddr)
-    if (url) return { url, playAddr }
+    if (addr === 'firstBitRate') {
+      const first = usableBitRates.find(item => !isByteVc1Item(item)) ?? at(usableBitRates)
+      if (!first || isByteVc2Address(first.play_addr, byteVc2Videos)) continue
+      const url = pickDouyinPlayUrl(first.play_addr)
+      if (url) return { url, playAddr: first.play_addr, isByteVc1: isByteVc1Item(first) }
+      continue
+    }
+    if (!isByteVc2Address(video.play_addr_h264, byteVc2Videos)) {
+      const h264Url = pickDouyinPlayUrl(video.play_addr_h264)
+      if (h264Url) return { url: h264Url, playAddr: video.play_addr_h264, isByteVc1: false }
+    }
+    if (!isByteVc2Address(video.play_addr_265, byteVc2Videos)) {
+      const h265Url = pickDouyinPlayUrl(video.play_addr_265)
+      if (h265Url) return { url: h265Url, playAddr: video.play_addr_265, isByteVc1: true }
+    }
   }
-  return { url: '' }
+  return { url: '', isByteVc1: false }
 }

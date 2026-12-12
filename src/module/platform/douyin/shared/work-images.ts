@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { Common, downloadFile, processImageUrl } from '@/module/utils/index'
+import { Common, downloadFile, Networks, processImageUrl } from '@/module/utils/index'
+import { getErrorMessage } from '@/module/utils/primitives/error-message'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+import { isHeicImageUrl, pickChromiumImageUrl } from '@/module/utils/template-contracts/image-url'
 import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage, type LivePhotoMergeMode } from '@/module/platform/common/live-photo'
 import type { LivePhotoBatchItem } from '@/module/platform/common/types'
 import { getDouyinMusicUrl } from './music-url'
-import { getDouyinLiveVideoUrl, type DouyinLiveImageVideo } from '@/module/platform/douyin/work-type'
+import { getDouyinLiveVideoUrl, getWorkCoverCandidates, type DouyinAweme, type DouyinLiveImageVideo } from '@/module/platform/douyin/work-type'
 import { at } from '@/module/utils/primitives/record'
 import type { FileInfo } from '@/types/platform'
 import type { AxiosRequestConfig } from 'axios'
@@ -159,4 +162,70 @@ export const buildDouyinWorkImageMessages = async (
   if (batch.generatedLivePhoto) messages.push(await buildLivePhotoTipMessage())
   options.signal?.throwIfAborted()
   return { messages, tempFiles, generatedLivePhoto: batch.generatedLivePhoto }
+}
+
+const HEIC_CONTENT_TYPE = /^image\/(?:x-)?(?:heic|heif)(?:\s*;|$)/i
+
+/**
+ * 将抖音 HEIC/HEIF 图片转为 Chromium 可渲染的 JPEG data URL；非 HEIC 原样返回。
+ * 失败记录 warn 并返回空串，避免把无法渲染的 HEIC 地址传给截图模板。
+ */
+export const processDouyinImageUrl = async (
+  imageUrl: string,
+  options?: { forceKnownHeic?: boolean }
+): Promise<string> => {
+  if (!imageUrl || imageUrl.startsWith('data:')) {
+    return isHeicImageUrl(imageUrl) ? '' : imageUrl
+  }
+
+  const knownHeic = options?.forceKnownHeic === true || isHeicImageUrl(imageUrl)
+  const headers = { Referer: 'https://www.douyin.com/', Cookie: '' }
+
+  try {
+    if (!knownHeic) {
+      const responseHeaders = await new Networks({
+        url: imageUrl,
+        headers,
+        headersTimeout: 8000,
+        maxRetries: 0
+      }).getHeaders()
+      const contentType = String(responseHeaders?.['content-type'] ?? '').trim()
+      if (!HEIC_CONTENT_TYPE.test(contentType)) return imageUrl
+    }
+
+    const response = await new Networks({
+      url: imageUrl,
+      type: 'arraybuffer',
+      headers,
+      headersTimeout: 8000,
+      maxRetries: 0
+    }).request()
+
+    const { default: convert } = await import('heic-convert')
+    const jpegBuffer = await convert({
+      buffer: response.data as never,
+      format: 'JPEG'
+    })
+
+    return `data:image/jpeg;base64,${Buffer.from(jpegBuffer).toString('base64')}`
+  } catch (error: unknown) {
+    kkkLogger.warn(`[抖音] 封面图片 HEIC 转换失败：${getErrorMessage(error)}`)
+    return ''
+  }
+}
+
+/**
+ * 解析抖音作品封面 URL：有非 HEIC 候选直接返回（零网络请求）；
+ * 全为 HEIC 候选时按顺序串行转换，首条成功即返回，全失败返回空串。
+ */
+export const resolveDouyinWorkCoverUrl = async (aweme: DouyinAweme | undefined): Promise<string> => {
+  const candidates = getWorkCoverCandidates(aweme)
+  const direct = pickChromiumImageUrl(candidates)
+  if (direct) return direct
+
+  for (const candidate of candidates) {
+    const converted = await processDouyinImageUrl(candidate, { forceKnownHeic: true })
+    if (converted) return converted
+  }
+  return ''
 }

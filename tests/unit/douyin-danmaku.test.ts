@@ -573,6 +573,18 @@ describe('buildDouyinFfmpegPlan', () => {
     expect(plan.args.slice(cpuIndex, cpuIndex + 2)).toEqual(['-cpu-used', '4'])
     expect(plan.args).not.toContain('-preset')
   })
+
+  it('S08 audioCodec=aac-lc 时将音轨重编码为 AAC-LC，默认保留 copy', () => {
+    const defaultPlan = buildDouyinFfmpegPlan({ ...baseInput, overlays: [] })
+    expect(defaultPlan.args).toContain('-c:a')
+    expect(defaultPlan.args[defaultPlan.args.indexOf('-c:a') + 1]).toBe('copy')
+    expect(defaultPlan.args).not.toContain('aac_low')
+
+    const aacPlan = buildDouyinFfmpegPlan({ ...baseInput, encoder: 'libx264', audioCodec: 'aac-lc', overlays: [] })
+    expect(aacPlan.args).toContain('libx264')
+    const caIdx = aacPlan.args.indexOf('-c:a')
+    expect(aacPlan.args.slice(caIdx, caIdx + 6)).toEqual(['-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k'])
+  })
 })
 
 describe('burnDouyinDanmaku', () => {

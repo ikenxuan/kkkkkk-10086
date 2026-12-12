@@ -509,7 +509,102 @@ describe('pickDouyinVideoSource 回报 url 来自的 play_addr', () => {
       autoResolution: false,
       fallbackOrder: ['firstBitRate', 'h264']
     })
-    expect(result).toEqual({ url: '' })
+    expect(result).toEqual({ url: '', isByteVc1: false })
+  })
+})
+
+describe('ByteVC2 排除与 H.264 优先策略 (S04)', () => {
+  it('排除 is_bytevc1 > 1、url_key 含 bytevc2 与 v_gear_id 含 bvc2 的 ByteVC2 档位', () => {
+    const bvc2Flag = {
+      ...src({ definition: '4k', sizeMB: 20 }),
+      is_bytevc1: 2,
+      play_addr: { data_size: 20 * 1024 * 1024, url_list: ['https://v.example.com/bvc2-flag.mp4'] }
+    }
+    const bvc2UrlKey = {
+      ...src({ definition: '1080p', sizeMB: 18 }),
+      is_bytevc1: 1,
+      play_addr: { data_size: 18 * 1024 * 1024, url_key: 'v03_ByteVC2_1080p', url_list: ['https://v.example.com/bvc2-key.mp4'] }
+    }
+    const bvc2Gear = {
+      ...src({ definition: '1080p', sizeMB: 16 }),
+      is_bytevc1: 1,
+      video_extra: JSON.stringify({ definition: '1080p', v_gear_id: 'normal_BVC2_1080' }),
+      play_addr: { data_size: 16 * 1024 * 1024, url_list: ['https://v.example.com/bvc2-gear.mp4'] }
+    }
+    const bvc1 = {
+      ...src({ definition: '720p', sizeMB: 12 }),
+      is_bytevc1: 1,
+      play_addr: { data_size: 12 * 1024 * 1024, url_list: ['https://v.example.com/bvc1-720.mp4'] }
+    }
+
+    const result = pickDouyinVideoSource(
+      { bit_rate: [bvc2Flag, bvc2UrlKey, bvc2Gear, bvc1] },
+      { autoResolution: true, videoQuality: 'adapt', filelimit: 100, fallbackOrder: ['h264'] }
+    )
+    expect(result.url).toBe('https://v.example.com/bvc1-720.mp4')
+    expect(result.isByteVc1).toBe(true)
+  })
+
+  it('H.264 与 ByteVC1 共存时优先选择 H.264 源，即使 ByteVC1 分辨率更高', () => {
+    const bvc1_4k = {
+      ...src({ definition: '4k', sizeMB: 30 }),
+      is_bytevc1: 1,
+      play_addr: { data_size: 30 * 1024 * 1024, url_list: ['https://v.example.com/bvc1-4k.mp4'] }
+    }
+    const h264_1080 = {
+      ...src({ definition: '1080p', sizeMB: 25 }),
+      is_bytevc1: 0,
+      play_addr: { data_size: 25 * 1024 * 1024, url_list: ['https://v.example.com/h264-1080.mp4'] }
+    }
+
+    const result = pickDouyinVideoSource(
+      { bit_rate: [bvc1_4k, h264_1080] },
+      { autoResolution: true, videoQuality: 'adapt', filelimit: 100, fallbackOrder: ['h264'] }
+    )
+    expect(result.url).toBe('https://v.example.com/h264-1080.mp4')
+    expect(result.isByteVc1).toBe(false)
+  })
+
+  it('bit_rate 为空或滤完 ByteVC2 后无可用档位时，回退 play_addr_h264 → play_addr_265 并排除 ByteVC2 地址', () => {
+    const bvc2Item = {
+      ...src({ definition: '1080p', sizeMB: 15 }),
+      is_bytevc1: 2,
+      play_addr: { data_size: 15 * 1024 * 1024, url_list: ['https://v.example.com/shared-bvc2.mp4'] }
+    }
+
+    const fallbackH264 = pickDouyinVideoSource(
+      {
+        bit_rate: [bvc2Item],
+        play_addr_h264: { url_list: ['https://v.example.com/top-h264.mp4'] },
+        play_addr_265: { url_list: ['https://v.example.com/top-265.mp4'] }
+      },
+      { autoResolution: true, skipAutoWhenEmptyBitRate: true, videoQuality: 'adapt', fallbackOrder: ['h264'] }
+    )
+    expect(fallbackH264.url).toBe('https://v.example.com/top-h264.mp4')
+    expect(fallbackH264.isByteVc1).toBe(false)
+
+    // play_addr_h264 指向 ByteVC2 地址时跳过，落到 play_addr_265 并标记 isByteVc1: true
+    const fallback265 = pickDouyinVideoSource(
+      {
+        bit_rate: [bvc2Item],
+        play_addr_h264: { url_list: ['https://v.example.com/shared-bvc2.mp4'] },
+        play_addr_265: { url_list: ['https://v.example.com/top-265.mp4'] }
+      },
+      { autoResolution: true, skipAutoWhenEmptyBitRate: true, videoQuality: 'adapt', fallbackOrder: ['h264'] }
+    )
+    expect(fallback265.url).toBe('https://v.example.com/top-265.mp4')
+    expect(fallback265.isByteVc1).toBe(true)
+
+    // play_addr_265 自己也带 bytevc2 标记时一同排除
+    const noneUsable = pickDouyinVideoSource(
+      {
+        bit_rate: [],
+        play_addr_h264: { url_key: 'v03_bytevc2_720p', url_list: ['https://v.example.com/h264-bvc2.mp4'] },
+        play_addr_265: { url_list: ['https://v.example.com/265_bvc2.mp4'] }
+      },
+      { autoResolution: true, skipAutoWhenEmptyBitRate: true, videoQuality: 'adapt', fallbackOrder: ['h264'] }
+    )
+    expect(noneUsable).toEqual({ url: '', isByteVc1: false })
   })
 })
 

@@ -9,11 +9,11 @@ import type { DouyinIdData } from '@/module/platform/douyin/getid'
 import { getDouyinID } from '@/module/platform/douyin/getid'
 import { collectDouyinVideoCandidates, pickDouyinVideoSource } from '@/module/platform/douyin/shared/video-quality'
 import { buildDouyinWorkShareUrl, toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'
-import { buildDouyinWorkImageMessages } from '@/module/platform/douyin/shared/work-images'
+import { buildDouyinWorkImageMessages, resolveDouyinWorkCoverUrl } from '@/module/platform/douyin/shared/work-images'
 import type { FileInfo } from '@/types/platform'
 import { buildDouyinFavoritePayload, buildDouyinRecommendPayload } from './list-card'
 import { buildDouyinLivePayload } from '@/module/platform/douyin/shared/live'
-import { getDouyinArticleCoverUrl, getDouyinWorkCoverUrl, isDouyinArticle, isDouyinImage, isDouyinVideo, normalizeArticleImages, parseJsonSafely } from '@/module/platform/douyin/work-type'
+import { getDouyinArticleCoverUrl, isDouyinArticle, isDouyinImage, isDouyinVideo, normalizeArticleImages, parseJsonSafely } from '@/module/platform/douyin/work-type'
 import { isPushDelivered, makeGroupForwardMsg, runPushBatch, sendToGroup } from '@/module/platform/common/push-send'
 import type { DouyinPushEvent, DouyinPushItem, DouyinSkipCheckItem, DouyinWorkDetailData, PushTarget, WillBePushList } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
@@ -147,7 +147,7 @@ const renderPushCard = async (awemeId: string, pushItem: DouyinPushItem): Promis
       if (pushType === 'favorite' || pushType === 'recommend') {
         const listCardWork = {
           author: workData.author,
-          coverUrl: getDouyinWorkCoverUrl(workDetail),
+          coverUrl: await resolveDouyinWorkCoverUrl(workDetail),
           createTime: Common.convertTimestampToDateTime(pushItem.create_time / 1000),
           desc: workData.desc,
           remark: pushItem.remark,
@@ -163,7 +163,7 @@ const renderPushCard = async (awemeId: string, pushItem: DouyinPushItem): Promis
         const feData = isArticlePost ? parseJsonSafely<{ image_list?: unknown[] }>(workDetail?.article_info?.fe_data) : undefined
         const bodyImage = isArticlePost ? normalizeArticleImages(feData?.image_list)[0] : undefined
         img = await Render('douyin/dynamic', {
-          image_url: isArticlePost ? getDouyinArticleCoverUrl(workDetail) : getDouyinWorkCoverUrl(workDetail),
+          image_url: isArticlePost ? getDouyinArticleCoverUrl(workDetail) : await resolveDouyinWorkCoverUrl(workDetail),
           ...(isArticlePost ? { article_body_image_url: bodyImage?.ai_high_image_url || bodyImage?.high_image_url || bodyImage?.origin_image_url || bodyImage?.markdown_url || '' } : {}),
           desc: workData.desc === '' ? '该作品没有描述' : workData.desc,
           dianzan: Common.count(workData.statistics.digg_count),
@@ -282,7 +282,11 @@ const parsePushMedia = async (target: PushTarget, card: DouyinPushCard, e: Douyi
               candidates: collectDouyinVideoCandidates(source.playAddr),
               resource: `douyin:${workData.aweme_id}:video`,
               probeCdn: Config.douyin.douyinCdnProbe === true
-            }, { active: true, activeOption: { uin: botId, group_id: groupId } })
+            }, {
+              active: true,
+              activeOption: { uin: botId, group_id: groupId },
+              ...(source.isByteVc1 ? { forceH264: true } : {})
+            })
           } catch (error) {
             kkkLogger.error(error)
           }

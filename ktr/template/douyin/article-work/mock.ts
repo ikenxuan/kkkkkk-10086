@@ -148,3 +148,17 @@ export const douyinArticleWorkHeadOnly: DouyinArticleWorkData = {
     '旧柜子送给了邻居，书桌靠窗摆放，给傍晚的光线留出位置。'
   ].join('\n')
 }
+
+export const douyinArticleWorkAppleEmoji: DouyinArticleWorkData = {
+  ...douyinArticleWorkIndependentCover,
+  title: '包含 Unicode Emoji 与代码块的排版对照',
+  markdown: [
+    '正文里的表情 😰 与 ✨ 会转成 Apple PNG 行内图，浅深双色和缺省 coverColor 均保持可读。',
+    '',
+    '行内代码中的 `😰 ✨` 不得替换为图片。',
+    '',
+    '```txt',
+    '代码块里的 😰 与 🎉 必须保留原始文本',
+    '```'
+  ].join('\n')
+}

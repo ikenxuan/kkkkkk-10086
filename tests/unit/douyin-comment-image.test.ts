@@ -18,6 +18,14 @@ const getHeadersMock = vi.hoisted(() => vi.fn())
 const requestMock = vi.hoisted(() => vi.fn())
 const fetchCommentRepliesMock = vi.hoisted(() => vi.fn())
 
+vi.mock('../../src/module/utils/Network/client', () => ({
+  Networks: class Networks {
+    constructor (options: Record<string, unknown>) { networksOptions.push(options) }
+    getHeaders = getHeadersMock
+    request = requestMock
+  }
+}))
+
 vi.mock('../../src/module/utils/index', () => ({
   Config: { douyin: { subCommentLimit: 3 }, cookies: { douyin: '' } },
   baseHeaders: {},
@@ -290,7 +298,7 @@ describe('评论 B1/B2 多图数据', () => {
 
   for (const location of ['主评', '回复'] as const) {
     it.each(['探测', '下载', '转码'] as const)(`B2-T04 ${location}首图%s失败保留原图，继续处理下一张`, async failure => {
-      const broken = 'https://example.com/broken.heic'
+      const broken = 'https://example.com/broken.image'
       const following = 'https://example.com/following.jpg'
       if (failure === '探测') getHeadersMock.mockRejectedValueOnce(new Error('probe unavailable'))
       else getHeadersMock.mockResolvedValueOnce({ 'content-type': 'image/heic' })
@@ -306,7 +314,7 @@ describe('评论 B1/B2 多图数据', () => {
       expect(rendered).toEqual([broken, following])
       expect(result.image_url).toEqual([broken, following])
       expect(getHeadersMock).toHaveBeenCalledTimes(2)
-      expect(networksOptions.filter(options => options.headersTimeout !== undefined)).toEqual([
+      expect(networksOptions.filter(options => options.headersTimeout !== undefined && options.type === undefined)).toEqual([
         expect.objectContaining({ url: broken, headersTimeout: 8000, maxRetries: 0 }),
         expect.objectContaining({ url: following, headersTimeout: 8000, maxRetries: 0 })
       ])
@@ -318,7 +326,7 @@ describe('评论 B1/B2 多图数据', () => {
       getHeadersMock.mockResolvedValueOnce({ 'content-type': 'image/heic' })
       requestMock.mockResolvedValue({ data: Buffer.from('heic') })
       vi.mocked(convert).mockResolvedValueOnce(Buffer.from('jpeg') as never)
-      const images = ['https://example.com/first.heic', 'https://example.com/following.jpg']
+      const images = ['https://example.com/first.image', 'https://example.com/following.jpg']
       const root = comment('first', location === '主评' ? images : [])
       if (location === '回复') fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [comment('reply', images)] } })
 
@@ -358,7 +366,7 @@ describe('评论 B1/B2 多图数据', () => {
           active--
           return Buffer.from('second') as never
         })
-      const images = ['https://example.com/first.heic', 'https://example.com/second.heic']
+      const images = ['https://example.com/first.image', 'https://example.com/second.image']
       const root = comment('first', location === '主评' ? images : [])
       if (location === '回复') fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [comment('reply', images)] } })
       const execution = douyinComments({ data: { comments: [root] } })
@@ -391,4 +399,68 @@ describe('评论 B1/B2 多图数据', () => {
       }
     })
   }
+})
+
+describe('评论实况标记与 Chromium 图片选址', () => {
+  beforeEach(() => {
+    getHeadersMock.mockResolvedValue({ 'content-type': 'image/jpeg' })
+  })
+
+  it('被动提取主评与子评 image_list.live_video，贴纸不挂实况标且无额外网络请求', async () => {
+    fetchCommentRepliesMock.mockResolvedValue({
+      data: {
+        comments: [
+          {
+            cid: 'reply-live',
+            aweme_id: 'work-live',
+            reply_to_reply_id: 'root-live',
+            user: { nickname: '子评', avatar_thumb: { url_list: ['https://example.com/a.heic', 'https://example.com/a.jpg'] } },
+            text: '子评实况',
+            create_time: 1_700_000_100,
+            digg_count: 5,
+            image_list: [
+              { origin_url: { url_list: ['https://example.com/r1.jpg'] } },
+              { origin_url: { url_list: ['https://example.com/r2.jpg'] }, live_video: { play_addr: { url_list: ['https://example.com/r2.mp4'] } } }
+            ]
+          },
+          {
+            cid: 'reply-sticker',
+            aweme_id: 'work-live',
+            reply_to_reply_id: 'root-live',
+            user: { nickname: '贴纸子评', avatar_thumb: { url_list: ['https://example.com/only.heic'] } },
+            text: '贴纸',
+            create_time: 1_700_000_200,
+            digg_count: 1,
+            sticker: { animate_url: { url_list: ['https://example.com/st.webp'] } }
+          }
+        ]
+      }
+    })
+
+    const root: RawDouyinComment = {
+      cid: 'root-live',
+      aweme_id: 'work-live',
+      user: { nickname: '主评', avatar_thumb: { url_list: ['https://example.com/u.heic', 'https://example.com/u.jpeg'] } },
+      text: '主评实况',
+      create_time: 1_700_000_000,
+      digg_count: 10,
+      image_list: [
+        { origin_url: { url_list: ['https://example.com/m1.heic', 'https://example.com/m1.jpeg'] }, live_video: { uri: 'v1' } },
+        { origin_url: { url_list: ['https://example.com/m2.jpg'] } }
+      ]
+    }
+
+    const result = await douyinComments({ data: { comments: [root] } })
+    const item = result.CommentsData[0]!
+
+    expect(item.userimageurl).toBe('https://example.com/u.jpeg')
+    expect(item.commentimage).toEqual(['https://example.com/m1.jpeg', 'https://example.com/m2.jpg'])
+    expect(item.commentImageLivePhotos).toEqual([true, false])
+    expect(item.replyComment?.[0]?.userimageurl).toBe('https://example.com/a.jpg')
+    expect(item.replyComment?.[0]?.imageLivePhotos).toEqual([false, true])
+    expect(item.replyComment?.[1]?.userimageurl).toBe('')
+    expect(item.replyComment?.[1]?.imageLivePhotos).toBeUndefined()
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(getHeadersMock).toHaveBeenCalledTimes(4)
+  })
 })

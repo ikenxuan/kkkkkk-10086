@@ -8,7 +8,7 @@ export { default as Common } from '@/module/utils/host/Common'
 export { Networks, baseHeaders } from '@/module/utils/Network/index'
 
 // ==================== 工具函数 ====================
-export { mergeFile, getMediaDuration, getMediaFrameRate, loopVideoWithTransition } from '@/module/utils/media/ffmpeg'
+export { mergeFile, getMediaDuration, getMediaFrameRate, loopVideoWithTransition, transcodeVideoToH264 } from '@/module/utils/media/ffmpeg'
 export { default as UploadRecord } from '@/module/utils/media/UploadRecord'
 export { sanitizeFilename, sanitizeFilenameSegment } from '@/module/utils/media/filename'
 export { processImageUrl, processImageUrls } from '@/module/utils/media/image-helper'

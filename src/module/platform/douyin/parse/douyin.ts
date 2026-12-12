@@ -7,7 +7,9 @@ import { runDouyinMixWork } from './mix-work'
 import { runDouyinOneWork } from './one-work'
 import { buildDouyinLiveHeadline, buildDouyinLivePayload, listDouyinLiveStreams } from '@/module/platform/douyin/shared/live'
 import { resolveDouyinLiveRoom } from './live-room'
-import { getDouyinWorkCoverUrl, isDouyinVideo } from '@/module/platform/douyin/work-type'
+import { resolveDouyinWorkCoverUrl } from '@/module/platform/douyin/shared/work-images'
+import { isDouyinVideo } from '@/module/platform/douyin/work-type'
+import { pickChromiumImageUrl } from '@/module/utils/template-contracts/image-url'
 import { buildLiveStreamForward } from '@/module/platform/common/live-stream-forward'
 import type { DouyinDataType } from '@/module/platform/douyin/getid'
 import type { EpisodeSession } from '@/module/platform/common/episode-selection'
@@ -123,13 +125,13 @@ export class DouYin extends Base {
           const awemeList = UserVideoListData?.data?.aweme_list || UserVideoListData?.aweme_list || []
           const user = UserInfoData.data.user
           const timeoutSeconds = 120
-          const displayVideos = awemeList.slice(0, 16).map((aweme, index) => {
+          const displayVideos = await Promise.all(awemeList.slice(0, 16).map(async (aweme, index) => {
             const isVideo = isDouyinVideo(aweme)
             return {
               aweme_id: aweme.aweme_id,
               index: index + 1,
               title: aweme.desc || aweme.item_title || '无标题',
-              cover: getDouyinWorkCoverUrl(aweme),
+              cover: await resolveDouyinWorkCoverUrl(aweme),
               duration: aweme.video?.duration || 0,
               // 给原始秒级时间戳：模板 formatDouyinPublishTime 自己算相对时间，非数字会印「发布时间未知」
               create_time: Number(aweme.create_time) || 0,
@@ -146,14 +148,14 @@ export class DouYin extends Base {
                 ? { title: aweme.music.title || '', author: aweme.music.author || '' }
                 : undefined
             }
-          })
+          }))
 
           const img = await Render('douyin/user_profile', {
             user: {
-              head_image: user.cover_and_head_image_info?.profile_cover_list?.[0]?.cover_url?.url_list?.[0] || '',
+              head_image: pickChromiumImageUrl(user.cover_and_head_image_info?.profile_cover_list?.[0]?.cover_url?.url_list) ?? '',
               nickname: user.nickname || '未知用户',
               short_id: user.unique_id || user.short_id || '无法获取',
-              avatar: user.avatar_larger?.url_list?.[0] || user.avatar_thumb?.url_list?.[0] || '',
+              avatar: pickChromiumImageUrl(user.avatar_larger?.url_list, user.avatar_thumb?.url_list) ?? '',
               signature: user.signature || '这个用户很懒，还没有签名',
               follower_count: Number(user.follower_count) || 0,
               following_count: Number(user.following_count) || 0,

@@ -1234,6 +1234,53 @@ describe('Douyin one_work media tasks', () => {
     expect(mocks.uploadFile).toHaveBeenCalledOnce()
   })
 
+  it('S05/S08 选中 ByteVC1 源时透传 forceH264: true 给 downloadVideo，弹幕烧录强制 h264 + aac-lc', async () => {
+    mocks.config.douyin.autoResolution = true
+    mocks.config.douyin.videoCodec = 'h265'
+    mocks.config.douyin.burnDanmaku = false
+    const byteVc1Detail = {
+      ...workResponse.data.aweme_detail,
+      video: {
+        ...workResponse.data.aweme_detail.video,
+        bit_rate: [{
+          format: 'mp4',
+          gear_name: 'adapt_lowest_720_1',
+          is_bytevc1: 1,
+          video_extra: JSON.stringify({ definition: '720p' }),
+          play_addr: { data_size: 10 * 1024 * 1024, url_list: ['https://example.com/only-bvc1.mp4'] }
+        }]
+      }
+    }
+    mocks.parseWork.mockResolvedValue({ data: { aweme_detail: byteVc1Detail } })
+
+    const parser = new DouYin(
+      { reply: vi.fn().mockResolvedValue(sentOk()), message_id: 'm1' },
+      { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+      {}
+    )
+    await expect(parser.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
+    expect(mocks.downloadVideo).toHaveBeenCalledOnce()
+    expect(mocks.downloadVideo.mock.calls[0]?.[2]).toEqual(expect.objectContaining({
+      forceH264: true,
+      signal: expect.any(AbortSignal)
+    }))
+
+    // 开启弹幕烧录时，即使配置了 videoCodec='h265'，ByteVC1 仍强制 h264 + aac-lc
+    mocks.config.douyin.burnDanmaku = true
+    mocks.burnDouyinDanmaku.mockClear()
+    const parser2 = new DouYin(
+      { reply: vi.fn().mockResolvedValue(sentOk()), message_id: 'm2' },
+      { type: 'one_work', aweme_id: 'work-1', is_mp4: true },
+      {}
+    )
+    await expect(parser2.parse({ type: 'one_work', aweme_id: 'work-1', is_mp4: true })).resolves.toEqual({ outcome: 'succeeded', value: undefined })
+    expect(mocks.burnDouyinDanmaku).toHaveBeenCalledOnce()
+    expect(mocks.burnDouyinDanmaku.mock.calls[0]?.[3]).toEqual(expect.objectContaining({
+      videoCodec: 'h264',
+      audioCodec: 'aac-lc'
+    }))
+  })
+
   const gate = <T>(value: T) => {
     const entered = Promise.withResolvers<void>()
     const receipt = Promise.withResolvers<T>()

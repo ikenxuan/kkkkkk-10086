@@ -10,7 +10,14 @@ import { QRCodeWithAvatar } from '../../../components/QRCodeWithAvatar'
 import type { PosterProps } from '../../../types/ctx'
 import { cn } from '../../../../utils/cn'
 import { isDark as isDarkMode } from '../../../../utils/theme'
-import { DouyinCommentIcon, DouyinFavoriteIcon, DouyinLikeIcon, DouyinMoreIcon, DouyinShareIcon } from '../../components/Icons'
+import {
+  DouyinCommentIcon,
+  DouyinFavoriteIcon,
+  DouyinLikeIcon,
+  DouyinLivePhotoIcon,
+  DouyinMoreIcon,
+  DouyinShareIcon
+} from '../../components/Icons'
 import type { DouyinSubComment } from '@/module/utils/template-contracts'
 import type { DouyinCommentData } from './types'
 
@@ -173,6 +180,105 @@ const VideoInfoHeader: React.FC<DouyinVideoInfoHeaderProps> = (props) => {
   )
 }
 
+const CommentImage: React.FC<{
+  src: string
+  className: string
+  wrapperClassName: string
+  isLivePhoto?: boolean
+  overlayText?: string
+}> = ({ src, className, wrapperClassName, isLivePhoto = false, overlayText }) => (
+  <div className={cn('relative overflow-hidden', wrapperClassName)}>
+    <img className={className} src={src} alt="评论图片" />
+    {isLivePhoto && (
+      <DouyinLivePhotoIcon
+        size={80}
+        role="img"
+        aria-label="Live Photo"
+        className="absolute z-10 text-white w-[clamp(24px,20%,80px)] h-auto left-[4%] top-[4%]"
+      />
+    )}
+    {overlayText && (
+      <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/50">
+        <span className="text-5xl font-medium text-white">{overlayText}</span>
+      </div>
+    )}
+  </div>
+)
+
+const getCommentImageColumns = (depth: number): 1 | 2 | 3 => {
+  if (depth >= 5) return 1
+  if (depth >= 3) return 2
+  return 3
+}
+
+const CommentImages: React.FC<{ images: string[]; livePhotos?: boolean[]; depth: number; isReply?: boolean }> = ({
+  images,
+  livePhotos,
+  depth,
+  isReply = false
+}) => {
+  // 先与 livePhotos 按原索引配对再过滤空地址，避免中间空项导致实况标错位
+  const items = images
+    .map((image, idx) => ({ src: image.trim(), isLive: Boolean(livePhotos?.[idx]) }))
+    .filter((item) => item.src.length > 0)
+
+  if (items.length === 0) return null
+
+  const singleImageClassName = isReply ? 'object-contain w-full h-auto rounded-xl' : 'object-contain w-full h-auto rounded-2xl'
+  const singleImageWrapperClassName = isReply ? 'my-4 shadow-sm rounded-xl max-w-150' : 'my-6 shadow-sm rounded-2xl max-w-200'
+
+  if (items.length === 1) {
+    const only = items[0]!
+    return (
+      <CommentImage
+        src={only.src}
+        className={singleImageClassName}
+        wrapperClassName={singleImageWrapperClassName}
+        isLivePhoto={only.isLive}
+      />
+    )
+  }
+
+  const maxColumns = getCommentImageColumns(depth)
+
+  if (maxColumns === 1) {
+    return (
+      <div className="flex flex-col">
+        {items.map((item, index) => (
+          <CommentImage
+            key={`${item.src}-${index}`}
+            src={item.src}
+            className="object-contain w-full h-auto rounded-xl"
+            wrapperClassName="my-4 shadow-sm rounded-xl max-w-150"
+            isLivePhoto={item.isLive}
+          />
+        ))}
+      </div>
+    )
+  }
+
+  const columns = Math.min(maxColumns, items.length)
+  const maxImages = maxColumns * maxColumns
+  const visibleItems = items.slice(0, maxImages)
+  const overflowCount = items.length - maxImages
+  const gridClassName = columns === 3 ? 'grid grid-cols-3 gap-3 my-6 w-full' : 'grid grid-cols-2 gap-3 my-6 w-full'
+
+  return (
+    <div className={gridClassName}>
+      {visibleItems.map((item, index) => (
+        <CommentImage
+          key={`${item.src}-${index}`}
+          src={item.src}
+          className="object-cover w-full h-full aspect-square rounded-xl"
+          wrapperClassName="aspect-square rounded-xl shadow-sm"
+          isLivePhoto={item.isLive}
+          overlayText={index === maxImages - 1 && overflowCount > 0 ? `+${overflowCount}` : undefined}
+        />
+      ))}
+    </div>
+  )
+}
+
 interface ReplyNode extends DouyinSubComment {
   children: ReplyNode[]
   hiddenCount?: number
@@ -312,7 +418,11 @@ const ReplyItemComponent: React.FC<{ reply: ReplyNode; depth?: number; isLast?: 
             <div className="flex relative flex-col items-center h-full">
               {/* 头像 - 固定高度 */}
               <div className="w-25 h-25 shrink-0 z-10 relative">
-                <img src={reply.userimageurl} className="object-cover rounded-full w-25 h-25 bg-background" alt="用户头像" />
+                {reply.userimageurl?.trim() ? (
+                  <img src={reply.userimageurl} className="object-cover rounded-full w-25 h-25 bg-background" alt="用户头像" />
+                ) : (
+                  <div className="rounded-full w-25 h-25 bg-surface border border-border/50" aria-hidden="true" />
+                )}
               </div>
 
               {/* 子线程线 - 从头像下方开始并延伸到此单元格底部 */}
@@ -358,13 +468,9 @@ const ReplyItemComponent: React.FC<{ reply: ReplyNode; depth?: number; isLast?: 
                   {renderDouyinCommentRichText(reply.text)}
                 </div>
 
-                {reply.image_list &&
-                  reply.image_list.length > 0 &&
-                  reply.image_list.filter(Boolean).map((img, idx) => (
-                    <div key={idx} className="my-4 overflow-hidden shadow-sm rounded-xl max-w-150">
-                      <img className="object-contain w-full h-auto rounded-xl" src={img} alt="评论图片" />
-                    </div>
-                  ))}
+                {reply.image_list && reply.image_list.length > 0 && (
+                  <CommentImages images={reply.image_list} livePhotos={reply.imageLivePhotos} depth={depth} isReply />
+                )}
               </div>
 
               {/* 第3行：操作 */}
@@ -409,7 +515,8 @@ const ReplyItemComponent: React.FC<{ reply: ReplyNode; depth?: number; isLast?: 
  * @returns JSX元素
  */
 const CommentItemComponent: React.FC<DouyinCommentData['CommentsData'][number] & { isLast?: boolean; maxDepth?: number }> = (props) => {
-  const commentImages = props.commentimage?.length ? props.commentimage : props.sticker ? [props.sticker] : []
+  const commentImages = props.commentimage?.length ? props.commentimage : []
+  const stickerUrl = commentImages.length === 0 ? props.sticker?.trim() || '' : ''
 
   return (
     <div className={cn('flex flex-col px-6 pt-8', { 'pb-0': props.isLast, 'pb-10': !props.isLast })}>
@@ -421,7 +528,11 @@ const CommentItemComponent: React.FC<DouyinCommentData['CommentsData'][number] &
           <div className="flex relative flex-col items-center">
             {/* 头像 - 根节点更大 */}
             <div className="w-35 h-35 shrink-0 z-10 relative">
-              <img src={props.userimageurl} className="w-35 h-35 rounded-full object-cover shadow-md bg-background" alt="用户头像" />
+              {props.userimageurl?.trim() ? (
+                <img src={props.userimageurl} className="w-35 h-35 rounded-full object-cover shadow-md bg-background" alt="用户头像" />
+              ) : (
+                <div className="w-35 h-35 rounded-full shadow-md bg-surface border border-border/50" aria-hidden="true" />
+              )}
             </div>
 
             {/* 子线程线 */}
@@ -461,11 +572,16 @@ const CommentItemComponent: React.FC<DouyinCommentData['CommentsData'][number] &
             </div>
 
             {/* 评论图片 */}
-            {commentImages.map((image, index) => (
-              <div key={index} className="my-6 overflow-hidden shadow-sm rounded-2xl max-w-200">
-                <img className="object-contain w-full h-auto rounded-2xl" src={image} alt="评论图片" />
+            {commentImages.length > 0 && (
+              <CommentImages images={commentImages} livePhotos={props.commentImageLivePhotos} depth={0} />
+            )}
+
+            {/* 贴纸不进宫格且不挂实况标 */}
+            {stickerUrl && (
+              <div className="relative overflow-hidden my-6 shadow-sm rounded-2xl max-w-200">
+                <img className="object-contain w-full h-auto rounded-2xl" src={stickerUrl} alt="评论图片" />
               </div>
-            ))}
+            )}
 
             <div className="flex justify-between items-center text-muted">
               <div className="flex gap-6 items-center shrink-0">

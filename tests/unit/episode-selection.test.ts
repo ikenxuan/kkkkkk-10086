@@ -8,6 +8,8 @@ import {
   chineseToArabic,
   createEpisodeSession,
   endEpisodeSession,
+  EPISODE_SELECTION_TIMEOUT_TEXT,
+  EPISODE_SELECTION_TTL_SECONDS,
   episodeSelectionOwner,
   episodeSelectionScope,
   EpisodeSession,
@@ -15,6 +17,7 @@ import {
   getEpisodeSession,
   isEpisodeSelectionCooldownExempt,
   isEpisodeSelectionOwner,
+  notifyEpisodeSelectionTimeout,
   parseEpisodeButtonCommand,
   parseEpisodeNumber,
   parseEpisodePageAction,
@@ -287,12 +290,21 @@ describe('会话表', () => {
     expect(stale.posters.size).toBe(0)
   })
 
-  it('热重载 disposer 跑过后表为空', async () => {
+  it('热重载 disposer 跑过后表为空，且静默不触发 onTimeout', async () => {
     // 登记表挂在 globalThis 上、只在模块求值时登记一次，所以全文件只能在这一例里跑 runDisposers
-    expect(listDisposers()).toContain('episodeSelection:sessions')
-    const live = session()
-    await runDisposers()
-    expect(getEpisodeSession(live.token, SCOPE)).toBeUndefined()
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+    try {
+      expect(listDisposers()).toContain('episodeSelection:sessions')
+      const onTimeout = vi.fn()
+      const live = session({ onTimeout })
+      await runDisposers()
+      expect(getEpisodeSession(live.token, SCOPE)).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(EPISODE_SELECTION_TTL_SECONDS * 1000 * 2)
+      expect(onTimeout).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -375,6 +387,160 @@ describe('getEpisodePage', () => {
   it('7 集单页', () => {
     expect(getEpisodePage(episodes(7), 1)).toMatchObject({ pageCount: 1, firstEpisode: 1, lastEpisode: 7 })
     expect(getEpisodePage(episodes(7), 1)?.items).toHaveLength(7)
+  })
+})
+
+describe('超时提醒 onTimeout 与 notifyEpisodeSelectionTimeout', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('定时到期触发 onTimeout，且触发时已删表、标 ended、清 posters', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+    let snapshot: { ended: boolean, postersSize: number, inStore: boolean } | undefined
+    const onTimeout = vi.fn(s => {
+      snapshot = {
+        ended: s.ended,
+        postersSize: s.posters.size,
+        inStore: getEpisodeSession(s.token, s.scope) !== undefined
+      }
+    })
+    const live = createEpisodeSession({
+      scope: SCOPE,
+      platform: 'bilibili',
+      title: 't',
+      mode: 'text',
+      ownerId: 'u1',
+      forceBurnDanmaku: false,
+      episodes: episodes(3),
+      renderPage: async () => ['poster'],
+      compose: poster => poster,
+      onTimeout
+    })
+    await live.buildReply(1)
+    expect(live.posters.size).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(EPISODE_SELECTION_TTL_SECONDS * 1000)
+
+    expect(onTimeout).toHaveBeenCalledExactlyOnceWith(live)
+    expect(snapshot).toEqual({ ended: true, postersSize: 0, inStore: false })
+  })
+
+  it('翻页续期后原到期时间不误触，续期满才触发', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+    const onTimeout = vi.fn()
+    const live = createEpisodeSession({
+      scope: SCOPE,
+      platform: 'bilibili',
+      title: 't',
+      mode: 'text',
+      ownerId: 'u1',
+      forceBurnDanmaku: false,
+      episodes: episodes(3),
+      renderPage: async () => [],
+      compose: poster => poster,
+      onTimeout
+    })
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(touchEpisodeSession(live.token, SCOPE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onTimeout).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onTimeout).toHaveBeenCalledExactlyOnceWith(live)
+  })
+
+  it('正常结束、容量驱逐均静默不触发 onTimeout', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+
+    const endedTimeout = vi.fn()
+    const ended = createEpisodeSession({
+      scope: SCOPE,
+      platform: 'bilibili',
+      title: 't',
+      mode: 'text',
+      ownerId: 'u1',
+      forceBurnDanmaku: false,
+      episodes: episodes(3),
+      renderPage: async () => [],
+      compose: poster => poster,
+      onTimeout: endedTimeout
+    })
+    expect(endEpisodeSession(ended.token, SCOPE)).toBe(true)
+
+    const evictedTimeout = vi.fn()
+    createEpisodeSession({
+      scope: SCOPE,
+      platform: 'bilibili',
+      title: 't',
+      mode: 'text',
+      ownerId: 'u1',
+      forceBurnDanmaku: false,
+      episodes: episodes(3),
+      renderPage: async () => [],
+      compose: poster => poster,
+      onTimeout: evictedTimeout
+    })
+    for (let i = 0; i < 500; i++) {
+      createEpisodeSession({
+        scope: SCOPE,
+        platform: 'bilibili',
+        title: 't',
+        mode: 'text',
+        ownerId: 'u1',
+        forceBurnDanmaku: false,
+        episodes: episodes(1),
+        renderPage: async () => [],
+        compose: poster => poster
+      })
+    }
+
+    await vi.advanceTimersByTimeAsync(EPISODE_SELECTION_TTL_SECONDS * 1000 * 2)
+
+    expect(endedTimeout).not.toHaveBeenCalled()
+    expect(evictedTimeout).not.toHaveBeenCalled()
+  })
+
+  it('notifyEpisodeSelectionTimeout：群聊带 reply+at，私聊不带 at，无 replyId 不带 reply', async () => {
+    const sendFn = vi.fn(async () => ({ message_id: 'ok' }))
+    await notifyEpisodeSelectionTimeout(sendFn, { lastMessage: { ids: ['m1'], sentAt: 1 }, ownerId: 'u1' }, true)
+    expect(sendFn).toHaveBeenLastCalledWith([
+      { type: 'reply', id: 'm1' },
+      { type: 'at', qq: 'u1' },
+      EPISODE_SELECTION_TIMEOUT_TEXT
+    ])
+
+    await notifyEpisodeSelectionTimeout(sendFn, { lastMessage: { ids: ['m2'], sentAt: 1 }, ownerId: 'u1' }, false)
+    expect(sendFn).toHaveBeenLastCalledWith([
+      { type: 'reply', id: 'm2' },
+      EPISODE_SELECTION_TIMEOUT_TEXT
+    ])
+
+    await notifyEpisodeSelectionTimeout(sendFn, { lastMessage: { ids: [], sentAt: 0 }, ownerId: 'u1' }, true)
+    expect(sendFn).toHaveBeenLastCalledWith([
+      { type: 'at', qq: 'u1' },
+      EPISODE_SELECTION_TIMEOUT_TEXT
+    ])
+  })
+
+  it('notifyEpisodeSelectionTimeout：带 reply 返回失败或抛错时，去 reply 补发一次', async () => {
+    const failResSend = vi.fn()
+      .mockResolvedValueOnce({ error: [new Error('recalled')] })
+      .mockResolvedValueOnce({ message_id: 'fallback' })
+    await notifyEpisodeSelectionTimeout(failResSend, { lastMessage: { ids: ['m1'], sentAt: 1 }, ownerId: 'u1' }, true)
+    expect(failResSend).toHaveBeenCalledTimes(2)
+    expect(failResSend).toHaveBeenNthCalledWith(2, [{ type: 'at', qq: 'u1' }, EPISODE_SELECTION_TIMEOUT_TEXT])
+
+    const throwSend = vi.fn()
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce({ message_id: 'fallback' })
+    await notifyEpisodeSelectionTimeout(throwSend, { lastMessage: { ids: ['m1'], sentAt: 1 }, ownerId: 'u1' }, false)
+    expect(throwSend).toHaveBeenCalledTimes(2)
+    expect(throwSend).toHaveBeenNthCalledWith(2, [EPISODE_SELECTION_TIMEOUT_TEXT])
   })
 })
 

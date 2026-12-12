@@ -400,3 +400,35 @@ describe('空剧集', () => {
     expect(Render).not.toHaveBeenCalled()
   })
 })
+
+describe('选集超时提醒', () => {
+  it('群聊超时经 e.reply 引用海报并 @ 发起人，私聊不带 at', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+    try {
+      const groupReply = vi.fn(async () => ({ message_id: 'poster-g1' }))
+      const groupSubject = subject({ event: ICQQ_GROUP, adapter: 'ICQQ', episodes: sourceEpisodes(3), reply: groupReply })
+      await groupSubject.instance.parse({ type: 'bangumi_video_info', realid: '1' })
+
+      const privateReply = vi.fn(async () => ({ message_id: 'poster-p1' }))
+      const privateSubject = subject({ event: QQBOT_PRIVATE, adapter: 'QQBot', episodes: sourceEpisodes(3), reply: privateReply })
+      await privateSubject.instance.parse({ type: 'bangumi_video_info', realid: '1' })
+
+      await vi.advanceTimersByTimeAsync(120_000)
+
+      expect(groupReply).toHaveBeenCalledTimes(2)
+      expect(groupReply).toHaveBeenNthCalledWith(2, [
+        { type: 'reply', id: 'poster-g1' },
+        { type: 'at', qq: '30001' },
+        '本次选集已超时，请重新发送原链接'
+      ])
+      expect(privateReply).toHaveBeenCalledTimes(2)
+      expect(privateReply).toHaveBeenNthCalledWith(2, [
+        { type: 'reply', id: 'poster-p1' },
+        '本次选集已超时，请重新发送原链接'
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

@@ -66,6 +66,8 @@ export interface DouyinComment {
   text: RichTextDocument
   /** 评论图片 */
   commentimage?: string[]
+  /** 评论图片是否为实况图，与 `commentimage` 按索引一一对应 */
+  commentImageLivePhotos?: boolean[]
   /** 贴纸 */
   sticker?: string
   /** 创建时间戳（秒） */
@@ -104,6 +106,8 @@ export interface DouyinSubComment {
   label_text: string
   /** 评论图片 */
   image_list: string[] | null
+  /** 子评论图片是否为实况图，与 `image_list` 按索引一一对应 */
+  imageLivePhotos?: boolean[]
   /** 评论 CID */
   cid: string
   /** 回复的评论 ID */

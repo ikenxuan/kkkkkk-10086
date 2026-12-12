@@ -1,13 +1,17 @@
-import { resolve, sep } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { defineConfig } from '@karinjs/template-react'
 import type { UserConfig, ViteDevServer } from 'vite'
 
+import { APPLE_EMOJI_ASSET_PATH, isAppleEmojiFilename } from './ktr/utils/appleEmoji'
 import { AVATAR_PROXY_PATH, isProxyableAvatarUrl } from './ktr/utils/avatarProxy'
 import { templateFonts } from './src/module/utils/render/template-fonts'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
+const require = createRequire(import.meta.url)
 
 /** 代理上游的超时，比模板侧 loadQRCodeAvatar 的 5s 略宽，让超时判定落在模板侧 */
 const AVATAR_PROXY_TIMEOUT_MS = 8000
@@ -47,6 +51,44 @@ const avatarProxyPlugin = () => ({
         res.end(Buffer.from(await upstream.arrayBuffer()))
       } catch {
         res.statusCode = 502
+        res.end()
+      }
+    })
+  }
+})
+
+/** 按需从已安装的数据包提供 Apple emoji PNG，KTR sandbox 与模板同源加载。 */
+const appleEmojiAssetPlugin = () => ({
+  name: 'kkk-apple-emoji-assets-plugin',
+  configureServer (server: ViteDevServer) {
+    server.middlewares.use(APPLE_EMOJI_ASSET_PATH, (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.statusCode = 405
+        res.end()
+        return
+      }
+
+      const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+      const match = /^\/([0-9a-f]+(?:-[0-9a-f]+)*)\.png$/.exec(pathname)
+      const filename = match?.[1]
+      if (!filename || !isAppleEmojiFilename(filename)) {
+        res.statusCode = 404
+        res.end()
+        return
+      }
+
+      try {
+        const packageRoot = dirname(require.resolve('emoji-datasource-apple/package.json'))
+        const assetPath = join(packageRoot, 'img', 'apple', '64', `${filename}.png`)
+        const asset = readFileSync(assetPath)
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'image/png')
+        res.setHeader('Cache-Control', 'public, max-age=3600')
+        res.setHeader('Content-Length', asset.byteLength)
+        if (req.method === 'HEAD') res.end()
+        else res.end(asset)
+      } catch {
+        res.statusCode = 404
         res.end()
       }
     })
@@ -99,7 +141,7 @@ export default defineConfig({
   // 测试 tsconfig 把本包映射到恒等替身 defineConfig，回调拿不到上下文类型，只能显式标注
   vite: ({ command }: { command: 'serve' | 'build' }): UserConfig => ({
     // 只有面板预览需要注入 link / 开代理端点；build 走 SSR，样式表由渲染时的 extraStylePaths 读进来
-    plugins: command === 'serve' ? [avatarProxyPlugin(), fontLinkPlugin()] : [],
+    plugins: command === 'serve' ? [avatarProxyPlugin(), fontLinkPlugin(), appleEmojiAssetPlugin()] : [],
     build: {
       rollupOptions: {
         // ktr 独立构建不挂 plugin-react，它自带的 "use client" 静音器不在场；lucide / heroui 每个模块报一条，约 900 行盖住真告警

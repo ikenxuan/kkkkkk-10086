@@ -201,13 +201,16 @@ export function buildDouyinFfmpegPlan (input: DouyinFfmpegPlanInput): DouyinFfmp
   const canvas = calculateCanvas(input.width, input.height, input.verticalMode ?? 'off')
   const scrollTime = Math.max(0.1, finiteOr(input.scrollTime, 8))
   const encoder = resolveEncoder(input.encoder)
+  const audioCodecArguments = input.audioCodec === 'aac-lc'
+    ? ['-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '128k']
+    : ['-c:a', 'copy']
   const encoderArguments = [
     '-r', String(OUTPUT_FPS),
     '-c:v', encoder,
     ...presetArguments(encoder),
     '-crf', '23',
     '-pix_fmt', 'yuv420p',
-    '-c:a', 'copy'
+    ...audioCodecArguments
   ]
   const cwd = selectCommandCwd(input.videoPath, input.outputPath)
   // 路径过 sanitizeArgument：控制字符在路径里本就不合法，`\0` 会让 Node 在 execFile 处直接抛（overlay 路径在 planOverlayInputs 里同样处理）

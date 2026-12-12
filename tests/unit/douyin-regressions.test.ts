@@ -124,6 +124,7 @@ vi.mock('../../src/module/platform/douyin/parse/comments', () => ({
 }))
 vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinWorkCoverUrl: vi.fn(() => ''),
+  getWorkCoverCandidates: vi.fn(() => []),
   getDouyinLiveVideoUrl: vi.fn(() => ''),
   isDouyinArticle: vi.fn(() => false),
   isDouyinImage: vi.fn(() => false),

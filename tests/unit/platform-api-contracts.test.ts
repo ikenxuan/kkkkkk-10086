@@ -204,7 +204,7 @@ interface ExpectedRawDouyinComment {
   label_text?: string
   sticker?: { animate_url?: { url_list?: string[] } }
   digg_count: number
-  image_list?: Array<{ origin_url?: { url_list?: string[] } }>
+  image_list?: Array<{ origin_url?: { url_list?: string[] }, live_video?: unknown }>
   label_list?: Array<{ text?: string }>
   text_extra?: ExpectedRawTextExtra[]
   reply_comment_total?: number
@@ -567,6 +567,8 @@ interface ExpectedDouyinSubComment {
   label_text: string
   /** 评论图片 */
   image_list: string[] | null
+  /** 评论图片对应的实况图标记 */
+  imageLivePhotos?: boolean[]
   /** 评论 CID */
   cid: string
   /** 回复的评论 ID */
@@ -594,6 +596,8 @@ interface ExpectedDouyinComment {
   text: RichTextDocument
   /** 评论图片 */
   commentimage?: string[]
+  /** 评论图片对应的实况图标记 */
+  commentImageLivePhotos?: boolean[]
   /** 贴纸 */
   sticker?: string
   /** 创建时间戳（秒） */

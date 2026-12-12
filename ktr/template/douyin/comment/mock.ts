@@ -333,3 +333,68 @@ export const douyinCommentImageFallbacks: DouyinCommentData = {
     }
   ]
 }
+
+export const douyinCommentLivePhotoGrid: DouyinCommentData = {
+  ...douyinCommentBasic,
+  CommentLength: 4,
+  suggestWrod: [],
+  CommentsData: [
+    {
+      id: 1,
+      cid: '7412400000000000301',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('九宫格', 20),
+      nickname: '九宫格实况测试',
+      text: createRichTextDocument([createTextNode('11 张图触发 +2 折叠，第 1 与第 4 张带实况标。')], { platform: 'douyin' }),
+      commentimage: Array.from({ length: 11 }, (_, idx) => mockImage(`P${idx + 1}`, 720, 720, (idx * 32) % 360)),
+      commentImageLivePhotos: [true, false, false, true, false, false, false, false, false, false, false],
+      create_time: 1789700000,
+      ip_label: '北京',
+      digg_count: 980,
+      replyComment: [
+        {
+          cid: '7412400000000000311',
+          reply_to_reply_id: '7412400000000000301',
+          reply_to_username: '',
+          nickname: '一级回复',
+          label_text: '',
+          userimageurl: '',
+          text: createRichTextDocument([createTextNode('空头像兜底 + 楼中楼双图实况。')], { platform: 'douyin' }),
+          text_extra: [],
+          image_list: [mockImage('R1', 640, 640, 120), mockImage('R2', 640, 640, 220)],
+          imageLivePhotos: [false, true],
+          create_time: 1789703600,
+          ip_label: '上海',
+          digg_count: 42
+        }
+      ]
+    },
+    {
+      id: 2,
+      cid: '7412400000000000302',
+      aweme_id: '7412345678901234567',
+      userimageurl: '',
+      nickname: '中间空链接不错位',
+      text: createRichTextDocument([createTextNode('第 2 项为空串，第 3 张实况标仍对齐第 2 张可见图。')], { platform: 'douyin' }),
+      commentimage: [mockImage('L1', 720, 720, 40), '', mockImage('L3', 720, 720, 260)],
+      commentImageLivePhotos: [false, false, true],
+      create_time: 1789710000,
+      ip_label: '广东',
+      digg_count: 520
+    },
+    {
+      id: 3,
+      cid: '7412400000000000303',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('贴纸', 300),
+      nickname: '贴纸不进宫格',
+      text: createRichTextDocument([createTextNode('仅贴纸评论不进宫格且不挂实况标。')], { platform: 'douyin' }),
+      sticker: mockImage('ST', 320, 320, 300),
+      commentImageLivePhotos: [true],
+      create_time: 1789720000,
+      ip_label: '江苏',
+      digg_count: 128
+    }
+  ]
+}
+

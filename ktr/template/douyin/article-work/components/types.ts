@@ -12,6 +12,10 @@ export interface ArticleImage {
   markdown_url: string
   /** 原始图片URL */
   origin_image_url: string
+  /** CDN 重采样图片 URL */
+  resize_url?: string
+  /** 同源图片 URL 备选 */
+  same_url?: string
 }
 
 /**
@@ -22,9 +26,10 @@ export interface DouyinArticleWorkData {
   title: string
   /** 文章Markdown内容 */
   markdown: string
+  /** 文章头图；来源为 Web/App fe_data.head_poster_list */
+  cover_url?: string
   /** 文章图片列表 */
   images: ArticleImage[]
-  cover_url?: string
   /** 阅读时间(分钟) */
   read_time: number
   /** 点赞数 */

@@ -9,6 +9,7 @@ import { AmbientCover } from '../../../components/AmbientCover'
 import { GlowImage, GlowText } from '../../../components/GlowImage'
 import { QRCodeWithAvatar } from '../../../components/QRCodeWithAvatar'
 import type { PosterProps } from '../../../types/ctx'
+import { pickChromiumImageUrl } from '../../../../utils/imageUrl'
 import { isDark as isDarkMode } from '../../../../utils/theme'
 import { DouyinCommentIcon, DouyinFavoriteIcon, DouyinLikeIcon, DouyinShareIcon } from '../../components/Icons'
 import { formatDouyinPublishTime } from './publish-time'
@@ -43,47 +44,54 @@ const ambientCoverMask =
 const foregroundCoverMask =
   'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.1) 4%, rgba(0,0,0,0.35) 10%, rgba(0,0,0,0.68) 17%, rgba(0,0,0,0.9) 23%, black 30%, black 70%, rgba(0,0,0,0.9) 77%, rgba(0,0,0,0.68) 83%, rgba(0,0,0,0.35) 90%, rgba(0,0,0,0.1) 96%, transparent 100%)'
 
-const DouyinDiffuseBackground: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, ctx }) => (
-  <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
-    <AmbientCover src={data.image_url} ctx={ctx} />
+const DouyinDiffuseBackground: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, ctx }) => {
+  const coverUrl = pickChromiumImageUrl(data.image_url)
 
-    <div className="absolute inset-0 opacity-[0.35] mix-blend-overlay dark:mix-blend-soft-light">
-      <svg className="h-full w-full" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <filter id="douyinVideoWorkNoise">
-            <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" stitchTiles="stitch" />
-            <feColorMatrix type="saturate" values="0" result="gray" />
-            <feComponentTransfer>
-              <feFuncR type="discrete" tableValues="0 1" />
-              <feFuncG type="discrete" tableValues="0 1" />
-              <feFuncB type="discrete" tableValues="0 1" />
-            </feComponentTransfer>
-            <feComponentTransfer>
-              <feFuncA type="linear" slope="2" intercept="-0.5" />
-            </feComponentTransfer>
-          </filter>
-        </defs>
-        <rect width="100%" height="100%" filter="url(#douyinVideoWorkNoise)" mask="url(#douyinVideoWorkNoiseMask)" fill="white" />
-      </svg>
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
+      {coverUrl && <AmbientCover src={coverUrl} ctx={ctx} />}
+
+      <div className="absolute inset-0 opacity-[0.35] mix-blend-overlay dark:mix-blend-soft-light">
+        <svg className="h-full w-full" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <filter id="douyinVideoWorkNoise">
+              <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" stitchTiles="stitch" />
+              <feColorMatrix type="saturate" values="0" result="gray" />
+              <feComponentTransfer>
+                <feFuncR type="discrete" tableValues="0 1" />
+                <feFuncG type="discrete" tableValues="0 1" />
+                <feFuncB type="discrete" tableValues="0 1" />
+              </feComponentTransfer>
+              <feComponentTransfer>
+                <feFuncA type="linear" slope="2" intercept="-0.5" />
+              </feComponentTransfer>
+            </filter>
+          </defs>
+          <rect width="100%" height="100%" filter="url(#douyinVideoWorkNoise)" mask="url(#douyinVideoWorkNoiseMask)" fill="white" />
+        </svg>
+      </div>
     </div>
-  </div>
-)
+  )
+}
 
 const DouyinPosterHeader: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, ctx }) => {
   const { avater_url, username, create_time, ip_location } = data
+  const avatarUrl = pickChromiumImageUrl(avater_url)
   const useDarkTheme = isDarkMode(ctx)
   const publishTime = formatDouyinPublishTime(create_time)
 
   return (
     <header className="flex items-start justify-between gap-14">
       <div className="flex min-w-0 items-center gap-6">
-        <img
-          src={avater_url}
-          alt="头像"
-          className="h-24 w-24 shrink-0 rounded-full object-cover shadow-2xl"
-          referrerPolicy="no-referrer"
-          crossOrigin="anonymous"
-        />
+        {avatarUrl && (
+          <img
+            src={avatarUrl}
+            alt="头像"
+            className="h-24 w-24 shrink-0 rounded-full object-cover shadow-2xl"
+            referrerPolicy="no-referrer"
+            crossOrigin="anonymous"
+          />
+        )}
         <div className="min-w-0">
           <div className="max-w-165 truncate text-[44px] font-bold leading-tight text-foreground select-text">{username}</div>
           <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[30px] text-muted">
@@ -111,37 +119,43 @@ const DouyinPosterHeader: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, 
 
 const DouyinVideoCover: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, ctx }) => {
   const { image_url, music, duration, resolution, is_HDR } = data
+  const coverUrl = pickChromiumImageUrl(image_url)
+  const musicCoverUrl = pickChromiumImageUrl(music?.cover)
   const durationText = formatDuration(duration)
   const useDarkTheme = isDarkMode(ctx)
 
   return (
     <section className="relative -mx-20 mt-12 overflow-visible">
-      <div
-        className="absolute -inset-x-20 -inset-y-32 z-0 overflow-hidden"
-        style={{
-          maskImage: ambientCoverMask,
-          WebkitMaskImage: ambientCoverMask
-        }}
-      >
-        <img
-          src={image_url}
-          alt=""
-          className="h-full w-full scale-[1.16] object-cover opacity-48 blur-[72px] saturate-[1.2]"
-          referrerPolicy="no-referrer"
-          crossOrigin="anonymous"
-        />
-      </div>
-      <img
-        src={image_url}
-        alt="视频封面"
-        className="relative z-10 block h-auto w-full drop-shadow-xl"
-        style={{
-          maskImage: foregroundCoverMask,
-          WebkitMaskImage: foregroundCoverMask
-        }}
-        referrerPolicy="no-referrer"
-        crossOrigin="anonymous"
-      />
+      {coverUrl && (
+        <>
+          <div
+            className="absolute -inset-x-20 -inset-y-32 z-0 overflow-hidden"
+            style={{
+              maskImage: ambientCoverMask,
+              WebkitMaskImage: ambientCoverMask
+            }}
+          >
+            <img
+              src={coverUrl}
+              alt=""
+              className="h-full w-full scale-[1.16] object-cover opacity-48 blur-[72px] saturate-[1.2]"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+            />
+          </div>
+          <img
+            src={coverUrl}
+            alt="视频封面"
+            className="relative z-10 block h-auto w-full drop-shadow-xl"
+            style={{
+              maskImage: foregroundCoverMask,
+              WebkitMaskImage: foregroundCoverMask
+            }}
+            referrerPolicy="no-referrer"
+            crossOrigin="anonymous"
+          />
+        </>
+      )}
       {/* 顶部信息行：时长靠左、分辨率靠右，两侧同一水平线对齐 */}
       <div className="absolute inset-x-24 top-10 z-30 flex items-start justify-between text-foreground/85">
         {durationText && <span className="text-4xl font-semibold leading-none tabular-nums">时长: {durationText}</span>}
@@ -167,11 +181,11 @@ const DouyinVideoCover: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, ct
 
       {music && (
         <div className="absolute bottom-12 left-24 z-30 flex max-w-212.5 items-center gap-5 text-foreground/85">
-          {music.cover ? (
+          {musicCoverUrl ? (
             <div className="relative h-20 w-20 shrink-0">
               <GlowImage glowStrength={1} blurRadius={20}>
                 <img
-                  src={music.cover}
+                  src={musicCoverUrl}
                   alt="BGM封面"
                   className="relative z-10 h-full w-full rounded-2xl object-cover"
                   referrerPolicy="no-referrer"
@@ -290,23 +304,28 @@ const DouyinCoCreatorList: React.FC<PosterProps<DouyinVideoWorkData> & { coCreat
         <span>共 {coCreatorCount} 人共创</span>
       </div>
       <div className="mt-6 flex min-w-0 flex-wrap items-center gap-x-10 gap-y-6 overflow-hidden">
-        {visibleCreators.map((creator, index) => (
-          <div key={`${creator.nickname || 'creator'}-${index}`} className="flex min-w-0 max-w-77.5 items-center gap-4">
-            <img
-              src={creator.avatar_url || data.avater_url}
-              alt="共创者头像"
-              className="h-18 w-18 shrink-0 rounded-full object-cover shadow-xl"
-              referrerPolicy="no-referrer"
-              crossOrigin="anonymous"
-            />
-            <div className="min-w-0">
-              <div className="truncate text-[28px] font-bold leading-tight text-foreground select-text">
-                {creator.nickname || '未提供'}
+        {visibleCreators.map((creator, index) => {
+          const creatorAvatarUrl = pickChromiumImageUrl(creator.avatar_url, data.avater_url)
+          return (
+            <div key={`${creator.nickname || 'creator'}-${index}`} className="flex min-w-0 max-w-77.5 items-center gap-4">
+              {creatorAvatarUrl && (
+                <img
+                  src={creatorAvatarUrl}
+                  alt="共创者头像"
+                  className="h-18 w-18 shrink-0 rounded-full object-cover shadow-xl"
+                  referrerPolicy="no-referrer"
+                  crossOrigin="anonymous"
+                />
+              )}
+              <div className="min-w-0">
+                <div className="truncate text-[28px] font-bold leading-tight text-foreground select-text">
+                  {creator.nickname || '未提供'}
+                </div>
+                <div className="mt-1 truncate text-[23px] font-semibold text-muted select-text">{creator.role_title || '共创者'}</div>
               </div>
-              <div className="mt-1 truncate text-[23px] font-semibold text-muted select-text">{creator.role_title || '共创者'}</div>
             </div>
-          </div>
-        ))}
+          )
+        })}
         {remainingCount > 0 && <div className="text-[32px] font-bold text-muted">剩余 {remainingCount} 个...</div>}
       </div>
     </section>
@@ -315,6 +334,7 @@ const DouyinCoCreatorList: React.FC<PosterProps<DouyinVideoWorkData> & { coCreat
 
 const DouyinPosterFooter: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, ctx }) => {
   const { avater_url, username, 抖音号, 获赞, 关注, 粉丝, share_url } = data
+  const avatarUrl = pickChromiumImageUrl(avater_url)
   const useDarkTheme = isDarkMode(ctx)
   const stats = [
     { icon: DouyinLikeIcon, iconSize: 26, label: '获赞', value: 获赞 },
@@ -326,13 +346,15 @@ const DouyinPosterFooter: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, 
     <footer className="mt-10 flex items-start justify-between gap-16">
       <div className="min-w-0 flex-1 pt-10">
         <div className="flex items-center gap-6">
-          <img
-            src={avater_url}
-            alt="头像"
-            className="h-26 w-26 shrink-0 rounded-full object-cover shadow-xl"
-            referrerPolicy="no-referrer"
-            crossOrigin="anonymous"
-          />
+          {avatarUrl && (
+            <img
+              src={avatarUrl}
+              alt="头像"
+              className="h-26 w-26 shrink-0 rounded-full object-cover shadow-xl"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+            />
+          )}
           <div className="min-w-0">
             <div className="max-w-162.5 truncate text-[48px] font-bold leading-tight text-foreground select-text">{username}</div>
             <div className="mt-3 flex items-center gap-2 text-[30px] text-muted">
@@ -360,7 +382,7 @@ const DouyinPosterFooter: React.FC<PosterProps<DouyinVideoWorkData>> = ({ data, 
 
       <div className="shrink-0 text-center">
         <div className="drop-shadow-2xl">
-          <QRCodeWithAvatar value={share_url} avatarUrl={avater_url} useDarkTheme={useDarkTheme} alt="二维码" className="h-75 w-75" />
+          <QRCodeWithAvatar value={share_url} avatarUrl={avatarUrl ?? ''} useDarkTheme={useDarkTheme} alt="二维码" className="h-75 w-75" />
         </div>
         <div className="mt-2 text-[28px] font-semibold text-foreground/80">扫码查看作品详情</div>
       </div>

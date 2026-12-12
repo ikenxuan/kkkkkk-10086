@@ -715,7 +715,8 @@ describe('normalizeCompressionOptions', () => {
       targetBitrate: 800,
       maxRate: 1200,
       bufSize: 1600,
-      crf: 0
+      crf: 0,
+      compatibleOutput: false
     })
   })
 

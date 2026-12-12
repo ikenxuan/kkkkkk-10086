@@ -21,7 +21,7 @@ const ambientConsumers: Array<[name: string, path: string[], ambientUse: string,
   [
     'Douyin video work',
     ['douyin', 'video-work', 'components', 'VideoWork.tsx'],
-    '<AmbientCover src={data.image_url} ctx={ctx} />'
+    '<AmbientCover src={coverUrl} ctx={ctx} />'
   ],
   [
     'Douyin live',

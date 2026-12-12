@@ -116,7 +116,8 @@ vi.mock('../../src/module/db/index', () => ({
 vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: mocks.getDouyinId
 }))
-vi.mock('../../src/module/platform/douyin/shared/work-images', () => ({
+vi.mock('../../src/module/platform/douyin/shared/work-images', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/platform/douyin/shared/work-images')>()),
   buildDouyinWorkImageMessages: mocks.buildImages
 }))
 
@@ -708,6 +709,32 @@ describe('视频作品的二次解析', () => {
     expect(hostLogger.error).toHaveBeenCalledExactlyOnceWith(new Error('接口没有返回任何视频源'))
     expect(mocks.downloadVideo).not.toHaveBeenCalled()
     expect(mocks.addAwemeCache).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', 'group-1', 'post')
+  })
+
+  it('S05/S07 仅 ByteVC1 源时向 downloadVideo 第 3 参透传 forceH264: true，H.264 源不传', async () => {
+    configMock.douyin.autoResolution = true
+    const bytevc1Item = {
+      format: 'mp4',
+      gear_name: 'adapt_lowest_720_1',
+      is_bytevc1: 1,
+      video_extra: JSON.stringify({ definition: '720p' }),
+      play_addr: { data_size: 10 * 1024 * 1024, url_list: ['https://v.example.com/push-bvc1.mp4'] }
+    }
+
+    expect(await runWork(workDetail({ video: videoField([bytevc1Item]) }))).toBe(true)
+    expect(mocks.downloadVideo).toHaveBeenCalledTimes(1)
+    expect(mocks.downloadVideo.mock.calls[0]?.[2]).toEqual({
+      active: true,
+      activeOption: { uin: 'bot-1', group_id: 'group-1' },
+      forceH264: true
+    })
+
+    mocks.downloadVideo.mockClear()
+    expect(await runWork(workDetail())).toBe(true)
+    expect(mocks.downloadVideo.mock.calls[0]?.[2]).toEqual({
+      active: true,
+      activeOption: { uin: 'bot-1', group_id: 'group-1' }
+    })
   })
 
   it('aweme_type 0 却没有 video 字段：取不到下载地址被吞，不下载', async () => {

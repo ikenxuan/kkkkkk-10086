@@ -153,6 +153,7 @@ vi.mock('../../src/module/utils/Network/DownloadBudget', () => ({
 vi.mock('../../src/module/platform/douyin/work-type', () => ({
   getDouyinArticleCoverUrl: vi.fn(() => ''),
   getDouyinWorkCoverUrl: vi.fn(() => ''),
+  getWorkCoverCandidates: vi.fn(() => []),
   isDouyinArticle: isDouyinArticleMock,
   isDouyinImage: isDouyinImageMock,
   isDouyinVideo: isDouyinVideoMock,

@@ -1,9 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { registerDisposer } from '@/module/hot-reload/index'
+import { kkkLogger } from '@/module/utils/primitives/logger'
+import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import { LOGIN_RECALL_DEADLINE_MS } from './login-session'
 
 /** 选集会话有效期（秒），番剧与合集共用；消息正文里的「N 秒内有效」也读它 */
 export const EPISODE_SELECTION_TTL_SECONDS = 120
+/** 选集超时提醒默认文案，对齐上游 */
+export const EPISODE_SELECTION_TIMEOUT_TEXT = '本次选集已超时，请重新发送原链接'
 /** 每页集数，海报与按钮共用同一套页码 */
 export const EPISODE_SELECTION_PAGE_SIZE = 15
 /** QQBot 每行 5 个：15 集一页 = 输入行 + 3 行集号 + 翻页行，正好顶到 5 行上限 */
@@ -73,6 +77,8 @@ export interface CreateEpisodeSessionOptions {
   renderPage: (page: number) => Promise<unknown[] | false>
   /** 把海报、提示文字与按钮拼成一条回复；按钮用 {@link buildEpisodeKeyboardRows} 生成 */
   compose: (poster: unknown[], page: number, session: EpisodeSession) => unknown[]
+  /** 定时到期时的提醒回调，手动结束、容量驱逐与热重载清表不触发 */
+  onTimeout?: (session: EpisodeSession) => Promise<void> | void
   /** 测试注入用的当前时间 */
   now?: number
 }
@@ -104,7 +110,8 @@ export class EpisodeSession {
     readonly totalEpisodes: number | undefined,
     public expiresAt: number,
     private readonly renderPage: CreateEpisodeSessionOptions['renderPage'],
-    private readonly compose: CreateEpisodeSessionOptions['compose']
+    private readonly compose: CreateEpisodeSessionOptions['compose'],
+    readonly onTimeout?: CreateEpisodeSessionOptions['onTimeout']
   ) {}
 
   /**
@@ -285,6 +292,14 @@ const sweepExpiredSessions = (now: number): void => {
     if (session.expiresAt > now) continue
     sessions.delete(token)
     session.posters.clear()
+    if (!session.ended) {
+      session.ended = true
+      if (session.onTimeout) {
+        Promise.resolve().then(() => session.onTimeout?.(session)).catch(error => {
+          kkkLogger.warn('[选集] 超时提醒发送失败:', error)
+        })
+      }
+    }
   }
   scheduleSweep(now)
 }
@@ -330,7 +345,8 @@ export const createEpisodeSession = (options: CreateEpisodeSessionOptions): Epis
     options.totalEpisodes,
     now + EPISODE_SELECTION_TTL_SECONDS * 1000,
     options.renderPage,
-    options.compose
+    options.compose,
+    options.onTimeout
   )
   sessions.set(session.token, session)
   scheduleSweep(now)
@@ -362,7 +378,39 @@ export const touchEpisodeSession = (token: string, scope: string, now = Date.now
   const session = getEpisodeSession(token, scope, now)
   if (!session) return false
   session.expiresAt = now + EPISODE_SELECTION_TTL_SECONDS * 1000
+  scheduleSweep(now)
   return true
+}
+
+/**
+ * 发送选集超时提醒；有上次海报消息 ID 时优先引用回复，失败后去引用补发一次。
+ * @param sendFn 发送消息的函数（如 `e.reply.bind(e)` 或 `io.send`）
+ * @param session 已超时的选集会话
+ * @param isGroup 是否群聊；群聊且有发起人时附 `@` 段，私聊不附
+ * @param text 超时提示文本，默认对齐上游文案
+ * @returns 发送完成
+ */
+export const notifyEpisodeSelectionTimeout = async (
+  sendFn: (msg: unknown) => Promise<unknown>,
+  session: Pick<EpisodeSession, 'lastMessage' | 'ownerId'>,
+  isGroup: boolean,
+  text = EPISODE_SELECTION_TIMEOUT_TEXT
+): Promise<void> => {
+  const body: unknown[] = isGroup && session.ownerId
+    ? [{ type: 'at', qq: session.ownerId }, text]
+    : [text]
+  const replyId = session.lastMessage.ids[0]
+  if (!replyId) {
+    await sendFn(body)
+    return
+  }
+  try {
+    const res = await sendFn([{ type: 'reply', id: replyId }, ...body])
+    if (wasMessageSent(res)) return
+  } catch {
+    // 引用原海报可能因撤回或协议限制失败，去引用补发一次
+  }
+  await sendFn(body)
 }
 
 /**
