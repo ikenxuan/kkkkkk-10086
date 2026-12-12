@@ -1,4 +1,5 @@
-import fs from 'node:fs'
+import type fs from 'node:fs'
+import type { CacheManager } from '@/module/utils/cache/workspace'
 import { createRequire } from 'node:module'
 import type { Server } from 'node:http'
 import cors from 'cors'
@@ -20,19 +21,12 @@ import { renderVideoPreviewPage } from './video-preview'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 
-interface VideoPreview {
-  token: string
-  filename: string
-  filePath: string
-  removeCache: boolean
-  createdAt: number
-  expireAt?: number
-  removedAt?: number
-}
+type VideoPreview = NonNullable<ReturnType<typeof Common.getVideoPreview>>
 
-/** 三个方法的参数都是 `Common.registerVideoPreview` 签发的令牌，不是磁盘文件名 */
+/** 方法的参数都是 `Common.registerVideoPreview` 签发的令牌，不是磁盘文件名 */
 interface VideoPreviewDependencies {
-  validateVideoRequest: (token: string) => string | null
+  validateVideoRequest: (token: string, fallback?: VideoPreview) => string | null
+  openVideoPreview: (token: string) => ReturnType<typeof Common.openVideoPreview>
   getVideoPreview: (token: string) => VideoPreview | undefined
   markVideoPreviewRemoved: (token: string) => void
 }
@@ -45,6 +39,8 @@ type AmagiRouteFactories = { [K in keyof AmagiModule]: (cookie: string) => Retur
 
 interface PluginServerDependencies extends Partial<VideoPreviewDependencies> {
   amagiRoutes?: AmagiRouteFactories
+  previewCacheManager?: CacheManager
+  isPreviewAdmitted?: () => boolean
 }
 
 interface StartPluginServerOptions extends PluginServerDependencies {
@@ -53,22 +49,17 @@ interface StartPluginServerOptions extends PluginServerDependencies {
 
 const require = createRequire(import.meta.url)
 let serverInstance: Server | null = null
+let activePreviewContext: Pick<PluginServerDependencies, 'previewCacheManager' | 'isPreviewAdmitted'> = {}
 let defaultAmagiRoutes: AmagiRouteFactories | undefined
 
 const getDefaultAmagiRoutes = (): AmagiRouteFactories => {
   // 只断言成包自身的类型，再由赋值去对 AmagiRouteFactories：签名漂移在这里报 TS2322，直接断言成后者会把它盖住
-  defaultAmagiRoutes ||= require('@ikenxuan/amagi') as AmagiModule
+  defaultAmagiRoutes ||= require('@ikenxuan/amagi') as typeof import('@ikenxuan/amagi')
   return defaultAmagiRoutes
 }
 
 const API_PREFIX = `${KKK_PREFIX}/v1`
 const SSR_PREFIX = `${KKK_PREFIX}/ssr`
-
-const defaultDependencies: VideoPreviewDependencies = {
-  validateVideoRequest: token => Common.validateVideoRequest(token),
-  getVideoPreview: token => Common.getVideoPreview(token),
-  markVideoPreviewRemoved: token => Common.markVideoPreviewRemoved(token)
-}
 
 const getToken = (req: Request): string => {
   const raw = req.params.token
@@ -82,10 +73,15 @@ const getToken = (req: Request): string => {
  * 不挂 error 监听的话，读盘错误会变成宿主的 uncaughtException，响应一直挂到客户端超时。
  * @param res 响应；200 分支的头在第一块数据写出前都还能改
  * @param stream 视频文件的读流
+ * @param release 源流关闭 fd 后归还本次读取的租约
  */
-const pipeVideo = (res: Response, stream: fs.ReadStream): void => {
+const pipeVideo = (res: Response, stream: fs.ReadStream, release: () => Promise<void>): void => {
+  stream.once('close', () => {
+    release().catch(error => kkkLogger.warn(`[视频预览] 归还读取租约失败: ${getErrorMessage(error)}`))
+  })
   stream.once('error', error => {
     kkkLogger.warn(`[视频预览] 读取视频文件失败: ${getErrorMessage(error)}`)
+    if (res.destroyed) return
     if (res.headersSent) {
       res.destroy()
       return
@@ -99,49 +95,59 @@ const pipeVideo = (res: Response, stream: fs.ReadStream): void => {
   stream.pipe(res)
 }
 
-const createStreamVideo = (dependencies: VideoPreviewDependencies) => (
+const createStreamVideo = (dependencies: VideoPreviewDependencies) => async (
   req: Request,
   res: Response
-): void => {
-  const videoPath = dependencies.validateVideoRequest(getToken(req))
-  if (!videoPath) {
-    sendNotFound(res, '视频文件不存在或文件名非法')
+): Promise<void> => {
+  const opened = await dependencies.openVideoPreview(getToken(req))
+  if (!opened) {
+    if (!res.destroyed) sendNotFound(res, '视频文件不存在或文件名非法')
     return
   }
-
-  let stat: fs.Stats
+  const { handle, size, release } = opened
+  let handedOff = false
   try {
-    stat = fs.statSync(videoPath)
+    if (res.destroyed) return
+    const range = req.headers.range
+    res.setHeader('Accept-Ranges', 'bytes')
+    res.setHeader('Content-Type', 'video/mp4')
+
+    if (!range) {
+      const stream = handle.createReadStream()
+      res.setHeader('Content-Length', size)
+      handedOff = true
+      pipeVideo(res, stream, release)
+      return
+    }
+
+    const [startText, endText] = range.replace(/bytes=/, '').split('-')
+    const start = Number.parseInt(startText || '0', 10)
+    const end = endText ? Number.parseInt(endText, 10) : size - 1
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || end >= size) {
+      res.status(416).send('请求范围不满足')
+      return
+    }
+
+    const stream = handle.createReadStream({ start, end })
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Content-Length': end - start + 1,
+      'Content-Type': 'video/mp4',
+      'Accept-Ranges': 'bytes'
+    })
+    handedOff = true
+    pipeVideo(res, stream, release)
   } catch {
-    // 令牌还在、文件已被 removeCache 的定时器删掉是正常时序，按不存在处理
-    sendNotFound(res, '视频文件不存在或文件名非法')
-    return
+    if (!res.destroyed) {
+      res.removeHeader('Content-Type')
+      res.removeHeader('Content-Length')
+      sendNotFound(res, '视频文件不存在或文件名非法')
+    }
+  } finally {
+    if (!handedOff) {
+      try { await handle.close() } finally { await release() }
+    }
   }
-  const range = req.headers.range
-  res.setHeader('Accept-Ranges', 'bytes')
-  res.setHeader('Content-Type', 'video/mp4')
-
-  if (!range) {
-    res.setHeader('Content-Length', stat.size)
-    pipeVideo(res, fs.createReadStream(videoPath))
-    return
-  }
-
-  const [startText, endText] = range.replace(/bytes=/, '').split('-')
-  const start = Number.parseInt(startText || '0', 10)
-  const end = endText ? Number.parseInt(endText, 10) : stat.size - 1
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || end >= stat.size) {
-    res.status(416).send('请求范围不满足')
-    return
-  }
-
-  res.writeHead(206, {
-    'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-    'Content-Length': end - start + 1,
-    'Content-Type': 'video/mp4',
-    'Accept-Ranges': 'bytes'
-  })
-  pipeVideo(res, fs.createReadStream(videoPath, { start, end }))
 }
 
 const createRenderVideoPage = (dependencies: VideoPreviewDependencies) => (
@@ -160,7 +166,6 @@ const createRenderVideoPage = (dependencies: VideoPreviewDependencies) => (
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
   res.send(renderVideoPreviewPage({
     filename: preview.filename,
-    filePath: preview.filePath,
     videoUrl: `${API_PREFIX}/stream/${encodeURIComponent(token)}`,
     removeCache: preview.removeCache,
     createdAt: preview.createdAt,
@@ -190,11 +195,11 @@ const createVideoEvents = (dependencies: VideoPreviewDependencies) => (
     const current = dependencies.getVideoPreview(token) || info
     const now = Date.now()
     const remainingMs = current.expireAt ? Math.max(current.expireAt - now, 0) : null
-    const removed = Boolean(current.removedAt) || !fs.existsSync(current.filePath)
+    const removed = Boolean(current.removedAt) || !dependencies.validateVideoRequest(token, current)
     if (removed && !current.removedAt) dependencies.markVideoPreviewRemoved(token)
-    // 摘掉 filePath 与 token：SSE 每秒推一次，服务器本地路径不该跟着往外走
-    const { filePath: _filePath, token: _token, ...publicInfo } = current
-    res.write(`data: ${JSON.stringify({ ...publicInfo, remainingMs, removed, serverNow: now })}\n\n`)
+    // 只发送公开字段，文件与工作区身份留在服务端
+    const { filename, removeCache, createdAt, expireAt, removedAt } = current
+    res.write(`data: ${JSON.stringify({ filename, removeCache, createdAt, expireAt, removedAt, remainingMs, removed, serverNow: now })}\n\n`)
     return removed
   }
 
@@ -260,11 +265,33 @@ export const createPluginServer = (
 ): Express => {
   const {
     amagiRoutes = getDefaultAmagiRoutes(),
+    previewCacheManager,
+    isPreviewAdmitted,
     ...videoOverrides
   } = overrides
-  const dependencies = { ...defaultDependencies, ...videoOverrides }
+  const dependencies: VideoPreviewDependencies = {
+    validateVideoRequest: (token, fallback) => Common.validateVideoRequest(token, previewCacheManager, fallback),
+    openVideoPreview: token => Common.openVideoPreview(token, previewCacheManager),
+    getVideoPreview: token => Common.getVideoPreview(token),
+    markVideoPreviewRemoved: token => Common.markVideoPreviewRemoved(token),
+    ...videoOverrides
+  }
+  const previewAdmissionGuard: RequestHandler = (_req, res, next) => {
+    if (isPreviewAdmitted && !isPreviewAdmitted()) {
+      const message = '插件热切换或部分停止期间暂不接纳新预览请求'
+      res.status(503).json({ success: false, code: 503, message, error: message })
+      return
+    }
+    next()
+  }
   const app = express()
   app.use(cors())
+
+  // 守卫必须在路由之前：这两组会把用户的 cookie 带去上游平台，而预览页与字体静态资源是给人点开看的，不加
+  const authGuard = createApiAuthGuard()
+  app.use('/api', authGuard)
+  app.use('/amagi/api', authGuard)
+
   app.use(express.json({ limit: '10mb' }))
   app.use(express.urlencoded({ extended: true }))
 
@@ -273,16 +300,11 @@ export const createPluginServer = (
     app.use(font.mountPath, express.static(font.root, { maxAge: '1d' }))
   }
 
-  // 守卫必须在路由之前：这两组会把用户的 cookie 带去上游平台，而预览页与字体静态资源是给人点开看的，不加
-  const authGuard = createApiAuthGuard()
-  app.use('/api', authGuard)
-  app.use('/amagi/api', authGuard)
-
   mountAmagiRoutes(app, amagiRoutes)
 
-  app.get(`${API_PREFIX}/stream/:token`, createStreamVideo(dependencies))
-  app.get(`${API_PREFIX}/video/:token/events`, createVideoEvents(dependencies))
-  app.get(`${SSR_PREFIX}/video/:token`, createRenderVideoPage(dependencies))
+  app.get(`${API_PREFIX}/stream/:token`, previewAdmissionGuard, createStreamVideo(dependencies))
+  app.get(`${API_PREFIX}/video/:token/events`, previewAdmissionGuard, createVideoEvents(dependencies))
+  app.get(`${SSR_PREFIX}/video/:token`, previewAdmissionGuard, createRenderVideoPage(dependencies))
 
   app.get(KKK_PREFIX, (_req, res) => {
     res.json({
@@ -303,13 +325,24 @@ export const createPluginServer = (
 export const startPluginServer = (
   options: StartPluginServerOptions = {}
 ): Server => {
+  if ('previewCacheManager' in options) activePreviewContext.previewCacheManager = options.previewCacheManager
+  if ('isPreviewAdmitted' in options) activePreviewContext.isPreviewAdmitted = options.isPreviewAdmitted
   if (serverInstance) return serverInstance
 
   const {
     port = Number(Config.amagi?.APIServerPort || Config.app.APIServerPort || 4567),
+    previewCacheManager: _previewCacheManager,
+    isPreviewAdmitted: _isPreviewAdmitted,
     ...dependencies
   } = options
-  const app = createPluginServer(dependencies)
+  const app = createPluginServer({
+    ...dependencies,
+    validateVideoRequest: dependencies.validateVideoRequest ?? ((token, fallback) => Common.validateVideoRequest(token, activePreviewContext.previewCacheManager, fallback)),
+    openVideoPreview: dependencies.openVideoPreview ?? (token => Common.openVideoPreview(token, activePreviewContext.previewCacheManager)),
+    isPreviewAdmitted: () => activePreviewContext.isPreviewAdmitted
+      ? activePreviewContext.isPreviewAdmitted()
+      : true
+  })
   const server = app.listen(port, () => {
     // 取实际绑定的端口而不是入参：传 0 让系统分配时，入参那个 0 印出来是错的
     const bound = server.address()
@@ -320,7 +353,10 @@ export const startPluginServer = (
   })
   serverInstance = server
   server.on('error', error => {
-    if (serverInstance === server && !server.listening) serverInstance = null
+    if (serverInstance === server && !server.listening) {
+      serverInstance = null
+      activePreviewContext = {}
+    }
     kkkLogger.error(`[${Version.pluginName}] API 服务启动失败`, error)
   })
   return server
@@ -354,6 +390,7 @@ export const stopPluginServer = async (timeoutMs = 3_000): Promise<boolean> => {
   const server = serverInstance
   if (!server) return false
   serverInstance = null
+  activePreviewContext = {}
 
   const closed = new Promise<void>(resolve => { server.close(() => resolve()) })
   // close 的回调要等既有连接全断开，而 SSE 预览（createVideoEvents）只在预览被移除或文件消失时才 res.end()：不主动掐掉就永远等不到 resolve

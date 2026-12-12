@@ -6,13 +6,21 @@
  * 重复执行插件的启动副作用（重复注册定时任务、端口占用、数据库并发写入）。
  * 这里把这条边界冻结下来，同时冻结面板的表单结构与保存逻辑的路由方式。
  */
-import { describe, expect, it, vi } from 'vitest'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import YAML from 'yaml'
+
+import type { Cfg } from '../../src/module/utils/config/Config'
 
 /** 被 Config.modify / ModifyPro 记录下来的调用，用于断言保存逻辑的路由 */
 const modifyCalls: Array<[string, string, unknown]> = []
 const modifyProCalls: Array<[string, Record<string, unknown>]> = []
 const syncCalls: number[] = []
+const writeCalls: Array<['modify', string, string, unknown] | ['ModifyPro', string, Record<string, unknown>] | ['sync']> = []
 const configWriteState = vi.hoisted(() => ({ modifyProResult: true, modifyResult: true }))
+let isolatedCfg: Cfg | undefined
 
 const configDouble = vi.hoisted(() => ({
   app: { videotool: true },
@@ -40,24 +48,32 @@ vi.mock('../../src/module/db/index', () => ({
 vi.mock('../../src/module/loader/index', () => ({ loadApps }))
 vi.mock('../../src/module/server/index', () => ({ startPluginServer }))
 
-vi.mock('../../src/module/utils/config/Config', () => ({
-  default: {
+vi.mock('chokidar', () => ({
+  default: { watch: () => ({ on: vi.fn(), close: vi.fn() }) }
+}))
+
+vi.mock('../../src/module/utils/config/Config', () => {
+  const stub = {
     ...configDouble,
     modify: (name: string, key: string, value: unknown) => {
       modifyCalls.push([name, key, value])
+      writeCalls.push(['modify', name, key, value])
       // 必须照真实签名返回 boolean：Config.modify 报「写进去了没有」，
       // 保存路径现在会看这个值。桩返回 undefined 的话每次保存都被判成失败。
       return configWriteState.modifyResult
     },
     ModifyPro: (name: string, value: Record<string, unknown>) => {
       modifyProCalls.push([name, value])
+      writeCalls.push(['ModifyPro', name, value])
       return configWriteState.modifyProResult
     },
     syncConfigToDatabase: async () => {
       syncCalls.push(1)
+      writeCalls.push(['sync'])
     }
   }
-}))
+  return { get default () { return isolatedCfg ?? stub } }
+})
 
 globalThis.logger = {
   debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), mark: vi.fn()
@@ -114,6 +130,32 @@ describe('guoba config schemas', () => {
   const schemas = configInfo?.schemas ?? []
   const schemaByField = (field: string) =>
     configInfo?.schemas?.find(schema => schema.field === field)
+
+  it.each([
+    ['orphanHours', '缓存孤儿时限', 1, 720, '小时'],
+    ['legacyHours', '缓存历史时限', 1, 2160, '小时'],
+    ['mediaMinutes', '媒体保留时长', 1, 1440, '分钟'],
+    ['maxFiles', '缓存文件上限', 10, 100000, '个'],
+    ['maxSizeMB', '缓存容量上限', 16, 10240, 'MB'],
+    ['sweepMinutes', '缓存清扫间隔', 1, 1440, '分钟'],
+    ['debugHours', '调试保留时长', 1, 168, '小时'],
+    ['debugMaxFiles', '调试文件上限', 1, 1000, '个'],
+    ['debugMaxSizeMB', '调试容量上限', 1, 1024, 'MB']
+  ] as const)('T04 缓存控件 %s 唯一且边界、单位可序列化', (key, label, min, max, unit) => {
+    const matches = schemas.filter(schema => schema.field === `app.cache.${key}`)
+    expect(matches).toHaveLength(1)
+    const schema = matches[0]
+    expect(schema).toMatchObject({
+      field: `app.cache.${key}`,
+      label,
+      component: 'InputNumber',
+      required: false,
+      componentProps: { min, max, addonAfter: unit }
+    })
+    expect(schema?.componentProps).not.toHaveProperty('precision')
+    expect(schema?.bottomHelpMessage).not.toContain('重启')
+    expect(JSON.parse(JSON.stringify(schema))).toEqual(schema)
+  })
 
   it('exposes a schema list', () => {
     expect(Array.isArray(configInfo?.schemas)).toBe(true)
@@ -230,6 +272,32 @@ describe('guoba config schemas', () => {
       { label: '深色', value: 2 },
       { label: '智能场景（根据封面）', value: 3 }
     ])
+  })
+
+  it('W1 三项单选在原开关位置，账号昵称常显且仅自定义时生效', () => {
+    const start = schemas.findIndex(schema => schema.field === 'app.sendforwardmsg') + 1
+    const controls = schemas.slice(start, start + 3)
+    expect(controls.map(schema => schema.field)).toEqual([
+      'app.forwardAuthorMode', 'app.forwardAuthorAccount', 'app.forwardAuthorNickname'
+    ])
+    expect(schemaByField('app.fakeForward')).toBeUndefined()
+    expect(controls[0]).toMatchObject({ label: '转发节点署名', component: 'RadioGroup' })
+    expect(controls[0]?.componentProps).toMatchObject({ optionType: 'button' })
+    expect(controls[0]?.componentProps).toHaveProperty('options', [
+      { label: '触发命令者', value: 'trigger' },
+      { label: '自定义', value: 'custom' },
+      { label: 'Q群管家（默认）', value: 'manager' }
+    ])
+    expect(controls[1]).toMatchObject({ label: '账号', component: 'Input' })
+    expect(controls[2]).toMatchObject({ label: '昵称', component: 'Input' })
+    for (const input of controls.slice(1)) {
+      expect(input).not.toHaveProperty('ifShow')
+      expect(input).not.toHaveProperty('show')
+      expect(input.componentProps ?? {}).not.toMatchObject({ disabled: true })
+    }
+    expect(controls.map(schema => schema.bottomHelpMessage).join(' ')).toContain('仅自定义时生效')
+    expect(schemas.filter(schema => isRecord(schema.componentProps) && schema.componentProps.optionType === 'button'))
+      .toEqual([controls[0]])
   })
 
   it('limits Bilibili push parsing to the three supported dynamic types', () => {
@@ -395,12 +463,254 @@ describe('guoba setConfigData', () => {
     modifyCalls.length = 0
     modifyProCalls.length = 0
     syncCalls.length = 0
+    writeCalls.length = 0
     const configInfo = supportGuoba().configInfo
     return await configInfo?.setConfigData?.(
       data as Parameters<NonNullable<typeof configInfo.setConfigData>>[0],
       { Result } as unknown as Parameters<NonNullable<typeof configInfo.setConfigData>>[1]
     )
   }
+
+  describe('W1 锅巴署名持久化', () => {
+    let root: string
+    let appFile: string
+    let ConfigClass: typeof Cfg
+
+    beforeEach(async () => {
+      const actual = await vi.importActual<typeof import('../../src/module/utils/config/Config')>('../../src/module/utils/config/Config')
+      ConfigClass = actual.Cfg
+      root = await mkdtemp(join(tmpdir(), 'kkkkkk-guoba-author-'))
+      const defaults = join(root, 'config', 'default_config')
+      const user = join(root, 'config', 'config')
+      await mkdir(defaults, { recursive: true })
+      await mkdir(user, { recursive: true })
+      appFile = join(user, 'app.yaml')
+      await writeFile(join(defaults, 'app.yaml'), 'fakeForward: false\nvideotool: true\nforwardAuthorMode: ""\nforwardAuthorAccount: ""\nforwardAuthorNickname: ""\n')
+      isolatedCfg = new ConfigClass(root)
+    })
+
+    afterEach(async () => {
+      vi.restoreAllMocks()
+      await isolatedCfg?.closeWatchers()
+      isolatedCfg = undefined
+      await rm(root, { recursive: true, force: true })
+    })
+
+    const seed = async (app: Record<string, unknown>) => writeFile(appFile, YAML.stringify(app))
+    const disk = async (): Promise<Record<string, unknown>> => YAML.parse(await readFile(appFile, 'utf8'))
+    const panel = async () => {
+      const data = await supportGuoba().configInfo?.getConfigData?.()
+      if (!isRecord(data) || !isRecord(data.app)) throw new Error('锅巴未返回 app 配置')
+      return data.app
+    }
+    const reopen = async () => {
+      await isolatedCfg?.closeWatchers()
+      isolatedCfg = new ConfigClass(root).initCfg()
+      return panel()
+    }
+
+    it.each([
+      { name: '新装', app: undefined, legacy: false },
+      { name: '无旧键', app: { videotool: false }, legacy: undefined },
+      { name: '旧 false', app: { fakeForward: false, forwardAuthorMode: '' }, legacy: false }
+    ])('$name 显示第三项，原样保存后仍未明确选择', async ({ app, legacy }) => {
+      if (app) await seed(app)
+      else isolatedCfg?.initCfg()
+      const before = await disk()
+      const shown = await panel()
+      expect(await disk()).toStrictEqual(before)
+      expect.soft(shown.forwardAuthorMode).toBe('manager')
+      expect(await save({ app: { ...shown, forwardAuthorMode: 'manager' } })).toMatchObject({ ok: true })
+      const written = await disk()
+      expect.soft(written.forwardAuthorMode ?? '').toBe('')
+      if (legacy !== undefined) expect(written.fakeForward).toBe(legacy)
+      expect(before.forwardAuthorMode ?? '').toBe('')
+      expect((await reopen()).forwardAuthorMode).toBe('manager')
+    })
+
+    it.each([
+      { name: '甲只改其它项', changes: [] },
+      { name: '乙切到第三项又回第一项', changes: ['manager', 'trigger'] }
+    ])('旧开关回显不写模式：$name，改旧键后重开显示第三项', async ({ changes }) => {
+      await seed({ fakeForward: true, forwardAuthorMode: '', videotool: true })
+      const shown = await panel()
+      const form = { ...shown, forwardAuthorMode: 'trigger', videotool: false }
+      for (const choice of changes) form.forwardAuthorMode = choice
+      expect(await save({ app: form })).toMatchObject({ ok: true })
+      expect.soft(await disk()).toMatchObject({ forwardAuthorMode: '', fakeForward: true, videotool: false })
+      expect.soft(shown.forwardAuthorMode).toBe('trigger')
+      expect(isolatedCfg?.modify('app', 'fakeForward', false)).toBe(true)
+      expect((await reopen()).forwardAuthorMode).toBe('manager')
+    })
+
+    it.each([
+      { name: '点分键', data: { 'app.forwardAuthorMode': 'trigger', 'app.videotool': false } },
+      { name: '对象在前', data: { app: { forwardAuthorMode: 'manager', videotool: false }, 'app.forwardAuthorMode': 'trigger' } },
+      { name: '对象在后', data: { 'app.forwardAuthorMode': 'manager', app: { forwardAuthorMode: 'trigger', videotool: false } } }
+    ])('$name 按最终模式继续继承，不写中间值', async ({ data }) => {
+      await seed({ fakeForward: true, videotool: true })
+      expect(await save(data)).toMatchObject({ ok: true })
+      expect.soft(await disk()).toStrictEqual({ fakeForward: true, videotool: false })
+      expect(isolatedCfg?.modify('app', 'fakeForward', false)).toBe(true)
+      expect((await reopen()).forwardAuthorMode).toBe('manager')
+    })
+
+    it.each([
+      { name: '继承后最终改选', original: '', final: 'manager' },
+      { name: '保留原已明确的同值', original: 'trigger', final: 'trigger' }
+    ])('$name：保存后切换旧键也不改变回显', async ({ original, final }) => {
+      await seed({ fakeForward: true, forwardAuthorMode: original })
+      const shown = await panel()
+      expect.soft(shown.forwardAuthorMode).toBe('trigger')
+      expect(await save({ app: { ...shown, forwardAuthorMode: final } })).toMatchObject({ ok: true })
+      expect(await disk()).toMatchObject({ fakeForward: true, forwardAuthorMode: final })
+      expect(isolatedCfg?.modify('app', 'fakeForward', false)).toBe(true)
+      expect((await reopen()).forwardAuthorMode).toBe(final)
+    })
+
+    it.each([
+      { mode: 'trigger', shape: '整域', account: '123456', nickname: '新昵称' },
+      { mode: 'trigger', shape: '点分', account: '', nickname: '' },
+      { mode: 'trigger', shape: '混合', account: '12x', nickname: '  ' },
+      { mode: 'manager', shape: '点分', account: '123456', nickname: '新昵称' },
+      { mode: 'manager', shape: '混合', account: '', nickname: '' },
+      { mode: 'manager', shape: '整域', account: '12x', nickname: '  ' }
+    ])('$mode $shape 忽略两个框的回传，仍保存模式和无关项', async ({ mode, shape, account, nickname }) => {
+      const stored = shape === '混合' ? {} : { forwardAuthorAccount: 654321, forwardAuthorNickname: '旧昵称' }
+      await seed({ ...stored, forwardAuthorMode: 'custom', videotool: true })
+      const fields = { forwardAuthorMode: mode, forwardAuthorAccount: account, forwardAuthorNickname: nickname, videotool: false }
+      const dotted = Object.fromEntries(Object.entries(fields).map(([key, value]) => [`app.${key}`, value]))
+      const mixed = { app: { forwardAuthorMode: mode, forwardAuthorAccount: account, videotool: false }, 'app.forwardAuthorNickname': nickname }
+      const data = shape === '整域' ? { app: fields } : shape === '点分' ? dotted : mixed
+      expect(await save(data)).toMatchObject({ ok: true })
+      expect.soft(await disk()).toStrictEqual({ ...stored, forwardAuthorMode: mode, videotool: false })
+      expect(await reopen()).toMatchObject({
+        forwardAuthorMode: mode, forwardAuthorAccount: '', forwardAuthorNickname: '', ...stored, videotool: false
+      })
+    })
+
+    it.each([
+      { name: '整域', data: { app: { forwardAuthorMode: 'custom', forwardAuthorAccount: '123456', forwardAuthorNickname: '新昵称' } } },
+      { name: '点分模式在前', data: { 'app.forwardAuthorMode': 'custom', 'app.forwardAuthorAccount': '123456', 'app.forwardAuthorNickname': '新昵称' } },
+      { name: '点分模式在后', data: { 'app.forwardAuthorNickname': '新昵称', 'app.forwardAuthorAccount': '123456', 'app.forwardAuthorMode': 'custom' } },
+      { name: '混合覆盖', data: { app: { forwardAuthorMode: 'manager', forwardAuthorNickname: '新昵称', forwardAuthorAccount: '无效' }, 'app.forwardAuthorAccount': '123456', 'app.forwardAuthorMode': 'custom' } }
+    ])('$name 有效自定义只整组写一次，重开保留账号和昵称', async ({ data }) => {
+      await seed({ forwardAuthorMode: 'manager', fakeForward: true })
+      const groupWrite = vi.spyOn(ConfigClass.prototype, 'ModifyPro')
+      const leafWrite = vi.spyOn(ConfigClass.prototype, 'modify')
+      const expected = { forwardAuthorMode: 'custom', forwardAuthorAccount: '123456', forwardAuthorNickname: '新昵称' }
+      expect(await save(data)).toMatchObject({ ok: true })
+      expect(await disk()).toStrictEqual({ ...expected, fakeForward: true })
+      expect(await reopen()).toMatchObject(expected)
+      expect(groupWrite).toHaveBeenCalledTimes(1)
+      expect(leafWrite).not.toHaveBeenCalled()
+    })
+
+    it('明确自定义的整表原样保存，重开仍显示原账号、昵称和模式', async () => {
+      const stored = { forwardAuthorMode: 'custom', forwardAuthorAccount: '000123', forwardAuthorNickname: '原昵称' }
+      await seed(stored)
+      const shown = await panel()
+      expect(shown).toMatchObject(stored)
+      expect(await save({ app: shown })).toMatchObject({ ok: true })
+      expect(await disk()).toMatchObject(stored)
+      expect(await reopen()).toMatchObject(stored)
+    })
+
+    it.each([
+      { name: '只改昵称沿用数字账号', patch: { 'app.forwardAuthorNickname': '新昵称' }, account: 123456, nickname: '新昵称' },
+      { name: '只改账号沿用昵称', patch: { app: { forwardAuthorAccount: String(Number.MAX_SAFE_INTEGER) } }, account: String(Number.MAX_SAFE_INTEGER), nickname: '旧昵称' }
+    ])('$name，重开从磁盘读到完整的一对', async ({ patch, account, nickname }) => {
+      await seed({ forwardAuthorMode: 'custom', forwardAuthorAccount: 123456, forwardAuthorNickname: '旧昵称' })
+      expect(await save(patch)).toMatchObject({ ok: true })
+      const expected = { forwardAuthorMode: 'custom', forwardAuthorAccount: account, forwardAuthorNickname: nickname }
+      expect(await disk()).toStrictEqual(expected)
+      expect(await reopen()).toMatchObject(expected)
+    })
+
+    it.each([
+      {
+        name: '点分最后是坏昵称',
+        stored: { forwardAuthorMode: 'manager', forwardAuthorAccount: 654321 },
+        data: {
+          'app.forwardAuthorMode': 'custom', 'app.forwardAuthorAccount': '123456', 'app.forwardAuthorNickname': '   '
+        }
+      },
+      {
+        name: '整域最后是坏昵称',
+        stored: { forwardAuthorNickname: '旧昵称' },
+        data: {
+          app: { forwardAuthorMode: 'custom', forwardAuthorAccount: '123456', forwardAuthorNickname: '' }
+        }
+      }
+    ])('自定义无效整组不落盘：$name，错误消息点名昵称', async ({ stored, data }) => {
+      await seed(stored)
+      const before = await disk()
+      const result = await save(data)
+      expect.soft(await disk()).toStrictEqual(before)
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining('昵称') })
+    })
+
+    it('数字昵称不能写入自定义资料', async () => {
+      const stored = { forwardAuthorMode: 'custom', forwardAuthorAccount: 123456, forwardAuthorNickname: '原昵称' }
+      await seed(stored)
+      expect.soft(await save({ 'app.forwardAuthorNickname': 321 })).toMatchObject({ ok: false, message: expect.stringContaining('昵称') })
+      expect(await disk()).toStrictEqual(stored)
+    })
+
+    it.each([true, '', '123x', '1e3', '１２３', 0, -1, 1.5, 9007199254740992, '9007199254740992'])(
+      '自定义拒绝账号 %j，界面点名账号且磁盘资料不变', async account => {
+        const old = { forwardAuthorMode: 'manager', forwardAuthorAccount: 321, forwardAuthorNickname: '旧昵称' }
+        await seed(old)
+        const result = await save({ app: { forwardAuthorMode: 'custom', forwardAuthorAccount: account, forwardAuthorNickname: '新昵称' } })
+        expect.soft(result).toMatchObject({ ok: false, message: expect.stringContaining('账号') })
+        expect(await disk()).toStrictEqual(old)
+      }
+    )
+
+    it.each([true, false])('自定义资料已坏，提交含署名=%s 时才校验', async includesAuthor => {
+      const damaged = { forwardAuthorMode: 'custom', forwardAuthorAccount: '123456', forwardAuthorNickname: '  ', videotool: true }
+      await seed(damaged)
+      if (includesAuthor) {
+        expect.soft(await save({ app: await panel() })).toMatchObject({ ok: false, message: expect.stringContaining('昵称') })
+        expect(await disk()).toMatchObject(damaged)
+      } else {
+        expect(await save({ 'app.videotool': false })).toMatchObject({ ok: true })
+        expect(await disk()).toStrictEqual({ ...damaged, videotool: false })
+      }
+    })
+
+    it('署名整组遇到坏 YAML 拒写时，不能返回保存成功', async () => {
+      await writeFile(appFile, 'broken: [\n')
+      const result = await save({ app: { forwardAuthorMode: 'custom', forwardAuthorAccount: 123456, forwardAuthorNickname: '新昵称' } })
+      expect(result).toMatchObject({ ok: false })
+      expect(await readFile(appFile, 'utf8')).toBe('broken: [\n')
+    })
+  })
+
+  it('W1 混合署名和其它域时保留无关写入的先后顺序', async () => {
+    const result = await save({
+      'douyin.switch': false,
+      'app.forwardAuthorNickname': '临时昵称',
+      'request.timeout': 30000,
+      app: { forwardAuthorAccount: '123456', forwardAuthorMode: 'custom' },
+      'bilibili.switch': true
+    })
+    expect(result).toMatchObject({ ok: true })
+    expect(writeCalls.filter(call => call[1] !== 'app')).toEqual([
+      ['modify', 'douyin', 'switch', false],
+      ['modify', 'request', 'timeout', 30000],
+      ['modify', 'bilibili', 'switch', true]
+    ])
+  })
+
+  it.each([true, false])('T04 缓存点分路径只写叶子，modify=%s 如实报告结果', async accepted => {
+    const result = await save({ 'app.cache.mediaMinutes': 25 }, true, accepted)
+    expect(modifyCalls).toEqual([['app', 'cache.mediaMinutes', 25]])
+    expect(modifyProCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: accepted, message: accepted ? '保存成功' : '保存失败' })
+    if (!accepted) expect(String((result as { error?: unknown }).error)).toContain('配置写入失败')
+  })
 
   it('routes dotted keys to Config.modify with the file name split off', async () => {
     const result = await save({ 'douyin.push.cron': '0 */5 * * * *' })
@@ -415,7 +725,8 @@ describe('guoba setConfigData', () => {
     // 不该被下面那条失败上报误伤。degraded 只在 yaml 解析不动/根不是对象时才为真。
     const result = await save({ 'cookies.bilibili': '' })
 
-    expect(modifyCalls).toEqual([['cookies', 'bilibili', '']])
+    expect(modifyProCalls).toEqual([['cookies', { bilibili: '' }]])
+    expect(modifyCalls).toEqual([])
     expect(result).toMatchObject({ ok: true, message: '保存成功' })
   })
 
@@ -423,11 +734,398 @@ describe('guoba setConfigData', () => {
     // 用户 yaml 有语法错误时 YamlReader 会拒写以免拿空文档覆盖原文件。
     // 之前这里丢掉返回值无条件回「保存成功」——面板说存好了、磁盘一个字没动，
     // 用户于是以为 ck 配好了，解析时却被告知未配置。
-    const result = await save({ 'cookies.bilibili': 'SESSDATA=abc' }, true, false)
+    const result = await save({ 'cookies.bilibili': 'SESSDATA=abc' }, false)
 
     // 沿用本文件既有的失败形状：message 是统一的「保存失败」，细节挂在 error 上
     expect(result).toMatchObject({ ok: false, message: '保存失败' })
     expect(String((result as { error?: unknown }).error)).toContain('配置写入失败')
+    expect(modifyProCalls).toEqual([['cookies', { bilibili: 'SESSDATA=abc' }]])
+    expect(modifyCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+  })
+
+  it.each([
+    {
+      name: '单扁平 cookie',
+      data: { 'cookies.bilibili': 'cookie-a' },
+      patch: { bilibili: 'cookie-a' }
+    },
+    {
+      name: '单对象段 cookie',
+      data: { cookies: { bilibili: 'cookie-a' } },
+      patch: { bilibili: 'cookie-a' }
+    },
+    {
+      name: '单独更新令牌',
+      data: { 'cookies.bilibiliRefreshToken': 'token-a' },
+      patch: { bilibiliRefreshToken: 'token-a' }
+    },
+    {
+      name: '扁平 cookie 后令牌',
+      data: { 'cookies.bilibili': 'cookie-a', 'cookies.bilibiliRefreshToken': 'token-a' },
+      patch: { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a' }
+    },
+    {
+      name: '扁平令牌后 cookie',
+      data: { 'cookies.bilibiliRefreshToken': 'token-a', 'cookies.bilibili': 'cookie-a' },
+      patch: { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a' }
+    },
+    {
+      name: '对象段显式配对',
+      data: { cookies: { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a' } },
+      patch: { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a' }
+    },
+    {
+      name: '扁平显式空令牌',
+      data: { 'cookies.bilibili': 'cookie-a', 'cookies.bilibiliRefreshToken': '' },
+      patch: { bilibili: 'cookie-a', bilibiliRefreshToken: '' }
+    },
+    {
+      name: '对象段显式空令牌',
+      data: { cookies: { bilibili: 'cookie-a', bilibiliRefreshToken: '' } },
+      patch: { bilibili: 'cookie-a', bilibiliRefreshToken: '' }
+    },
+    {
+      name: '扁平显式数字零令牌',
+      data: { 'cookies.bilibili': 'cookie-a', 'cookies.bilibiliRefreshToken': 0 },
+      patch: { bilibili: 'cookie-a', bilibiliRefreshToken: 0 }
+    },
+    {
+      name: '对象段显式数字零令牌',
+      data: { cookies: { bilibili: 'cookie-a', bilibiliRefreshToken: 0 } },
+      patch: { bilibili: 'cookie-a', bilibiliRefreshToken: 0 }
+    }
+  ])('$name 只提交一次 cookies 组补丁，不逐字段写入或补令牌', async ({ data, patch }) => {
+    const result = await save(data)
+
+    expect(modifyProCalls).toEqual([['cookies', patch]])
+    expect(modifyCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+  })
+
+  it.each([
+    {
+      name: '先对象后扁平',
+      data: {
+        cookies: { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a', douyin: 'cookie-d' },
+        'cookies.bilibili': 'cookie-b',
+        'cookies.bilibiliRefreshToken': 'token-b'
+      },
+      patch: { bilibili: 'cookie-b', bilibiliRefreshToken: 'token-b', douyin: 'cookie-d' }
+    },
+    {
+      name: '先扁平后对象',
+      data: {
+        'cookies.bilibili': 'cookie-a',
+        'cookies.bilibiliRefreshToken': 'token-a',
+        cookies: { bilibili: 'cookie-b', bilibiliRefreshToken: 'token-b', douyin: 'cookie-d' }
+      },
+      patch: { bilibili: 'cookie-b', bilibiliRefreshToken: 'token-b', douyin: 'cookie-d' }
+    },
+    {
+      name: '后出现的扁平空值',
+      data: {
+        cookies: { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a', douyin: 'cookie-d' },
+        'cookies.bilibili': '',
+        'cookies.bilibiliRefreshToken': ''
+      },
+      patch: { bilibili: '', bilibiliRefreshToken: '', douyin: 'cookie-d' }
+    },
+    {
+      name: '后出现的对象段空值',
+      data: {
+        'cookies.bilibili': 'cookie-a',
+        'cookies.bilibiliRefreshToken': 'token-a',
+        cookies: { bilibili: '', bilibiliRefreshToken: '', douyin: 'cookie-d' }
+      },
+      patch: { bilibili: '', bilibiliRefreshToken: '', douyin: 'cookie-d' }
+    }
+  ])('$name 按遍历次序覆盖同名字段并只组写一次', async ({ data, patch }) => {
+    const result = await save(data)
+
+    expect(modifyProCalls).toEqual([['cookies', patch]])
+    expect(modifyCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+  })
+
+  it.each([true, false])('Config 返回 %s 后不改变原 data 或 cookies 对象段', async (accepted) => {
+    const cookies = { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a', douyin: 'cookie-d' }
+    const data = { cookies, 'cookies.bilibili': 'cookie-b', 'cookies.bilibiliRefreshToken': '' }
+    const result = await save(data, accepted)
+
+    expect(data).toEqual({
+      cookies: { bilibili: 'cookie-a', bilibiliRefreshToken: 'token-a', douyin: 'cookie-d' },
+      'cookies.bilibili': 'cookie-b',
+      'cookies.bilibiliRefreshToken': ''
+    })
+    expect(data.cookies).toBe(cookies)
+    expect(modifyProCalls).toEqual([
+      ['cookies', { bilibili: 'cookie-b', bilibiliRefreshToken: '', douyin: 'cookie-d' }]
+    ])
+    expect(modifyProCalls[0]?.[1]).not.toBe(cookies)
+    expect(modifyCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: accepted, message: accepted ? '保存成功' : '保存失败' })
+    if (!accepted) expect(String((result as { error?: unknown }).error)).toContain('配置写入失败')
+  })
+
+  it.each([
+    { name: '扁平', data: { 'cookies.bilibili': '', 'cookies.bilibiliRefreshToken': 'token-a' } },
+    { name: '对象段', data: { cookies: { bilibili: '', bilibiliRefreshToken: 'token-a' } } }
+  ])('$name 空 cookie 配显式非空令牌时转发 Config 拒写，不伪造成功', async ({ data }) => {
+    const before = structuredClone(data)
+    const result = await save(data, false)
+
+    expect(data).toEqual(before)
+    expect(modifyProCalls).toEqual([['cookies', { bilibili: '', bilibiliRefreshToken: 'token-a' }]])
+    expect(modifyCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: false, message: '保存失败' })
+    expect(String((result as { error?: unknown }).error)).toContain('配置写入失败')
+  })
+
+  it('外层只归并自有可枚举字段，不带入继承令牌或不可枚举字段', async () => {
+    const data = { 'cookies.bilibili': 'cookie-a' }
+    Object.setPrototypeOf(data, { 'cookies.bilibiliRefreshToken': 'token-inherited' })
+    Object.defineProperty(data, 'cookies.douyin', { value: 'cookie-hidden', enumerable: false })
+
+    const result = await save(data)
+
+    expect(modifyProCalls).toEqual([['cookies', { bilibili: 'cookie-a' }]])
+    expect(modifyProCalls[0]?.[1]).not.toHaveProperty('bilibiliRefreshToken')
+    expect(modifyProCalls[0]?.[1]).not.toHaveProperty('douyin')
+    expect(modifyCalls).toEqual([])
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+  })
+
+  it('cookies 对象段只归并自有可枚举字段，不带入继承令牌或不可枚举字段', async () => {
+    const cookies = { bilibili: 'cookie-a' }
+    Object.setPrototypeOf(cookies, { bilibiliRefreshToken: 'token-inherited' })
+    Object.defineProperty(cookies, 'douyin', { value: 'cookie-hidden', enumerable: false })
+
+    const result = await save({ cookies })
+
+    expect(modifyProCalls).toEqual([['cookies', { bilibili: 'cookie-a' }]])
+    expect(modifyProCalls[0]?.[1]).not.toHaveProperty('bilibiliRefreshToken')
+    expect(modifyProCalls[0]?.[1]).not.toHaveProperty('douyin')
+    expect(modifyCalls).toEqual([])
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+  })
+
+  it('cookies 归并不改变其他域、深层点路径和 pushlist 数组的路由与同步', async () => {
+    const result = await save({
+      cookies: { douyin: 'cookie-d' },
+      'cookies.bilibili.session': 'nested-value',
+      app: { videotool: false },
+      'douyin.push.cron': '0 */5 * * * *',
+      'pushlist.douyin': [{ sec_uid: 'x' }],
+      'pushlist.bilibili': []
+    })
+
+    expect(modifyProCalls).toHaveLength(2)
+    expect(modifyProCalls).toContainEqual(['cookies', { douyin: 'cookie-d' }])
+    expect(modifyProCalls).toContainEqual(['app', { videotool: false }])
+    expect(modifyCalls).toEqual([
+      ['cookies', 'bilibili.session', 'nested-value'],
+      ['douyin', 'push.cron', '0 */5 * * * *'],
+      ['pushlist', 'douyin', [{ sec_uid: 'x' }]],
+      ['pushlist', 'bilibili', []]
+    ])
+    expect(syncCalls).toHaveLength(1)
+    expect(writeCalls).toEqual([
+      ['ModifyPro', 'cookies', { douyin: 'cookie-d' }],
+      ['modify', 'cookies', 'bilibili.session', 'nested-value'],
+      ['ModifyPro', 'app', { videotool: false }],
+      ['modify', 'douyin', 'push.cron', '0 */5 * * * *'],
+      ['modify', 'pushlist', 'douyin', [{ sec_uid: 'x' }]],
+      ['modify', 'pushlist', 'bilibili', []],
+      ['sync']
+    ])
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+  })
+
+  it.each([
+    {
+      name: '历史深路径反例',
+      data: {
+        cookies: { extra: { enabled: false } },
+        'cookies.extra.enabled': true,
+        'cookies.extra': { enabled: false }
+      }
+    },
+    {
+      name: '历史未知域反例',
+      data: { cookies: {}, 'unknown.field': true, 'cookies.extra': 1 }
+    },
+    {
+      name: '有效空对象域',
+      data: { cookies: {}, app: {}, 'cookies.extra': 1 }
+    },
+    {
+      name: '未知空对象域',
+      data: { cookies: {}, unknown: {}, 'cookies.extra': 1 }
+    },
+    {
+      name: '有效域点路径',
+      data: { cookies: {}, 'app.videotool': false, 'cookies.extra': 1 }
+    },
+    {
+      name: '其他域深路径',
+      data: { cookies: {}, 'douyin.push.cron': '', 'cookies.extra': 1 }
+    },
+    {
+      name: '非空域名的空字段路径',
+      data: { cookies: {}, 'app.': true, 'cookies.extra': 1 }
+    },
+    {
+      name: '非归并 cookies 空字段路径',
+      data: { cookies: {}, 'cookies.': true, 'cookies.extra': 1 }
+    },
+    {
+      name: '扁平字段隔断后再现空 cookies 对象',
+      data: { 'cookies.extra': 1, app: {}, cookies: {} }
+    },
+    {
+      name: '前置 app 后发生深路径交错',
+      data: {
+        'app.videotool': false,
+        cookies: { extra: { enabled: false } },
+        'cookies.extra.enabled': true,
+        'cookies.extra': { enabled: false }
+      }
+    },
+    {
+      name: '前置 pushlist 后发生未知域交错',
+      data: { 'pushlist.douyin': [], cookies: {}, 'unknown.field': true, 'cookies.extra': 1 }
+    },
+    {
+      name: '前置 app 和 pushlist 对象后发生交错',
+      data: { app: {}, pushlist: {}, cookies: {}, unknown: {}, 'cookies.extra': 1 }
+    }
+  ])('$name 在任何写入与同步前拒绝，保留原输入', async ({ data }) => {
+    const before = structuredClone(data)
+    const cookies = data.cookies
+    const result = await save(data)
+
+    expect.soft(result).toEqual({
+      ok: false,
+      message: '保存失败',
+      error: new Error('cookies 配置项交错，无法保持写入顺序；请将 cookies 对象和单层字段连续提交。')
+    })
+    expect.soft(modifyCalls).toEqual([])
+    expect.soft(modifyProCalls).toEqual([])
+    expect.soft(syncCalls).toEqual([])
+    expect.soft(writeCalls).toEqual([])
+    expect(data).toEqual(before)
+    expect(data.cookies).toBe(cookies)
+  })
+
+  it.each([
+    { name: '空 key 对象', ignored: { '': {} } },
+    { name: '单段非对象', ignored: { app: false, unknown: 1 } },
+    { name: '单段数组与 null', ignored: { app: [], unknown: null } },
+    { name: '空 filename 点路径', ignored: { '.field': true, '.cookies.extra': {}, '.': [] } }
+  ])('$name 不隔断 cookies 归并，后空值覆盖且输入不变', async ({ ignored }) => {
+    const cookies = { extra: { enabled: false }, retained: 1 }
+    const data = { cookies, ...ignored, 'cookies.extra': '' }
+    const before = structuredClone(data)
+    const result = await save(data)
+
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+    expect(writeCalls).toEqual([['ModifyPro', 'cookies', { extra: '', retained: 1 }]])
+    expect(data).toEqual(before)
+    expect(data.cookies).toBe(cookies)
+  })
+
+  it.each([
+    { name: '单独空对象', data: { cookies: {} }, patch: {} },
+    { name: '空对象后接扁平字段', data: { cookies: {}, 'cookies.extra': 1 }, patch: { extra: 1 } },
+    { name: '扁平字段后接空对象', data: { 'cookies.extra': 1, cookies: {} }, patch: { extra: 1 } }
+  ])('$name 保留一次 cookies 组写', async ({ data, patch }) => {
+    const before = structuredClone(data)
+    const result = await save(data)
+
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+    expect(writeCalls).toEqual([['ModifyPro', 'cookies', patch]])
+    expect(data).toEqual(before)
+  })
+
+  it('深路径 true 后根对象 false 按先 modify 后 ModifyPro 保存', async () => {
+    const data = { 'cookies.extra.enabled': true, cookies: { extra: { enabled: false } } }
+    const before = structuredClone(data)
+    const result = await save(data)
+
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+    expect(writeCalls).toEqual([
+      ['modify', 'cookies', 'extra.enabled', true],
+      ['ModifyPro', 'cookies', { extra: { enabled: false } }]
+    ])
+    expect(data).toEqual(before)
+  })
+
+  it('非交错未知域仍在 app 与空 cookies 写入之后报原错误，不同步或回滚', async () => {
+    const data = { 'app.videotool': false, cookies: {}, 'unknown.field': true }
+    const result = await save(data)
+
+    expect(result).toEqual({ ok: false, message: '保存失败', error: new Error('未知配置域: unknown') })
+    expect(writeCalls).toEqual([
+      ['modify', 'app', 'videotool', false],
+      ['ModifyPro', 'cookies', {}]
+    ])
+    expect(syncCalls).toEqual([])
+    expect(data).toEqual({ 'app.videotool': false, cookies: {}, 'unknown.field': true })
+  })
+
+  it.each([
+    { name: '数组', cookies: [] },
+    { name: 'null', cookies: null },
+    { name: '字符串', cookies: 'not-an-object' }
+  ])('裸 cookies 段为 $name 时不作对象段归并', async ({ cookies }) => {
+    const result = await save({ cookies })
+
+    expect(modifyCalls).toEqual([])
+    expect(modifyProCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: true, message: '保存成功' })
+  })
+
+  it('混合域中 cookies 拒写仍报错，不伪造前一个域的回滚写入', async () => {
+    const result = await save({ 'app.videotool': false, cookies: { bilibili: 'cookie-a' } }, false)
+
+    expect(modifyCalls).toEqual([['app', 'videotool', false]])
+    expect(modifyProCalls).toEqual([['cookies', { bilibili: 'cookie-a' }]])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: false, message: '保存失败' })
+    expect(String((result as { error?: unknown }).error)).toContain('配置写入失败')
+  })
+
+  it('pushlist 拒写不触发数据库同步，保留原错误细节', async () => {
+    const result = await save({ 'pushlist.douyin': [{ sec_uid: 'x' }] }, true, false)
+
+    expect(modifyCalls).toEqual([['pushlist', 'douyin', [{ sec_uid: 'x' }]]])
+    expect(modifyProCalls).toEqual([])
+    expect(syncCalls).toEqual([])
+    expect(result).toMatchObject({ ok: false, message: '保存失败' })
+    expect(String((result as { error?: unknown }).error)).toContain('配置写入失败: pushlist.douyin')
+  })
+
+  it('pushlist 数据库同步抛错经 Result.error 原样反馈', async () => {
+    const { default: Config } = await import('../../src/module/utils/config/Config')
+    const error = new Error('pushlist 同步失败')
+    const sync = vi.spyOn(Config, 'syncConfigToDatabase').mockRejectedValueOnce(error)
+
+    try {
+      const result = await save({ 'pushlist.bilibili': [] })
+
+      expect(modifyCalls).toEqual([['pushlist', 'bilibili', []]])
+      expect(modifyProCalls).toEqual([])
+      expect(sync).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ ok: false, message: '保存失败', error })
+    } finally {
+      sync.mockRestore()
+    }
   })
 
   it('routes bare object keys to Config.ModifyPro', async () => {

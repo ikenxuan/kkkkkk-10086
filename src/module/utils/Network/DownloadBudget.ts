@@ -19,6 +19,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import { registerDisposer } from '@/module/hot-reload/disposers'
 import Config from '@/module/utils/config/Config'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
@@ -90,15 +91,28 @@ interface DownloadBucketContext {
   bucket: string
 }
 
+interface DownloadWaiter {
+  resolve: () => void
+  reject: () => void
+}
+
 class DownloadBucketState {
   running = 0
-  readonly waiters: Array<() => void> = []
+  readonly waiters: DownloadWaiter[] = []
 }
 
 const storage = new AsyncLocalStorage<DownloadBucketContext>()
 const buckets = new Map<string, DownloadBucketState>()
 
 let limitResolver: (() => number) | undefined
+let closedReason: Error | undefined
+
+registerDisposer('downloadBudget:waiters', () => {
+  closedReason ??= new Error('下载预算已关闭')
+  for (const state of buckets.values()) {
+    for (const waiter of state.waiters.splice(0)) waiter.reject()
+  }
+})
 
 const normalizeBucket = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined
@@ -149,13 +163,14 @@ const getBucketState = (bucket: string): DownloadBucketState => {
 }
 
 const drain = (state: DownloadBucketState): void => {
+  if (closedReason !== undefined) return
   const limit = getDownloadBudgetLimit()
   while (state.running < limit) {
     const waiter = state.waiters.shift()
     if (waiter === undefined) return
     // 额度在这里就记上，而不是等 waiter 的 Promise 真的恢复执行：否则同一个 release 会把整队人一起放进来
     state.running += 1
-    waiter()
+    waiter.resolve()
   }
 }
 
@@ -175,17 +190,38 @@ const createSlot = (bucket: string, state: DownloadBucketState): DownloadSlot =>
 /**
  * 取一格额度，没有额度时排队等。
  */
-export const acquireDownloadSlot = async (options: DownloadSlotOptions = {}): Promise<DownloadSlot> => {
+export const acquireDownloadSlot = async (options: DownloadSlotOptions & { signal?: AbortSignal } = {}): Promise<DownloadSlot> => {
+  const { signal } = options
+  if (signal?.aborted) throw signal.reason
+  if (closedReason !== undefined) throw closedReason
   const bucket = resolveBucketName(options.bucket)
   const state = getBucketState(bucket)
   if (state.running < getDownloadBudgetLimit()) {
     state.running += 1
     return createSlot(bucket, state)
   }
-  await new Promise<void>(resolve => {
-    state.waiters.push(resolve)
+  const slot = await new Promise<DownloadSlot>((resolve, reject) => {
+    const cancel = (): void => {
+      const index = state.waiters.indexOf(waiter)
+      if (index >= 0) state.waiters.splice(index, 1)
+      signal?.removeEventListener('abort', cancel)
+      reject(signal?.aborted ? signal.reason : closedReason)
+    }
+    const waiter: DownloadWaiter = {
+      resolve: (): void => {
+        signal?.removeEventListener('abort', cancel)
+        resolve(createSlot(bucket, state))
+      },
+      reject: cancel
+    }
+    state.waiters.push(waiter)
+    signal?.addEventListener('abort', cancel, { once: true })
   })
-  return createSlot(bucket, state)
+  if (signal?.aborted || closedReason !== undefined) {
+    slot.release()
+    throw signal?.aborted ? signal.reason : closedReason
+  }
+  return slot
 }
 
 /**
@@ -215,10 +251,12 @@ export const tryAcquireDownloadSlots = (
 /** 在一格额度内跑一段下载，结束后一定归还。 */
 export const runWithDownloadSlot = async <T>(
   fn: () => T | PromiseLike<T>,
-  options: DownloadSlotOptions = {}
+  options: DownloadSlotOptions & { signal?: AbortSignal } = {}
 ): Promise<T> => {
   const slot = await acquireDownloadSlot(options)
   try {
+    if (options.signal?.aborted) throw options.signal.reason
+    if (closedReason !== undefined) throw closedReason
     return await fn()
   } finally {
     slot.release()

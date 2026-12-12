@@ -8,6 +8,12 @@ import { divider, group, input, num, option, password, radio, select, slider, sw
 
 import type { GuobaSchema } from '@/types/guoba'
 
+const forwardAuthorMode = radio('app.forwardAuthorMode', '转发节点署名', [
+  option('触发命令者', 'trigger'),
+  option('自定义', 'custom'),
+  option('Q群管家（默认）', 'manager')
+], '账号和昵称仅自定义时生效')
+
 export const basic: GuobaSchema[] = [
   group('基础配置'),
   divider('Cookie 配置'),
@@ -32,12 +38,25 @@ export const basic: GuobaSchema[] = [
     option('测试版（dev 源码，需自行构建）', 'beta')
   ], '当前安装的分支总会检查（本地版没有对应渠道，只查这里选的），这里选的是另外还要提醒的渠道。留空只提醒当前分支；需「自动检查更新」开启', true),
   sw('app.sendforwardmsg', '发送合并转发消息', '发送合并转发消息，可能多用于抖音解析'),
-  sw('app.fakeForward', '伪造合并转发消息', '开启后使用触发者身份展示转发'),
+  { ...forwardAuthorMode, componentProps: { ...forwardAuthorMode.componentProps, optionType: 'button' } },
+  input('app.forwardAuthorAccount', '账号'),
+  input('app.forwardAuthorNickname', '昵称'),
   select('app.errorLogSendTo', '错误日志接收者', [
     option('主人', 'master'),
     option('全部主人', 'allMasters'),
     option('触发者', 'trigger')
   ], '遇到错误时谁会收到错误日志？可选值：master、allMasters、trigger', true),
+
+  divider('缓存策略'),
+  num('app.cache.orphanHours', '缓存孤儿时限', 1, 720, '小时', '异常退出后受管遗留的保留时长，不解除活租约保护。当前仅保存配置，尚未接入生产清扫；接入后由新进程或模块换代创建的新实例读取，保存不改变当前实例及旧任务'),
+  num('app.cache.legacyHours', '缓存历史时限', 1, 2160, '小时', '保留的兼容字段；未知目录和手工历史样本不清理'),
+  num('app.cache.mediaMinutes', '媒体保留时长', 1, 1440, '分钟', '最后一个消费者结束后的正常保留时长；容量限制仍适用'),
+  num('app.cache.maxFiles', '缓存文件上限', 10, 100000, '个', '普通受管缓存的文件数上限；活对象和年轻对象仍受保护'),
+  num('app.cache.maxSizeMB', '缓存容量上限', 16, 10240, 'MB', '普通受管缓存的容量上限，按 1024² 字节换算 MB'),
+  num('app.cache.sweepMinutes', '缓存清扫间隔', 1, 1440, '分钟', '维护清扫间隔；调度尚未接入，当前不会启动任务'),
+  num('app.cache.debugHours', '调试保留时长', 1, 168, '小时', '调试快照的正常保留时长；容量限制仍适用'),
+  num('app.cache.debugMaxFiles', '调试文件上限', 1, 1000, '个', '调试快照的文件数上限，与普通缓存分别计算'),
+  num('app.cache.debugMaxSizeMB', '调试容量上限', 1, 1024, 'MB', '调试快照的容量上限，与普通缓存分别计算'),
 
   divider('渲染与媒体'),
   radio('app.Theme', '主题配置', [

@@ -10,7 +10,7 @@
  *
  * 1. `totalParses` == `platformData` 各项 `count` 之和；
  * 2. `platformTrend` 各平台序列逐日相加 == `trend` 同日的 `count`（两者同源，是
- *    ParseHistory 一行里的平台列和合计列），`dailyAverage` == `trend` 的均值；
+ *    GroupParseHistory 按日期汇总的平台列和合计列），`dailyAverage` == `trend` 的均值；
  * 3. 每个 `topGroups[].totalParses` == 它自己 `segments` 之和（行和）。但榜单是生产端
  *    `.slice(0, TOP_USER_LIMIT)` 截出来的，所以各群之和**只 ≤** `totalParses`；
  * 4. `sizeBuckets` / `silenceBuckets` / `groupActivity` 三者的 count 之和都 == `totalGroups`，
@@ -38,7 +38,7 @@ const TREND_DATES = [
   '2026-09-24', '2026-09-25', '2026-09-26', '2026-09-27', '2026-09-28', '2026-09-29'
 ]
 
-/** 合计列 = 平台列逐日相加，生产端写 ParseHistory 时就是这个关系，不是两份独立数据 */
+/** 合计列 = 群历史平台列逐日相加，不是两份独立数据 */
 const toDailyTotal = (series: PlatformTrendSeries[]): number[] =>
   TREND_DATES.map((_, index) => series.reduce((sum, item) => sum + (item.values[index] ?? 0), 0))
 
@@ -121,8 +121,6 @@ export const statisticsGlobalBasic: GlobalStatisticsData = {
     { platform: 'xiaohongshu', count: 1_526, groups: 14, users: 63 }
   ],
   trend: toTrend(DAILY_TOTAL),
-  // 窗口前 7 天是老版回填的，模板把这段画成灰色虚线并加注说明；不设这个字段就走另一条不分段的分支
-  trendCompleteFrom: '2026-09-07',
   dailyAverage: averageOf(DAILY_TOTAL),
   platformTrend: { dates: TREND_DATES, series: PLATFORM_DAILY },
   // 逐项 == DAILY_TOTAL 里该星期几的平均值：周一 1575/5、周二 1670/5，其余四天各除 4
@@ -412,7 +410,7 @@ const LONG_DAILY_TOTAL = toDailyTotal(LONG_PLATFORM_DAILY)
  * 三个榜单条目各盯一种排版风险：整串字母 + emoji 的群名（`break-all` 没生效就会撑破卡片）、
  * 超长中文频道名（截断和换行）、以及 QQBot 频道那种超出 `Number.MAX_SAFE_INTEGER`
  * 的群号被当成名字回落时的不可断长串。
- * `trendCompleteFrom` 这里刻意缺省，走的是趋势卡片「不分段」的那条分支。
+ * `trendCompleteFrom` 与群历史生产入口一样缺省，不据此推断记录完整。
  */
 export const statisticsGlobalLongText: GlobalStatisticsData = {
   generatedAt: '2026-09-29 21:40',
@@ -588,4 +586,30 @@ export const statisticsGlobalLongText: GlobalStatisticsData = {
       xiaohongshu: { mediaCount: 0, totalDurationMs: 0, durationSamples: 0, totalBytes: 0 }
     }
   }
+}
+
+export const statisticsGlobalGroupEmpty: GlobalStatisticsData = {
+  generatedAt: '2026-09-29 21:40',
+  totalGroups: 0,
+  totalUsers: 0,
+  totalParses: 0,
+  activePlatforms: 0,
+  platformData: [],
+  trend: toTrend([]),
+  dailyAverage: 0,
+  platformTrend: { dates: TREND_DATES, series: [] },
+  weekday: [0, 0, 0, 0, 0, 0, 0],
+  topGroups: [],
+  sizeBuckets: statisticsGlobalBasic.sizeBuckets.map((bucket) => ({ ...bucket, count: 0 })),
+  groupGrowth: toTrend([]),
+  userActivity: {
+    xLabels: statisticsGlobalBasic.userActivity.xLabels,
+    yLabels: statisticsGlobalBasic.userActivity.yLabels,
+    cells: [],
+    max: 0
+  },
+  groupActivity: [],
+  silenceBuckets: statisticsGlobalBasic.silenceBuckets.map((bucket) => ({ ...bucket, count: 0 })),
+  workTypes: [],
+  metrics: []
 }

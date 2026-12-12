@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import _ from 'lodash'
 import { PluginPath } from '@/dir'
+import { createDegradedAppShell, type PluginConstructor } from '@/module/loader/index'
 import { getDegradedConfigSnapshot } from '@/module/utils/config/config-health'
 import { sendToMasters } from '@/module/utils/host/master-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { ConfigName } from '@/types/config'
 import { registerDisposer } from './disposers'
-import { currentGeneration, getRuntime } from './runtime'
+import { currentGeneration, getRuntime, isNewTaskAdmitted } from './runtime'
 
 /**
  * 宿主 loader 单例的模块路径。
@@ -35,7 +36,7 @@ const HOST_BUSTER_QUERY = 'kkkhost'
 /** 本模块使用的宿主 `priority[]` 注册字段，参照 `lib/plugins/loader.js` 的 `loadPlugin` */
 interface HostPriorityEntry {
   key: string
-  plugin: { namespace?: string }
+  plugin: { namespace?: string, [key: PropertyKey]: unknown }
   namespace?: string
   priority: number
   /** 注册时的 app 类（`loader.js:175-182`），形状闸门拿它现造实例读当下配置 */
@@ -59,13 +60,19 @@ interface HostLoader {
   pluginCount?: number
   unloadPlugin: (key: string, closeWatcher?: boolean) => unknown
   importPlugin: (file: { name: string, path: string }) => unknown
+  loadPlugin?: (file: { name: string, path: string }, app: unknown) => unknown
   createTask: () => unknown
+  startTask?: (...args: unknown[]) => unknown
+  buildEventIndex?: () => unknown
+  watcher?: Record<PropertyKey, unknown>
   registerHandlers: (plugin: unknown, namespace?: string) => unknown
   /** 宿主登记的 init 清理器（`loader.js:33`、`:185-189`）；有本插件的条目时不能重建，见 `reloadHostPlugin` */
   initializerMap?: Map<string, unknown>
   /** 宿主按插件 key 串行化的操作队列（`loader.js:34`、`:737-756`） */
   pluginOperations?: Map<string, Promise<unknown>>
 }
+
+export type HostCapability = 'jiuli' | 'trss' | 'miao' | 'unknown'
 
 export type HostReloadStatus =
   /** `priority[]` 已重建，或 Miao 上换了我方条目的类（见 `swapped`）；新命令和改了名的命令即时生效 */
@@ -107,20 +114,192 @@ export interface HostReloadOptions {
   apps?: Record<string, unknown>
 }
 
-/** 回滚用的五字段快照；initializerMap 已登记本插件时入口拒绝重建，因此不保存 oldInitializers */
-interface OldState {
-  priority: HostPriorityEntry[]
-  tasks: Set<unknown> | undefined
-  fileCount: number | undefined
-  loadTime: number | undefined
-  pluginCount: number | undefined
-}
-
 const isRecord = (value: unknown): value is Record<PropertyKey, unknown> =>
   typeof value === 'object' && value !== null
 
 const describeError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
+
+const MIAO_LEGACY_TASK_NAMES: ReadonlySet<string> = new Set([
+  '[kkkkkk-10086] 视频缓存自动删除',
+  '[kkkkkk-10086] 插件更新检测',
+  '哔哩哔哩更新推送',
+  '抖音更新推送'
+])
+
+/**
+ * 按运行时能力判别宿主类型，不依赖展示名或字符串包含。
+ * @param value 宿主 loader 对象
+ * @returns 宿主能力枚举
+ */
+export const detectHostCapability = (value: unknown): HostCapability => {
+  if (!isRecord(value)) return 'unknown'
+  const hasTaskMap = value.taskMap instanceof Map
+  const hasUnload = typeof value.unloadPlugin === 'function'
+  const hasImport = typeof value.importPlugin === 'function'
+  const watcher = isRecord(value.watcher) ? value.watcher : undefined
+  const hasRootWatcher = Boolean(watcher?.['#root'])
+
+  if (
+    hasTaskMap &&
+    hasUnload &&
+    typeof value.loadPlugin === 'function' &&
+    hasImport &&
+    (typeof value.loadKey === 'function' || (typeof value.changePlugin === 'function' && hasRootWatcher))
+  ) {
+    return 'jiuli'
+  }
+  if (
+    hasTaskMap &&
+    hasUnload &&
+    hasImport &&
+    typeof value.createTask === 'function' &&
+    typeof value.startTask === 'function' &&
+    watcher !== undefined &&
+    typeof value.loadKey !== 'function' &&
+    !hasRootWatcher
+  ) {
+    return 'trss'
+  }
+  if (Array.isArray(value.priority) && Array.isArray(value.task) && watcher !== undefined && (!hasTaskMap || !hasUnload)) {
+    return 'miao'
+  }
+  return 'unknown'
+}
+
+const normalizeCron6 = (cron: string): string =>
+  cron.trim().split(/\s+/).slice(0, 6).join(' ')
+
+const taskIdentityKey = (name: string, cron: string): string =>
+  `${name}\0${normalizeCron6(cron)}`
+
+const isActiveExternalTask = (item: unknown): item is { name: string, cron: string, job: unknown } => {
+  if (!isRecord(item) || typeof item.name !== 'string' || typeof item.cron !== 'string' || item.job == null) return false
+  if (isRecord(item.job) && typeof item.job.nextInvocation === 'function') {
+    return item.job.nextInvocation() !== null
+  }
+  return true
+}
+
+const cancelTaskJob = (item: unknown): void => {
+  if (isRecord(item) && isRecord(item.job) && typeof item.job.cancel === 'function') {
+    item.job.cancel()
+  }
+}
+
+const revokePluginTasks = (loader: { task: unknown[], taskMap: Map<string, Set<unknown>> }, key: string): void => {
+  const tasks = loader.taskMap.get(key)
+  if (!tasks) return
+  for (const item of tasks) cancelTaskJob(item)
+  loader.task = loader.task.filter(item => !tasks.has(item))
+  loader.taskMap.delete(key)
+}
+
+const scheduleLocalTasks = (loader: { createTask?: () => unknown }, candidates: unknown[]): void => {
+  if (candidates.length === 0 || typeof loader.createTask !== 'function') return
+  const receiver: unknown = Object.create(loader, {
+    task: { value: candidates, configurable: true, enumerable: true, writable: true }
+  })
+  Reflect.apply(loader.createTask, receiver, [])
+}
+
+const filterAndSchedulePluginTasks = (
+  loader: HostLoader,
+  key: string,
+  onlyUnscheduled = false
+): void => {
+  const ownTasks = loader.taskMap.get(key)
+  if (!ownTasks || ownTasks.size === 0) return
+
+  const activeExternalKeys = new Set<string>()
+  for (const item of loader.task) {
+    if (ownTasks.has(item)) continue
+    if (isActiveExternalTask(item)) {
+      activeExternalKeys.add(taskIdentityKey(item.name, item.cron))
+    }
+  }
+
+  const candidates: unknown[] = []
+  for (const item of [...ownTasks]) {
+    if (isRecord(item) && typeof item.name === 'string' && typeof item.cron === 'string') {
+      const collisionKey = taskIdentityKey(item.name, item.cron)
+      if (activeExternalKeys.has(collisionKey)) {
+        kkkLogger.warn(`[热重载] 跳过与外部活动定时任务冲突的本插件任务：${item.name} (${normalizeCron6(item.cron)})`)
+        ownTasks.delete(item)
+        loader.task = loader.task.filter(entry => entry !== item)
+        continue
+      }
+    }
+    if (!onlyUnscheduled || !isRecord(item) || item.job == null) {
+      candidates.push(item)
+    }
+  }
+
+  scheduleLocalTasks(loader, candidates)
+}
+
+const normalizeShellRules = (instance: Record<PropertyKey, unknown>): void => {
+  if (!Array.isArray(instance.rule)) {
+    instance.rule = [{ reg: /^#?kkk重载$/, fnc: 'hotReload' }]
+    return
+  }
+  instance.rule = instance.rule.map(item => {
+    if (!isRecord(item)) return item
+    const reg = item.reg instanceof RegExp ? item.reg : new RegExp(String(item.reg ?? '^#?kkk重载$'))
+    return { ...item, reg }
+  })
+}
+
+const hangBackDegradedAdminShell = (
+  priority: HostPriorityEntry[],
+  key: string,
+  oldEntries: HostPriorityEntry[],
+  apps?: Record<string, unknown>
+): HostPriorityEntry[] => {
+  const candidateClass = (typeof apps?.kkkAdmin === 'function' ? apps.kkkAdmin : undefined) ??
+    oldEntries.find(entry =>
+      typeof entry.class === 'function' && (
+        entry.class.name === 'kkkAdmin' ||
+        (isRecord(entry.plugin) && entry.plugin.name === 'kkk设置')
+      )
+    )?.class
+
+  let shellClass: unknown
+  let shellPlugin: Record<PropertyKey, unknown>
+  let shellPriority = 30
+
+  if (typeof candidateClass === 'function') {
+    const ShellCtor = createDegradedAppShell(candidateClass as PluginConstructor)
+    const constructed = instantiate(ShellCtor)
+    shellClass = ShellCtor
+    shellPlugin = constructed ?? { name: 'kkk设置', priority: 30, task: [], rule: [{ reg: /^#?kkk重载$/, fnc: 'hotReload' }] }
+    shellPlugin.task = []
+    normalizeShellRules(shellPlugin)
+    if (typeof shellPlugin.priority === 'number') shellPriority = shellPlugin.priority
+  } else {
+    const oldAdmin = oldEntries.find(entry => isRecord(entry.plugin) && entry.plugin.name === 'kkk设置') ?? oldEntries[0]
+    shellPriority = typeof oldAdmin?.priority === 'number' ? oldAdmin.priority : 30
+    const existingHotReload = isRecord(oldAdmin?.plugin) && typeof oldAdmin.plugin.hotReload === 'function'
+      ? oldAdmin.plugin.hotReload
+      : undefined
+    shellPlugin = {
+      name: 'kkk设置',
+      priority: shellPriority,
+      task: [],
+      rule: [{ reg: /^#?kkk重载$/, fnc: 'hotReload' }],
+      ...(existingHotReload ? { hotReload: existingHotReload } : {})
+    }
+  }
+
+  const entry: HostPriorityEntry = {
+    key,
+    plugin: shellPlugin as { namespace?: string },
+    namespace: `${key}.kkkAdmin`,
+    priority: shellPriority,
+    ...(shellClass ? { class: shellClass } : {})
+  }
+  return _.orderBy([...priority.filter(item => item.key !== key), entry], ['priority'], ['asc'])
+}
 
 const validateLoader = (value: unknown): { loader?: HostLoader, reason?: string } => {
   if (!isRecord(value)) return { reason: 'loader 不是对象' }
@@ -143,60 +322,98 @@ const validateLoader = (value: unknown): { loader?: HostLoader, reason?: string 
 }
 
 /**
- * 把旧代的注册记录、定时任务与计数还原回宿主。
- *
- * 参照宿主 `#changePlugin` 的注册态还原部分；入口拒绝 initializerMap 已登记本插件的情形。
- * 这里二次调用公开 `unloadPlugin`：失败的 import 可能已注册部分 app、cron，
- * 不清干净就会与恢复的旧条目重复。
- * @param loader 宿主 loader 实例
- * @param key 本插件在宿主里的注册 key
- * @param old 卸载前抓下的旧态快照
- */
-const restoreOldState = async (loader: HostLoader, key: string, old: OldState): Promise<void> => {
-  await loader.unloadPlugin(key)
-  loader.priority.push(...old.priority)
-  if (old.tasks) {
-    const tasks = [...old.tasks]
-    loader.task.push(...tasks)
-    loader.taskMap.set(key, new Set(tasks))
-  }
-  if (old.loadTime !== undefined) loader.load_time[key] = old.loadTime
-  if (old.pluginCount !== undefined) loader.pluginCount = old.pluginCount
-  if (old.fileCount !== undefined) loader.pluginCountMap.set(key, old.fileCount)
-  // unloadPlugin 里的 Handler.del(ns) 是按 namespace 整个删的，不重新注册就再也回不来
-  for (const entry of old.priority) loader.registerHandlers(entry.plugin, entry.namespace || key)
-}
-
-/**
  * 卸载并重新注册本插件，让宿主重建 `priority[]`。
  * @param loader 已通过形状校验的宿主 loader
  * @param key 本插件在宿主里的注册 key
- * @returns 重建结果；回滚时 `registered` 是还原回去的旧条目数
+ * @param apps 可选的新代 app 类表（JiuLi 试构造与停用态外壳使用）
+ * @returns 重建结果；失败时仅挂回停用态 `kkkAdmin` 外壳，不恢复旧代业务表
  * @throws 宿主 `unloadPlugin` / `createTask` 抛出的异常原样上抛，由调用点收口成 `failed`
  */
-const rebuild = async (loader: HostLoader, key: string): Promise<HostReloadResult> => {
-  const old: OldState = {
-    priority: loader.priority.filter(entry => entry.key === key),
-    tasks: loader.taskMap.get(key),
-    fileCount: loader.pluginCountMap.get(key),
-    loadTime: loader.load_time[key],
-    pluginCount: loader.pluginCount
-  }
+const rebuild = async (
+  loader: HostLoader,
+  key: string,
+  apps?: Record<string, unknown>
+): Promise<HostReloadResult> => {
+  const oldEntries = loader.priority.filter(entry => entry.key === key)
 
+  revokePluginTasks(loader, key)
   await loader.unloadPlugin(key)
 
   // 自己拼路径不调宿主 changePlugin（它拼的 `../../plugins/<key>?<ts>` 对 index.js 型插件缺了 `/index.js`，直接 ERR_UNSUPPORTED_DIR_IMPORT）；破缓存参数必需 —— 入口在 `CodePath` 之外拿不到代次标记，不带就命中启动时的模块缓存、拿回旧代的 apps
   const path = `../../${loader.dir}/${key}/index.js?${HOST_BUSTER_QUERY}=g${currentGeneration()}`
+  const capability = detectHostCapability(loader)
+
+  if (capability === 'jiuli' && apps && typeof loader.loadPlugin === 'function') {
+    const prebuilt: Array<{ App: unknown, instance: Record<PropertyKey, unknown>, initResult: unknown }> = []
+    try {
+      for (const App of Object.values(apps)) {
+        if (typeof App !== 'function') continue
+        const instance: unknown = new (App as new () => unknown)()
+        if (!isRecord(instance)) throw new Error(`新代 app ${App.name || 'anonymous'} 构造结果不是对象`)
+        const initResult = typeof instance.init === 'function' ? await instance.init() : undefined
+        prebuilt.push({ App, instance, initResult })
+      }
+    } catch (error) {
+      if (!loader.priority.some(entry => entry.key === key)) {
+        loader.priority = hangBackDegradedAdminShell(loader.priority, key, oldEntries, apps)
+        loader.buildEventIndex?.()
+      }
+      return {
+        status: 'failed',
+        reason: `JiuLi 新代 app 试构造或初始化失败：${describeError(error)}`,
+        registered: loader.priority.filter(entry => entry.key === key).length
+      }
+    }
+
+    for (const { App, instance, initResult } of prebuilt) {
+      if (initResult === 'return') continue
+      const hadOwnInit = Object.prototype.hasOwnProperty.call(instance, 'init')
+      const ownInitDescriptor = hadOwnInit ? Object.getOwnPropertyDescriptor(instance, 'init') : undefined
+      // 避免 loadPlugin 再次执行已在试构造阶段完成的一次性 init()
+      Object.defineProperty(instance, 'init', { value: undefined, configurable: true, writable: true })
+      function PrebuiltApp () {
+        return instance
+      }
+      PrebuiltApp.prototype = (App as { prototype: unknown }).prototype
+      Object.defineProperty(PrebuiltApp, 'name', { value: (App as { name: string }).name, configurable: true })
+      try {
+        await loader.loadPlugin({ name: key, path }, PrebuiltApp)
+      } finally {
+        if (hadOwnInit && ownInitDescriptor) Object.defineProperty(instance, 'init', ownInitDescriptor)
+        else Reflect.deleteProperty(instance, 'init')
+      }
+      for (const entry of loader.priority) {
+        if (entry.key === key && entry.plugin === instance) entry.class = App
+      }
+    }
+
+    const registered = loader.priority.filter(entry => entry.key === key).length
+    if (registered === 0) {
+      loader.priority = hangBackDegradedAdminShell(loader.priority, key, oldEntries, apps)
+      loader.buildEventIndex?.()
+      return {
+        status: 'failed',
+        reason: '新代没有注册任何 app',
+        registered: loader.priority.filter(entry => entry.key === key).length
+      }
+    }
+
+    filterAndSchedulePluginTasks(loader, key, true)
+    loader.priority = _.orderBy(loader.priority, ['priority'], ['asc'])
+    loader.buildEventIndex?.()
+    return { status: 'reloaded', registered }
+  }
+
   const success = await loader.importPlugin({ name: key, path })
   const registered = loader.priority.filter(entry => entry.key === key).length
 
   // 只看 importPlugin 的返回值不够：loadApps 把每个 app 文件的失败都收进 failedFiles 而不抛，全军覆没时宿主照样返回 true，而 priority[] 里一条本插件的记录都没有，所有命令会静默死到下次重启
   if (success === false || registered === 0) {
-    await restoreOldState(loader, key, old)
-    loader.priority = _.orderBy(loader.priority, ['priority'], ['asc'])
-    loader.createTask()
+    revokePluginTasks(loader, key)
+    await loader.unloadPlugin(key)
+    loader.priority = hangBackDegradedAdminShell(loader.priority, key, oldEntries, apps)
     return {
-      status: 'rolledBack',
+      status: 'failed',
       reason: success === false ? '宿主 importPlugin 报告加载失败' : '新代没有注册任何 app',
       registered: loader.priority.filter(entry => entry.key === key).length
     }
@@ -204,8 +421,8 @@ const rebuild = async (loader: HostLoader, key: string): Promise<HostReloadResul
 
   // importPlugin 只往数组末尾 push，而解析入口的 priority 是 -Infinity，不重排就会被排到别人后面、链接消息先被其它插件截走
   loader.priority = _.orderBy(loader.priority, ['priority'], ['asc'])
-  // collectTask 只把 cron 收进 taskMap / this.task，真正 scheduleJob 的是 createTask
-  loader.createTask()
+  // 局部调度仅覆盖本插件未碰撞任务，绝不调用全局 loader.createTask()
+  filterAndSchedulePluginTasks(loader, key)
 
   return { status: 'reloaded', registered }
 }
@@ -356,6 +573,68 @@ const loadHostLoader = async (options: HostReloadOptions): Promise<{ raw: unknow
   return { raw }
 }
 
+const isAutoRebuildBlocked = (): boolean => {
+  const runtime = getRuntime()
+  return runtime.switchPhase !== 'idle' || !isNewTaskAdmitted() || runtime.deactivated
+}
+
+const checkMiaoTaskPreflight = (tasks: unknown[]): { ok: true, matched: object[] } | { ok: false, reason: string } => {
+  const runtime = getRuntime()
+  if (runtime.currentMiaoTasks.size > 0) {
+    return {
+      ok: true,
+      matched: tasks.filter((item): item is Record<PropertyKey, unknown> => isRecord(item) && runtime.currentMiaoTasks.has(item))
+    }
+  }
+
+  const counts = new Map<string, number>()
+  const matched: object[] = []
+  for (const item of tasks) {
+    if (!isRecord(item) || typeof item.name !== 'string' || !MIAO_LEGACY_TASK_NAMES.has(item.name)) continue
+    const nextCount = (counts.get(item.name) ?? 0) + 1
+    if (nextCount > 1) {
+      return { ok: false, reason: `Miao 定时任务名称冲突：${item.name} 命中超过 1 条` }
+    }
+    counts.set(item.name, nextCount)
+    matched.push(item)
+  }
+  return { ok: true, matched }
+}
+
+const collectMiaoInstanceTasks = (instances: Array<Record<PropertyKey, unknown>>): Array<Record<PropertyKey, unknown>> => {
+  const collected: Array<Record<PropertyKey, unknown>> = []
+  for (const instance of instances) {
+    const list = Array.isArray(instance.task) ? instance.task : [instance.task]
+    for (const item of list) {
+      if (!isRecord(item) || !item.cron || !item.fnc) continue
+      const fnc = typeof item.fnc === 'string' && typeof instance[item.fnc] === 'function'
+        ? (instance[item.fnc] as (...args: unknown[]) => unknown).bind(instance)
+        : item.fnc
+      collected.push({ ...item, name: item.name || instance.name, fnc })
+    }
+  }
+  return collected
+}
+
+/**
+ * 撤销前预检宿主能力与 Miao 首次任务归属冲突。
+ * @param options 可选 loader 测试注入点
+ * @returns 预检通过或阻断原因
+ */
+export const preflightHostReload = async (
+  options: Pick<HostReloadOptions, 'loader'> = {}
+): Promise<{ ok: true, capability: HostCapability } | { ok: false, reason: string }> => {
+  const loaded = await loadHostLoader(options)
+  if ('reason' in loaded) return { ok: true, capability: 'unknown' }
+  const { raw } = loaded
+  const capability = detectHostCapability(raw)
+  if (capability === 'miao' && isRecord(raw) && Array.isArray(raw.task)) {
+    const check = checkMiaoTaskPreflight(raw.task)
+    if (!check.ok) return check
+  }
+  return { ok: true, capability }
+}
+
 /**
  * 驱动宿主 loader 重建本插件的 `priority[]`。
  *
@@ -368,6 +647,10 @@ const loadHostLoader = async (options: HostReloadOptions): Promise<{ raw: unknow
  * @returns 重建结果
  */
 export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise<HostReloadResult> => {
+  if (options.onlyIfChanged && isAutoRebuildBlocked()) {
+    return { status: 'unchanged', registered: 0 }
+  }
+
   const key = basename(PluginPath)
   const loaded = await loadHostLoader(options)
   if ('reason' in loaded) return { status: 'unsupported', reason: loaded.reason, registered: 0 }
@@ -387,6 +670,17 @@ export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise
     const priority: unknown[] = raw.priority
     const miaoEntries = priority.filter((entry): entry is Record<PropertyKey, unknown> => isRecord(entry) && entry.key === key)
     if (miaoEntries.length === 0 || miaoEntries.some(entry => 'plugin' in entry) || options.apps === undefined) return unsupported
+
+    const miaoTaskCheck = Array.isArray(raw.task) ? checkMiaoTaskPreflight(raw.task) : { ok: true as const, matched: [] }
+    if (!miaoTaskCheck.ok) {
+      return {
+        status: 'failed',
+        reason: miaoTaskCheck.reason,
+        registered: miaoEntries.length,
+        shapeKey,
+        hostUntouched: true
+      }
+    }
 
     const nextApps: Array<{ App: unknown, instance: Record<PropertyKey, unknown> }> = []
     for (const App of Object.values(options.apps)) {
@@ -428,6 +722,16 @@ export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise
       }
     }
 
+    if (Array.isArray(raw.task)) {
+      const matchedSet = new Set(miaoTaskCheck.matched)
+      for (const item of matchedSet) cancelTaskJob(item)
+      const remainingTasks = raw.task.filter(item => !matchedSet.has(item))
+      const newTasks = collectMiaoInstanceTasks(nextApps.map(entry => entry.instance))
+      raw.task = [...remainingTasks, ...newTasks]
+      scheduleLocalTasks(raw as { createTask?: () => unknown }, newTasks)
+      getRuntime().currentMiaoTasks = new Set(newTasks)
+    }
+
     const replacements = new Map(nextApps.map(({ App, instance }) => [instance.name, { class: App, priority: instance.priority }]))
     const nextPriority = priority.map(entry => {
       if (!isRecord(entry) || entry.key !== key) return entry
@@ -450,7 +754,7 @@ export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise
     }
   }
 
-  // 套宿主 withPluginOperation 会死锁（rebuild 调的公开 unloadPlugin 排进同一把锁、等着外层），不套则卸载时清理器被 dispose 而 restoreOldState 还不回来，只能放弃
+  // 套宿主 withPluginOperation 会死锁（rebuild 调的公开 unloadPlugin 排进同一把锁、等着外层），不套则卸载时清理器被 dispose，只能放弃
   if (loader.initializerMap?.has(key)) {
     return { status: 'unsupported', reason: `宿主 initializerMap 里登记了 ${key} 的清理函数，重建后回滚不了`, registered: mine.length, shapeKey }
   }
@@ -459,14 +763,17 @@ export const reloadHostPlugin = async (options: HostReloadOptions = {}): Promise
   await loader.pluginOperations?.get(key)?.catch(() => {})
 
   try {
-    const result = await rebuild(loader, key)
+    const result = await rebuild(loader, key, options.apps)
     if (result.status === 'reloaded') {
       kkkLogger.info(`[热重载] 宿主命令表已重建（${result.registered} 个 app）`)
     } else {
-      kkkLogger.error(`[热重载] 宿主命令表重建失败，已回滚：${result.reason}`)
+      kkkLogger.error(`[热重载] 宿主命令表重建失败：${result.reason}`)
     }
     return { ...result, shapeKey }
   } catch (error) {
+    if (!loader.priority.some(entry => entry.key === key)) {
+      loader.priority = hangBackDegradedAdminShell(loader.priority, key, mine, options.apps)
+    }
     kkkLogger.error('[热重载] 宿主命令表重建异常，宿主状态可能不一致', error)
     return {
       status: 'failed',
@@ -506,11 +813,9 @@ const resultNotice = (result: HostReloadResult, changed: ConfigName[]): string |
   }
   if (result.status === 'unchanged') return undefined
   kkkLogger.warn(`[热重载] 改配置（${changed.join('、')}）后的自动重建没有生效（${result.status}）：${result.reason}`)
-  const text = {
-    rolledBack: `改了配置后自动重建命令表失败，已回滚到旧命令表：${result.reason}。新改的开关暂未生效，可以发 #kkk重载 再试，或重启 Bot`,
-    failed: `改了配置后自动重建命令表中途出错：${result.reason}。宿主命令表可能不完整，建议重启 Bot`,
-    unsupported: `改了配置，但宿主不支持自动重建命令表（${result.reason}），新改的开关要重启 Bot 才生效`
-  }[result.status]
+  const text = result.status === 'unsupported'
+    ? `改了配置，但宿主不支持自动重建命令表（${result.reason}），新改的开关要重启 Bot 才生效`
+    : `改了配置后自动重建命令表中途出错：${result.reason}。宿主命令表可能不完整，建议重启 Bot`
   // 按形状去重：不同的形状变化在旧宿主上 reason 都是同一句，按整句去重会把第二处要重启的改动吞掉
   const key = result.status === 'unsupported' && result.shapeKey ? `unsupported:${result.shapeKey}` : text
   if (key === lastResultNotice) return undefined
@@ -560,6 +865,10 @@ const fire = async (options: HostReloadOptions): Promise<void> => {
   const runtime = getRuntime()
   if (runtime.reloading) {
     arm(options)
+    return
+  }
+  if (isAutoRebuildBlocked()) {
+    pending.clear()
     return
   }
   // 先清空：留着的话下一次任意变化会把这一窗口的配置名连带重放
@@ -613,4 +922,121 @@ export const scheduleConfigRebuild = (name: ConfigName, options: HostReloadOptio
   if (!COMMAND_TABLE_CONFIGS.has(name)) return
   pending.add(name)
   arm(options)
+}
+
+export interface CleanupBootstrapOptions {
+  loader?: unknown
+  bootstrapKey: string
+  pluginKey?: string
+  dirName?: string
+  appName?: string
+  removeBootstrapFile?: () => Promise<void> | void
+}
+
+const hasReachableDiagnosticOrRetryEntry = (raw: unknown, pluginKey: string): boolean => {
+  if (!isRecord(raw) || !Array.isArray(raw.priority)) return false
+  const entries = raw.priority.filter((entry): entry is Record<PropertyKey, unknown> =>
+    isRecord(entry) && entry.key === pluginKey
+  )
+  for (const entry of entries) {
+    const pluginObj = isRecord(entry.plugin) ? entry.plugin : instantiate(entry.class)
+    if (!pluginObj || !Array.isArray(pluginObj.rule)) continue
+    for (const ruleItem of pluginObj.rule) {
+      if (!isRecord(ruleItem)) continue
+      if (ruleItem.fnc === 'hotReload' || ruleItem.fnc === 'version') return true
+      if (ruleItem.reg instanceof RegExp && (ruleItem.reg.test('#kkk重载') || ruleItem.reg.test('#kkk版本'))) {
+        return true
+      }
+      if (typeof ruleItem.reg === 'string') {
+        try {
+          const re = new RegExp(ruleItem.reg)
+          if (re.test('#kkk重载') || re.test('#kkk版本')) return true
+        } catch {}
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * 首次独立引导接管完成后的三宿主安全卸载收尾。
+ * @param options 引导 key、可选 loader 注入及文件删除回调
+ */
+export const cleanupBootstrapEntry = async (options: CleanupBootstrapOptions): Promise<void> => {
+  const pluginKey = options.pluginKey ?? basename(PluginPath)
+  const loaded = await loadHostLoader(options)
+  if ('reason' in loaded) throw new Error(loaded.reason)
+  const { raw } = loaded
+
+  if (!hasReachableDiagnosticOrRetryEntry(raw, pluginKey)) {
+    throw new Error(`新代诊断或重试入口未就位（${pluginKey}），禁止卸载引导入口`)
+  }
+  if (!isRecord(raw)) throw new Error('loader 不是对象')
+
+  const capability = detectHostCapability(raw)
+  const { bootstrapKey } = options
+
+  if (capability === 'trss') {
+    if (typeof raw.unloadPlugin === 'function') {
+      await raw.unloadPlugin(bootstrapKey, true)
+    }
+    if (Array.isArray(raw.priority)) {
+      raw.priority = raw.priority.filter(entry => !isRecord(entry) || entry.key !== bootstrapKey)
+    }
+    if (raw.taskMap instanceof Map) {
+      const bootTasks = raw.taskMap.get(bootstrapKey)
+      if (bootTasks instanceof Set) {
+        for (const item of bootTasks) cancelTaskJob(item)
+        if (Array.isArray(raw.task)) raw.task = raw.task.filter(item => !bootTasks.has(item))
+      }
+      raw.taskMap.delete(bootstrapKey)
+    }
+    if (raw.pluginCountMap instanceof Map) raw.pluginCountMap.delete(bootstrapKey)
+    if (isRecord(raw.load_time)) Reflect.deleteProperty(raw.load_time, bootstrapKey)
+    const watcherKey = bootstrapKey.replace('/', '.')
+    if (isRecord(raw.watcher) && watcherKey in raw.watcher) {
+      const watcher = raw.watcher[watcherKey]
+      if (isRecord(watcher) && typeof watcher.close === 'function') {
+        await Promise.resolve(watcher.close()).catch(() => {})
+      }
+      Reflect.deleteProperty(raw.watcher, watcherKey)
+    }
+    await options.removeBootstrapFile?.()
+    return
+  }
+
+  if (capability === 'miao') {
+    const parts = bootstrapKey.split('/')
+    const dirName = options.dirName ?? parts[0] ?? 'example'
+    const appName = options.appName ?? parts.slice(1).join('/') ?? bootstrapKey
+    const watcherKey = `${dirName}.${appName}`
+    if (isRecord(raw.watcher)) {
+      const watcher = raw.watcher[watcherKey]
+      if (isRecord(watcher) && typeof watcher.close === 'function') {
+        await watcher.close()
+      }
+      Reflect.deleteProperty(raw.watcher, watcherKey)
+    }
+    if (Array.isArray(raw.priority)) {
+      raw.priority = raw.priority.filter(entry =>
+        !isRecord(entry) || (
+          entry.key !== bootstrapKey &&
+          entry.key !== appName &&
+          !(entry.key === dirName && entry.name === appName)
+        )
+      )
+    }
+    await options.removeBootstrapFile?.()
+    return
+  }
+
+  if (capability === 'jiuli') {
+    if (typeof raw.unloadPlugin === 'function') {
+      await raw.unloadPlugin(bootstrapKey)
+    }
+    await options.removeBootstrapFile?.()
+    return
+  }
+
+  throw new Error('未知宿主能力，无法执行引导入口收尾')
 }

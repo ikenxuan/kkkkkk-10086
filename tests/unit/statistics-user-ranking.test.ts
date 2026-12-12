@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { buildGroupUserRanking } from '../../src/module/utils/statistics/user-ranking'
 import type { MessageEvent } from '../../src/types/message'
 
-/** 造一行 aggregateGroup() 的 topUserRows 形状 */
+/** 造一行成员补全输入，不依赖聚合层的返回值 */
 const row = (userId: string, count = 1, segments: Array<{ platform: 'douyin' | 'bilibili' | 'kuaishou' | 'xiaohongshu'; count: number }> = [{ platform: 'douyin', count }]) => ({
   key: userId,
   count,
@@ -92,6 +92,25 @@ describe('buildGroupUserRanking', () => {
 
   it('空输入返回空数组', () => {
     expect(buildGroupUserRanking({} as MessageEvent, '10086', [])).toEqual([])
+  })
+
+  it('T5：多行按输入保序，昵称换行、分段和零次数行原样保留', () => {
+    const event = eventWithMembers(new Map([
+      ['b', { card: '乙\n第二行' }],
+      ['a', { nickname: '甲' }]
+    ]))
+    const ranking = buildGroupUserRanking(event, '10086', [
+      row('a', 5, [{ platform: 'douyin', count: 3 }, { platform: 'bilibili', count: 2 }]),
+      row('b', 0, [])
+    ])
+
+    expect(ranking).toMatchObject([
+      { userId: 'a', name: '甲', count: 5, segments: [{ platform: 'douyin', count: 3 }, { platform: 'bilibili', count: 2 }] },
+      { userId: 'b', name: '乙\n第二行', count: 0, segments: [] }
+    ])
+    expect(ranking.map(entry => entry.userId)).toEqual(['a', 'b'])
+    expect(ranking[0].segments.reduce((sum, segment) => sum + segment.count, 0)).toBe(5)
+    expect(ranking.every(entry => /^data:image\/png;base64,/.test(entry.avatar))).toBe(true)
   })
 })
 

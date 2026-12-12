@@ -45,6 +45,7 @@ export default defineConfig({
       // 由 `pnpm test:dist` 通过 node --test 运行，不进入 vitest
       'tests/contracts/**/*.test.mjs',
       'tests/contracts/**/*.node.test.ts',
+      'tests/contracts/**/*.node.test.mts',
       // 忽略 Claude Code 子代理留下的 git worktree，避免重复收集同名测试
       '.claude/**'
     ]

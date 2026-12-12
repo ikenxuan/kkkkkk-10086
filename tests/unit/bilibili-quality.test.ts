@@ -30,7 +30,10 @@ const networksData = vi.hoisted(() => ({ value: {} as unknown }))
 // 文件名清洗透传真实实现：零依赖纯函数，塞假的只会和真实清洗行为漂移
 vi.mock('../../src/module/utils/index', async () => {
   const { sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
+  const { withVideoWait, getVideoBudgetRemainingMs } = await import('../../src/module/utils/parse/ParseScheduler')
   return {
+    withVideoWait,
+    getVideoBudgetRemainingMs,
     sanitizeFilenameSegment,
     Base: class {
       e: unknown
@@ -681,7 +684,7 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
     } as never)
 
     expect(reply).toHaveBeenCalledTimes(1)
-    expect(reply).toHaveBeenCalledWith('弹幕烧录超时，改发原视频', { reply: true })
+    expect(reply).toHaveBeenCalledWith('弹幕烧录超时，改发原视频', true)
     expect(reply.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(uploadFile).mock.invocationCallOrder[0] ?? 0)
   })
 
@@ -720,7 +723,7 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
     } as never)
 
     expect(reply).toHaveBeenCalledTimes(1)
-    expect(reply).toHaveBeenCalledWith('预计来不及烧完弹幕，改发原视频', { reply: true })
+    expect(reply).toHaveBeenCalledWith('预计来不及烧完弹幕，改发原视频', true)
     expect(reply.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(uploadFile).mock.invocationCallOrder[0] ?? 0)
   })
 
@@ -925,7 +928,8 @@ describe('parseOneVideo 无音轨稿件的画质选择', () => {
 
     await instance.parse({ type: 'one_video', bvid: 'BV1test' })
 
-    expect(reply).toHaveBeenCalledWith(expect.stringContaining('当前解析到的视频大小为 30MB'), expect.anything())
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenNthCalledWith(1, '设定的最大上传大小为 10MB\n当前解析到的视频大小为 30MB\n视频太大了，还是去B站看吧~', true)
     expect(downloadVideo).not.toHaveBeenCalled()
   })
 })
@@ -1078,6 +1082,65 @@ describe('CDN 选路配置到下载层的交接', () => {
     const [video, audio] = vi.mocked(downloadFile).mock.calls
     expect(video?.[1]).toMatchObject({ resource: 'bili:BV1test:video' })
     expect(audio?.[1]).toMatchObject({ resource: 'bili:BV1test:audio' })
+  })
+})
+
+describe('Q8 长下载后的烧录预算', () => {
+  it.each(['single', 'dual'])('%s 下载排除，烧录只拿剩余处理预算', async (mode) => {
+    vi.useFakeTimers()
+    const { runWithProcessingBudget } = await import('../../src/module/utils/parse/ParseScheduler')
+    const { BURN_UPLOAD_RESERVE_MS } = await import('../../src/module/utils/media/ffmpeg-budget')
+    const { downloadFile, mergeFile, uploadFile } = await import('../../src/module/utils/index')
+    const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
+    const pending = Promise.withResolvers<{ filepath: string, totalBytes: number }>()
+    const started = Promise.withResolvers<void>()
+    let calls = 0
+    vi.mocked(downloadFile).mockImplementation(async () => {
+      if (++calls === (mode === 'dual' ? 2 : 1)) started.resolve()
+      return pending.promise
+    })
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => {})
+    vi.spyOn(fs, 'statSync').mockReturnValue({ size: 1024 } as ReturnType<typeof fs.statSync>)
+    vi.mocked(mergeFile).mockImplementation(async (_name, options) => {
+      await vi.advanceTimersByTimeAsync(10_000)
+      await options.callback?.(true, '/tmp/merged.mp4')
+      return { status: true, error: null, stdout: '', stderr: '' }
+    })
+    let remainingAtBurn = 0
+    vi.mocked(burnDanmaku).mockImplementation(async (_platform, _path, _list, _output, options) => {
+      remainingAtBurn = (options?.deadlineMs ?? 0) - Date.now()
+      return false
+    })
+    vi.mocked(uploadFile).mockResolvedValue(true)
+    const instance = new Bilibili({ reply: vi.fn() } as never, { type: 'one_video' })
+    instance.islogin = false
+    instance.forceBurnDanmaku = true
+    const task = runWithProcessingBudget(async (signal) => {
+      const fallbackDeadline = Date.now() + 180_000 - BURN_UPLOAD_RESERVE_MS
+      await vi.advanceTimersByTimeAsync(20_000)
+      return instance.getvideo({
+        infoData: { data: { bvid: 'BV1q8' } },
+        playUrlData: {
+          data: {
+            data: mode === 'dual'
+              ? { durl: [], dash: { video: [{ id: 80, base_url: 'https://cdn.test/v.m4s' }], audio: [{ base_url: 'https://cdn.test/a.m4s' }] } }
+              : { durl: [{ url: 'https://cdn.test/v.mp4' }] }
+          }
+        },
+        danmakuList: [{ text: 'Q8', time: 0 }],
+        signal,
+        burnDeadlineMs: fallbackDeadline
+      } as never)
+    }, 180_000, undefined, 'video')
+    const result = task.catch(error => ({ error }))
+    await started.promise
+    expect(calls).toBe(mode === 'dual' ? 2 : 1)
+    await vi.advanceTimersByTimeAsync(200_000)
+    pending.resolve({ filepath: '/tmp/video.mp4', totalBytes: 1024 })
+    expect(await result).toBe(true)
+    expect(remainingAtBurn).toBe((mode === 'dual' ? 150_000 : 160_000) - BURN_UPLOAD_RESERVE_MS)
+    expect(vi.mocked(uploadFile)).toHaveBeenCalled()
+    vi.useRealTimers()
   })
 })
 

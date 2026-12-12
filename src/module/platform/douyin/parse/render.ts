@@ -31,6 +31,7 @@ import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/ama
 import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { buildDouyinResolutionInfo, type DouyinBitRateItem, isDouyinHdrStream } from '@/module/platform/douyin/shared/video-quality'
 import {
+  getDouyinArticleCoverUrl,
   getDouyinWorkCoverUrl,
   isDouyinArticle,
   isDouyinImage,
@@ -502,7 +503,6 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
   const { Detail_Data, create_time, shareLink } = options
   const aweme = Detail_Data as WorkTypeDouyinAweme
   const dynamicTypeLabel = options.dynamicTypeLabel ?? getDefaultPushLabel(aweme)
-  const coverUrl = getDouyinWorkCoverUrl(aweme)
   const formatTime = format(fromUnixTime(create_time), 'yyyy-MM-dd HH:mm')
   const user = Detail_Data.user_info?.data?.user ?? Detail_Data.author
   if (!user) return []
@@ -536,6 +536,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
     const fe_data = parseJsonSafely<{ image_list?: unknown[], read_time?: number }>(Detail_Data.article_info?.fe_data)
     const images = await Render('douyin/article-work', {
       title: Detail_Data.article_info.article_title,
+      cover_url: getDouyinArticleCoverUrl(aweme),
       // 给原始 markdown 不是渲染好的 HTML：模板里是 `<ReactMarkdown>{preprocessMarkdown(data.markdown)}</ReactMarkdown>`，而 preprocessMarkdown 第一句就是 `markdown.replace(...)`，拿到 undefined 直接 TypeError
       markdown: content.markdown || Detail_Data.desc || '',
       images: normalizeArticleImages(fe_data.image_list),
@@ -549,6 +550,7 @@ export const renderWorkImage = async (options: RenderWorkImageOptions): Promise<
     return images || []
   }
 
+  const coverUrl = getDouyinWorkCoverUrl(aweme)
   if (isDouyinVideo(aweme)) {
     const rawDesc: string = Detail_Data.desc ?? ''
     // 视频作品把整段描述放在 title 上、desc 留空：模板里 title 是大字标题、desc 是副文本，抖音视频只有一段 desc，塞进 title 才是上游的排版意图

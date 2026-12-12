@@ -2,12 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AxiosRequestConfig } from 'axios'
 import type { FileInfo } from '@/types/platform'
-import type { LoopVideoContext } from '@/module/utils/media/ffmpeg'
+import type { FFmpegExecOptions, LoopVideoContext } from '@/module/utils/media/ffmpeg'
 import type { ImageMessage } from '@/module/utils/render/image-payload'
 import { Networks, baseHeaders } from '@/module/utils/Network/index'
 import Common from '@/module/utils/host/Common'
 import Config from '@/module/utils/config/Config'
+import { resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
 import { getDownloadBudgetLimit } from '@/module/utils/Network/DownloadBudget'
+import { RequestTimeoutError, runWithRequestGuard } from '@/module/utils/Network/request-guard'
 import { ffmpeg, loopVideoWithTransition } from '@/module/utils/media/ffmpeg'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { isRecord } from '@/module/utils/primitives/record'
@@ -35,6 +37,7 @@ export interface BuildLivePhotoBatchOptions {
   windowSize?: number
   /** 超时守卫的 signal：abort 后不再开新下载与转码，正在跑的 ffmpeg 由 Node 杀掉 */
   signal?: AbortSignal
+  itemTimeoutMs?: { download: number, compose: number }
 }
 
 /** 实况图消息构建选项（单张入口） */
@@ -48,6 +51,7 @@ interface LoopVideoLocalOptions {
   mergeMode?: LivePhotoMergeMode
   context?: LoopVideoContext
   signal?: AbortSignal
+  killSignal?: FFmpegExecOptions['killSignal']
 }
 
 interface MotionPhotoBuildOptions {
@@ -56,6 +60,8 @@ interface MotionPhotoBuildOptions {
   outputPath: string
   presentationTimestampUs?: number
   hdrGainMapLength?: number
+  signal?: AbortSignal
+  killSignal?: FFmpegExecOptions['killSignal']
 }
 
 const xmpHeaderBuffer = Buffer.from('http://ns.adobe.com/xap/1.0/\u0000', 'utf8')
@@ -94,14 +100,18 @@ export const buildLivePhotoTipMessage = async (): Promise<ImageMessage[] | false
 const downloadToFile = async (
   url: string,
   filepath: string,
-  headers: AxiosRequestConfig['headers']
+  headers: AxiosRequestConfig['headers'],
+  signal?: AbortSignal
 ): Promise<FileInfo> => {
+  signal?.throwIfAborted()
   await Common.mkdir(path.dirname(filepath))
+  signal?.throwIfAborted()
   return await new Networks({
     url,
     filepath,
     headers,
-    timeout: 30000
+    timeout: 30000,
+    signal
   }).downloadStream(() => {})
 }
 
@@ -110,7 +120,9 @@ const loopVideo = async (
   outputPath: string,
   options: LoopVideoLocalOptions = {}
 ): Promise<{ success: boolean, context?: LoopVideoContext }> => {
+  if (options.killSignal) options.signal?.throwIfAborted()
   await Common.mkdir(path.dirname(outputPath))
+  if (options.killSignal) options.signal?.throwIfAborted()
   const result = await loopVideoWithTransition({
     inputPath,
     outputPath,
@@ -120,8 +132,10 @@ const loopVideo = async (
     bgmPath: options.bgmPath,
     mergeMode: options.mergeMode,
     context: options.context,
-    signal: options.signal
+    signal: options.signal,
+    killSignal: options.killSignal
   })
+  if (options.killSignal) options.signal?.throwIfAborted()
   if (result?.success) return result
   kkkLogger.warn('[实况图] 循环视频生成失败', result)
   return { success: false }
@@ -252,14 +266,16 @@ const injectXmpToJpeg = (jpegBuffer: Buffer, xmpPacket: string, system: MotionPh
   return Buffer.concat([jpegBuffer.subarray(0, 2), ...(exifSegment ? [exifSegment] : []), app1Segment, xmpPayload, jpegBuffer.subarray(2)])
 }
 
-const readOrConvertToJpeg = async (imagePath: string): Promise<Buffer> => {
+const readOrConvertToJpeg = async (imagePath: string, options?: Pick<FFmpegExecOptions, 'signal' | 'killSignal'>): Promise<Buffer> => {
+  options?.signal?.throwIfAborted()
   const sourceBuffer = fs.readFileSync(imagePath)
   if (isJpegBuffer(sourceBuffer)) return sourceBuffer
 
   const tempJpegPath = path.join(Common.tempDri.images, `motion_${getTimestampName()}.jpg`)
   // ffmpeg 失败或被杀时可能已写了半个文件，所以它也得在 try 里
   try {
-    const result = await ffmpeg(['-y', '-i', imagePath, '-frames:v', '1', '-q:v', '2', tempJpegPath])
+    const result = await ffmpeg(['-y', '-i', imagePath, '-frames:v', '1', '-q:v', '2', tempJpegPath], options)
+    options?.signal?.throwIfAborted()
     if (!result?.status) throw new Error(`图片转换 JPEG 失败: ${imagePath}`)
     return fs.readFileSync(tempJpegPath)
   } finally {
@@ -293,10 +309,14 @@ const buildGoogleMotionPhoto = async ({
   videoPath,
   outputPath,
   presentationTimestampUs = 0,
-  hdrGainMapLength
+  hdrGainMapLength,
+  signal,
+  killSignal
 }: MotionPhotoBuildOptions): Promise<boolean> => {
+  signal?.throwIfAborted()
   const system = getMotionPhotoSystem()
-  const imageBuffer = await readOrConvertToJpeg(imagePath)
+  const imageBuffer = await readOrConvertToJpeg(imagePath, { signal, killSignal })
+  signal?.throwIfAborted()
   const videoBuffer = fs.readFileSync(videoPath)
   const resolvedTimestampUs = presentationTimestampUs < 0 ? 0 : presentationTimestampUs
   const resolvedHdrGainMapLength = system === 'oppo' ? (hdrGainMapLength ?? detectHdrGainMap(imageBuffer)) : 0
@@ -305,6 +325,7 @@ const buildGoogleMotionPhoto = async ({
     : Buffer.concat([injectXmpToJpeg(imageBuffer, buildMotionPhotoXmp(videoBuffer.length, resolvedTimestampUs, system, resolvedHdrGainMapLength), system), videoBuffer])
 
   await Common.mkdir(path.dirname(outputPath))
+  signal?.throwIfAborted()
   fs.writeFileSync(outputPath, outputBuffer)
   return true
 }
@@ -319,6 +340,7 @@ type LivePhotoDownload =
     kind: 'failed'
     tempFiles: FileInfo[]
     error: unknown
+    timedOut?: true
   }
   | {
     kind: 'ready'
@@ -360,11 +382,26 @@ const downloadLivePhotoSources = async (
     { filepath: liveVideoPath, totalBytes: 0 }
   ]
 
+  const { staticUrl, liveVideoUrl } = item
   // 两个下载互不依赖，并发跑；用 allSettled 而不是 all：两个写入都结束了才返回，否则调用方清理时另一半还在写
-  const [staticResult, videoResult] = await Promise.allSettled([
-    downloadToFile(item.staticUrl, staticPath, headers),
-    downloadToFile(item.liveVideoUrl, liveVideoPath, headers)
+  const download = (signal?: AbortSignal) => Promise.allSettled([
+    downloadToFile(staticUrl, staticPath, headers, signal),
+    downloadToFile(liveVideoUrl, liveVideoPath, headers, signal)
   ])
+  let pending: ReturnType<typeof download> | undefined
+  let downloaded: Awaited<ReturnType<typeof download>>
+  try {
+    downloaded = shared.itemTimeoutMs
+      ? await runWithRequestGuard(signal => {
+        pending = download(signal)
+        return pending
+      }, { timeoutMs: shared.itemTimeoutMs.download, maxRetries: 0, signal: shared.signal })
+      : await download()
+  } catch (error) {
+    await pending
+    return { kind: 'failed', tempFiles, error, ...(error instanceof RequestTimeoutError ? { timedOut: true } : {}) }
+  }
+  const [staticResult, videoResult] = downloaded
 
   // 两个分支分开写而不是三元：TS 只在各自的 if 里才把 PromiseSettledResult 收窄成 rejected，合成三元的话 else 侧读不到 .reason
   if (staticResult.status === 'rejected') {
@@ -393,14 +430,15 @@ const composeLivePhoto = async (
   item: LivePhotoBatchItem,
   shared: BuildLivePhotoBatchOptions,
   context: LoopVideoContext | undefined
-): Promise<BuildLivePhotoResult> => {
+): Promise<BuildLivePhotoResult & { timedOut?: true }> => {
   const platform = shared.platform || 'livephoto'
   const plan = getGenerationPlan(item)
   const messages: unknown[] = []
   const tempFiles: FileInfo[] = []
   let nextContext = context
 
-  try {
+  const compose = async (signal?: AbortSignal): Promise<BuildLivePhotoResult> => {
+    signal?.throwIfAborted()
     if (plan.video) {
       // 写入前先登记：超时 abort 杀掉 ffmpeg 时写了一半的循环视频也得删
       tempFiles.push({ filepath: download.loopPath, totalBytes: 0 })
@@ -410,28 +448,48 @@ const composeLivePhoto = async (
         mergeMode: shared.mergeMode,
         context: nextContext,
         loopCount: item.loopCount,
-        signal: shared.signal
+        signal: signal ?? shared.signal,
+        killSignal: shared.itemTimeoutMs ? 'SIGTERM' : undefined
       })
+      signal?.throwIfAborted()
       if (loopResult.success) {
-        const videoPath = Config.upload.videoSendMode === 'base64'
-          ? `base64://${fs.readFileSync(download.loopPath).toString('base64')}`
-          : `file://${download.loopPath}`
+        let videoPath = `file://${download.loopPath}`
+        if (Config.upload.videoSendMode === 'base64') {
+          const stats = await fs.promises.stat(download.loopPath)
+          signal?.throwIfAborted()
+          if (Common.canEncodeBase64(stats.size)) {
+            videoPath = `base64://${fs.readFileSync(download.loopPath).toString('base64')}`
+          } else {
+            kkkLogger.warn('[实况图] 循环视频 base64 编码将超过字符串长度上限，尝试使用本地文件路径')
+          }
+        }
         messages.push(segment.video(videoPath))
         nextContext = loopResult.context || nextContext
       }
     }
 
     if (plan.livePhoto) {
+      signal?.throwIfAborted()
       tempFiles.push({ filepath: download.motionPath, totalBytes: 0 })
       const built = await buildGoogleMotionPhoto({
         imagePath: download.staticFile.filepath,
         videoPath: download.liveVideo.filepath,
-        outputPath: download.motionPath
+        outputPath: download.motionPath,
+        signal,
+        killSignal: shared.itemTimeoutMs ? 'SIGTERM' : undefined
       })
+      signal?.throwIfAborted()
       if (built) {
-        const imagePath = Config.upload.imageSendMode === 'base64'
-          ? `base64://${fs.readFileSync(download.motionPath).toString('base64')}`
-          : `file://${download.motionPath}`
+        let imagePath = `file://${download.motionPath}`
+        if (Config.upload.imageSendMode === 'base64') {
+          const stats = await fs.promises.stat(download.motionPath)
+          signal?.throwIfAborted()
+          if (Common.canEncodeBase64(stats.size)) {
+            imagePath = `base64://${fs.readFileSync(download.motionPath).toString('base64')}`
+          } else {
+            kkkLogger.warn('[实况图] 实况图 base64 编码将超过字符串长度上限，尝试使用本地文件路径')
+          }
+        }
         messages.push(segment.image(imagePath))
       }
     }
@@ -442,9 +500,19 @@ const composeLivePhoto = async (
       generatedLivePhoto: messages.some(message => isRecord(message) && message.type === 'image'),
       context: nextContext
     }
+  }
+  let pending: Promise<BuildLivePhotoResult> | undefined
+  try {
+    return shared.itemTimeoutMs
+      ? await runWithRequestGuard(signal => {
+        pending = compose(signal)
+        return pending
+      }, { timeoutMs: shared.itemTimeoutMs.compose, maxRetries: 0, signal: shared.signal })
+      : await compose()
   } catch (error: unknown) {
+    await pending?.catch(() => {})
     kkkLogger.warn(`[${platform}] 实况图处理失败，将回退普通图片`, error)
-    return { messages: [], tempFiles, generatedLivePhoto: false }
+    return { messages: [], tempFiles, generatedLivePhoto: false, ...(shared.itemTimeoutMs && error instanceof RequestTimeoutError ? { timedOut: true } : {}) }
   }
 }
 
@@ -482,6 +550,7 @@ export const buildLivePhotoMessagesBatch = async (
   const tempFiles: FileInfo[] = []
   let generatedLivePhoto = false
   let context = shared.context
+  if (shared.itemTimeoutMs) shared.signal?.throwIfAborted()
   if (items.length === 0) return { results, tempFiles, generatedLivePhoto, context }
 
   const requestedWindow = Math.trunc(Number(shared.windowSize))
@@ -518,6 +587,8 @@ export const buildLivePhotoMessagesBatch = async (
     if (shared.signal?.aborted) break
     const download = await ensureStarted(index)
     pending.delete(index)
+    if (download.kind !== 'skipped') tempFiles.push(...download.tempFiles)
+    if (shared.itemTimeoutMs && shared.signal?.aborted) break
     // 先补窗口再交给 ffmpeg：转码是串行的 CPU 活，下载要趁它跑的时候继续推进，否则窗口就退化成「下一张、转一张」的白等
     fillWindow()
 
@@ -526,27 +597,32 @@ export const buildLivePhotoMessagesBatch = async (
       continue
     }
 
-    tempFiles.push(...download.tempFiles)
-
     if (download.kind === 'failed') {
       // 单张失败只影响这一张：调用方看到空 messages 就把它回退成普通图片。
       kkkLogger.warn(`[${platform}] 实况图处理失败，将回退普通图片`, download.error)
-      results[index] = { messages: [], generatedLivePhoto: false }
+      results[index] = { messages: [], generatedLivePhoto: false, ...(download.timedOut ? { timedOut: true } : {}) }
       continue
     }
 
     const composed = await composeLivePhoto(download, itemAt(index), shared, context)
     tempFiles.push(...composed.tempFiles)
+    if (shared.itemTimeoutMs && shared.signal?.aborted) break
     // 连续 BGM 模式靠这一行串成一条链，所以上面那个 await 不能改成并发。
     context = composed.context ?? context
     generatedLivePhoto = generatedLivePhoto || composed.generatedLivePhoto
     // 按下标回填、不是按完成顺序 push —— 转发消息里图片的顺序就是这个数组的顺序。
-    results[index] = { messages: composed.messages, generatedLivePhoto: composed.generatedLivePhoto }
+    results[index] = { messages: composed.messages, generatedLivePhoto: composed.generatedLivePhoto, ...(composed.timedOut ? { timedOut: true } : {}) }
   }
 
   // 以下只在 abort 跳出时有活：已开始的下载照样落盘，等它们收尾再把临时文件交出去，否则每次超时漏一批
   for (const download of await Promise.all(pending.values())) {
     if (download.kind !== 'skipped') tempFiles.push(...download.tempFiles)
+  }
+  if (shared.itemTimeoutMs && shared.signal?.aborted) {
+    if (resolveEffectiveRemoveCache()) {
+      for (const file of tempFiles) await Common.removeFile(file.filepath)
+    }
+    shared.signal.throwIfAborted()
   }
   // 剩下的位置补空结果，保住「与 items 逐位对齐」，调用方据此回退普通图片
   while (results.length < items.length) results.push({ messages: [], generatedLivePhoto: false })

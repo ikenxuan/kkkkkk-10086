@@ -8,6 +8,7 @@ import fs from 'fs'
 import os from 'os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { currentMediaDirectories } from '@/module/utils/cache/media-scope'
 import { importHost } from '@/runtime/import-host'
 
 type ProtobufValue = {
@@ -224,6 +225,7 @@ errors.drop = function (code: number, message?: string): never {
  * @param seconds 音频时长
  * @param transcoding 是否转码
  * @param brief 简介
+ * @param signal 当前语音准备的取消信号
  * @returns 返回语音消息对象
  */
 async function UploadRecord (
@@ -231,29 +233,39 @@ async function UploadRecord (
   record_url: RecordSource,
   seconds = 0,
   transcoding = true,
-  brief = ''
+  brief = '',
+  signal?: AbortSignal
 ): Promise<ReturnType<typeof segment.record> | MessageElement> {
+  signal?.throwIfAborted()
   const bot = e.bot
 
   let filePath: string | undefined
   let cleanupFile = false
+  const isManaged = Boolean(currentMediaDirectories()?.video)
   try {
-    filePath = await prepareAudioFile(record_url)
+    filePath = await prepareAudioFile(record_url, signal)
     // 拿到路径就立刻标记要清理，别等到流程末尾：「没有 sendUni」「转换失败」「拿不到 buffer」三条 return 都在末尾之前，标记晚了 finally 判假、每次都往系统临时目录留一个文件，而非 ICQQ 适配器走的正是第一条、不是异常路径。isInsideTmpDir 这个判据必须一起带上：只删落在系统临时目录里的副本，路径一旦指向用户自己的本地文件就不能删
-    cleanupFile = isInsideTmpDir(filePath)
+    cleanupFile = !isManaged && isInsideTmpDir(filePath)
+    signal?.throwIfAborted()
 
     if (!bot?.sendUni) {
-      const silkBuffer = await audioTrans(filePath)
+      const silkBuffer = await audioTrans(filePath, signal)
+      signal?.throwIfAborted()
       if (!silkBuffer) return segment.record(record_url)
       // 这条路（非 ICQQ 适配器）拿不到时长：audioTrans 只做编码转换、不 probe。仍然上报一条，让条数对得上 —— durationMs 缺省时写库端只增 mediaCount，不动平均时长的分母（见 media-metrics.ts）
       reportMedia({ kind: 'audio' })
       return segment.record(`base64://${silkBuffer.toString('base64')}`)
     }
 
-    const result = await getPttBuffer(filePath, transcoding)
+    const result = await getPttBuffer(filePath, transcoding, signal)
+    signal?.throwIfAborted()
     if (!result.buffer) return segment.record(record_url)
-    if (transcoding) await fs.promises.writeFile(filePath, result.buffer)
+    if (transcoding) {
+      await fs.promises.writeFile(filePath, result.buffer)
+      signal?.throwIfAborted()
+    }
     const recordSize = (await fs.promises.stat(filePath)).size
+    signal?.throwIfAborted()
     if (seconds === 0 && result.time) seconds = result.time.seconds
     // getPttBuffer 那几条分支给的都是秒（SILK/WAV 自己算、大文件走 ffprobe），所以用 fromSeconds；作用域外调用是空操作，推送任务不会凭空写进统计
     reportMedia({ kind: 'audio', durationMs: fromSeconds(seconds), bytes: recordSize })
@@ -261,8 +273,10 @@ async function UploadRecord (
     let codec = 0
     try {
       const { isSilk } = await import('silk-wasm')
+      signal?.throwIfAborted()
       codec = isSilk(result.buffer) ? (transcoding ? 1 : 0) : 0
     } catch {
+      signal?.throwIfAborted()
       codec = result.buffer.subarray(0, 7).toString().includes('SILK') ? (transcoding ? 1 : 0) : 0
     }
 
@@ -289,6 +303,7 @@ async function UploadRecord (
     })
 
     const payload = await bot.sendUni!('PttStore.GroupPttUp', body)
+    signal?.throwIfAborted()
     const rsp = core.pb.decode(payload)[5] as PttResponse
     if (rsp[2]) errors.drop(rsp[2], rsp[3])
 
@@ -312,8 +327,10 @@ async function UploadRecord (
         'User-Agent': `QQ/${bot.apk!.version} CFNetwork/1126`,
         'Net-Type': 'Wifi'
       },
-      body: result.buffer as unknown as BodyInit
+      body: result.buffer as unknown as BodyInit,
+      signal
     })
+    signal?.throwIfAborted()
 
     const fid = rsp[11].toBuffer()
     const b = core.pb.encode({
@@ -335,6 +352,7 @@ async function UploadRecord (
       file: 'protobuf://' + Buffer.from(b as Uint8Array).toString('base64')
     }
   } catch (error) {
+    signal?.throwIfAborted()
     kkkLogger.error('上传语音失败:', error)
     return segment.record(record_url)
   } finally {
@@ -346,10 +364,13 @@ async function UploadRecord (
 
 /**
  * @param file 音频文件路径、URL、Buffer或base64数据
+ * @param signal 当前语音准备的取消信号
  * @returns 返回本地文件路径
  */
-async function prepareAudioFile (file: RecordSource): Promise<string> {
-  let filePath = join(TMP_DIR, uuid())
+async function prepareAudioFile (file: RecordSource, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
+  const managedDir = currentMediaDirectories()?.video
+  const filePath = join(managedDir ?? TMP_DIR, uuid())
 
   try {
     if (Buffer.isBuffer(file) || (typeof file === 'string' && file.startsWith('base64://'))) {
@@ -361,7 +382,8 @@ async function prepareAudioFile (file: RecordSource): Promise<string> {
         url: file,
         filepath: filePath,
         headers: { 'User-Agent': 'Dalvik/2.1.0 (Linux; U; Android 12; MI 9 Build/SKQ1.211230.001)' },
-        timeout: 30000
+        timeout: 30000,
+        signal
       })
 
       let lastPct = -1
@@ -375,17 +397,21 @@ async function prepareAudioFile (file: RecordSource): Promise<string> {
           }
         })
       } catch (error) {
+        signal?.throwIfAborted()
         throw new Error(`下载音频文件失败: ${error}`)
       }
     } else if (file.startsWith('file://') || await fs.promises.access(file).then(() => true).catch(() => false)) {
+      signal?.throwIfAborted()
       await fs.promises.copyFile(stripFileScheme(file), filePath)
     } else {
+      signal?.throwIfAborted()
       throw new Error('提供的路径不是有效的文件、URL 或 base64 数据。')
     }
   } catch (error) {
-    if (filePath !== file && fs.existsSync(filePath)) {
+    if (!managedDir && filePath !== file && fs.existsSync(filePath)) {
       fs.unlink(filePath, () => { })
     }
+    signal?.throwIfAborted()
     throw new Error('准备音频文件失败: ' + error)
   }
 
@@ -395,38 +421,48 @@ async function prepareAudioFile (file: RecordSource): Promise<string> {
 /**
  * @param filePath 音频文件路径（必须是已存在的本地文件）
  * @param transcoding 是否转码
+ * @param signal 当前语音准备的取消信号
  * @returns 返回音频缓冲区和可选的音频时长信息
  */
-async function getPttBuffer (filePath: string, transcoding = true): Promise<PttBufferResult> {
+async function getPttBuffer (filePath: string, transcoding = true, signal?: AbortSignal): Promise<PttBufferResult> {
+  signal?.throwIfAborted()
   let buffer: Buffer = Buffer.alloc(0)
   let time: AudioTime | undefined
 
   try {
     const head = await read7Bytes(filePath)
+    signal?.throwIfAborted()
 
-    const result = await getAudioTime(filePath)
+    const result = await getAudioTime(filePath, signal)
+    signal?.throwIfAborted()
     if (result.code === 1 && result.data) time = result.data
 
     const fileBuffer = await fs.promises.readFile(filePath)
+    signal?.throwIfAborted()
 
     try {
       const { isSilk } = await import('silk-wasm')
+      signal?.throwIfAborted()
       if (isSilk(fileBuffer) || head.toString().includes('AMR') || !transcoding) {
         buffer = result.buffer ?? fileBuffer
       } else {
-        const transResult = await audioTrans(filePath)
+        const transResult = await audioTrans(filePath, signal)
+        signal?.throwIfAborted()
         buffer = transResult || fileBuffer
       }
     } catch {
+      signal?.throwIfAborted()
       // 降级到原有检测方式
       if (head.toString().includes('SILK') || head.toString().includes('AMR') || !transcoding) {
         buffer = result.buffer ?? fileBuffer
       } else {
-        const transResult = await audioTrans(filePath)
+        const transResult = await audioTrans(filePath, signal)
+        signal?.throwIfAborted()
         buffer = transResult || fileBuffer
       }
     }
   } catch (error) {
+    signal?.throwIfAborted()
     kkkLogger.error('获取音频buffer失败:', error)
   }
 
@@ -435,12 +471,17 @@ async function getPttBuffer (filePath: string, transcoding = true): Promise<PttB
 
 /**
  * @param file 音频文件路径
+ * @param signal 当前语音准备的取消信号
  * @returns 返回状态码、可选音频缓冲区和时长信息
  */
-async function getAudioTime (file: string): Promise<AudioTimeResult> {
+async function getAudioTime (file: string, signal?: AbortSignal): Promise<AudioTimeResult> {
+  signal?.throwIfAborted()
+  const managedDir = currentMediaDirectories()?.video
   try {
     const { isSilk, getDuration, isWav, getWavFileInfo } = await import('silk-wasm')
+    signal?.throwIfAborted()
     const fileBuffer = await fs.promises.readFile(file)
+    signal?.throwIfAborted()
 
     if (isSilk(fileBuffer)) {
       const duration = getDuration(fileBuffer) / 1000 // 转换为秒
@@ -461,6 +502,7 @@ async function getAudioTime (file: string): Promise<AudioTimeResult> {
       }
     }
   } catch {
+    signal?.throwIfAborted()
     // 如果 silk-wasm 不可用，降级到 FFmpeg
   }
 
@@ -469,29 +511,37 @@ async function getAudioTime (file: string): Promise<AudioTimeResult> {
     const isLarge = fileInfo.size >= 10485760
 
     if (isLarge) {
-      const result = await ffmpeg(['-y', '-i', file, '-fs', '10485600', '-ab', '128k', `${file}.mp3`])
-      if (isCommandResult(result) && result.status) {
-        const buffer = fs.readFileSync(`${file}.mp3`)
+      try {
+        const result = await ffmpeg(['-y', '-i', file, '-fs', '10485600', '-ab', '128k', `${file}.mp3`], signal ? { signal, killSignal: 'SIGTERM' } : undefined)
+        signal?.throwIfAborted()
+        if (isCommandResult(result) && result.status) {
+          const buffer = fs.readFileSync(`${file}.mp3`)
+          signal?.throwIfAborted()
 
-        // ffprobe 必须在 unlink 之前跑：先删再 probe 同一个路径会让 probe 恒失败 → 走到最后的 return { code: -1 }，连已经转好的 buffer 一起丢掉，于是 ≥10MB 的音频每次都白转一遍、还永远拿不到时长
-        const probeResult = await ffprobe(durationProbeArgs(`${file}.mp3`))
-        // 放 finally 之外的话，probe 失败那条路径又会把临时 mp3 留在磁盘上。
-        try {
-          fs.unlinkSync(`${file}.mp3`)
-        } catch { /* 已经不在就算了 */ }
-
-        if (isCommandResult(probeResult) && probeResult.status && probeResult.stdout) {
-          const duration = parseFloat(probeResult.stdout.trim())
-          const time = new Date(duration * 1000).toISOString().slice(11, 19)
-          return {
-            code: 1,
-            buffer,
-            data: { time, seconds: Math.floor(duration), exec_text: probeResult.stderr ?? '' }
+          // ffprobe 必须在 unlink 之前跑：先删再 probe 同一个路径会让 probe 恒失败 → 走到最后的 return { code: -1 }，连已经转好的 buffer 一起丢掉，于是 ≥10MB 的音频每次都白转一遍、还永远拿不到时长
+          const probeResult = await ffprobe(durationProbeArgs(`${file}.mp3`), signal ? { signal, killSignal: 'SIGTERM' } : undefined)
+          signal?.throwIfAborted()
+          if (isCommandResult(probeResult) && probeResult.status && probeResult.stdout) {
+            const duration = parseFloat(probeResult.stdout.trim())
+            const time = new Date(duration * 1000).toISOString().slice(11, 19)
+            return {
+              code: 1,
+              buffer,
+              data: { time, seconds: Math.floor(duration), exec_text: probeResult.stderr ?? '' }
+            }
           }
+        }
+      } finally {
+        // 放 finally 之外的话，probe 失败那条路径又会把临时 mp3 留在磁盘上。
+        if (!managedDir) {
+          try {
+            fs.unlinkSync(`${file}.mp3`)
+          } catch { /* 已经不在就算了 */ }
         }
       }
     } else {
-      const result = await ffprobe(durationProbeArgs(file))
+      const result = await ffprobe(durationProbeArgs(file), signal ? { signal, killSignal: 'SIGTERM' } : undefined)
+      signal?.throwIfAborted()
       if (isCommandResult(result) && result.status && result.stdout) {
         const duration = parseFloat(result.stdout.trim())
         const time = new Date(duration * 1000).toISOString().slice(11, 19)
@@ -504,18 +554,23 @@ async function getAudioTime (file: string): Promise<AudioTimeResult> {
 
     return { code: -1 }
   } catch {
+    signal?.throwIfAborted()
     return { code: -1 }
   }
 }
 
 /**
  * @param file 音频文件路径
+ * @param signal 当前语音准备的取消信号
  * @returns 返回转码后的SILK音频数据
  */
-async function audioTrans (file: string): Promise<Buffer | false> {
+async function audioTrans (file: string, signal?: AbortSignal): Promise<Buffer | false> {
+  signal?.throwIfAborted()
   try {
     const { encode, isSilk, isWav, getWavFileInfo } = await import('silk-wasm')
+    signal?.throwIfAborted()
     const fileBuffer = await fs.promises.readFile(file)
+    signal?.throwIfAborted()
 
     if (isSilk(fileBuffer)) {
       return fileBuffer
@@ -527,51 +582,68 @@ async function audioTrans (file: string): Promise<Buffer | false> {
 
       if (allowSampleRate.includes(fmt.sampleRate)) {
         const silkData = await encode(fileBuffer, fmt.sampleRate)
+        signal?.throwIfAborted()
         return Buffer.from(silkData.data)
       }
     }
 
-    const tmpfile = join(TMP_DIR, `${uuid()}.pcm`)
+    const managedDir = currentMediaDirectories()?.video
+    const tmpfile = join(managedDir ?? TMP_DIR, `${uuid()}.pcm`)
 
     try {
-      const result = await ffmpeg(['-y', '-i', file, '-f', 's16le', '-ar', '24000', '-ac', '1', tmpfile])
+      const result = await ffmpeg(['-y', '-i', file, '-f', 's16le', '-ar', '24000', '-ac', '1', tmpfile], signal ? { signal, killSignal: 'SIGTERM' } : undefined)
+      signal?.throwIfAborted()
       if (isCommandResult(result) && result.status) {
         const pcmData = await fs.promises.readFile(tmpfile)
+        signal?.throwIfAborted()
         const silkData = await encode(pcmData, 24000)
+        signal?.throwIfAborted()
         return Buffer.from(silkData.data)
       } else {
-        return await audioTransFallback(file)
+        return await audioTransFallback(file, signal)
       }
     } catch {
-      return await audioTransFallback(file)
+      signal?.throwIfAborted()
+      return await audioTransFallback(file, signal)
     } finally {
-      fs.unlink(tmpfile, () => { })
+      if (!managedDir && fs.existsSync(tmpfile)) {
+        fs.unlink(tmpfile, () => { })
+      }
     }
   } catch {
+    signal?.throwIfAborted()
     // 如果 silk-wasm 不可用，降级到原有方式
-    return audioTransFallback(file)
+    return audioTransFallback(file, signal)
   }
 }
 
 /**
  * @param file 音频文件路径
+ * @param signal 当前语音准备的取消信号
  * @returns 返回转码后的AMR音频数据
  */
-async function audioTransFallback (file: string): Promise<Buffer | false> {
-  const tmpfile = join(TMP_DIR, uuid())
+async function audioTransFallback (file: string, signal?: AbortSignal): Promise<Buffer | false> {
+  signal?.throwIfAborted()
+  const managedDir = currentMediaDirectories()?.video
+  const tmpfile = join(managedDir ?? TMP_DIR, uuid())
 
   try {
-    const result = await ffmpeg(['-y', '-i', file, '-ac', '1', '-ar', '8000', '-f', 'amr', tmpfile])
+    const result = await ffmpeg(['-y', '-i', file, '-ac', '1', '-ar', '8000', '-f', 'amr', tmpfile], signal ? { signal, killSignal: 'SIGTERM' } : undefined)
+    signal?.throwIfAborted()
     if (isCommandResult(result) && result.status) {
       const amr = await fs.promises.readFile(tmpfile)
+      signal?.throwIfAborted()
       return amr
     } else {
       return false
     }
   } catch {
+    signal?.throwIfAborted()
     return false
   } finally {
-    fs.unlink(tmpfile, () => { })
+    if (!managedDir && fs.existsSync(tmpfile)) {
+      fs.unlink(tmpfile, () => { })
+    }
   }
 }
 

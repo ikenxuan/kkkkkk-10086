@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
@@ -11,6 +14,25 @@ const configMock = vi.hoisted(() => ({
 }))
 /** Networks#getData 的固定响应，番剧取流那一跳读它 */
 const networksData = vi.hoisted(() => ({ value: {} as unknown }))
+const removeVideoMock = vi.hoisted(() => vi.fn())
+const streamTarget = vi.hoisted(() => ({ filepath: 'q8-v-bangumi.mp4' }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { BotName: 'TRSS-Yunzai' } }))
+vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({ resolveBotAdapter: () => 'ICQQ' }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
+    tempDri: { video: 'q8-v-video' },
+    registerVideoPreview: () => undefined,
+    removeFile: removeVideoMock
+  }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  baseHeaders: {},
+  Networks: class {
+    async getHeaders () { return {} }
+    async downloadStream () { return { filepath: streamTarget.filepath, totalBytes: 1048576 } }
+  }
+}))
 
 vi.mock('../../src/module/utils/index', async () => {
   const { sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
@@ -150,6 +172,8 @@ const firstReply = (reply: ReturnType<typeof vi.fn>): unknown[] => {
 beforeEach(() => {
   vi.clearAllMocks()
   configMock.app = { parseTip: false }
+  configMock.upload = {}
+  vi.mocked(downloadVideo).mockReset()
   configMock.bilibili = {}
   vi.mocked(checkCk).mockResolvedValue({ Status: 'notLogin', isVIP: false } as never)
   vi.mocked(Render).mockResolvedValue(['poster'] as never)
@@ -277,6 +301,70 @@ describe('海报发送失败', () => {
 })
 
 describe('带集号（选集进来的）', () => {
+  it('获准所选一集的视频实际 reply pending 时不重复发送，结算后释放作业槽并清理', async () => {
+    const actual = await import('../../src/module/utils/host/upload')
+    const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
+    const pending = Promise.withResolvers<{ message_id: string }>()
+    const entered = Promise.withResolvers<void>()
+    let videos = 0
+    const reply = vi.fn((message: unknown) => {
+      if ((message as { type?: string }).type !== 'video') return Promise.resolve({ message_id: 'm1' })
+      videos++
+      entered.resolve()
+      return pending.promise
+    })
+    vi.stubGlobal('segment', { video: (file: string) => ({ type: 'video', file }) })
+    configMock.app = { parseTip: false, removeCache: true }
+    configMock.upload = { videoSendMode: 'local' }
+    vi.mocked(checkCk).mockResolvedValue({ Status: 'isLogin', isVIP: false } as never)
+    vi.mocked(downloadVideo).mockImplementation(actual.downloadVideo)
+    networksData.value = { result: { durl: [{ url: 'https://example.com/ep.mp4' }] } }
+    const tempDir = mkdtempSync(join(tmpdir(), 'kkk-bangumi-sel-'))
+    const tempFile = join(tempDir, 'q8-v-bangumi.mp4')
+    writeFileSync(tempFile, 'mp4')
+    streamTarget.filepath = tempFile
+    const { instance } = subject({ event: ICQQ_GROUP, adapter: 'ICQQ', episodes: sourceEpisodes(45), reply })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const execution = scheduler.submit('q8-v-bangumi-ep1012', () => instance.parse({ type: 'bangumi_video_info', realid: '1', Episode: '十二' }), 'owner-1')
+    let settled = false
+    const observed = execution.finally(() => { settled = true }).catch(() => undefined)
+    const next = vi.fn()
+    let queued: Promise<unknown> | undefined
+    try {
+      await entered.promise
+      queued = scheduler.submit('q8-v-bangumi-next', next, 'owner-2')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(videos).toBe(1)
+      expect(settled).toBe(false)
+      expect(next).not.toHaveBeenCalled()
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, queued: 1 })
+      expect(removeVideoMock).not.toHaveBeenCalled()
+      pending.resolve({ message_id: 'm1' })
+      await expect(execution).resolves.toMatchObject({ outcome: 'succeeded' })
+      await queued
+      expect(videos).toBe(1)
+      expect(next).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(600000)
+      expect(removeVideoMock).toHaveBeenCalledExactlyOnceWith(tempFile, false, expect.objectContaining({
+        dev: expect.any(BigInt),
+        ino: expect.any(BigInt),
+        birthtimeNs: expect.any(BigInt),
+        ctimeNs: expect.any(BigInt),
+        mtimeNs: expect.any(BigInt),
+        size: expect.any(BigInt)
+      }))
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, queued: 0 })
+    } finally {
+      pending.resolve({ message_id: 'm1' })
+      await observed
+      await queued
+      vi.useRealTimers()
+      streamTarget.filepath = 'q8-v-bangumi.mp4'
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
   it("集号 '十二'：不渲染海报，按第 12 集取流，进度提示第12集", async () => {
     vi.mocked(checkCk).mockResolvedValue({ Status: 'isLogin', isVIP: false } as never)
     vi.mocked(downloadVideo).mockResolvedValue(false as never)

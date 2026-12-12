@@ -36,6 +36,7 @@ import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDown
 import { parseBytesPerSecond } from '../../src/module/utils/Network/units'
 import { Cfg } from '../../src/module/utils/config/Config'
 import type { UploadConfig } from '../../src/types/config'
+import { otherSettingsFullCatalog } from '../../ktr/template/other/settings/mock'
 
 /**
  * `UploadConfig` 的键清单。
@@ -282,12 +283,34 @@ describe('upload panel bounds match the runtime clamps', () => {
 })
 
 describe('upload defaults agree across yaml, runtime constants, and panel copy', () => {
-  it('ships the slow-guard defaults the runtime constants define', async () => {
+  it('默认群文件阈值为 1536MB，保留原有开关、压缩线与拦截线', async () => {
+    const config = await readDefaultUploadConfig()
+
+    expect(config).toMatchObject({
+      groupfilevalue: 1536,
+      usegroupfile: false,
+      compresstrigger: 100,
+      usefilelimit: true,
+      filelimit: 1536
+    })
+  })
+
+  it('全量设置 mock 的群文件阈值与命令都显示 1536', () => {
+    const row = otherSettingsFullCatalog.groups
+      .flatMap(group => group.items)
+      .find(item => item.name === '群文件上传阈值')
+
+    expect.soft(row?.value).toBe('1536MB')
+    expect.soft(row?.command).toBe('#kkk设置群文件上传阈值 1536')
+  })
+
+  it('低速下限按 0.9m/s 发布，运行时回落同为 943718.4B/s', async () => {
     const config = await readDefaultUploadConfig()
 
     expect(config.downloadSlowRestart).toBe(true)
-    // 比解析后的字节数而不是字面量：yaml 里写的是 `1mb/s`，等价写法（`1024`、`1MB`）都该算对
-    expect(parseBytesPerSecond(config.downloadSlowFloor)).toBe(DEFAULT_SLOW_FLOOR_BYTES)
+    expect(config.downloadSlowFloor).toBe('0.9m/s')
+    expect(parseBytesPerSecond(config.downloadSlowFloor)).toBe(943718.4)
+    expect(DEFAULT_SLOW_FLOOR_BYTES).toBe(943718.4)
     expect(config.downloadSlowSustain).toBe(DEFAULT_SUSTAIN_MS / 1000)
     expect(config.downloadSlowDiskRatio).toBe(DEFAULT_BACKPRESSURE_SKIP_RATIO)
     expect(config.downloadExternalTool).toBe('off')

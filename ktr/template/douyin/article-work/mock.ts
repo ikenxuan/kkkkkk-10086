@@ -85,3 +85,66 @@ export const douyinArticleWorkLongText: DouyinArticleWorkData = {
   获赞: '2860.3万',
   粉丝: '312.7万'
 }
+
+export const douyinArticleWorkBrCases: DouyinArticleWorkData = {
+  ...douyinArticleWorkBasic,
+  title: '一篇文章里的换行与文字示例',
+  images: [],
+  markdown: [
+    '第一行<br/><br/><br/>第二行',
+    '',
+    '甲<br>乙<br />丙<BR />丁',
+    '',
+    '普通段落的上一行\n普通段落的下一行',
+    '',
+    '行内代码：`<br/>`，实体转义：&lt;br/&gt;，反斜杠转义：\\<br/>。',
+    '',
+    '隔离文字：<pre><br/></pre>后面的文字<br/>最后一行。',
+    '',
+    '```html',
+    '<br/>',
+    '```'
+  ].join('\n')
+}
+
+export const douyinArticleWorkIndependentCover: DouyinArticleWorkData = {
+  ...douyinArticleWorkBasic,
+  title: '窗边的书桌与傍晚的光线',
+  cover_url: mockImage('头图 F', 1440, 1080, 220),
+  markdown: [
+    '图前文字：把阳台收拾出来，给书桌留一个靠窗的位置。',
+    '',
+    '![正文 B](https://mock.invalid/article/body.png width=1080 height=1440)',
+    '',
+    '图间文字：下午的光线慢慢移过桌面。',
+    '',
+    '![正文第二图](https://mock.invalid/article/body-second.png width=1440 height=1080)',
+    '',
+    '图后文字：傍晚打开台灯，继续读完手边的书。'
+  ].join('\n'),
+  images: [
+    {
+      ai_high_image_url: mockImage('正文 B', 1080, 1440, 30),
+      high_image_url: '',
+      markdown_url: 'https://mock.invalid/article/body.png',
+      origin_image_url: ''
+    },
+    {
+      ai_high_image_url: '',
+      high_image_url: mockImage('正文第二图', 1440, 1080, 150),
+      markdown_url: 'https://mock.invalid/article/body-second.png',
+      origin_image_url: ''
+    }
+  ]
+}
+
+export const douyinArticleWorkHeadOnly: DouyinArticleWorkData = {
+  ...douyinArticleWorkIndependentCover,
+  title: '只有头图的阳台改造手记',
+  images: [],
+  markdown: [
+    '这次只留一张头图，正文记下改造时的取舍。',
+    '',
+    '旧柜子送给了邻居，书桌靠窗摆放，给傍晚的光线留出位置。'
+  ].join('\n')
+}

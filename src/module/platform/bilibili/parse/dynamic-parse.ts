@@ -1,12 +1,12 @@
-import { Common, Render, baseHeaders } from '@/module/utils/index'
+import { Common, Config, Render, baseHeaders, sendEventForward } from '@/module/utils/index'
+import { resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
-import common from '@/runtime/common'
-import { formatBilibiliVideoDescRichText } from '@/module/platform/bilibili/shared/dynamic-text'
+import { countBilibiliRichTextImages, formatBilibiliVideoDescRichText } from '@/module/platform/bilibili/shared/dynamic-text'
 import { extractBilibiliArticleImages } from './article'
-import { buildArticleCardPayload, loadBilibiliArticle } from '@/module/platform/bilibili/shared/article-loader'
+import { buildArticleCardPayload, buildBilibiliArticleData, prepareBilibiliArticleForwardNodes } from '@/module/platform/bilibili/shared/article-loader'
 import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardOriginalContent } from '@/module/platform/bilibili/shared/dynamic-info'
 import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bilibili/shared/dynamic-payload'
-import { createBilibiliRichTextForwardMessage } from '@/module/platform/bilibili/shared/richtext-message'
+import { mapBilibiliRichTextNodesToSegments } from '@/module/platform/bilibili/shared/richtext-message'
 import { buildDynamicImageMessages } from '@/module/platform/bilibili/shared/dynamic-images'
 import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
 import { bilibiliCdnHeaders } from '@/module/platform/bilibili/shared/cdn'
@@ -14,9 +14,11 @@ import { bilibiliComments, mapping_table, oid } from './comments'
 import { hasBilibiliContent } from './content-guard'
 import { bilibiliCommentLimit } from '@/module/platform/common/comment-limit'
 import { isSoftFailure, SOFT_ERROR_CODES, softFetch } from '@/module/utils/amagi/soft-error'
-import { livePhotoBatchTimeoutMs, type MediaTaskName, runMediaTasks } from '@/module/utils/parse/media-tasks'
-import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse/parse-outcome'
+import { livePhotoBatchTimeoutMs, type MediaTask, type MediaTaskName, type StagedMediaTask, runMediaTasks } from '@/module/utils/parse/media-tasks'
+import type { ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
+import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import type { ArticleContentResponse, ArticleInfoResponse, BilibiliEvent, BilibiliResourceIdData as BilibiliIdData, CommentsResponse, DynamicInfoResponse, LiveCardData, UserProfileResponse, VideoInfoResponse } from '@/module/platform/bilibili/types'
 
@@ -27,7 +29,8 @@ const DYNAMIC_TASK_LABELS: Record<MediaTaskName, string> = {
   poster: '正文卡渲染与发送',
   video: '视频下载与发送',
   image: '图片下载与发送',
-  comment: '评论图渲染与发送'
+  comment: '评论图渲染与发送',
+  audio: '语音准备与发送'
 }
 
 /** `parse()` 搬出来的动态分支要用到的那几个实例成员，`Bilibili` 靠结构兼容直接当参数传 */
@@ -39,8 +42,8 @@ export interface DynamicParseContext {
 
 /** `runDynamicTasks` 的入参：正文与图片支线按动态类型可有可无，评论卡那一格每种类型都要给 */
 interface DynamicTasks {
-  poster?: () => Promise<void>
-  image?: (signal: AbortSignal) => Promise<void>
+  poster?: MediaTask
+  image?: MediaTask
   comment: { share_url: string, ImageLength: number }
   imageCount?: number
 }
@@ -51,83 +54,120 @@ interface DynamicParseScope {
   dynamicInfo: DynamicInfoResponse
   getUserCard: () => Promise<UserProfileResponse>
   runDynamicTasks: (tasks: DynamicTasks) => Promise<void>
+  context?: ParseExecutionContext
+  reply: (message: unknown, signal?: AbortSignal, deadlineAt?: number) => Promise<void>
+  forward: (messages: unknown[], legacyTitle: string, preview: Parameters<typeof sendEventForward>[3], signal: AbortSignal, deadlineAt: number) => Promise<void>
 }
 
 /** 标在 const 上而不是写成返回类型标注：后者会让只收尾、不 return 的 handler 撞 TS2355 */
 type DynamicParser = (scope: DynamicParseScope) => Promise<ParseAttempt | undefined>
 
 /** 图文、纯图 */
-const parseDrawDynamic: DynamicParser = async scope => {
-  const { ctx, dynamicInfo, getUserCard, runDynamicTasks } = scope
+const parseDrawDynamic = async (scope: DynamicParseScope): Promise<void> => {
+  const { ctx, dynamicInfo, getUserCard, runDynamicTasks, reply } = scope
   const pics = dynamicInfo.data.data.item.modules.module_dynamic.major.opus.pics || []
 
-  const sendImages = async (signal: AbortSignal): Promise<void> => {
-    const tempFiles: Array<{ filepath?: string }> = []
-    const imgArray = await buildDynamicImageMessages(pics, {
-      pickUrl: item => item?.url,
-      // 图片 CDN 地址自带签名，再带 Cookie 反而会被判风控；显式置空，不留给下游默认头去决定
-      livePhotoHeaders: { ...baseHeaders, ...bilibiliCdnHeaders('https://www.bilibili.com/') },
-      imageHeaders: bilibiliCdnHeaders('https://www.bilibili.com/'),
-      title: dynamicInfo.data.data.item.modules.module_author?.name || 'B站动态图片',
-      tempFiles,
-      signal
-    })
-
-    try {
-      // 超时后守卫已判失败，晚到的半截结果不再补发
-      if (signal.aborted) return
-      if (imgArray.length === 1) await ctx.e.reply(imgArray[0])
-      if (imgArray.length > 1) await ctx.e.reply(['QQBot', 'KOOKBot'].includes(ctx.botadapter) ? imgArray : await common.makeForwardMsg(ctx.e, imgArray, '动态图片'))
-    } finally {
-      for (const item of tempFiles) {
-        if (item?.filepath) await Common.removeFile(item.filepath, true)
+  const sendImages: StagedMediaTask = {
+    prepareTimeoutMs: livePhotoBatchTimeoutMs(pics.length),
+    prepare: async signal => {
+      const tempFiles: Array<{ filepath?: string }> = []
+      const dispose = async () => {
+        for (const item of tempFiles) {
+          if (item?.filepath) await Common.removeFile(item.filepath, true)
+        }
+      }
+      let transferred = false
+      try {
+        const imgArray = await buildDynamicImageMessages(pics, {
+          pickUrl: item => item?.url,
+          // 图片 CDN 地址自带签名，再带 Cookie 反而会被判风控；显式置空，不留给下游默认头去决定
+          livePhotoHeaders: { ...baseHeaders, ...bilibiliCdnHeaders('https://www.bilibili.com/') },
+          imageHeaders: bilibiliCdnHeaders('https://www.bilibili.com/'),
+          title: dynamicInfo.data.data.item.modules.module_author?.name || 'B站动态图片',
+          tempFiles,
+          signal,
+          itemTimeoutMs: { download: 120_000, compose: 300_000 },
+          imageContext: {
+            signal,
+            onTempFile: filepath => {
+              if (resolveEffectiveRemoveCache()) tempFiles.push({ filepath })
+            }
+          }
+        })
+        // 超时后守卫已判失败，晚到的半截结果不再补发
+        signal.throwIfAborted()
+        if (imgArray.at(-1) === false) imgArray.pop()
+        transferred = true
+        return {
+          dispose,
+          send: async (sendSignal, deadlineAt) => {
+            if (sendSignal.aborted || Date.now() >= deadlineAt) return
+            if (imgArray.length === 1) await reply(imgArray[0], sendSignal, deadlineAt)
+            if (imgArray.length > 1) {
+              if (['QQBot', 'KOOKBot'].includes(ctx.botadapter)) await reply(imgArray, sendSignal, deadlineAt)
+              else {
+                await scope.forward(imgArray, '动态图片', {
+                  title: '图片合集', preview: ['点击查看解析结果'], summary: `查看${imgArray.length}张图片消息`, prompt: 'B站图文动态解析结果'
+                }, sendSignal, deadlineAt)
+              }
+            }
+          }
+        }
+      } finally {
+        if (!transferred) await dispose()
       }
     }
   }
 
-  const sendPoster = async (): Promise<void> => {
-    const userProfileData = await getUserCard()
-    if ('topic' in dynamicInfo.data.data.item.modules.module_dynamic && dynamicInfo.data.data.item.modules.module_dynamic.topic !== null) {
-      const name = dynamicInfo.data.data.item.modules.module_dynamic.topic?.name
-      dynamicInfo.data.data.item.modules.module_dynamic.major.opus.summary.rich_text_nodes.unshift({
-        orig_text: name,
-        jump_url: '',
-        text: name,
-        type: 'topic'
-      })
-      const summary = dynamicInfo.data.data.item.modules.module_dynamic.major.opus.summary
-      if (summary) {
-        summary.text = `${name}\n\n` + (summary.text || '')
+  const sendPoster: StagedMediaTask = {
+    prepareTimeoutMs: 60_000,
+    prepare: async signal => {
+      const userProfileData = await getUserCard()
+      signal.throwIfAborted()
+      if ('topic' in dynamicInfo.data.data.item.modules.module_dynamic && dynamicInfo.data.data.item.modules.module_dynamic.topic !== null) {
+        const name = dynamicInfo.data.data.item.modules.module_dynamic.topic?.name
+        dynamicInfo.data.data.item.modules.module_dynamic.major.opus.summary.rich_text_nodes.unshift({
+          orig_text: name,
+          jump_url: '',
+          text: name,
+          type: 'topic'
+        })
+        const summary = dynamicInfo.data.data.item.modules.module_dynamic.major.opus.summary
+        if (summary) {
+          summary.text = `${name}\n\n` + (summary.text || '')
+        }
       }
-    }
 
-    await ctx.e.reply(await Render('bilibili/dynamic/DYNAMIC_TYPE_DRAW', {
-      image_url: cover(pics),
-      text: replacetext(
-        dynamicInfo.data.data.item.modules.module_dynamic.major?.opus?.summary?.text || '',
-        dynamicInfo.data.data.item.modules.module_dynamic.major?.opus?.summary?.rich_text_nodes || []
-      ),
-      additional: buildBilibiliAdditionalCard(dynamicInfo.data.data.item.modules.module_dynamic.additional),
-      // 'auto' 让模板按图片数自己挑布局，规则在 DYNAMIC_TYPE_DRAW.tsx
-      imageLayout: 'auto',
-      dianzan: Common.count(dynamicInfo.data.data.item.modules.module_stat.like.count),
-      pinglun: Common.count(dynamicInfo.data.data.item.modules.module_stat.comment.count),
-      share: Common.count(dynamicInfo.data.data.item.modules.module_stat.forward.count),
-      dynamic_id: String(dynamicInfo.data.data.item.id_str),
-      decoration_card: generateDecorationCard(dynamicInfo.data.data.item.modules.module_author.decoration_card),
-      ...buildDynamicAuthorFields({
-        card: userProfileData.data.data.card,
-        attention: userProfileData.data.data.card.attention,
-        follower: userProfileData.data.data.follower,
-        likeNum: userProfileData.data.data.like_num,
-        createTime: dynamicInfo.data.data.item.modules.module_author.pub_time,
-        avatarUrl: dynamicInfo.data.data.item.modules.module_author.face,
-        frame: dynamicInfo.data.data.item.modules.module_author.pendant.image,
-        userShortId: dynamicInfo.data.data.item.modules.module_author.mid,
-        shareUrl: 'https://t.bilibili.com/' + dynamicInfo.data.data.item.id_str,
-        dynamicTYPE: '图文动态'
+      const poster = await Render('bilibili/dynamic/DYNAMIC_TYPE_DRAW', {
+        image_url: cover(pics),
+        text: replacetext(
+          dynamicInfo.data.data.item.modules.module_dynamic.major?.opus?.summary?.text || '',
+          dynamicInfo.data.data.item.modules.module_dynamic.major?.opus?.summary?.rich_text_nodes || []
+        ),
+        additional: buildBilibiliAdditionalCard(dynamicInfo.data.data.item.modules.module_dynamic.additional),
+        // 选择 'auto' 时由模板按图片数挑布局。
+        imageLayout: Config.bilibili.imageLayout ?? 'auto',
+        dianzan: Common.count(dynamicInfo.data.data.item.modules.module_stat.like.count),
+        pinglun: Common.count(dynamicInfo.data.data.item.modules.module_stat.comment.count),
+        share: Common.count(dynamicInfo.data.data.item.modules.module_stat.forward.count),
+        dynamic_id: String(dynamicInfo.data.data.item.id_str),
+        decoration_card: generateDecorationCard(dynamicInfo.data.data.item.modules.module_author.decoration_card),
+        ...buildDynamicAuthorFields({
+          card: userProfileData.data.data.card,
+          attention: userProfileData.data.data.card.attention,
+          follower: userProfileData.data.data.follower,
+          likeNum: userProfileData.data.data.like_num,
+          createTime: dynamicInfo.data.data.item.modules.module_author.pub_time,
+          avatarUrl: dynamicInfo.data.data.item.modules.module_author.face,
+          frame: dynamicInfo.data.data.item.modules.module_author.pendant.image,
+          userShortId: dynamicInfo.data.data.item.modules.module_author.mid,
+          shareUrl: 'https://t.bilibili.com/' + dynamicInfo.data.data.item.id_str,
+          dynamicTYPE: '图文动态'
+        })
       })
-    }))
+      signal.throwIfAborted()
+      return { send: (sendSignal, deadlineAt) => reply(poster, sendSignal, deadlineAt) }
+    }
   }
 
   await runDynamicTasks({
@@ -294,7 +334,7 @@ const parseLiveRcmdDynamic: DynamicParser = async scope => {
 
 /** 文章/专栏动态 */
 const parseArticleDynamic: DynamicParser = async scope => {
-  const { ctx, dynamicInfo, getUserCard, runDynamicTasks } = scope
+  const { ctx, dynamicInfo, getUserCard, runDynamicTasks, reply } = scope
   const articleIdValue = dynamicInfo.data.data.item.basic?.rid_str ||
     dynamicInfo.data.data.item.basic?.rid?.toString?.() ||
     dynamicInfo.data.data.item.modules?.module_dynamic?.major?.article?.id?.toString?.()
@@ -318,7 +358,7 @@ const parseArticleDynamic: DynamicParser = async scope => {
   }
 
   const articleImages = extractBilibiliArticleImages(articleContent)
-  const article = await loadBilibiliArticle(
+  const article = buildBilibiliArticleData(
     articleData,
     articleContent,
     articleId,
@@ -326,47 +366,77 @@ const parseArticleDynamic: DynamicParser = async scope => {
   )
 
   // 正文（合并转发）与信息卡拆成两条支线：正文里一张图挂掉不该带走信息卡和评论卡
-  const sendArticleBody = async (): Promise<void> => {
-    const forwardMessage = await createBilibiliRichTextForwardMessage(article.forwardNodes, {
-      segmentFactory: {
-        text: value => segment.text?.(value) ?? value,
-        image: url => segment.image(url)
-      },
-      makeForwardMsg: (messages, forwardTitle) => common.makeForwardMsg(ctx.e, messages, forwardTitle),
-      title: '专栏内容'
-    })
-    if (forwardMessage) await ctx.e.reply(forwardMessage)
+  const sendArticleBody: StagedMediaTask = {
+    prepareTimeoutMs: livePhotoBatchTimeoutMs(countBilibiliRichTextImages(article.body)),
+    prepare: async signal => {
+      const tempFiles: string[] = []
+      const dispose = async () => {
+        for (const file of tempFiles) await Common.removeFile(file, true)
+      }
+      let transferred = false
+      try {
+        const forwardNodes = await prepareBilibiliArticleForwardNodes(article, {
+          signal,
+          onTempFile: file => {
+            if (resolveEffectiveRemoveCache()) tempFiles.push(file)
+          }
+        })
+        signal.throwIfAborted()
+        transferred = true
+        return {
+          dispose,
+          send: async (sendSignal, deadlineAt) => {
+            if (sendSignal.aborted || Date.now() >= deadlineAt) return
+            const messages = mapBilibiliRichTextNodesToSegments(forwardNodes, {
+              text: value => segment.text?.(value) ?? value,
+              image: url => segment.image(url)
+            })
+            if (messages.length) {
+              await scope.forward(messages, '专栏内容', {
+                title: '专栏内容', preview: ['点击查看解析结果'], summary: `查看${messages.length}条专栏内容`, prompt: 'B站专栏动态解析结果'
+              }, sendSignal, deadlineAt)
+            }
+          }
+        }
+      } finally {
+        if (!transferred) await dispose()
+      }
+    }
   }
 
-  const sendArticleCard = async (): Promise<void> => {
-    const userProfileData = await getUserCard()
-    const img = await Render('bilibili/dynamic/DYNAMIC_TYPE_ARTICLE', buildArticleCardPayload(article, buildDynamicAuthorFields({
-      card: userProfileData.data.data.card,
-      attention: userProfileData.data.data.card.attention,
-      follower: userProfileData.data.data.follower,
-      likeNum: userProfileData.data.data.like_num,
-      createTime: dynamicInfo.data.data.item.modules.module_author.pub_time ||
-        Common.convertTimestampToDateTime(dynamicInfo.data.data.item.modules.module_author.pub_ts),
-      avatarUrl: userProfileData.data.data.card.face,
-      frame: dynamicInfo.data.data.item.modules.module_author.pendant.image,
-      userShortId: userProfileData.data.data.card.mid,
-      shareUrl: article.shareUrl,
-      dynamicTYPE: '专栏动态解析'
-    })))
-    await ctx.e.reply(img)
+  const sendArticleCard: StagedMediaTask = {
+    prepareTimeoutMs: 60_000,
+    prepare: async signal => {
+      const userProfileData = await getUserCard()
+      signal.throwIfAborted()
+      const img = await Render('bilibili/dynamic/DYNAMIC_TYPE_ARTICLE', buildArticleCardPayload(article, buildDynamicAuthorFields({
+        card: userProfileData.data.data.card,
+        attention: userProfileData.data.data.card.attention,
+        follower: userProfileData.data.data.follower,
+        likeNum: userProfileData.data.data.like_num,
+        createTime: dynamicInfo.data.data.item.modules.module_author.pub_time ||
+          Common.convertTimestampToDateTime(dynamicInfo.data.data.item.modules.module_author.pub_ts),
+        avatarUrl: userProfileData.data.data.card.face,
+        frame: dynamicInfo.data.data.item.modules.module_author.pendant.image,
+        userShortId: userProfileData.data.data.card.mid,
+        shareUrl: article.shareUrl,
+        dynamicTYPE: '专栏动态解析'
+      })))
+      signal.throwIfAborted()
+      return { send: (sendSignal, deadlineAt) => reply(img, sendSignal, deadlineAt) }
+    }
   }
 
   await runDynamicTasks({
     poster: sendArticleCard,
     image: sendArticleBody,
-    imageCount: articleImages.length,
+    imageCount: countBilibiliRichTextImages(article.body),
     comment: { share_url: article.shareUrl, ImageLength: articleImages.length }
   })
 }
 
 // 用 Map 而不是对象字面量：动态类型来自接口，查对象会从 Object.prototype 上取到 `toString` 这类继承成员，原来的 switch 在这种 type 上落 default
 const DYNAMIC_PARSERS = new Map<string, DynamicParser>([
-  [DynamicType.DRAW, parseDrawDynamic],
   [DynamicType.WORD, parseWordDynamic],
   [DynamicType.FORWARD, parseForwardDynamic],
   [DynamicType.AV, parseAvDynamic],
@@ -377,13 +447,14 @@ const DYNAMIC_PARSERS = new Map<string, DynamicParser>([
 /**
  * `parse()` 原来的 `case 'dynamic_info'`。
  *
- * 不回传 `sentContent`：`parse()` 给 `this.e.reply` 包了一层记账壳，拿到同一个 `ctx.e` 就自动置位。
+ * 图文与专栏动态按各支线的期限确认回执；其他动态仍由 `parse()` 的 `ctx.e.reply` 记账。
  *
  * @param ctx - 调用点直接传 `this`
  * @param iddata - getid 提取的资源 ID 数据
+ * @param callReply - 本次解析绑定的宿主发送函数
  * @returns `ParseAttempt` 等价于原来的提前 return；`undefined` 等价于原来的 `break`，调用点继续走 `sentContent` 收口
  */
-export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: BilibiliIdData): Promise<ParseAttempt | undefined> => {
+export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: BilibiliIdData, callReply = ctx.e.reply.bind(ctx.e), context?: ParseExecutionContext): Promise<ParseAttempt | undefined> => {
   if (!hasBilibiliContent('dynamic')) return parseUnresolved('B站动态解析已关闭')
   // getid 的匹配函数比提取正则宽松，能判成 dynamic_info 却提不出动态 ID
   if (!iddata.dynamic_id) {
@@ -391,19 +462,29 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
     return parseUnresolved(`dynamic_info 链接提不出动态 ID: ${JSON.stringify(iddata)}`)
   }
   const dynamicInfo = await ctx.amagi.bilibili.fetchDynamicDetail({ dynamic_id: iddata.dynamic_id }, buildAmagiRequestConfig()) as DynamicInfoResponse
-  // 评论图的唯一闸门，四种动态类型共用；commentsData 是各分支唯一要看的哨兵
-  const commentLimit = bilibiliCommentLimit()
-  let rawCommentsData: CommentsResponse | false = false
-  if (
-    hasBilibiliContent('comment', 'comment') &&
-    dynamicInfo.data.data.item.type !== DynamicType.LIVE_RCMD &&
-    commentLimit > 0
-  ) {
+  const dynamicType = dynamicInfo.data.data.item.type
+  const isDraw = dynamicType === DynamicType.DRAW
+  const localReceipts = isDraw || dynamicType === DynamicType.ARTICLE
+  let drawSent = false
+  let noticeFailure: { error: unknown } | undefined
+  const reply = async (message: unknown, signal?: AbortSignal, deadlineAt?: number): Promise<void> => {
+    if (!signal) {
+      await ctx.e.reply(message)
+      return
+    }
+    if (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt)) return
+    const receipt = await callReply(message)
+    if (!signal.aborted && (deadlineAt === undefined || Date.now() < deadlineAt) && wasMessageSent(receipt)) drawSent = true
+  }
+
+  const fetchComments = async (signal?: AbortSignal): Promise<CommentsResponse | false> => {
+    const commentLimit = bilibiliCommentLimit()
+    if (!hasBilibiliContent('comment', 'comment') || dynamicType === DynamicType.LIVE_RCMD || !(commentLimit > 0)) return false
+    let rawCommentsData: CommentsResponse
     try {
-      // 同上：下面的 isSoftFailure 读返回值，裸 fetcher 会抛，所以这里也要包。
       rawCommentsData = await softFetch(
         async () => await ctx.amagi.bilibili.fetchComments({
-          type: mapping_table(dynamicInfo.data.data.item.type),
+          type: mapping_table(dynamicType),
           oid: oid(dynamicInfo.data),
           number: commentLimit
           // 评论匿名取，同 bilibili.ts：带登录态只会多一层风控交叉校验
@@ -413,18 +494,26 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
     } catch (error) {
       // 硬失败也塌回 false：评论图是附加内容，取不到只该少一张卡，不能让整条动态都不发
       kkkLogger.error('[Bilibili] 动态评论取数失败，本次不发评论图', error)
+      return false
     }
+    if (signal?.aborted) return false
+    if (!isSoftFailure(rawCommentsData, SOFT_ERROR_CODES.bilibili)) return rawCommentsData
+    try {
+      if (localReceipts) await callReply('UP主已关闭评论区，无法获取评论')
+      else await reply('UP主已关闭评论区，无法获取评论', signal)
+    } catch (error) {
+      if (signal && !signal.aborted) noticeFailure = { error }
+      throw error
+    }
+    return false
   }
-  // 软失败塌回 false 哨兵，否则守卫放行后会发出一张空评论卡
-  const commentsSoftClosed = rawCommentsData !== false &&
-    isSoftFailure(rawCommentsData, SOFT_ERROR_CODES.bilibili)
-  if (commentsSoftClosed) await ctx.e.reply('UP主已关闭评论区，无法获取评论')
-  const commentsData: CommentsResponse | false = commentsSoftClosed ? false : rawCommentsData
+  const prefetchedComments = localReceipts ? undefined : await fetchComments()
   /** 评论图渲染 + 发送；不自己 try/catch，失败由 runMediaTasks 逐支线上报 */
-  const sendCommentCard = async (options: { share_url: string, ImageLength: number }): Promise<void> => {
-    if (!commentsData) return
+  const sendCommentCard = async (options: DynamicTasks['comment'], signal?: AbortSignal): Promise<void> => {
+    const commentsData = prefetchedComments ?? await fetchComments(signal)
+    if (!commentsData || signal?.aborted) return
     const commentsdata = bilibiliComments(commentsData.data)
-    await ctx.e.reply(await Render('bilibili/comment', {
+    await reply(await Render('bilibili/comment', {
       Type: '动态',
       CommentsData: commentsdata,
       CommentLength: String(commentsdata?.length || 0),
@@ -434,7 +523,7 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
       Resolution: null,
       shareurl: '动态分享链接',
       AuthorAvatar: dynamicInfo.data.data.item.modules.module_author.face
-    }))
+    }), signal)
   }
 
   /** UP 主名片：懒取 + 记忆化，挂掉只带走正文卡；转发动态的嵌套分支会再读一次 */
@@ -451,8 +540,9 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
     await runMediaTasks({
       poster: tasks.poster,
       image: tasks.image,
-      comment: async () => { await sendCommentCard(tasks.comment) }
+      comment: signal => sendCommentCard(tasks.comment, localReceipts ? signal : undefined)
     }, {
+      context,
       // 图片支线含实况图生成（下载 + ffmpeg），工作量线性于图数，同 douyin/小红书口径
       taskTimeoutMs: { image: livePhotoBatchTimeoutMs(tasks.imageCount ?? 0) },
       onTaskFailure: ({ task, error }) => {
@@ -461,8 +551,25 @@ export const parseDynamicInfo = async (ctx: DynamicParseContext, iddata: Bilibil
     })
   }
 
-  const scope: DynamicParseScope = { ctx, dynamicInfo, getUserCard, runDynamicTasks }
-  const parseDynamic = DYNAMIC_PARSERS.get(dynamicInfo.data.data.item.type)
+  const forward: DynamicParseScope['forward'] = async (messages, legacyTitle, preview, signal, deadlineAt) => {
+    const result = await sendEventForward(ctx.e, messages, legacyTitle, preview, signal, deadlineAt)
+    if (result.kind === 'failed') throw result.error
+    if (result.kind === 'confirmed') drawSent = true
+    if (result.kind === 'legacy') await reply(result.message, signal, deadlineAt)
+  }
+  const scope: DynamicParseScope = { ctx, dynamicInfo, getUserCard, runDynamicTasks, context, reply, forward }
+  if (localReceipts) {
+    try {
+      const outcome = isDraw ? await parseDrawDynamic(scope) : await parseArticleDynamic(scope)
+      if (outcome) return outcome
+    } catch (error) {
+      if (!drawSent && !noticeFailure) throw error
+    }
+    if (drawSent) return parseSucceeded()
+    if (noticeFailure) throw noticeFailure.error
+    return
+  }
+  const parseDynamic = DYNAMIC_PARSERS.get(dynamicType)
   if (parseDynamic) return await parseDynamic(scope)
   const unknownItem = dynamicInfo.data.data.item
   await ctx.e.reply(`该动态类型「${unknownItem.type}」暂未支持解析`)

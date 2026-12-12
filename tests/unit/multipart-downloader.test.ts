@@ -2,17 +2,12 @@ import fs, { mkdtempSync, readFileSync, rmSync, existsSync, readdirSync } from '
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import type { Transform } from 'node:stream'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
 
-import {
-  acquireDownloadSlot,
-  getDownloadBudgetSnapshot,
-  resetDownloadBudget,
-  setDownloadBudgetLimitResolver
-} from '../../src/module/utils/Network/DownloadBudget'
+import * as downloadBudget from '../../src/module/utils/Network/DownloadBudget'
 import {
   DEFAULT_GRACE_MS,
   DEFAULT_SUSTAIN_MS,
@@ -27,6 +22,8 @@ import {
   parseContentRange,
   probeRangeSupport
 } from '../../src/module/utils/Network/MultipartDownloader'
+
+const { acquireDownloadSlot, getDownloadBudgetSnapshot, resetDownloadBudget, setDownloadBudgetLimitResolver } = downloadBudget
 
 globalThis.logger = {
   warn: vi.fn(),
@@ -962,6 +959,389 @@ describe('调用方取消', () => {
     } finally {
       finishAllShards(server)
       await run.outcome
+    }
+  })
+})
+
+describe('分片实际收场', () => {
+  const total = 4096
+  const running = (): number => getDownloadBudgetSnapshot().buckets.find(entry => entry.bucket === 'douyin')?.running ?? 0
+  const partFiles = (): string[] => readdirSync(workspace).filter(name => name.endsWith('.part'))
+
+  const holdClose = (stream: Readable | Writable) => {
+    const gate = Promise.withResolvers<void>()
+    const closed = new Promise<void>(resolve => stream.once('close', resolve))
+    const destroy = stream._destroy
+    let entered = false
+    stream._destroy = (error, callback) => {
+      entered = true
+      gate.promise.then(() => destroy.call(stream, error, callback))
+    }
+    return { entered: () => entered, release: () => gate.resolve(), closed }
+  }
+
+  const createHeldWriter = (filepath: Parameters<typeof fs.createWriteStream>[0], start: number) => {
+    const descriptor = fs.openSync(filepath, 'r+')
+    let position = start
+    const release = Promise.withResolvers<void>()
+    let entered = false
+    const writer = new Writable({
+      autoDestroy: false,
+      emitClose: false,
+      write (chunk: Buffer, _encoding, callback) {
+        position += fs.writeSync(descriptor, chunk, 0, chunk.length, position)
+        callback()
+      },
+      destroy (error, callback) {
+        entered = true
+        callback(error)
+        release.promise.then(() => {
+          fs.closeSync(descriptor)
+          writer.emit('close')
+        })
+      }
+    })
+    const closed = new Promise<void>(resolve => writer.once('close', resolve))
+    const gate = { entered: () => entered, release: () => release.resolve(), closed }
+    writer.once('finish', () => writer.destroy())
+    return { writer: writer as fs.WriteStream, gate }
+  }
+
+  it.each([false, true])('MPT1 首错取消后等另一片 writer close，低速竞争=%s', async competeWithSlow => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const size = competeWithSlow ? 8 * 1024 * 1024 : total
+    const firstError = Object.assign(new Error('首片结构错误'), { code: 'MULTIPART_INVALID_LENGTH' })
+    const server = createShardServer(size)
+    const controller = new AbortController()
+    const aborted = Promise.withResolvers<void>()
+    const request = server.request
+    server.request = async config => {
+      config.signal?.addEventListener?.('abort', () => aborted.resolve(), { once: true })
+      return await request(config)
+    }
+    const createWriteStream = fs.createWriteStream
+    const writers: fs.WriteStream[] = []
+    let gate: ReturnType<typeof holdClose> | undefined
+    const writeStream = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+      const writer = createWriteStream(...args)
+      writers.push(writer)
+      if (writers.length === 2) gate = holdClose(writer)
+      return writer
+    })
+    const remove = vi.spyOn(fs.promises, 'rm')
+    const publish = vi.spyOn(fs.promises, 'rename')
+    const acquireSlots = downloadBudget.tryAcquireDownloadSlots
+    const releases: Array<ReturnType<typeof vi.fn>> = []
+    const acquire = vi.spyOn(downloadBudget, 'tryAcquireDownloadSlots').mockImplementation((...args) => {
+      const slots = acquireSlots(...args)
+      for (const slot of slots) {
+        const release = vi.fn(slot.release)
+        slot.release = release
+        releases.push(release)
+      }
+      return slots
+    })
+    const fileSlot = await acquireDownloadSlot({ bucket: 'douyin' })
+    let settled = false
+    const run = startMultipart(server, {
+      total: size,
+      signal: controller.signal,
+      slowFloorBytesPerSecond: competeWithSlow ? 3000 : 0,
+      slowBackpressureSkipRatio: 2
+    })
+    const observed = run.outcome.then(outcome => { settled = true; return outcome })
+    try {
+      await waitUntil(() => writers.length === 2, () => '两片 writer 尚未建立')
+      const first = server.shards[0]
+      const second = server.shards[1]
+      if (!first || !second || !gate) throw new Error('分片或 close gate 缺失')
+      second.stream.push(Buffer.alloc(16, 1))
+      second.pushed += 16
+      await waitUntil(() => (writers[1]?.bytesWritten ?? 0) === 16, () => '另一片尚未写入')
+      first.stream.emit('error', firstError)
+      await aborted.promise
+      await waitUntil(gate.entered, () => '另一片尚未开始关闭')
+      if (competeWithSlow) await vi.advanceTimersByTimeAsync(40_000)
+      expect(remove).not.toHaveBeenCalled()
+      expect(settled).toBe(false)
+      expect(partFiles()).toHaveLength(1)
+      expect(running()).toBe(2)
+      expect(releases).toHaveLength(1)
+      expect(releases[0]).not.toHaveBeenCalled()
+      expect(publish).not.toHaveBeenCalled()
+      gate.release()
+      const outcome = await observed
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status === 'rejected') expect(outcome.error).toBe(firstError)
+      expect(remove).toHaveBeenCalledTimes(1)
+      expect(partFiles()).toEqual([])
+      expect(running()).toBe(1)
+      expect(releases[0]).toHaveBeenCalledTimes(1)
+      expect(writers.every(writer => writer.closed)).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      controller.abort()
+      gate?.release()
+      finishAllShards(server)
+      await observed
+      await gate?.closed
+      fileSlot.release()
+      writeStream.mockRestore()
+      remove.mockRestore()
+      publish.mockRestore()
+      acquire.mockRestore()
+    }
+  })
+
+  it('MPT2 可重试错误先等 writer close，再按原退避请求并写出正确字节', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const server = createShardServer(total)
+    const controller = new AbortController()
+    const createWriteStream = fs.createWriteStream
+    let gate: ReturnType<typeof holdClose> | undefined
+    const writers: fs.WriteStream[] = []
+    const writeStream = vi.spyOn(fs, 'createWriteStream').mockImplementation((filepath, options) => {
+      const held = writers.length === 0 ? createHeldWriter(filepath, 0) : undefined
+      const writer = held?.writer ?? createWriteStream(filepath, options)
+      writers.push(writer)
+      if (held) gate = held.gate
+      return writer
+    })
+    const run = startMultipart(server, { total, maxRetries: 1, signal: controller.signal })
+    try {
+      await waitUntil(() => writers.length === 2, () => 'writer 尚未建立')
+      server.shards[0]?.stream.emit('error', Object.assign(new Error('网络断开'), { code: 'ECONNRESET' }))
+      await waitUntil(() => gate?.entered() === true, () => '失败 writer 未进入关闭')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(server.requests).toBe(2)
+      gate?.release()
+      await gate?.closed
+      await waitUntil(() => vi.getTimerCount() === 1, () => '关闭后的原退避未登记')
+      await vi.advanceTimersByTimeAsync(499)
+      expect(server.requests).toBe(2)
+      await vi.advanceTimersByTimeAsync(1)
+      await server.waitForShards(3)
+      finishAllShards(server)
+      expect((await run.outcome).status).toBe('resolved')
+      expect(readFileSync(run.filepath)).toEqual(Buffer.alloc(total, 1))
+      expect(writers.every(writer => writer.closed)).toBe(true)
+    } finally {
+      controller.abort()
+      gate?.release()
+      finishAllShards(server)
+      await vi.runAllTimersAsync()
+      await run.outcome
+      await gate?.closed
+      writeStream.mockRestore()
+    }
+  })
+
+  it.each(['调用方取消', '另一片首错'])('MPT3 %s 后晚返回的响应不建 writer，销毁后等 close', async cause => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const size = 8 * 1024 * 1024
+    const server = createShardServer(size)
+    const controller = new AbortController()
+    const firstError = Object.assign(new Error(cause), { code: 'MULTIPART_INVALID_LENGTH' })
+    const late = new ManualStream()
+    const gate = holdClose(late)
+    const response = Promise.withResolvers<Awaited<ReturnType<ShardServer['request']>>>()
+    const requested = Promise.withResolvers<void>()
+    const aborted = Promise.withResolvers<void>()
+    const request = server.request
+    let requests = 0
+    server.request = async config => {
+      requests += 1
+      if (requests === 1) return await request(config)
+      config.signal?.addEventListener?.('abort', () => aborted.resolve(), { once: true })
+      requested.resolve()
+      return await response.promise
+    }
+    const createWriteStream = fs.createWriteStream
+    let firstGate: ReturnType<typeof holdClose> | undefined
+    const writeStream = vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+      const writer = createWriteStream(...args)
+      if (cause === '调用方取消' && !firstGate) firstGate = holdClose(writer)
+      return writer
+    })
+    const publish = vi.spyOn(fs.promises, 'rename')
+    const fileSlot = await acquireDownloadSlot({ bucket: 'douyin' })
+    let settled = false
+    const run = startMultipart(server, {
+      total: size, signal: controller.signal, slowFloorBytesPerSecond: 3000, slowBackpressureSkipRatio: 2
+    })
+    const observed = run.outcome.then(outcome => { settled = true; return outcome })
+    try {
+      await requested.promise
+      await waitUntil(() => writeStream.mock.results.length === 1, () => '第一片 writer 尚未建立')
+      if (cause === '调用方取消') controller.abort(firstError)
+      else server.shards[0]?.stream.emit('error', firstError)
+      await aborted.promise
+      await vi.advanceTimersByTimeAsync(40_000)
+      response.resolve({ status: 206, headers: { 'content-range': `bytes 4194304-8388607/${size}` }, data: late })
+      await waitUntil(() => gate.entered() || writeStream.mock.calls.length > 1, () => '晚响应尚未被处理')
+      expect(late.destroyed).toBe(true)
+      expect(writeStream).toHaveBeenCalledTimes(1)
+      expect(settled).toBe(false)
+      expect(partFiles()).toHaveLength(1)
+      expect(running()).toBe(2)
+      expect(publish).not.toHaveBeenCalled()
+      gate.release()
+      firstGate?.release()
+      const outcome = await observed
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status === 'rejected') expect(outcome.error).toBe(firstError)
+      expect(late.closed).toBe(true)
+      expect(partFiles()).toEqual([])
+      expect(running()).toBe(1)
+    } finally {
+      controller.abort()
+      response.resolve({ status: 206, headers: { 'content-range': `bytes 4194304-8388607/${size}` }, data: late })
+      late.destroy()
+      gate.release()
+      firstGate?.release()
+      finishAllShards(server)
+      await observed
+      await gate.closed
+      await firstGate?.closed
+      await Promise.all(writeStream.mock.results.filter(result => result.type === 'return').map(async result => {
+        const writer = result.value
+        if (!writer.closed) await new Promise<void>(resolve => writer.once('close', resolve))
+      }))
+      fileSlot.release()
+      writeStream.mockRestore()
+      publish.mockRestore()
+    }
+  })
+
+  it('MPT4 原退避期间取消，退避结束也不再请求', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const server = createShardServer(total)
+    const controller = new AbortController()
+    const reason = new Error('退避期间取消')
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    const run = startMultipart(server, { total, maxRetries: 2, signal: controller.signal })
+    try {
+      await waitUntil(() => writeStream.mock.results.length === 2, () => 'writer 尚未建立')
+      server.shards[0]?.stream.emit('error', new Error('可重试网络错误'))
+      await waitUntil(() => vi.getTimerCount() === 1, () => '原退避尚未登记')
+      controller.abort(reason)
+      await vi.advanceTimersByTimeAsync(500)
+      const outcome = await run.outcome
+      expect(server.requests).toBe(2)
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status === 'rejected') expect(outcome.error).toBe(reason)
+      expect(partFiles()).toEqual([])
+      expect(running()).toBe(0)
+    } finally {
+      controller.abort(reason)
+      finishAllShards(server)
+      await vi.runAllTimersAsync()
+      await run.outcome
+      writeStream.mockRestore()
+    }
+  })
+
+  it('MPT5 字节与 finish 已完成但 writer 未 close 时不发布', async () => {
+    const server = createShardServer(total)
+    const controller = new AbortController()
+    const writers: fs.WriteStream[] = []
+    const gates: Array<ReturnType<typeof holdClose>> = []
+    const writeStream = vi.spyOn(fs, 'createWriteStream').mockImplementation((filepath, options) => {
+      const { writer, gate } = createHeldWriter(filepath, typeof options === 'object' ? options.start ?? 0 : 0)
+      writers.push(writer)
+      gates.push(gate)
+      return writer
+    })
+    const stat = vi.spyOn(fs.promises, 'stat')
+    const publish = vi.spyOn(fs.promises, 'rename')
+    let settled = false
+    const run = startMultipart(server, { total, signal: controller.signal })
+    const observed = run.outcome.then(outcome => { settled = true; return outcome })
+    try {
+      await waitUntil(() => writers.length === 2, () => 'writer 尚未建立')
+      finishAllShards(server)
+      await waitUntil(() => gates.every(gate => gate.entered()), () => '成功 writer 尚未完成 finish')
+      await yieldReal()
+      expect(writers.every(writer => writer.writableFinished)).toBe(true)
+      expect(stat).not.toHaveBeenCalled()
+      expect(publish).not.toHaveBeenCalled()
+      expect(settled).toBe(false)
+      expect(existsSync(run.filepath)).toBe(false)
+      expect(partFiles()).toHaveLength(1)
+      for (const gate of gates) gate.release()
+      expect((await observed).status).toBe('resolved')
+      expect(readFileSync(run.filepath)).toEqual(Buffer.alloc(total, 1))
+      expect(writers.every(writer => writer.closed)).toBe(true)
+      expect(partFiles()).toEqual([])
+    } finally {
+      controller.abort()
+      finishAllShards(server)
+      for (const writer of writers) writer.destroy()
+      for (const gate of gates) gate.release()
+      await Promise.all(gates.map(gate => gate.closed))
+      await observed
+      writeStream.mockRestore()
+      stat.mockRestore()
+      publish.mockRestore()
+    }
+  })
+
+  it.each(['Range', 'validator', 'writer'])('MPT6 %s 前置失败先销毁响应并等 close', async failure => {
+    setDownloadBudgetLimitResolver(() => 1)
+    const fileSlot = await acquireDownloadSlot({ bucket: 'douyin' })
+    const server = createShardServer(total, {
+      contentRange: failure === 'Range' ? () => `bytes 0-15/${total}` : undefined,
+      headers: { etag: 'v2' }
+    })
+    const firstError = Object.assign(new Error('无法创建 writer'), { code: 'EACCES' })
+    const request = server.request
+    let gate: ReturnType<typeof holdClose> | undefined
+    server.request = async config => {
+      const response = await request({ ...config, signal: undefined })
+      gate = holdClose(response.data)
+      return response
+    }
+    const writeStream = vi.spyOn(fs, 'createWriteStream')
+    if (failure === 'writer') writeStream.mockImplementation(() => { throw firstError })
+    const remove = vi.spyOn(fs.promises, 'rm')
+    const publish = vi.spyOn(fs.promises, 'rename')
+    let settled = false
+    const run = startMultipart(server, {
+      total,
+      validator: failure === 'validator' ? { name: 'etag', value: 'v1' } : null
+    })
+    const observed = run.outcome.then(outcome => { settled = true; return outcome })
+    try {
+      await waitUntil(() => gate?.entered() === true || settled, () => '前置失败尚未被处理')
+      expect(server.shards[0]?.stream.destroyed).toBe(true)
+      expect(remove).not.toHaveBeenCalled()
+      expect(settled).toBe(false)
+      expect(partFiles()).toHaveLength(1)
+      expect(publish).not.toHaveBeenCalled()
+      expect(writeStream).toHaveBeenCalledTimes(failure === 'writer' ? 1 : 0)
+      gate?.release()
+      const outcome = await observed
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status === 'rejected') {
+        if (failure === 'writer') expect(outcome.error).toBe(firstError)
+        else {
+          expect(outcome.error).toMatchObject({
+            code: failure === 'Range' ? 'MULTIPART_INVALID_RANGE' : 'MULTIPART_RESOURCE_CHANGED'
+          })
+        }
+      }
+      expect(server.shards[0]?.stream.closed).toBe(true)
+      expect(server.shards[0]?.stream.listenerCount('error')).toBe(0)
+      expect(partFiles()).toEqual([])
+    } finally {
+      for (const shard of server.shards) shard.stream.destroy()
+      gate?.release()
+      await gate?.closed
+      await observed
+      fileSlot.release()
+      writeStream.mockRestore()
+      remove.mockRestore()
+      publish.mockRestore()
     }
   })
 })

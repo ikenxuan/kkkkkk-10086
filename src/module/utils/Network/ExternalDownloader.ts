@@ -267,6 +267,7 @@ export const downloadWithTool = async (
     const child = spawn(tool, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     let stderr = ''
     let settled = false
+    let spawnError: Error | undefined
     let poller: NodeJS.Timeout | undefined
     // 低速看守掐掉子进程时留下的错误：SIGTERM 后 wget 以「被信号打断」的非零码退出，光看退出码说不出是我们掐的
     let slowAbort: (Error & { slow: true }) | undefined
@@ -274,6 +275,7 @@ export const downloadWithTool = async (
     const cleanup = (): void => {
       if (poller) clearInterval(poller)
       options.signal?.removeEventListener('abort', onAbort)
+      child.off('error', onError)
     }
 
     function onAbort (): void {
@@ -281,13 +283,43 @@ export const downloadWithTool = async (
       child.kill('SIGTERM')
     }
 
-    if (options.signal) {
-      if (options.signal.aborted) {
-        child.kill('SIGTERM')
-      } else {
-        options.signal.addEventListener('abort', onAbort, { once: true })
-      }
+    function onError (error: Error): void {
+      if (settled || spawnError) return
+      // spawn 本身失败（ENOENT 之类）说明工具其实不可用，打掉探测缓存让后续重新探测并回落内建
+      availability.delete(tool)
+      spawnError = Object.assign(error, { code: 'KKK_EXTERNAL_DOWNLOAD_SPAWN_FAILED', exitCode: null, slow: false, stderr })
     }
+
+    child.on('error', onError)
+    child.once('close', (exitCode: number | null) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (spawnError) {
+        reject(spawnError)
+        return
+      }
+      // 自己掐的要认领自己那份错误，且必须放在退出码判定之前：掐掉之后退出码一定非零
+      if (slowAbort) {
+        reject(slowAbort)
+        return
+      }
+      if (exitCode !== 0) {
+        reject(createError(tool, exitCode, stderr))
+        return
+      }
+      fs.promises.stat(options.filepath).then(
+        stats => {
+          if (stats.size <= 0) {
+            reject(createError(tool, exitCode, `${stderr}\n目标文件为空`))
+            return
+          }
+          options.onProgress?.(stats.size, stats.size, false)
+          resolve({ filepath: options.filepath, totalBytes: stats.size })
+        },
+        (error: unknown) => reject(error)
+      )
+    })
 
     child.stderr?.on('data', (chunk: Buffer) => {
       // 只留尾部：某些失败下 curl 会刷很多行，无上限地攒会把内存和日志都撑坏
@@ -324,40 +356,13 @@ export const downloadWithTool = async (
       }, PROGRESS_POLL_MS)
     }
 
-    child.once('error', (error: Error) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      // spawn 本身失败（ENOENT 之类）说明工具其实不可用，打掉探测缓存让后续重新探测并回落内建
-      availability.delete(tool)
-      reject(Object.assign(error, { code: 'KKK_EXTERNAL_DOWNLOAD_SPAWN_FAILED', exitCode: null, slow: false, stderr }))
-    })
-
-    child.once('close', (exitCode: number | null) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      // 自己掐的要认领自己那份错误，且必须放在退出码判定之前：掐掉之后退出码一定非零
-      if (slowAbort) {
-        reject(slowAbort)
-        return
+    if (options.signal) {
+      if (options.signal.aborted) {
+        child.kill('SIGTERM')
+      } else {
+        options.signal.addEventListener('abort', onAbort, { once: true })
       }
-      if (exitCode !== 0) {
-        reject(createError(tool, exitCode, stderr))
-        return
-      }
-      fs.promises.stat(options.filepath).then(
-        stats => {
-          if (stats.size <= 0) {
-            reject(createError(tool, exitCode, `${stderr}\n目标文件为空`))
-            return
-          }
-          options.onProgress?.(stats.size, stats.size, false)
-          resolve({ filepath: options.filepath, totalBytes: stats.size })
-        },
-        (error: unknown) => reject(error)
-      )
-    })
+    }
   })
 }
 

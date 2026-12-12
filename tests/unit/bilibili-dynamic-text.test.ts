@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { RichTextDocument } from '@kkk/richtext'
 import { parseHtmlContentToRichText } from '@/module/platform/bilibili/shared/article-html'
@@ -21,6 +21,7 @@ interface ArticleDynamicTextApi {
   buildBilibiliRichTextForwardNodes: (
     document: RichTextDocument,
     options?: {
+      signal?: AbortSignal
       title?: string
       summary?: string
       shareUrl?: string
@@ -39,6 +40,19 @@ const textParts = (nodes: ForwardNode[]): string[] =>
   nodes.filter((node): node is Extract<ForwardNode, { type: 'text' }> => node.type === 'text').map(node => node.text)
 
 describe('parseHtmlContentToRichText', () => {
+  it('S4-T06：父取消不吞成图片失败，后图不再解析', async () => {
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    const imageResolver = vi.fn(async () => {
+      controller.abort(reason)
+      throw reason
+    })
+    const document = parseHtmlContentToRichText('<img src="https://i.example.com/a.jpg"><img src="https://i.example.com/b.jpg">')
+    await expect(articleApi.buildBilibiliRichTextForwardNodes(document, {
+      signal: controller.signal, imageResolver
+    })).rejects.toBe(reason)
+    expect(imageResolver).toHaveBeenCalledOnce()
+  })
   it('parses headings, paragraphs, quotes, lists, code, links, rules and images into host-neutral nodes', () => {
     expect(typeof parseHtmlContentToRichText).toBe('function')
 
@@ -120,6 +134,37 @@ describe('parseHtmlContentToRichText', () => {
 })
 
 describe('buildBilibiliArticleRichText', () => {
+  it('S4-T06：重复图片逐节点计数，选用 opus 时不计 HTML 图片', async () => {
+    const document = articleApi.buildBilibiliArticleRichText({
+      content: {
+        paragraphs: [{ para_type: 2, pic: { pics: Array.from({ length: 99 }, () => ({ url: 'https://i.example.com/repeated.jpg' })) } }]
+      }
+    }, '<img src="https://i.example.com/unused.jpg">')
+    expect(dynamicTextModule.countBilibiliRichTextImages(document)).toBe(99)
+    const imageResolver = vi.fn(async (src: string) => src)
+    await articleApi.buildBilibiliRichTextForwardNodes(document, { imageResolver })
+    expect(imageResolver).toHaveBeenCalledTimes(99)
+    expect(imageResolver.mock.calls.map(call => call[0])).not.toContain('https://i.example.com/unused.jpg')
+  })
+
+  it('S4-T06：嵌套节点计数与正文实际遍历一致，空 src 不计', async () => {
+    const image = { type: 'image' as const, src: 'https://i.example.com/nested.jpg' }
+    const document: RichTextDocument = {
+      version: 1,
+      platform: 'bilibili',
+      nodes: [
+        { type: 'heading', level: 2, nodes: [image] },
+        { type: 'paragraph', nodes: [image] },
+        { type: 'blockquote', nodes: [image] },
+        { type: 'list', ordered: false, items: [{ type: 'listItem', nodes: [image, { type: 'image', src: '' }] }] }
+      ]
+    }
+    expect(dynamicTextModule.countBilibiliRichTextImages(document)).toBe(4)
+    const imageResolver = vi.fn(async (src: string) => src)
+    await articleApi.buildBilibiliRichTextForwardNodes(document, { imageResolver })
+    expect(imageResolver).toHaveBeenCalledTimes(4)
+  })
+
   it('prefers opus and parses heading, paragraph, quote, lists, code, link card, rule and image paragraphs', () => {
     expect(typeof articleApi.buildBilibiliArticleRichText).toBe('function')
 

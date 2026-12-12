@@ -131,31 +131,12 @@ export class DouYinpush extends Base {
       throw new Error('无法获取用户抖音号')
     }
 
-    const douyinDB = await getDouyinDB()
-    const isSubscribed = await douyinDB.isSubscribed(sec_uid, groupId)
-
     // 这条命令是开关式的：群里已经订阅了就取消，没订阅就添加。判断用快照就够 —— 真正落盘时会拿磁盘上的最新值重新定位一次，所以快照过期不影响写入的正确性
     const snapshotItem = (Config.pushlist.douyin ?? []).find(item => item.sec_uid === sec_uid)
     const isRemove = Boolean(snapshotItem?.group_id.some(entry => matchesGroup(entry, groupId)))
 
-    if (isRemove) {
-      if (isSubscribed) {
-        await douyinDB.unsubscribeDouyinUser(groupId, sec_uid)
-      }
-      await event.reply(`群：${event.group_name}(${groupId})\n删除成功！${UserInfoData.data.user.nickname}\n抖音号：${user_shortid}`)
-    } else {
-      if (!isSubscribed) {
-        await douyinDB.subscribeDouyinUser(groupId, botId, sec_uid, user_shortid, UserInfoData.data.user.nickname)
-      }
-      await event.reply(`群：${event.group_name}(${groupId})\n添加成功！${UserInfoData.data.user.nickname}\n抖音号：${user_shortid}`)
-
-      if (Config.douyin.push && Config.douyin.push.switch === false) {
-        await event.reply('请发送「#kkk设置抖音推送开启」以进行推送')
-      }
-    }
-
     // 落盘：从磁盘上的最新值重新定位条目，改动写成幂等的（有则删 / 无则加）。这样即使这期间别的群也在订阅同一个博主，两边的改动都能留下来 —— 换成整份数组覆盖写就会用一份过期快照把对方抹掉
-    Config.update('pushlist', 'douyin', (current: DouyinPushConfigItem[] | undefined) => {
+    const saved = Config.update('pushlist', 'douyin', (current: DouyinPushConfigItem[] | undefined) => {
       const list = Array.isArray(current) ? current : []
       const index = list.findIndex(item => item.sec_uid === sec_uid)
 
@@ -164,16 +145,16 @@ export class DouYinpush extends Base {
       if (isRemove) {
         // 条目已经不在了：别处已经删过，直接认账
         if (!item) return list
-        const groupIndex = item.group_id.findIndex(entry => matchesGroup(entry, groupId))
-        if (groupIndex >= 0) item.group_id.splice(groupIndex, 1)
+        const remaining = item.group_id.filter(entry => !matchesGroup(entry, groupId))
+        if (remaining.length === item.group_id.length) return list
+        item.group_id = remaining
         if (item.group_id.length === 0) list.splice(index, 1)
         return list
       }
 
       if (item) {
-        if (!item.group_id.some(entry => matchesGroup(entry, groupId))) {
-          item.group_id.push(`${groupId}:${botId}`)
-        }
+        if (item.group_id.some(entry => matchesGroup(entry, groupId))) return list
+        item.group_id.push(`${groupId}:${botId}`)
         item.pushTypes = normalizePushTypes(item.pushTypes)
         return list
       }
@@ -188,6 +169,35 @@ export class DouYinpush extends Base {
       })
       return list
     })
+    if (!saved) {
+      await event.reply('订阅配置保存失败，未执行本次数据库变更。')
+      return
+    }
+
+    try {
+      const douyinDB = await getDouyinDB()
+      const isSubscribed = await douyinDB.isSubscribed(sec_uid, groupId)
+      if (isRemove && isSubscribed) {
+        await douyinDB.unsubscribeDouyinUser(groupId, sec_uid)
+      } else if (!isRemove && !isSubscribed) {
+        await douyinDB.subscribeDouyinUser(groupId, botId, sec_uid, user_shortid, UserInfoData.data.user.nickname)
+      }
+    } catch (error) {
+      try {
+        await event.reply('订阅配置已保存，数据库同步未完成。')
+      } catch {}
+      throw error
+    }
+
+    if (isRemove) {
+      await event.reply(`群：${event.group_name}(${groupId})\n删除成功！${UserInfoData.data.user.nickname}\n抖音号：${user_shortid}`)
+    } else {
+      await event.reply(`群：${event.group_name}(${groupId})\n添加成功！${UserInfoData.data.user.nickname}\n抖音号：${user_shortid}`)
+
+      if (Config.douyin.push && Config.douyin.push.switch === false) {
+        await event.reply('请发送「#kkk设置抖音推送开启」以进行推送')
+      }
+    }
 
     await this.renderPushList()
   }

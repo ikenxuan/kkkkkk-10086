@@ -310,6 +310,7 @@ export const getHotBilibiliDanmaku = (
 export type BilibiliRichTextForwardNode = { type: 'text', text: string } | { type: 'image', src: string, alt?: string, caption?: string }
 
 export interface BilibiliRichTextForwardOptions {
+  signal?: AbortSignal
   title?: string
   summary?: string
   shareUrl?: string
@@ -632,6 +633,22 @@ const bilibiliInlineNodeToForwardText = (
   }
 }
 
+/** 按转发实际遍历的图片次数计预算，同一 URL 出现多次也会多次处理。 */
+export const countBilibiliRichTextImages = (document: RichTextDocument): number => {
+  const countNodes = (nodes: RichTextNode[]): number => nodes.reduce((count, node) => {
+    switch (node.type) {
+      case 'image': return count + (node.src ? 1 : 0)
+      case 'heading':
+      case 'paragraph':
+      case 'blockquote':
+      case 'listItem': return count + countNodes(node.nodes)
+      case 'list': return count + node.items.reduce((total, item) => total + countNodes(item.nodes), 0)
+      default: return count
+    }
+  }, 0)
+  return countNodes(document.nodes)
+}
+
 /** 富文本文档 -> 不绑定宿主的 text/image 节点；图片解析失败时把 alt/caption 放回文本，继续处理后续节点 */
 export const buildBilibiliRichTextForwardNodes = async (
   document: RichTextDocument,
@@ -673,12 +690,14 @@ export const buildBilibiliRichTextForwardNodes = async (
     if (resolved && options.imageResolver) {
       try {
         const candidate = await options.imageResolver(resolved, index)
+        options.signal?.throwIfAborted()
         if (typeof candidate === 'string' && candidate.trim()) resolved = candidate
         else {
           resolved = null
           failed = true
         }
       } catch {
+        options.signal?.throwIfAborted()
         resolved = null
         failed = true
       }
@@ -703,6 +722,7 @@ export const buildBilibiliRichTextForwardNodes = async (
   }
 
   const appendNode = async (node: RichTextNode): Promise<void> => {
+    options.signal?.throwIfAborted()
     const inlineText = bilibiliInlineNodeToForwardText(node)
     if (inlineText) {
       appendText(inlineText)

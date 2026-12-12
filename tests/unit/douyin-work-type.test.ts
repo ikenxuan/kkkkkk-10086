@@ -1,6 +1,166 @@
 import { describe, expect, it } from 'vitest'
 
-import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl, isDouyinImage, isDouyinVideo } from '../../src/module/platform/douyin/work-type'
+import { getDouyinLiveVideoUrl, getDouyinWorkCoverUrl, isDouyinImage, isDouyinVideo, type DouyinAweme } from '../../src/module/platform/douyin/work-type'
+
+describe('A2 独立文章头图', () => {
+  const feCover = 'https://mock.invalid/article/fe.png'
+  const contentCover = 'https://mock.invalid/article/content.png'
+  const bodyCover = 'https://mock.invalid/article/body.png'
+  const videoCover = 'https://mock.invalid/article/video.png'
+  const selectCover = async (aweme: DouyinAweme | undefined) => {
+    const module: Partial<{ getDouyinArticleCoverUrl: (value: DouyinAweme | undefined) => string }> =
+      await import('../../src/module/platform/douyin/work-type')
+    expect(module.getDouyinArticleCoverUrl, '专用文章头图 selector 必须提供同步 string 接口').toBeTypeOf('function')
+    return module.getDouyinArticleCoverUrl?.(aweme)
+  }
+  const article = (feData: unknown, content: unknown): DouyinAweme => ({
+    aweme_type: 163,
+    article_info: {
+      fe_data: JSON.stringify(feData),
+      article_content: JSON.stringify(content)
+    },
+    video: { cover: { url_list: [videoCover] } },
+    images: [{ url_list: [bodyCover] }]
+  })
+
+  it.each([
+    ['A2-T01 F 优先于 C', { head_poster_list: { url_list: [feCover] } }, { head_poster_list: { url_list: [contentCover] } }, feCover],
+    ['A2-T02 无 F 取 C', {}, { head_poster_list: { url_list: [contentCover] } }, contentCover],
+    ['A2-T03 正文图不补独立头图', { image_list: [{ url_list: [bodyCover], url: bodyCover }] }, {}, ''],
+    ['A2-T04 视频与顶层图集不补独立头图', {}, {}, ''],
+    ['A2-T08 跳过空串与空白项', { head_poster_list: { url_list: ['', '  ', feCover] } }, { head_poster_list: { url_list: [contentCover] } }, feCover],
+    ['A2-T09 列表形状错误', { head_poster_list: { url_list: feCover } }, { head_poster_list: { url_list: [contentCover] } }, contentCover],
+    ['A2-T09 列表只有非字符串', { head_poster_list: { url_list: [null, 1, false, {}, []] } }, { head_poster_list: { url_list: [contentCover] } }, contentCover],
+    ['A2-T09 头图字段不是对象', { head_poster_list: [feCover] }, { head_poster_list: { url_list: [contentCover] } }, contentCover],
+    ['A2-T09 JSON 根为 null', null, { head_poster_list: { url_list: [contentCover] } }, contentCover],
+    ['A2-T09 JSON 根为数组', [], { head_poster_list: { url_list: [contentCover] } }, contentCover],
+    ['A2-T09 JSON 根为字符串', feCover, { head_poster_list: { url_list: [contentCover] } }, contentCover],
+    ['A2-T09 C 内也跳过错误项', {}, { head_poster_list: { url_list: [false, '', contentCover, feCover] } }, contentCover]
+  ])('%s', async (_name, feData, content, expected) => {
+    expect(await selectCover(article(feData, content))).toBe(expected)
+  })
+
+  it.each([
+    ['A2-T05 F 损坏', '{', JSON.stringify({ head_poster_list: { url_list: [contentCover] } }), contentCover],
+    ['A2-T06 C 损坏', JSON.stringify({ head_poster_list: { url_list: [feCover] } }), '{', feCover],
+    ['A2-T07 两处均损坏', '{', '{', '']
+  ])('%s，独立解析另一来源', async (_name, feData, content, expected) => {
+    const work = article({}, {})
+    work.article_info = { fe_data: feData, article_content: content }
+    expect(await selectCover(work)).toBe(expected)
+  })
+
+  it('A2-T10/T11 不改写两段 JSON 或正文图片，文章优先于 video/images', async () => {
+    const work = article(
+      { head_poster_list: { url_list: [feCover] }, image_list: [{ url: bodyCover }, { url: 'https://mock.invalid/article/body-2.png' }] },
+      { markdown: `图前文字\n\n![正文图](${bodyCover})\n\n图后文字` }
+    )
+    const before = structuredClone(work)
+    expect(await selectCover(work)).toBe(feCover)
+    expect(work).toEqual(before)
+    expect(isDouyinVideo(work)).toBe(false)
+    expect(isDouyinImage(work)).toBe(false)
+  })
+
+  it('缺少文章数据时同步返回空字符串', async () => {
+    const module = await import('../../src/module/platform/douyin/work-type')
+    expect(module).toHaveProperty('getDouyinArticleCoverUrl', expect.any(Function))
+    expect(await selectCover(undefined)).toBe('')
+    expect(await selectCover({ aweme_type: 163 })).toBe('')
+    expect(await selectCover({ article_info: {} })).toBe('')
+    if ('getDouyinArticleCoverUrl' in module) expect(module.getDouyinArticleCoverUrl({})).toBe('')
+  })
+
+  it.each([
+    'https://mock.invalid/article/head.HEIC',
+    'https://mock.invalid/article/head.heif?size=10#cover',
+    'https://mock.invalid/article/head%2Eheic',
+    'https%3A%2F%2Fmock.invalid%2Farticle%2Fhead.heif',
+    'data:image/heic;base64,AAAA',
+    'DATA:IMAGE/HEIF,AAAA',
+    'data%3Aimage%2Fheic%3Bbase64%2CAAAA',
+    'https://mock.invalid/article/bad%.heic',
+    '/article/head.heic?size=10',
+    '/article/head.heif?size=10#cover',
+    'relative-head.heic?size=10',
+    'relative-head.heif?size=10#cover',
+    '//mock.invalid/article/head.heic?size=10',
+    '//mock.invalid/article/head.heif?size=10#cover',
+    'relative-head.heif',
+    'relative-head%2EHEIC',
+    'relative-bad%.heif'
+  ])('A2-T13 跳过扩展名、编码路径或 data MIME：%s', async rejected => {
+    expect(await selectCover(article({ head_poster_list: { url_list: [rejected, feCover] } }, {}))).toBe(feCover)
+  })
+
+  it.each([
+    'fmt', 'format', 'imageformat', 'image_format', 'image-format',
+    'fileformat', 'file_format', 'file-format', 'type', 'imagetype',
+    'image_type', 'image-type', 'mime', 'mimetype', 'mime_type',
+    'mime-type', 'contenttype', 'content_type', 'content-type'
+  ])('A2-T13 格式参数键 %s 大小写不敏感', async key => {
+    const rejected = `https://mock.invalid/article/head.png?${key.toUpperCase()}=heic`
+    expect(await selectCover(article({ head_poster_list: { url_list: [rejected, feCover] } }, {}))).toBe(feCover)
+  })
+
+  it.each([
+    'heic', ' HEIF ', 'image/heic', 'image/heif', 'image/x-heic',
+    'image/x-heif', 'IMAGE/HEIC;quality=90', 'image/x-heif;quality=90', 'head.heic', 'head.HEIF',
+    'image/heic ;quality=90', 'image/heif \t;quality=90',
+    'image/x-heic ;quality=90', 'IMAGE/X-HEIF \t;quality=90'
+  ])('A2-T13 格式参数值 %s 被排除', async value => {
+    const rejected = `https://mock.invalid/article/head.png?format=${encodeURIComponent(value)}`
+    expect(await selectCover(article({ head_poster_list: { url_list: [rejected, feCover] } }, {}))).toBe(feCover)
+  })
+
+  it.each([
+    '/article/head.png?format=heic',
+    '/article/head.png?format=heif',
+    'relative-head.png?format=heic',
+    'relative-head.png?format=heif',
+    '//mock.invalid/article/head.png?format=heic',
+    '//mock.invalid/article/head.png?format=heif'
+  ])('A2-T13 相对或协议相对地址的显式格式被排除：%s', async rejected => {
+    expect(await selectCover(article({ head_poster_list: { url_list: [rejected, feCover] } }, {}))).toBe(feCover)
+  })
+
+  it.each([
+    'https://mock.invalid/article/head.png?note=heic',
+    '/article/head.png?note=heic&size=12%2F34',
+    'relative-head.png?note=heif&size=12%2F34',
+    '//mock.invalid/article/head.png?note=image%2Fheif&size=12%2F34',
+    'https://mock.invalid/article/head.png?fmt=heic-preview',
+    'https://mock.invalid/article/head.png?mime=image/heif-other',
+    'https://mock.invalid/article/head.png?format=avif&size=12%2F34',
+    'https://mock.invalid/article/bad%.jpeg',
+    'https://mock.invalid/article/head.heic.png',
+    'data:image/heic-other,AAAA',
+    ' https://mock.invalid/article/head.jpeg?size=1 '
+  ])('A2-T13 未明确声明 HEIC/HEIF 的地址原样返回：%s', async candidate => {
+    expect(await selectCover(article({ head_poster_list: { url_list: [candidate, feCover] } }, {}))).toBe(candidate)
+  })
+
+  it('A2-T13 F 全排除后继续筛 C，两处全排除返回空串', async () => {
+    const rejected = 'https://mock.invalid/article/head.heic'
+    expect(await selectCover(article(
+      { head_poster_list: { url_list: [rejected] } },
+      { head_poster_list: { url_list: [rejected, contentCover] } }
+    ))).toBe(contentCover)
+    expect(await selectCover(article(
+      { head_poster_list: { url_list: [rejected] } },
+      { head_poster_list: { url_list: [rejected] } }
+    ))).toBe('')
+  })
+
+  it('A2-T12 通用 selector 保持图集与既有文章回退', () => {
+    expect(getDouyinWorkCoverUrl({ aweme_type: 68, images: [{ url_list: ['low', 'medium', 'high'] }] })).toBe('high')
+    expect(getDouyinWorkCoverUrl(article(
+      { head_poster_list: { url_list: [feCover] }, image_list: [{ url_list: [bodyCover] }] },
+      { head_poster_list: { url_list: [contentCover] } }
+    ))).toBe(bodyCover)
+    expect(getDouyinWorkCoverUrl(article({}, {}))).toBe(videoCover)
+  })
+})
 
 describe('isDouyinVideo 按 aweme_type 判定', () => {
   it('0 / 4 / 55 都算视频，4 是剧集合集', () => {

@@ -4,8 +4,8 @@ import { CodePath } from '@/dir'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { runDisposers } from './disposers'
 import { installGenerationHooks, isHotReloadSupported, isNodeVersionTooLow } from './hooks'
-import { notifyMaster, reloadHostPlugin, type HostReloadResult } from './host-reload'
-import { GENERATION_QUERY, getRuntime, MIN_NODE_VERSION } from './runtime'
+import { notifyMaster, preflightHostReload, reloadHostPlugin, type HostReloadResult } from './host-reload'
+import { GENERATION_QUERY, getRuntime, MIN_NODE_VERSION, type SwitchPhase } from './runtime'
 
 export interface ReloadResult {
   ok: boolean
@@ -59,6 +59,12 @@ export interface ReloadOptions {
   reloadHost?: (apps?: Record<string, unknown>) => Promise<HostReloadResult>
   /** 调用方自己的回话会说明换类后定时任务仍是旧代；不认识 `swapped` 的旧 admin 不传，由本函数私聊主人补上 */
   callerExplainsSwap?: boolean
+  /** 测试注入的宿主 loader（供 preflight 与默认 reloadHost 共用） */
+  loader?: unknown
+  /** 测试注入的撤销前宿主预检 */
+  preflightHost?: () => Promise<void>
+  /** 首次独立引导成功后，按宿主契约卸载引导入口与 watcher */
+  cleanupBootstrap?: () => Promise<void>
 }
 
 /**
@@ -77,14 +83,18 @@ export interface ReloadOptions {
  * @param options 测试注入点，以及调用方能否自己说明换类后果
  * @returns 本次重载的结果；失败原因见 `reason`，是否已撤过副作用见 `tornDown`
  */
-export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadResult> => {
+export interface BootstrapHotSwitchOptions extends ReloadOptions {
+  /** 首次独立引导成功后，按宿主契约卸载引导入口与 watcher */
+  cleanupBootstrap: () => Promise<void>
+}
+
+const runSwitchController = async (options: ReloadOptions, bootstrap: boolean): Promise<ReloadResult> => {
   const runtime = getRuntime()
 
   if (!isHotReloadSupported()) {
     return {
       ok: false,
       tornDown: false,
-      // 版本够时只剩两种成因（导出缺失、安装抛错），这里分不开，所以不说死是哪一种
       reason: isNodeVersionTooLow()
         ? `当前 Node ${process.versions.node} 低于 ${MIN_NODE_VERSION}，热重载不可用`
         : '当前运行时的 module.registerHooks 不可用或安装失败，热重载不可用；启动日志里有详情',
@@ -105,7 +115,6 @@ export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadR
     }
   }
 
-  // 重入会让两次重载的撤销与重新求值交错，第二次的 disposer 表里装的是第一次刚登记到一半的条目
   if (runtime.reloading) {
     return {
       ok: false,
@@ -116,48 +125,112 @@ export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadR
       failed: 0
     }
   }
+  if (bootstrap && !options.cleanupBootstrap) {
+    return {
+      ok: false,
+      tornDown: false,
+      reason: '引导入口收尾操作未提供',
+      generation: runtime.generation,
+      disposed: 0,
+      failed: 0
+    }
+  }
+
   runtime.reloading = true
+  const previousPhase = runtime.switchPhase
+  const previousAdmitting = runtime.admittingNewTasks
+  const previousDeactivated = runtime.deactivated
+  let phase: SwitchPhase = 'preflight'
+  let tornDown = false
+  let disposed = 0
+  let failed = 0
+  let host: HostReloadResult | undefined
+  let generation = runtime.generation
+  let entry: unknown
 
   try {
-    const { disposed, failed } = await runDisposers()
+    runtime.switchPhase = phase
+    if (options.preflightHost) {
+      await options.preflightHost()
+    } else if ('loader' in options || !options.importEntry) {
+      const preflight = await preflightHostReload('loader' in options ? { loader: options.loader } : {})
+      if (!preflight.ok) throw new Error(preflight.reason)
+    }
+
+    phase = 'closing_admission'
+    runtime.switchPhase = phase
+    runtime.admittingNewTasks = false
+    runtime.deactivated = true
+
+    phase = 'revoking_old'
+    runtime.switchPhase = phase
+    tornDown = true
+    const revoked = await runDisposers()
+    disposed += revoked.disposed
+    failed += revoked.failed
+
+    phase = 'staging_new'
+    runtime.switchPhase = phase
     runtime.generation += 1
-    const generation = runtime.generation
+    generation = runtime.generation
 
     const importEntry = options.importEntry ?? (async (url: string) => await import(url))
-    // 只替了 importEntry 就整步跳过，别让替身身后那条真实通路溜出去（见 ReloadOptions.reloadHost）
-    const reloadHost = options.reloadHost ??
-      (options.importEntry ? undefined : (apps?: Record<string, unknown>) => reloadHostPlugin({ apps }))
-
+    entry = await importEntry(entryUrl(generation))
     let apps: Record<string, unknown> | undefined
-    try {
-      const entry = await importEntry(entryUrl(generation))
-      if (typeof entry === 'object' && entry !== null && 'apps' in entry) {
-        const candidate = entry.apps
-        if (typeof candidate === 'object' && candidate !== null &&
-          Object.values(candidate).every(App => typeof App === 'function')) {
-          apps = candidate as Record<string, unknown>
-        }
-      }
-    } catch (error) {
-      kkkLogger.error(`[热重载] 第 ${generation} 代加载失败`, error)
-      return {
-        ok: false,
-        tornDown: true,
-        reason: error instanceof Error ? error.message : String(error),
-        generation,
-        disposed,
-        failed
+    if (typeof entry === 'object' && entry !== null && 'apps' in entry) {
+      const candidate = entry.apps
+      if (typeof candidate === 'object' && candidate !== null &&
+        Object.values(candidate).every(App => typeof App === 'function')) {
+        apps = candidate as Record<string, unknown>
       }
     }
 
-    // 宿主那步失败不翻 ok：代次已经换成功、旧代副作用早撤了回不去，让异常漏出去会把「命令表照旧」升级成「整次重载失败」
-    let host: HostReloadResult | undefined
+    phase = 'registering_host'
+    runtime.switchPhase = phase
+    const useDefaultReloadHost = !options.importEntry || 'loader' in options
+    const reloadHost = options.reloadHost ?? (useDefaultReloadHost
+      ? async (nextApps?: Record<string, unknown>) => {
+        const hostOptions = 'loader' in options ? { loader: options.loader, apps: nextApps } : { apps: nextApps }
+        return await reloadHostPlugin(hostOptions)
+      }
+      : undefined)
     if (reloadHost) {
       try {
         host = await reloadHost(apps)
       } catch (error) {
         host = { status: 'failed', reason: error instanceof Error ? error.message : String(error), registered: 0 }
+        throw error
       }
+      if (host.status !== 'reloaded' && host.status !== 'unchanged') {
+        throw new Error(host.reason ?? `宿主注册失败：${host.status}`)
+      }
+    }
+
+    phase = 'activating'
+    runtime.switchPhase = phase
+    const staged = runtime.stagedActivation
+    if (staged?.generation === generation) {
+      await staged.activate()
+    } else if (typeof entry === 'object' && entry !== null && 'activate' in entry && typeof entry.activate === 'function') {
+      await entry.activate()
+    } else if (!options.importEntry) {
+      throw new Error('新代入口未登记 staged activation')
+    }
+
+    if (bootstrap) {
+      phase = 'cleaning_bootstrap'
+      runtime.switchPhase = phase
+      await options.cleanupBootstrap?.()
+    }
+
+    runtime.switchPhase = 'idle'
+    runtime.failedPhase = undefined
+    runtime.deactivated = false
+    runtime.deactivationReason = undefined
+    runtime.admittingNewTasks = true
+
+    if (host?.status === 'reloaded' && host.swapped !== true) {
+      kkkLogger.info(`kkkkkk-10086 已重载（第 ${generation} 代）`)
     }
 
     if (host?.status === 'reloaded' && host.swapped === true && options.callerExplainsSwap !== true) {
@@ -168,8 +241,39 @@ export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadR
     }
 
     kkkLogger.info(`[热重载] 已切到第 ${generation} 代（撤销 ${disposed} 处副作用，失败 ${failed} 处）`)
-    return { ok: true, tornDown: true, generation, disposed, failed, host }
+    return { ok: true, tornDown, generation, disposed, failed, host }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    if (!tornDown) {
+      runtime.switchPhase = previousPhase
+      runtime.admittingNewTasks = previousAdmitting
+      runtime.deactivated = previousDeactivated
+      return { ok: false, tornDown: false, reason, generation: runtime.generation, disposed, failed, host }
+    }
+
+    runtime.switchPhase = 'partial_stopped'
+    runtime.failedPhase = phase
+    runtime.admittingNewTasks = false
+    runtime.deactivated = true
+    runtime.deactivationReason = reason
+    if (runtime.stagedActivation?.generation === generation) runtime.stagedActivation = undefined
+    const stagedCleanup = await runDisposers()
+    disposed += stagedCleanup.disposed
+    failed += stagedCleanup.failed
+    kkkLogger.error(`[热重载] 第 ${generation} 代加载失败`, error)
+    return { ok: false, tornDown: true, reason, generation, disposed, failed, host }
   } finally {
     runtime.reloading = false
   }
 }
+
+/**
+ * 按新代次求值入口，再驱动宿主重建命令表并激活新代。
+ * @param options 测试注入点，以及调用方能否自己说明换类后果
+ * @returns 本次重载的结果；失败原因见 `reason`，是否已撤过副作用见 `tornDown`
+ */
+export const reloadPlugin = async (options: ReloadOptions = {}): Promise<ReloadResult> =>
+  await runSwitchController(options, false)
+
+export const runBootstrapHotSwitch = async (options: BootstrapHotSwitchOptions): Promise<ReloadResult> =>
+  await runSwitchController(options, true)

@@ -1,6 +1,5 @@
 import { Common } from '@/module/utils/index'
 import type { AmagiFetchers } from '@/module/utils/primitives/types'
-import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
@@ -158,6 +157,7 @@ const snapshotPushHistory = async (
 ): Promise<Map<string, boolean>> => {
   const snapshot = new Map<string, boolean>()
   if (targets.length === 0) return snapshot
+  const { getDouyinDB } = await import('@/module/db/index')
   const douyinDB = await getDouyinDB()
   for (const target of targets) {
     snapshot.set(target.groupId, Boolean(await douyinDB.hasHistory(sec_uid, target.groupId, pushType)))
@@ -205,6 +205,7 @@ const getValidTargets = async (
   }
 
   if (targets.length === 0) return validTargets
+  const { getDouyinDB } = await import('@/module/db/index')
   const douyinDB = await getDouyinDB()
   for (const target of targets) {
     const isPushed = await douyinDB.isAwemePushed(aweme.aweme_id, sec_uid, target.groupId, pushType)
@@ -267,6 +268,7 @@ export const buildLivePushItem = async (
   item: DouyinPushConfigItem,
   targets: PushTarget[]
 ): Promise<DouyinPushItem | null> => {
+  const { getDouyinDB } = await import('@/module/db/index')
   const douyinDB = await getDouyinDB()
   const liveStatus = await douyinDB.getLiveStatus(sec_uid)
 
@@ -283,12 +285,13 @@ export const buildLivePushItem = async (
       web_rid: roomData.owner?.web_rid || ''
     } as Parameters<typeof douyinFetcher.fetchLiveRoomInfo>[0], buildAmagiRequestConfig()) as DouyinLiveInfo
 
-    if (!liveStatus?.living) {
+    const pendingTargets = await douyinDB.prepareLivePushTargets(sec_uid, targets)
+    if (pendingTargets.length > 0) {
       return {
         remark: item.remark || sec_uid,
         sec_uid,
         create_time: Date.now(),
-        targets,
+        targets: pendingTargets,
         pushType: 'live',
         Detail_Data: {
           user_info: userinfo,
@@ -304,9 +307,11 @@ export const buildLivePushItem = async (
         living: true
       }
     }
-  } else if (liveStatus?.living) {
-    await douyinDB.updateLiveStatus(sec_uid, false)
-    kkkLogger.info(`用户 ${item.remark || sec_uid} 已关播，更新直播状态`)
+  } else if (typeof userinfo.data.user.live_status === 'number') {
+    await douyinDB.clearLivePushCycle(sec_uid)
+    if (liveStatus?.living) {
+      kkkLogger.info(`用户 ${item.remark || sec_uid} 已关播，更新直播状态`)
+    }
   }
 
   return null

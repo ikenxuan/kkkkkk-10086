@@ -228,6 +228,8 @@ const CoCreatorsInfo: React.FC<{
  */
 export const DouyinDynamic: React.FC<PosterProps<DouyinDynamicData>> = (props) => {
   const coCreatorCount = props.data.cooperation_info?.co_creator_nums ?? props.data.cooperation_info?.co_creators?.length ?? undefined
+  const { image_url, article_body_image_url } = props.data
+  const coverUrl = article_body_image_url === undefined ? image_url : image_url || article_body_image_url
 
   return (
     <DefaultLayout ctx={props.ctx}>
@@ -238,8 +240,12 @@ export const DouyinDynamic: React.FC<PosterProps<DouyinDynamicData>> = (props) =
         <div className="h-15" />
 
         {/* 封面 */}
-        <CoverSection imageUrl={props.data.image_url} />
-        <div className="h-5" />
+        {(article_body_image_url === undefined || coverUrl) && (
+          <>
+            <CoverSection imageUrl={coverUrl} />
+            <div className="h-5" />
+          </>
+        )}
 
         {/* 作品信息 */}
         <InfoSection {...props} />

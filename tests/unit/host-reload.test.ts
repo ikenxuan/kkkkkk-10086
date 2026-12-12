@@ -1,5 +1,9 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const loggerMock = vi.hoisted(() => ({
@@ -211,9 +215,15 @@ const save = async (schedule: (name: 'app' | 'douyin', options: { loader: unknow
 /** 私聊文案开头的插件名前缀 */
 const pluginPrefix = `[${KEY}] `
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks()
   vi.resetModules()
+  const { getRuntime } = await import('../../src/module/hot-reload/runtime')
+  const runtime = getRuntime()
+  runtime.admittingNewTasks = true
+  runtime.deactivated = false
+  runtime.switchPhase = 'idle'
+  runtime.currentMiaoTasks.clear()
 })
 
 afterEach(async () => {
@@ -226,6 +236,170 @@ afterEach(async () => {
   vi.doUnmock('../../src/runtime/config')
   Reflect.deleteProperty(globalThis, 'Bot')
   Reflect.deleteProperty(globalThis, Symbol.for(`${KEY}.hot-reload.runtime`))
+})
+
+describe('首次降级后的真实自动配置重建', () => {
+  it('修复失败文件后仍只重建已加载类，不重扫入口与 apps', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'kkk-config-rebuild-'))
+    const project = fileURLToPath(new URL('../../', import.meta.url))
+    // 原生 hook 只装进子进程；虚拟 lib URL 保持生产相对位置，不触碰旧构建或真实宿主。
+    const script = String.raw`
+      import assert from 'node:assert/strict'
+      import { registerHooks, stripTypeScriptTypes, createRequire } from 'node:module'
+      import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { pathToFileURL, fileURLToPath } from 'node:url'
+      import { setTimeout as delay } from 'node:timers/promises'
+      const [root, project, key] = process.argv.slice(1)
+      const KEY = key
+      const entry = ${entry.toString()}
+      const makeLoader = ${makeLoader.toString()}
+      const pluginPath = join(root, 'plugins', KEY)
+      const codePath = join(pluginPath, 'lib')
+      const appsPath = join(codePath, 'apps')
+      const codeURL = pathToFileURL(codePath + '/').href
+      const hostURL = pathToFileURL(join(root, 'lib/plugins/loader.js')).href
+      const fsProbe = pathToFileURL(join(root, 'fs-probe.mjs')).href
+      const require = createRequire(join(project, 'package.json'))
+      mkdirSync(appsPath, { recursive: true })
+      writeFileSync(join(root, 'package.json'), '{"type":"module"}')
+      writeFileSync(join(pluginPath, 'index.js'), readFileSync(join(project, 'index.js')))
+      globalThis.config = { app: { APIServer: false, rule: '^old$' } }
+      globalThis.counts = { scans: 0, database: 0, directories: 0, patch: 0, preview: 0, server: 0 }
+      globalThis.logs = []
+      globalThis.importFailure = new Error('bad app evaluation')
+      const stubs = new Map([
+        ['runtime/onebot-video.js', 'export const installOneBotVideoBridge=()=>()=>{}'],
+        ['dir.js', 'export const PluginPath=' + JSON.stringify(pluginPath) + ';export const CodePath=' + JSON.stringify(codePath) + ';export const AppsPath=' + JSON.stringify(appsPath)],
+        ['module/utils/config/Config.js', 'export default globalThis.config'],
+        ['module/utils/config/app-config.js', 'export const getAppConfig=()=>globalThis.config.app;export const resolveCacheConfig=()=>({enabled:false})'],
+        ['module/utils/config/config-health.js', 'export const getDegradedConfigSnapshot=()=>[]'],
+        ['module/utils/cache/runtime.js', 'export const getCacheManager=()=>({});export const resolveProductionCacheOptions=()=>({});export const runProductionCacheSweep=async()=>({});export const startProductionCacheSweepScheduler=()=>()=>{}'],
+        ['module/db/index.js', 'export const initAllDatabases=async()=>{globalThis.counts.database++}'],
+        ['module/utils/host/Common.js', 'export default {tempDri:{images:"images",video:"video"},mkdir:async()=>{globalThis.counts.directories++}}'],
+        ['module/loader/host-loader-patch.js', 'export const installHostLoaderPatch=async()=>{globalThis.counts.patch++;return {installed:false}}'],
+        ['module/platform/live/preview.js', 'export const restoreLivePreviewQueue=async()=>{globalThis.counts.preview++;return 0}'],
+        ['module/server/index.js', 'globalThis.counts.server++;export const startPluginServer=()=>{};export const stopPluginServer=()=>{}'],
+        ['module/utils/host/master-message.js', 'export const sendToMasters=async()=>[]'],
+        ['module/utils/primitives/logger.js', 'export const kkkLogger=Object.fromEntries(["info","warn","error","debug","mark","trace"].map(level=>[level,(...args)=>globalThis.logs.push([level,...args])]))'],
+        ['module/hot-reload/reload.js', 'export const reloadPlugin=()=>{throw new Error("manual reload must not run")};export const runBootstrapHotSwitch=()=>{throw new Error("bootstrap switch must not run")}']
+      ])
+      const lodashURL = pathToFileURL(require.resolve('lodash')).href
+      const badPathname = new URL('apps/bad.js', codeURL).pathname
+      let badRequests = 0
+      const mapping = registerHooks({
+        resolve(specifier, context, next) {
+          if (specifier === 'node:fs/promises' && context.parentURL?.split('?')[0] === codeURL + 'module/loader/index.js') return { url: fsProbe, shortCircuit: true }
+          if (specifier === 'lodash') return next(lodashURL, context)
+          if (specifier.startsWith('@/')) return { url: new URL(specifier.slice(2) + '.js', codeURL).href, shortCircuit: true }
+          if (specifier.startsWith('.') || specifier.startsWith('file:')) {
+            const url = new URL(specifier, context.parentURL)
+            if (url.pathname === badPathname) badRequests++
+            if (url.href.startsWith(codeURL) && !url.pathname.startsWith(new URL(codeURL + 'apps/').pathname)) {
+              if (!url.pathname.endsWith('.js')) url.pathname += '.js'
+              return { url: url.href, shortCircuit: true }
+            }
+          }
+          return next(specifier, context)
+        },
+        load(url, context, next) {
+          if (url === fsProbe) return { format: 'module', shortCircuit: true, source: 'import {readdir as real} from "node:fs/promises";export const readdir=(...args)=>{globalThis.counts.scans++;return real(...args)}' }
+          if (url.startsWith(codeURL) && !new URL(url).pathname.startsWith(new URL(codeURL + 'apps/').pathname)) {
+            const relative = new URL(url).pathname.slice(new URL(codeURL).pathname.length)
+            if (stubs.has(relative)) return { format: 'module', shortCircuit: true, source: stubs.get(relative) }
+            const sourcePath = join(project, 'src', relative.replace(/\.js$/, '.ts'))
+            assert.ok(existsSync(sourcePath), 'missing current source mapping: ' + sourcePath)
+            return { format: 'module', shortCircuit: true, source: stripTypeScriptTypes(readFileSync(sourcePath, 'utf8')) }
+          }
+          return next(url, context)
+        }
+      })
+      writeFileSync(join(appsPath, 'good.js'), 'import Config from "@/module/utils/config/Config";export class Good {name="good";priority=10;event="message";rule=[{reg:Config.app.rule,fnc:"run"}]}')
+      const badFile = join(appsPath, 'bad.js')
+      writeFileSync(badFile, 'throw globalThis.importFailure;export class Bad {}')
+      let disposers
+      try {
+        const { loader, calls, importedPaths } = makeLoader(() => { throw new Error('fixed callback must not run') })
+        loader.priority = []
+        loader.task = []
+        loader.taskMap.clear()
+        loader.pluginCountMap.clear()
+        loader.load_time = {}
+        loader.pluginCount = 0
+        const returnedApps = []
+        loader.importPlugin = async file => {
+          calls.push('import:' + file.name)
+          importedPaths.push(file.path)
+          const namespace = await import(new URL(file.path, hostURL).href)
+          returnedApps.push(namespace.apps)
+          for (const App of Object.values(namespace.apps)) {
+            const plugin = new App()
+            plugin.namespace = file.name + '.' + plugin.name
+            loader.priority.push({ key: file.name, plugin, namespace: plugin.namespace, priority: plugin.priority, class: App })
+            loader.registerHandlers(plugin, plugin.namespace)
+          }
+          return true
+        }
+        await loader.importPlugin({ name: KEY, path: '../../plugins/' + KEY + '/index.js' })
+        disposers = await import(codeURL + 'module/hot-reload/disposers.js')
+        const runtime = (await import(codeURL + 'module/hot-reload/runtime.js')).getRuntime()
+        const { scheduleConfigRebuild } = await import(codeURL + 'module/hot-reload/host-reload.js')
+        const { getPluginConstructor } = await import(codeURL + 'module/loader/index.js')
+        assert.equal(runtime.generation, 0)
+        assert.equal(runtime.hooksInstalled, true)
+        assert.deepEqual(Object.keys(returnedApps[0]), ['good'])
+        assert.equal(loader.priority.length, 1)
+        assert.equal(globalThis.counts.scans, 1)
+        assert.equal(badRequests, 1)
+        assert.ok(globalThis.logs.some(([level, message, error]) => level === 'error' && message === '载入插件错误：bad.js' && error === globalThis.importFailure))
+        const oldInstance = loader.priority[0].plugin
+        const oldClass = loader.priority[0].class
+        assert.equal(oldInstance.rule[0].reg, '^old$')
+        const initialCounts = { ...globalThis.counts }
+        assert.deepEqual(initialCounts, { scans: 1, database: 1, directories: 2, patch: 1, preview: 1, server: 0 })
+        writeFileSync(badFile, 'export class Bad {name="bad"}')
+        const Repaired = getPluginConstructor(await import(pathToFileURL(badFile).href + '?probe=repaired'), 'bad.js')
+        assert.equal(new Repaired().name, 'bad')
+        assert.equal(badRequests, 2)
+        assert.equal(loader.priority.length, 1)
+        assert.deepEqual(globalThis.counts, initialCounts)
+        globalThis.config.app.rule = '^new$'
+        calls.length = 0
+        scheduleConfigRebuild('app', { loader })
+        const deadline = Date.now() + 8000
+        while (!(calls.includes('import:' + KEY) && !runtime.reloading)) {
+          assert.ok(Date.now() < deadline, 'automatic rebuild did not complete: ' + JSON.stringify({ calls, logs: globalThis.logs }))
+          await delay(20)
+        }
+        assert.equal(calls.filter(call => call === 'unload:' + KEY).length, 1)
+        assert.equal(calls.filter(call => call === 'import:' + KEY).length, 1)
+        assert.equal(calls.filter(call => call === 'createTask').length, 0)
+        assert.equal(importedPaths.at(-1), '../../plugins/' + KEY + '/index.js?kkkhost=g0')
+        assert.equal(returnedApps.length, 2)
+        assert.equal(returnedApps[1], returnedApps[0])
+        assert.equal(loader.priority.length, 1)
+        assert.equal(loader.priority[0].class, oldClass)
+        assert.notEqual(loader.priority[0].plugin, oldInstance)
+        assert.equal(loader.priority[0].plugin.rule[0].reg, '^new$')
+        assert.deepEqual(Object.keys(returnedApps[1]), ['good'])
+        assert.equal(badRequests, 2)
+        assert.deepEqual(globalThis.counts, initialCounts)
+        assert.equal(runtime.generation, 0)
+        process.stdout.write('A2 native auto rebuild passed\n')
+      } finally {
+        if (disposers) await disposers.runDisposers()
+        mapping.deregister()
+      }
+    `
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        '--input-type=module', '--eval', script, root, project, KEY
+      ], { cwd: root, timeout: 15000, maxBuffer: 1024 * 1024 })
+      expect(stdout).toContain('A2 native auto rebuild passed')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 20000)
 })
 
 describe('宿主接口对不上时降级', () => {
@@ -277,19 +451,29 @@ describe('宿主接口对不上时降级', () => {
 })
 
 describe('重建成功', () => {
-  it('卸载后重新 import，重排 priority 并起定时任务', async () => {
+  it('卸载后重新 import，重排 priority 并通过局部 receiver 起定时任务', async () => {
     const { reloadHostPlugin } = await loadHostReload()
+    const receivers: unknown[] = []
+    const kkkTask = { name: '抖音更新推送', cron: '0 */10 * * * *', fnc: () => undefined }
     const { loader, calls } = makeLoader(inner => {
       inner.priority.push(entry('tools', -Infinity), entry('admin', 100), entry('help', 100))
+      inner.task.push(kkkTask)
+      inner.taskMap.set(KEY, new Set([kkkTask]))
       inner.load_time[KEY] = 77
       inner.pluginCountMap.set(KEY, 7)
       return true
     })
+    loader.createTask = function (this: unknown) {
+      receivers.push(this)
+      calls.push('createTask')
+    }
 
     const result = await reloadHostPlugin({ loader })
 
     expect(result).toEqual({ status: 'reloaded', registered: 3 })
     expect(calls).toEqual([`unload:${KEY}`, `import:${KEY}`, 'createTask'])
+    expect(receivers).toHaveLength(1)
+    expect(receivers[0]).not.toBe(loader)
     expect(loader.priority.filter(item => item.key === KEY)).toHaveLength(3)
     // 解析入口是 -Infinity，不重排就会被排到别人后面，链接消息先被其它插件截走
     expect(loader.priority.map(item => item.priority)).toEqual([-Infinity, 50, 100, 100])
@@ -353,53 +537,154 @@ describe('重建成功', () => {
   })
 })
 
-describe('重建失败时回滚', () => {
-  it('宿主报告加载失败时还原旧条目、旧计数与 Handler', async () => {
+describe('重建失败时停用收口并挂回 kkkAdmin 外壳', () => {
+  it('宿主报告加载失败时不恢复旧业务条目与旧任务，不调全局 createTask，只挂回单个停用外壳', async () => {
     const { reloadHostPlugin } = await loadHostReload()
     const { loader, calls } = makeLoader(() => false)
 
     const result = await reloadHostPlugin({ loader })
 
-    expect(result.status).toBe('rolledBack')
+    expect(result.status).toBe('failed')
     expect(result.reason).toContain('importPlugin')
-    expect(result.registered).toBe(2)
-    // 失败的 import 可能已经注册了一半 app，不清干净就会和 push 回去的旧条目叠成两份
+    expect(result.registered).toBe(1)
     expect(calls).toEqual([
       `unload:${KEY}`,
       `import:${KEY}`,
-      `unload:${KEY}`,
-      `registerHandlers:${KEY}.tools`,
-      `registerHandlers:${KEY}.admin`,
-      'createTask'
+      `unload:${KEY}`
     ])
-    expect(loader.priority.filter(item => item.key === KEY).map(item => item.plugin.name)).toEqual(['tools', 'admin'])
-    expect(loader.load_time[KEY]).toBe(42)
-    expect(loader.pluginCountMap.get(KEY)).toBe(6)
-    expect([...(loader.taskMap.get(KEY) ?? [])]).toEqual(['kkk-task'])
-    expect(loader.task).toContain('kkk-task')
+    const mine = loader.priority.filter(item => item.key === KEY)
+    expect(mine).toHaveLength(1)
+    expect(mine[0]?.plugin.name).toBe('kkk设置')
+    expect(mine[0]?.plugin.task).toEqual([])
+    expect(loader.taskMap.get(KEY)).toBeUndefined()
+    expect(loader.task).not.toContain('kkk-task')
     expect(loggerMock.error).toHaveBeenCalled()
   })
 
-  it('宿主返回 true 但一个 app 都没注册时同样回滚', async () => {
+  it.each(['省略 apps', '显式空 apps'])('宿主返回 true 但一个 app 都没注册时同样停用并只留 kkkAdmin 外壳（%s）', async input => {
     const { reloadHostPlugin } = await loadHostReload()
     // loadApps 把每个 app 文件的失败都收进 failedFiles 而不抛，全军覆没时宿主照样返回 true
-    const { loader } = makeLoader(() => true)
+    const { loader, calls } = makeLoader(() => true)
 
-    const result = await reloadHostPlugin({ loader })
+    const result = await reloadHostPlugin(input === '省略 apps' ? { loader } : { loader, apps: {} })
 
-    expect(result.status).toBe('rolledBack')
+    expect(result.status).toBe('failed')
     expect(result.reason).toContain('没有注册任何 app')
-    expect(result.registered).toBe(2)
-    expect(loader.priority.filter(item => item.key === KEY)).toHaveLength(2)
+    expect(result.registered).toBe(1)
+    expect(calls).not.toContain('createTask')
+    expect(loader.priority.filter(item => item.key === KEY)).toHaveLength(1)
   })
 
-  it('回滚后仍然重排 priority，旧条目不会留在数组末尾', async () => {
+  it('失败挂回停用外壳后仍然重排 priority', async () => {
     const { reloadHostPlugin } = await loadHostReload()
     const { loader } = makeLoader(() => false)
+    loader.priority = [entry('tools', -Infinity), entry('kkk设置', 30), { ...entry('other', 50, 'other-plugin') }]
 
     await reloadHostPlugin({ loader })
 
-    expect(loader.priority.map(item => item.priority)).toEqual([-Infinity, 50, 100])
+    expect(loader.priority.map(item => item.priority)).toEqual([30, 50])
+  })
+})
+
+describe('部分载入失败的宿主停用收口', () => {
+  it.each(['constructor', 'partial'] as const)('%s 失败清除半途新态、不恢复旧业务实例且保持外部插件容器原样', async failure => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const constructorError = new Error('constructor failed')
+    let caught: unknown
+    const handlers = new Map<string, unknown>()
+    const { loader, calls } = makeLoader(inner => {
+      if (failure === 'constructor') {
+        class Broken {
+          constructor () { throw constructorError }
+        }
+        try { Reflect.construct(Broken, []) } catch (error) { caught = error; return false }
+      }
+      const partial = entry('partial', 15)
+      inner.priority.push(partial)
+      inner.task.push('partial-task')
+      inner.taskMap.set(KEY, new Set(['partial-task']))
+      inner.pluginCountMap.set(KEY, 1)
+      inner.pluginCount++
+      inner.load_time[KEY] = 99
+      inner.registerHandlers(partial.plugin, partial.namespace)
+      return false
+    })
+    loader.task.push('kkk-task')
+    loader.taskMap.set('other-plugin', new Set(['other-task']))
+    loader.pluginCountMap.set('other-plugin', 3)
+    loader.load_time['other-plugin'] = 23
+    const oldEntries = [...loader.priority]
+    const otherTasks = loader.taskMap.get('other-plugin')
+    const unload = loader.unloadPlugin
+    loader.unloadPlugin = async (key, closeWatcher) => {
+      for (const item of loader.priority.filter(item => item.key === key)) handlers.delete(item.namespace ?? key)
+      await unload(key, closeWatcher)
+    }
+    const registerHandlers = loader.registerHandlers
+    loader.registerHandlers = (plugin, namespace) => {
+      handlers.set(String(namespace), plugin)
+      registerHandlers(plugin, namespace)
+    }
+    for (const item of oldEntries) handlers.set(String(item.namespace), item.plugin)
+
+    const result = await reloadHostPlugin({ loader })
+
+    expect(result.status).toBe('failed')
+    expect(result.reason).toContain('importPlugin')
+    expect(result.registered).toBe(1)
+    if (failure === 'constructor') expect(caught).toBe(constructorError)
+    expect(calls.filter(call => call.startsWith('unload:'))).toEqual([`unload:${KEY}`, `unload:${KEY}`])
+    expect(calls).not.toContain('createTask')
+    expect(loader.priority.some(item => item.plugin.name === 'partial')).toBe(false)
+    expect(loader.priority.some(item => item.plugin.name === 'tools')).toBe(false)
+    expect(loader.priority.filter(item => item.key === KEY).map(item => item.plugin.name)).toEqual(['kkk设置'])
+    expect(loader.task).toEqual(['other-task'])
+    expect(loader.taskMap.get(KEY)).toBeUndefined()
+    expect(loader.taskMap.get('other-plugin')).toBe(otherTasks)
+    expect(otherTasks).toEqual(new Set(['other-task']))
+    expect([...loader.pluginCountMap]).toEqual([['other-plugin', 3]])
+    expect(loader.load_time).toEqual({ 'other-plugin': 23 })
+    expect(handlers.has(`${KEY}.partial`)).toBe(false)
+    expect(handlers.get('other-plugin.other')).toBe(oldEntries[2]?.plugin)
+  })
+
+  it('清理半途残余阶段 unloadPlugin 抛错时保留真实原因', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const original = new Error('cleanup unload failed')
+    const { loader } = makeLoader(inner => {
+      inner.priority.push(entry('partial', 20))
+      return false
+    })
+    loader.task.push('kkk-task')
+    const originalUnload = loader.unloadPlugin
+    const unload = vi.fn(originalUnload)
+    loader.unloadPlugin = unload
+    unload.mockImplementationOnce(originalUnload).mockRejectedValueOnce(original)
+
+    const result = await reloadHostPlugin({ loader })
+
+    expect(result.status).toBe('failed')
+    expect(result.reason).toBe(original.message)
+    expect(result.reason).not.toContain('回滚')
+    expect(unload).toHaveBeenCalledTimes(2)
+    expect(loggerMock.error.mock.calls.some(call => call.includes(original))).toBe(true)
+    expect(loggerMock.error.mock.calls.flat().join(' ')).not.toContain('已回滚')
+    expect(loggerMock.info.mock.calls.flat().join(' ')).not.toContain('已回滚')
+    expect(loader.priority.some(item => item.plugin.name === 'partial')).toBe(true)
+  })
+
+  it('TRSS 接受完整入口合法少一个 app，不拿旧数量当失败', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const Good = appClass('tools', () => ({ priority: 10 }))
+    const { loader } = makeLoader(inner => {
+      inner.priority.push(entry('tools', 10, KEY, { class: Good }))
+      return true
+    })
+
+    const result = await reloadHostPlugin({ loader, apps: { good: Good } })
+
+    expect(result).toMatchObject({ status: 'reloaded', registered: 1 })
+    expect(loader.priority.map(item => item.plugin.name)).toEqual(['tools', 'other'])
   })
 })
 
@@ -418,10 +703,13 @@ describe('中途抛错', () => {
     expect(loggerMock.error).toHaveBeenCalled()
   })
 
-  it('createTask 抛错时也是 failed', async () => {
+  it('局部 createTask 抛错时也是 failed', async () => {
     const { reloadHostPlugin } = await loadHostReload()
+    const kkkTask = { name: '抖音更新推送', cron: '0 */10 * * * *', fnc: () => undefined }
     const { loader } = makeLoader(inner => {
       inner.priority.push(entry('tools', -Infinity))
+      inner.task.push(kkkTask)
+      inner.taskMap.set(KEY, new Set([kkkTask]))
       return true
     })
     loader.createTask = () => { throw new Error('scheduleJob 崩了') }
@@ -474,7 +762,7 @@ describe('形状闸门（onlyIfChanged）', () => {
 
     expect(result.status).toBe('reloaded')
     expect(result.shapeKey).toMatch(/^[0-9a-f]{40}$/)
-    expect(calls).toEqual([`unload:${KEY}`, `import:${KEY}`, 'createTask'])
+    expect(calls).toEqual([`unload:${KEY}`, `import:${KEY}`])
   })
 
   it('只有 task 的 cron 变了也算变了', async () => {
@@ -578,7 +866,7 @@ describe('宿主的插件操作表', () => {
     settle[0]?.()
     await running
 
-    expect(calls).toEqual(['previous-done', `unload:${KEY}`, `import:${KEY}`, 'createTask'])
+    expect(calls).toEqual(['previous-done', `unload:${KEY}`, `import:${KEY}`])
   })
 
   it('在途操作失败时吞掉它的异常，本次照常重建', async () => {
@@ -737,7 +1025,7 @@ describe('scheduleConfigRebuild 去抖', () => {
 describe('自动重建没生效时私聊主人', () => {
   beforeEach(() => { vi.useFakeTimers() })
 
-  it('回滚时私聊一句，带上原因', async () => {
+  it('自动重建失败时私聊一句，带上原因', async () => {
     const { scheduleConfigRebuild } = await loadAll()
     const sendMasterMsg = installBot()
     const { loader } = changedLoader(() => false)
@@ -745,7 +1033,7 @@ describe('自动重建没生效时私聊主人', () => {
     await save(scheduleConfigRebuild, loader)
 
     expect(sendMasterMsg).toHaveBeenCalledTimes(1)
-    expect(sendMasterMsg.mock.calls[0]?.[0]).toBe(`${pluginPrefix}改了配置后自动重建命令表失败，已回滚到旧命令表：宿主 importPlugin 报告加载失败。新改的开关暂未生效，可以发 #kkk重载 再试，或重启 Bot`)
+    expect(sendMasterMsg.mock.calls[0]?.[0]).toBe(`${pluginPrefix}改了配置后自动重建命令表中途出错：宿主 importPlugin 报告加载失败。宿主命令表可能不完整，建议重启 Bot`)
     // sendToMasters 在 TRSS 上返回 []，误判成 undefined 就会多打这条
     expect(loggerMock.warn).not.toHaveBeenCalledWith(expect.stringContaining('宿主没有'))
   })
@@ -917,7 +1205,7 @@ describe('自动重建没生效时私聊主人', () => {
 
     const result = await reloadHostPlugin({ loader })
 
-    expect(result.status).toBe('rolledBack')
+    expect(result.status).toBe('failed')
     expect(sendMasterMsg).not.toHaveBeenCalled()
   })
 })
@@ -1226,5 +1514,515 @@ describe('Miao 形状的宿主（条目不带 plugin）', () => {
     expect(result.hostUntouched).toBe(true)
     expect(result.reason).toBe('新代 app 构造抛错：boom')
     expect(readC).not.toHaveBeenCalled()
+  })
+})
+
+describe('CE11 宿主运行期能力判据 detectHostCapability', () => {
+  it('按真实 loader 成员结构识别 jiuli / trss / miao / unknown，不受显示名称干扰', async () => {
+    const { detectHostCapability } = await loadHostReload()
+
+    const jiuliWithLoadKey = {
+      name: 'Miao-Yunzai-Spoofed',
+      taskMap: new Map(),
+      unloadPlugin: async () => undefined,
+      loadPlugin: async () => undefined,
+      importPlugin: async () => true,
+      loadKey: () => 'key'
+    }
+    const jiuliWithRootWatcher = {
+      adapterName: 'TRSS-Spoofed',
+      taskMap: new Map(),
+      unloadPlugin: async () => undefined,
+      loadPlugin: async () => undefined,
+      importPlugin: async () => true,
+      changePlugin: async () => undefined,
+      watcher: { '#root': { close: async () => undefined } }
+    }
+    const trssShape = {
+      displayName: 'JiuLi-Spoofed',
+      taskMap: new Map(),
+      unloadPlugin: async () => undefined,
+      importPlugin: async () => true,
+      createTask: () => undefined,
+      startTask: () => undefined,
+      watcher: {}
+    }
+    const miaoShape = {
+      displayName: 'TRSS-Spoofed',
+      priority: [],
+      task: [],
+      watcher: {}
+    }
+
+    expect(detectHostCapability(jiuliWithLoadKey)).toBe('jiuli')
+    expect(detectHostCapability(jiuliWithRootWatcher)).toBe('jiuli')
+    expect(detectHostCapability(trssShape)).toBe('trss')
+    expect(detectHostCapability(miaoShape)).toBe('miao')
+    expect(detectHostCapability({ priority: [] })).toBe('unknown')
+    expect(detectHostCapability(null)).toBe('unknown')
+  })
+})
+
+describe('CE11 自动重建准入闸门', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+
+  it.each([
+    ['冷启动激活前', { admittingNewTasks: false, deactivated: true, switchPhase: 'idle' as const }],
+    ['preflight', { admittingNewTasks: true, deactivated: false, switchPhase: 'preflight' as const }],
+    ['closing_admission', { admittingNewTasks: false, deactivated: true, switchPhase: 'closing_admission' as const }],
+    ['revoking_old', { admittingNewTasks: false, deactivated: true, switchPhase: 'revoking_old' as const }],
+    ['staging_new', { admittingNewTasks: false, deactivated: true, switchPhase: 'staging_new' as const }],
+    ['registering_host', { admittingNewTasks: false, deactivated: true, switchPhase: 'registering_host' as const }],
+    ['activating', { admittingNewTasks: false, deactivated: true, switchPhase: 'activating' as const }],
+    ['cleaning_bootstrap', { admittingNewTasks: false, deactivated: true, switchPhase: 'cleaning_bootstrap' as const }],
+    ['partial_stopped', { admittingNewTasks: false, deactivated: true, switchPhase: 'partial_stopped' as const }]
+  ])('%s 期间阻断 onlyIfChanged 与 scheduleConfigRebuild，不触碰宿主表', async (_label, state) => {
+    const { reloadHostPlugin, scheduleConfigRebuild, getRuntime, CONFIG_REBUILD_DEBOUNCE_MS } = await loadAll()
+    const runtime = getRuntime()
+    runtime.admittingNewTasks = state.admittingNewTasks
+    runtime.deactivated = state.deactivated
+    runtime.switchPhase = state.switchPhase
+    const { loader, calls } = changedLoader()
+
+    const direct = await reloadHostPlugin({ loader, onlyIfChanged: true })
+    expect(direct.status).toBe('unchanged')
+    expect(calls).toEqual([])
+
+    scheduleConfigRebuild('app', { loader })
+    await vi.advanceTimersByTimeAsync(CONFIG_REBUILD_DEBOUNCE_MS * 2)
+    expect(calls).toEqual([])
+  })
+
+  it('稳态排入去抖定时器后、到点前切入 partial_stopped 时同样不触碰宿主表，但显式手动重建仍允许执行', async () => {
+    const { reloadHostPlugin, scheduleConfigRebuild, getRuntime, CONFIG_REBUILD_DEBOUNCE_MS } = await loadAll()
+    const runtime = getRuntime()
+    const { loader, calls } = changedLoader()
+
+    scheduleConfigRebuild('app', { loader })
+    await vi.advanceTimersByTimeAsync(500)
+    runtime.switchPhase = 'partial_stopped'
+    runtime.admittingNewTasks = false
+    runtime.deactivated = true
+
+    await vi.advanceTimersByTimeAsync(CONFIG_REBUILD_DEBOUNCE_MS)
+    expect(calls).toEqual([])
+
+    const manual = await reloadHostPlugin({ loader })
+    expect(manual.status).toBe('reloaded')
+    expect(calls).toEqual([`unload:${KEY}`, `import:${KEY}`])
+  })
+})
+
+describe('CE11 TRSS 外部活动任务判活与 (name, cron6) 碰撞去重', () => {
+  it('外部活动任务 (nextInvocation() !== null) 碰撞时跳过我方任务并报警，外部 job 零变动且局部 receiver 不含外部任务', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const externalCancel = vi.fn()
+    const externalJob = { cancel: externalCancel, nextInvocation: () => new Date(Date.now() + 60_000) }
+    const externalActive = {
+      name: '抖音更新推送',
+      cron: '  0   */10  * * * *   2099 ',
+      fnc: () => undefined,
+      job: externalJob
+    }
+    const collidingOwn = { name: '抖音更新推送', cron: '0 */10 * * * *', fnc: () => undefined }
+    const safeOwn = { name: '哔哩哔哩更新推送', cron: '0 */15 * * * *', fnc: () => undefined }
+    const scheduledBatches: Array<{ isGlobal: boolean, tasks: unknown[] }> = []
+
+    const { loader } = makeLoader(inner => {
+      inner.priority.push(entry('push', 100))
+      inner.task.push(collidingOwn, safeOwn)
+      inner.taskMap.set(KEY, new Set([collidingOwn, safeOwn]))
+      return true
+    })
+    loader.task = [externalActive]
+    loader.createTask = function (this: { task: unknown[] }) {
+      scheduledBatches.push({ isGlobal: this === (loader as unknown), tasks: [...this.task] })
+    }
+
+    const result = await reloadHostPlugin({ loader })
+
+    expect(result.status).toBe('reloaded')
+    expect(externalCancel).not.toHaveBeenCalled()
+    expect(externalActive.job).toBe(externalJob)
+    expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining('抖音更新推送'))
+    expect(scheduledBatches).toEqual([{ isGlobal: false, tasks: [safeOwn] }])
+    expect(loader.task).toContain(externalActive)
+    expect(loader.task).toContain(safeOwn)
+    expect(loader.task).not.toContain(collidingOwn)
+    expect([...(loader.taskMap.get(KEY) ?? [])]).toEqual([safeOwn])
+  })
+
+  it('外部已取消残余任务 (nextInvocation() === null) 与同名不同 cron6 任务均不算活动碰撞', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const canceledResidual = {
+      name: '抖音更新推送',
+      cron: '0 */10 * * * *',
+      fnc: () => undefined,
+      job: { cancel: vi.fn(), nextInvocation: () => null }
+    }
+    const sameNameDifferentCron = {
+      name: '哔哩哔哩更新推送',
+      cron: '0 */5 * * * *',
+      fnc: () => undefined,
+      job: { cancel: vi.fn(), nextInvocation: () => new Date(Date.now() + 60_000) }
+    }
+    const ownDouyin = { name: '抖音更新推送', cron: '0 */10 * * * *', fnc: () => undefined }
+    const ownBili = { name: '哔哩哔哩更新推送', cron: '0 */10 * * * *', fnc: () => undefined }
+    const scheduledTasks: unknown[][] = []
+
+    const { loader } = makeLoader(inner => {
+      inner.priority.push(entry('push', 100))
+      inner.task.push(ownDouyin, ownBili)
+      inner.taskMap.set(KEY, new Set([ownDouyin, ownBili]))
+      return true
+    })
+    loader.task = [canceledResidual, sameNameDifferentCron]
+    loader.createTask = function (this: { task: unknown[] }) {
+      expect(this).not.toBe(loader)
+      scheduledTasks.push([...this.task])
+    }
+
+    const result = await reloadHostPlugin({ loader })
+
+    expect(result.status).toBe('reloaded')
+    expect(scheduledTasks).toEqual([[ownDouyin, ownBili]])
+    expect(loggerMock.warn).not.toHaveBeenCalled()
+  })
+})
+
+describe('CE11 Miao 四精确任务名预检、对象引用换代与全局 createTask 禁令', () => {
+  const makeMiaoWithTasks = (initialTasks: unknown[] = []) => {
+    const kkkA = appClass('kkkA', () => ({ priority: -Infinity, rule: [HELP_RULE] }))
+    const kkkB = appClass('kkkB', () => ({ priority: 100, task: [] }))
+    const scheduled: Array<{ isGlobal: boolean, tasks: Array<{ name?: string, job?: { cancel: ReturnType<typeof vi.fn> } }> }> = []
+    const loader = {
+      priority: [
+        { class: kkkA, key: KEY, name: 'kkkA', priority: -Infinity },
+        { class: kkkB, key: KEY, name: 'kkkB', priority: 100 },
+        { class: appClass('other', () => ({})), key: 'other-plugin', name: 'other', priority: 50 }
+      ],
+      task: [...initialTasks],
+      watcher: {},
+      importPlugin: async () => true,
+      createTask: function (this: { task: Array<{ name?: string, job?: { cancel: ReturnType<typeof vi.fn> } }> }) {
+        for (const item of this.task) {
+          item.job = { cancel: vi.fn() }
+        }
+        scheduled.push({ isGlobal: (this as object) === (loader as object), tasks: [...this.task] })
+      }
+    }
+    return { loader, scheduled }
+  }
+
+  it('首次接管仅匹配 4 个精确历史任务名（各 <= 1），后续换代仅按 currentMiaoTasks 对象引用撤销且忽略外部同名任务', async () => {
+    const { reloadHostPlugin, getRuntime } = await loadAll()
+    const legacyCancel = vi.fn()
+    const externalCancel = vi.fn()
+    const legacyTask = { name: `[${KEY}] 视频缓存自动删除`, cron: '0 0 4 * * *', fnc: () => undefined, job: { cancel: legacyCancel } }
+    const unrelatedExternal = { name: `[${KEY}] 其它相似名字`, cron: '0 0 4 * * *', fnc: () => undefined, job: { cancel: externalCancel } }
+    const { loader, scheduled } = makeMiaoWithTasks([legacyTask, unrelatedExternal])
+
+    const gen1CacheDef = { name: `[${KEY}] 视频缓存自动删除`, cron: '0 0 3 * * *', fnc: () => undefined }
+    const gen1DouyinDef = { name: '抖音更新推送', cron: '0 */10 * * * *', fnc: () => undefined }
+    const Gen1A = appClass('kkkA', () => ({ priority: -Infinity, rule: [HELP_RULE, KS_RULE] }))
+    const Gen1B = appClass('kkkB', () => ({ priority: 100, task: [gen1CacheDef, gen1DouyinDef] }))
+
+    const first = await reloadHostPlugin({ loader, apps: { kkkA: Gen1A, kkkB: Gen1B } })
+
+    expect(first).toMatchObject({ status: 'reloaded', swapped: true, registered: 2 })
+    expect(legacyCancel).toHaveBeenCalledTimes(1)
+    expect(externalCancel).not.toHaveBeenCalled()
+    expect(scheduled).toHaveLength(1)
+    expect(scheduled[0]?.isGlobal).toBe(false)
+    const gen1RegisteredTasks = scheduled[0]?.tasks ?? []
+    expect(gen1RegisteredTasks.map(item => item.name)).toEqual([`[${KEY}] 视频缓存自动删除`, '抖音更新推送'])
+    expect([...getRuntime().currentMiaoTasks]).toEqual(gen1RegisteredTasks)
+    for (const item of gen1RegisteredTasks) expect(loader.task).toContain(item)
+
+    // 外部插件此时新增两条与我方历史名完全同名的任务：后续换代只认 currentMiaoTasks 对象引用，绝不误撤也不拒绝
+    const extDupCancel1 = vi.fn()
+    const extDupCancel2 = vi.fn()
+    const extSameName1 = { name: '抖音更新推送', cron: '0 */5 * * * *', fnc: () => undefined, job: { cancel: extDupCancel1 } }
+    const extSameName2 = { name: '抖音更新推送', cron: '0 */8 * * * *', fnc: () => undefined, job: { cancel: extDupCancel2 } }
+    loader.task.push(extSameName1, extSameName2)
+
+    const gen2BiliDef = { name: '哔哩哔哩更新推送', cron: '0 */12 * * * *', fnc: () => undefined }
+    const Gen2A = appClass('kkkA', () => ({ priority: -Infinity, rule: [HELP_RULE] }))
+    const Gen2B = appClass('kkkB', () => ({ priority: 100, task: [gen2BiliDef] }))
+
+    const second = await reloadHostPlugin({ loader, apps: { kkkA: Gen2A, kkkB: Gen2B } })
+
+    expect(second).toMatchObject({ status: 'reloaded', swapped: true, registered: 2 })
+    for (const item of gen1RegisteredTasks) {
+      expect(item.job?.cancel).toHaveBeenCalledTimes(1)
+      expect(loader.task).not.toContain(item)
+    }
+    expect(extDupCancel1).not.toHaveBeenCalled()
+    expect(extDupCancel2).not.toHaveBeenCalled()
+    expect(loader.task).toContain(unrelatedExternal)
+    expect(loader.task).toContain(extSameName1)
+    expect(loader.task).toContain(extSameName2)
+    const gen2RegisteredTasks = scheduled[1]?.tasks ?? []
+    expect(gen2RegisteredTasks.map(item => item.name)).toEqual(['哔哩哔哩更新推送'])
+    for (const item of gen2RegisteredTasks) expect(loader.task).toContain(item)
+    expect([...getRuntime().currentMiaoTasks]).toEqual(gen2RegisteredTasks)
+    expect(scheduled.every(batch => !batch.isGlobal)).toBe(true)
+  })
+
+  it('首次接管任一精确任务名命中 > 1 条时在撤销前拒绝切换，保持旧代与宿主原样', async () => {
+    const { reloadHostPlugin, getRuntime, registerDisposer } = await loadAll()
+    const { reloadPlugin } = await import('../../src/module/hot-reload/reload')
+    const dup1 = { name: '抖音更新推送', cron: '0 */5 * * * *', fnc: () => undefined, job: { cancel: vi.fn() } }
+    const dup2 = { name: '抖音更新推送', cron: '0 */10 * * * *', fnc: () => undefined, job: { cancel: vi.fn() } }
+    const { loader } = makeMiaoWithTasks([dup1, dup2])
+    const priorityBefore = [...loader.priority]
+
+    const direct = await reloadHostPlugin({
+      loader,
+      apps: {
+        kkkA: appClass('kkkA', () => ({ priority: -Infinity })),
+        kkkB: appClass('kkkB', () => ({ priority: 100 }))
+      }
+    })
+    expect(direct.status).toBe('failed')
+    expect(direct.hostUntouched).toBe(true)
+    expect(direct.reason).toContain('抖音更新推送')
+    expect(loader.priority).toEqual(priorityBefore)
+    expect(dup1.job.cancel).not.toHaveBeenCalled()
+    expect(dup2.job.cancel).not.toHaveBeenCalled()
+
+    const oldDisposer = vi.fn()
+    registerDisposer('test:old-gen', oldDisposer)
+    const runtime = getRuntime()
+    runtime.switchPhase = 'idle'
+    runtime.admittingNewTasks = true
+    runtime.deactivated = false
+
+    const switched = await reloadPlugin({
+      loader,
+      importEntry: async () => ({ apps: {} })
+    })
+
+    expect(switched.ok).toBe(false)
+    expect(switched.tornDown).toBe(false)
+    expect(switched.reason).toContain('抖音更新推送')
+    expect(oldDisposer).not.toHaveBeenCalled()
+    expect(runtime.switchPhase).toBe('idle')
+    expect(runtime.admittingNewTasks).toBe(true)
+    expect(runtime.deactivated).toBe(false)
+  })
+})
+
+describe('CE11 JiuLi 受控试构造与无回滚停用收口', () => {
+  const makeJiuLiLoader = () => {
+    const calls: string[] = []
+    const scheduled: Array<{ isGlobal: boolean, tasks: unknown[] }> = []
+    class OldAdmin {
+      name = 'kkk设置'
+      priority = 30
+      rule = [{ reg: /^#?kkk重载$/, fnc: 'hotReload' }]
+      hotReload () { return true }
+    }
+    const oldAdminInstance = new OldAdmin()
+    const loader = {
+      dir: 'plugins',
+      priority: [
+        { key: KEY, plugin: oldAdminInstance, namespace: `${KEY}.kkk设置`, priority: 30, class: OldAdmin },
+        { ...entry('other', 50, 'other-plugin') }
+      ] as FakeEntry[],
+      task: [] as unknown[],
+      taskMap: new Map<string, Set<unknown>>(),
+      pluginCountMap: new Map([[KEY, 1]]),
+      load_time: { [KEY]: 10 },
+      loadKey: () => KEY,
+      buildEventIndex: vi.fn(() => { calls.push('buildEventIndex') }),
+      unloadPlugin: async (key: string) => {
+        calls.push(`unload:${key}`)
+        loader.priority = loader.priority.filter(item => item.key !== key)
+        const tasks = loader.taskMap.get(key)
+        if (tasks) loader.task = loader.task.filter(item => !tasks.has(item))
+        loader.taskMap.delete(key)
+      },
+      importPlugin: async () => true,
+      loadPlugin: async (file: { name: string }, App: new () => FakeApp & { init?: () => unknown }) => {
+        calls.push(`loadPlugin:${file.name}`)
+        const instance = new App()
+        await instance.init?.()
+        loader.priority.push({
+          key: file.name,
+          plugin: instance,
+          namespace: `${file.name}.${instance.name}`,
+          priority: instance.priority ?? 100,
+          class: App
+        })
+        if (Array.isArray(instance.task)) {
+          const set = loader.taskMap.get(file.name) ?? new Set()
+          for (const t of instance.task) {
+            set.add(t)
+            loader.task.push(t)
+          }
+          loader.taskMap.set(file.name, set)
+        }
+      },
+      createTask: function (this: { task: unknown[] }) {
+        scheduled.push({ isGlobal: (this as object) === (loader as object), tasks: [...this.task] })
+        calls.push('createTask')
+      },
+      registerHandlers: () => undefined
+    }
+    return { loader, calls, scheduled }
+  }
+
+  it('全部 app 试构造与 init 通过后经 loadPlugin 注册，构造与 init 全程只跑一次且走局部调度', async () => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader, calls, scheduled } = makeJiuLiLoader()
+    let constructCount = 0
+    let initCount = 0
+    const pushTask = { name: '抖音更新推送', cron: '0 */10 * * * *', fnc: () => undefined }
+    class NewTools {
+      name = 'tools'
+      priority = -Infinity
+      task = [pushTask]
+      constructor () { constructCount++ }
+      async init () { initCount++ }
+    }
+
+    const result = await reloadHostPlugin({ loader, apps: { NewTools } })
+
+    expect(result).toMatchObject({ status: 'reloaded', registered: 1 })
+    expect(constructCount).toBe(1)
+    expect(initCount).toBe(1)
+    expect(calls).toEqual([`unload:${KEY}`, `loadPlugin:${KEY}`, 'createTask', 'buildEventIndex'])
+    expect(scheduled).toEqual([{ isGlobal: false, tasks: [pushTask] }])
+    expect(loader.priority[0]?.class).toBe(NewTools)
+  })
+
+  it.each(['constructor', 'init'] as const)('JiuLi 试构造阶段 %s 抛错时不调 loadPlugin 回滚旧类，只挂回单个停用 kkkAdmin 外壳', async stage => {
+    const { reloadHostPlugin } = await loadHostReload()
+    const { loader, calls } = makeJiuLiLoader()
+    class GoodApp {
+      name = 'good'
+      priority = 10
+    }
+    class BrokenApp {
+      name = 'broken'
+      priority = 20
+      constructor () {
+        if (stage === 'constructor') throw new Error('jiuli ctor boom')
+      }
+
+      async init () {
+        if (stage === 'init') throw new Error('jiuli init boom')
+      }
+    }
+
+    const result = await reloadHostPlugin({ loader, apps: { GoodApp, BrokenApp } })
+
+    expect(result.status).toBe('failed')
+    expect(result.reason).toContain(stage === 'constructor' ? 'jiuli ctor boom' : 'jiuli init boom')
+    expect(calls).toEqual([`unload:${KEY}`, 'buildEventIndex'])
+    const mine = loader.priority.filter(item => item.key === KEY)
+    expect(mine).toHaveLength(1)
+    expect(mine[0]?.plugin.name).toBe('kkk设置')
+    expect(mine[0]?.plugin.task).toEqual([])
+  })
+})
+
+describe('CE11 三宿主引导入口收尾 cleanupBootstrapEntry', () => {
+  it('目标插件没有可达 #kkk版本 或 #kkk重载 入口时拒绝自卸载', async () => {
+    const { cleanupBootstrapEntry } = await loadHostReload()
+    const removeBootstrapFile = vi.fn()
+    const { loader, calls } = makeLoader(() => true)
+    loader.priority = [entry('tools', 10, KEY, { rule: [{ reg: /^#解析$/, fnc: 'parse' }] })]
+
+    await expect(cleanupBootstrapEntry({
+      bootstrapKey: 'example.bootstrap',
+      pluginKey: KEY,
+      loader,
+      removeBootstrapFile
+    })).rejects.toThrow('新代诊断或重试入口未就位')
+
+    expect(calls).toEqual([])
+    expect(removeBootstrapFile).not.toHaveBeenCalled()
+  })
+
+  it('TRSS、Miao（先关 watcher 再删文件）与 JiuLi 按各自契约干净卸载引导入口', async () => {
+    const { cleanupBootstrapEntry } = await loadHostReload()
+    const adminEntry = entry('kkk设置', 30, KEY, {
+      rule: [{ reg: /^#?kkk重载$/, fnc: 'hotReload' }, { reg: /^#?kkk版本$/, fnc: 'version' }]
+    })
+
+    // 1. TRSS
+    const trssEvents: string[] = []
+    const trssLoader = {
+      dir: 'plugins',
+      priority: [adminEntry, entry('boot', 500, 'example.boot')],
+      task: [],
+      taskMap: new Map([['example.boot', new Set(['boot-task'])]]),
+      pluginCountMap: new Map([['example.boot', 1]]),
+      load_time: { 'example.boot': 12 },
+      watcher: { 'example.boot': { close: async () => { trssEvents.push('watcher.close') } } },
+      unloadPlugin: async (key: string, closeWatcher?: boolean) => {
+        trssEvents.push(`unload:${key}:${String(closeWatcher)}`)
+      },
+      importPlugin: async () => true,
+      createTask: () => undefined,
+      startTask: () => undefined
+    }
+    await cleanupBootstrapEntry({
+      bootstrapKey: 'example.boot',
+      pluginKey: KEY,
+      loader: trssLoader,
+      removeBootstrapFile: async () => { trssEvents.push('removeFile') }
+    })
+    expect(trssEvents).toEqual(['unload:example.boot:true', 'watcher.close', 'removeFile'])
+    expect(trssLoader.watcher['example.boot']).toBeUndefined()
+
+    // 2. Miao：必须先 close watcher 并删键，再执行 removeBootstrapFile
+    const miaoEvents: string[] = []
+    const miaoWatcher: Record<string, { close: () => Promise<void> }> = {
+      'example.kkk-boot': {
+        close: async () => { miaoEvents.push('watcher.close') }
+      }
+    }
+    const miaoLoader = {
+      priority: [
+        adminEntry,
+        { key: 'example', name: 'kkk-boot', priority: 500, class: class {} }
+      ],
+      task: [],
+      watcher: miaoWatcher
+    }
+    await cleanupBootstrapEntry({
+      bootstrapKey: 'example.kkk-boot',
+      dirName: 'example',
+      appName: 'kkk-boot',
+      pluginKey: KEY,
+      loader: miaoLoader,
+      removeBootstrapFile: async () => {
+        expect(miaoLoader.watcher['example.kkk-boot']).toBeUndefined()
+        miaoEvents.push('removeFile')
+      }
+    })
+    expect(miaoEvents).toEqual(['watcher.close', 'removeFile'])
+    expect(miaoLoader.priority).toEqual([adminEntry])
+
+    // 3. JiuLi
+    const jiuliEvents: string[] = []
+    const jiuliLoader = {
+      priority: [adminEntry],
+      taskMap: new Map(),
+      loadKey: () => KEY,
+      unloadPlugin: async (key: string) => { jiuliEvents.push(`unload:${key}`) },
+      loadPlugin: async () => undefined,
+      importPlugin: async () => true
+    }
+    await cleanupBootstrapEntry({
+      bootstrapKey: 'example/kkk-boot.js',
+      pluginKey: KEY,
+      loader: jiuliLoader,
+      removeBootstrapFile: async () => { jiuliEvents.push('removeFile') }
+    })
+    expect(jiuliEvents).toEqual(['unload:example/kkk-boot.js', 'removeFile'])
   })
 })

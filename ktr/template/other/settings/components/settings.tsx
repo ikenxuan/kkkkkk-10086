@@ -93,6 +93,8 @@ interface Palette {
   background: string
   glowPrimary: string
   glowSecondary: string
+  glowTertiary: string
+  bgWord: string
   noiseOpacity: number
   cardBg: string
   cardShadow: string
@@ -111,54 +113,61 @@ interface Palette {
   warn: string
   statusDot: string
   dotGlow: string
+  groupDotGlow: string
 }
 
 const DARK: Palette = {
-  background: '#0b0f1c',
-  glowPrimary: 'rgba(99, 102, 241, 0.18)',
-  glowSecondary: 'rgba(56, 189, 248, 0.10)',
-  noiseOpacity: 0.1,
-  cardBg: 'rgba(148, 163, 184, 0.08)',
+  background: '#0e0f11',
+  glowPrimary: 'rgba(138, 145, 153, 0.28)',
+  glowSecondary: 'rgba(199, 200, 202, 0.14)',
+  glowTertiary: 'rgba(110, 118, 128, 0.18)',
+  bgWord: '#c4c8ce',
+  noiseOpacity: 0.16,
+  cardBg: '#222426',
   cardShadow: '0 24px 60px rgba(0, 0, 0, 0.28)',
   divider: 'rgba(226, 232, 240, 0.08)',
-  accent: '#a5b4fc',
-  accentSoft: 'rgba(129, 140, 248, 0.22)',
-  changedBg: 'rgba(129, 140, 248, 0.10)',
-  trackOn: '#818cf8',
+  accent: '#c4c8ce',
+  accentSoft: 'rgba(168, 174, 182, 0.22)',
+  changedBg: 'rgba(168, 174, 182, 0.10)',
+  trackOn: '#a8aeb6',
   trackOff: 'rgba(148, 163, 184, 0.26)',
   knob: '#f8fafc',
   segmentBg: 'rgba(148, 163, 184, 0.10)',
-  segmentActiveBg: 'rgba(129, 140, 248, 0.30)',
-  segmentActiveText: '#e0e7ff',
+  segmentActiveBg: 'rgba(168, 174, 182, 0.30)',
+  segmentActiveText: '#eceef1',
   chipBg: 'rgba(148, 163, 184, 0.10)',
   commandBg: 'rgba(148, 163, 184, 0.10)',
   warn: '#fbbf24',
-  statusDot: '#a5b4fc',
-  dotGlow: '0 0 24px rgba(129, 140, 248, 0.8)'
+  statusDot: '#c4c8ce',
+  dotGlow: '0 0 24px rgba(168, 174, 182, 0.8)',
+  groupDotGlow: '0 0 18px rgba(138, 145, 153, 0.7)'
 }
 
 const LIGHT: Palette = {
-  background: '#f3f4fb',
-  glowPrimary: 'rgba(79, 70, 229, 0.14)',
-  glowSecondary: 'rgba(129, 212, 250, 0.26)',
-  noiseOpacity: 0.08,
+  background: '#f4f4f5',
+  glowPrimary: 'rgba(199, 200, 202, 0.55)',
+  glowSecondary: 'rgba(233, 233, 233, 0.70)',
+  glowTertiary: 'rgba(138, 145, 153, 0.20)',
+  bgWord: '#282c32',
+  noiseOpacity: 0.12,
   cardBg: 'rgba(255, 255, 255, 0.72)',
   cardShadow: '0 20px 50px rgba(30, 27, 75, 0.06)',
   divider: 'rgba(30, 27, 75, 0.07)',
-  accent: '#4f46e5',
-  accentSoft: 'rgba(79, 70, 229, 0.14)',
-  changedBg: 'rgba(79, 70, 229, 0.06)',
-  trackOn: '#4f46e5',
+  accent: '#4a5058',
+  accentSoft: 'rgba(74, 80, 88, 0.14)',
+  changedBg: 'rgba(74, 80, 88, 0.06)',
+  trackOn: '#4a5058',
   trackOff: 'rgba(30, 27, 75, 0.16)',
   knob: '#ffffff',
   segmentBg: 'rgba(30, 27, 75, 0.05)',
   segmentActiveBg: '#ffffff',
-  segmentActiveText: '#312e81',
+  segmentActiveText: '#282c32',
   chipBg: 'rgba(30, 27, 75, 0.05)',
   commandBg: 'rgba(30, 27, 75, 0.05)',
   warn: '#8a5a06',
-  statusDot: '#4f46e5',
-  dotGlow: '0 0 22px rgba(79, 70, 229, 0.5)'
+  statusDot: '#4a5058',
+  dotGlow: '0 0 22px rgba(74, 80, 88, 0.5)',
+  groupDotGlow: '0 0 18px rgba(138, 145, 153, 0.7)'
 }
 
 interface RowProps {
@@ -221,7 +230,7 @@ const SegmentControl = ({ row, palette }: RowProps) => (
   </div>
 )
 
-/** 候选多的单选：右侧只印当前项，全部候选在中间列折行 */
+/** 右侧只印当前项；需要列出全部候选时由中间列排版 */
 const CurrentChoice = ({ row, palette }: RowProps) => {
   const active = row.options?.find(option => option.active)
   if (!active) {
@@ -263,6 +272,7 @@ const Control = ({ row, palette }: RowProps) => {
 const Row = ({ row, palette, first }: RowProps & { first: boolean }) => {
   const Icon = SETTING_ICONS[row.icon] ?? FALLBACK_ICONS[row.kind]
   const manyOptions = row.kind === 'choice' && (row.options?.length ?? 0) > MAX_SEGMENTS
+  const isForwardAuthor = row.name === '转发节点署名'
 
   return (
     <div
@@ -276,7 +286,6 @@ const Row = ({ row, palette, first }: RowProps & { first: boolean }) => {
           style={{ left: ROW_PADDING_X + ICON_SIZE + ICON_GAP, right: ROW_PADDING_X, background: palette.divider }}
         />
       )}
-      {row.changed && <span className="absolute bottom-5 left-0 top-5 w-2 rounded-r-full" style={{ background: palette.accent }} />}
       <span className="block flex-none" style={ICON_SLOT_STYLE}>
         <Icon className="block flex-none" size={ICON_SIZE} style={{ color: palette.accent }} />
       </span>
@@ -285,10 +294,10 @@ const Row = ({ row, palette, first }: RowProps & { first: boolean }) => {
           <span className="whitespace-nowrap text-[38px] font-bold leading-tight text-foreground/90">{row.name}</span>
           {row.needsRestart && <RotateCcw className="flex-none" size={28} strokeWidth={2.25} style={{ color: palette.warn }} />}
         </div>
-        <div className="mt-2 line-clamp-2 text-[28px] font-medium leading-normal text-foreground/50">{row.description}</div>
+        <div className={`mt-2 text-[28px] font-medium leading-normal text-foreground/50 ${isForwardAuthor ? '' : 'line-clamp-2'}`}>{row.description}</div>
         <div className="mt-3">
           <span
-            className="inline-block whitespace-nowrap rounded-lg px-3 py-1 font-mono text-[24px] font-semibold text-foreground/55"
+            className={`inline-block rounded-lg px-3 py-1 font-mono text-[24px] font-semibold text-foreground/55 ${isForwardAuthor ? 'max-w-full whitespace-normal' : 'whitespace-nowrap'}`}
             style={{ background: palette.commandBg }}
           >
             {row.command}
@@ -308,14 +317,15 @@ interface GroupProps {
   palette: Palette
 }
 
-/** 小号暗色组名 → 无描边组卡 → 卡外一段说明；说明写在卡外，免得读起来像最后一项的注释 */
+/** 主色圆点 + 组名 → 无描边组卡 → 卡外一段说明；说明写在卡外，免得读起来像最后一项的注释 */
 const Group = ({ group, palette }: GroupProps) => (
   <section className="mt-18">
-    <div className="mb-5 flex items-baseline gap-4 px-4">
-      <span className="whitespace-nowrap text-[30px] font-bold tracking-[0.12em] text-foreground/50">{group.title}</span>
+    <div className="mb-5 flex items-center gap-4 px-4">
+      <span className="flex-none rounded-full" style={{ width: 12, height: 12, minWidth: 12, background: palette.accent, boxShadow: palette.groupDotGlow }} />
+      <span className="whitespace-nowrap text-[32px] font-bold tracking-[0.28em]" style={{ color: palette.accent }}>{group.title}</span>
       <span className="font-mono text-[22px] font-semibold tracking-[0.18em] text-foreground/30">{group.items.length} ITEMS</span>
     </div>
-    <div className="overflow-hidden rounded-[36px] backdrop-blur-xl" style={{ background: palette.cardBg, boxShadow: palette.cardShadow }}>
+    <div className={`overflow-hidden rounded-[36px]${palette === LIGHT ? ' backdrop-blur-xl' : ''}`} style={{ background: palette.cardBg, boxShadow: palette.cardShadow }}>
       {group.items.map((item, index) => (
         <Row key={item.name} row={item} palette={palette} first={index === 0} />
       ))}
@@ -328,7 +338,7 @@ const Group = ({ group, palette }: GroupProps) => (
  * `#kkk设置` 配置总览。
  *
  * 骨架照用户选定的参考图：单列组卡、卡内整行条目（图标 / 项名与说明 / 控件），组卡之间夹说明。
- * 视觉语言照上游海报：页头大标题 + mono 英文小标签、无描边半透明卡、压淡的弥散光与离散噪点。
+ * 视觉语言照上游海报：页头大标题 + mono 英文小标签、无描边组卡、五团弥散光、右上背景字与离散噪点。
  * 页头刻意收矮，主体让给组卡列表 —— 这张图要读的是六十来项配置，不是一个大数字。
  */
 export const Settings: React.FC<PosterProps<SettingsData>> = React.memo((props) => {
@@ -342,16 +352,34 @@ export const Settings: React.FC<PosterProps<SettingsData>> = React.memo((props) 
     <DefaultLayout ctx={props.ctx} className="relative overflow-hidden" style={{ backgroundColor: palette.background }}>
       <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
         <div
-          className="absolute -left-120 -top-100 h-300 w-340 rounded-full blur-[240px]"
-          style={{ background: `radial-gradient(ellipse at center, ${palette.glowPrimary} 0%, transparent 70%)` }}
+          className="absolute -left-130 -top-120 h-337.5 w-375 rounded-full blur-[230px]"
+          style={{ background: `radial-gradient(ellipse at center, ${palette.glowPrimary} 0%, transparent 72%)` }}
         />
         <div
-          className="absolute -right-120 top-[45%] h-300 w-300 rounded-full blur-[260px]"
+          className="absolute -right-130 top-225 h-312.5 w-300 rounded-full blur-[240px]"
           style={{ background: `radial-gradient(ellipse at center, ${palette.glowSecondary} 0%, transparent 72%)` }}
         />
+        <div
+          className="absolute -left-90 h-312.5 w-325 rounded-full blur-[250px]"
+          style={{ top: '38%', background: `radial-gradient(ellipse at center, ${palette.glowTertiary} 0%, transparent 72%)` }}
+        />
+        <div
+          className="absolute -right-105 h-312.5 w-312.5 rounded-full blur-[250px]"
+          style={{ top: '66%', background: `radial-gradient(ellipse at center, ${palette.glowPrimary} 0%, transparent 72%)` }}
+        />
+        <div
+          className="absolute -bottom-120 -left-80 h-287.5 w-337.5 rounded-full blur-[260px]"
+          style={{ background: `radial-gradient(ellipse at center, ${palette.glowSecondary} 0%, transparent 72%)` }}
+        />
+        <div
+          className="pointer-events-none absolute right-14 top-8 select-none whitespace-nowrap font-bold leading-none tracking-[-0.02em]"
+          style={{ fontSize: '220px', opacity: 0.04, color: palette.bgWord }}
+        >
+          SETTINGS
+        </div>
       </div>
 
-      {/* 高对比离散噪点层（与 other/runtime、other/help 同源），透明度压到区间下沿，不和卡面抢对比 */}
+      {/* 高对比离散噪点层（与 other/runtime 同源数值：离散纯黑白颗粒，深 0.16 / 浅 0.12） */}
       <div className="pointer-events-none absolute inset-0 z-0" style={{ opacity: palette.noiseOpacity }}>
         <svg className="h-full w-full" xmlns="http://www.w3.org/2000/svg">
           <filter id="settingsOverviewNoise" x="0%" y="0%" width="100%" height="100%">

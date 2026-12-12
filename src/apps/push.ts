@@ -69,8 +69,8 @@ export class kkkPush extends plugin<'message'> {
       event: 'message',
       priority: isDefaultTool(Config.app) ? -Infinity : Config.app.priority,
       rule: [
-        { reg: /^#设置抖音推送/, fnc: 'setdyPush', permission: toRulePermission(Config.douyin.push?.permission) },
-        { reg: /^#设置[bB]站推送/, fnc: 'setbiliPush', permission: toRulePermission(Config.bilibili.push?.permission) },
+        { reg: /^#(?:设置|订阅)抖音推送/, fnc: 'setdyPush', permission: toRulePermission(Config.douyin.push?.permission) },
+        { reg: /^#(?:设置|订阅)[bB]站推送/, fnc: 'setbiliPush', permission: toRulePermission(Config.bilibili.push?.permission) },
         { reg: /^#(抖音|[bB]站)(全部)?强制推送/, fnc: 'forcePush', permission: 'master' },
         { reg: /^#?(抖音|[bB]站)推送列表$/, fnc: 'pushlist' },
         { reg: /^#kkk设置推送机器人/, fnc: 'changeBotID', permission: 'master' },
@@ -136,7 +136,7 @@ export class kkkPush extends plugin<'message'> {
    */
   async setdyPush (e: CommandEvent): Promise<boolean> {
     if (await rejectGroupRoleInPrivate(e, Config.douyin.push?.permission)) return true
-    const query = e.msg.replace(/^#设置抖音推送/, '').trim()
+    const query = e.msg.replace(/^#(?:设置|订阅)抖音推送/, '').trim()
     if (query === '开启' || query === '关闭') {
       const enable = query === '开启'
       await e.reply!(Config.modify('douyin', 'push.switch', enable)
@@ -166,7 +166,7 @@ export class kkkPush extends plugin<'message'> {
   async setbiliPush (e: CommandEvent): Promise<boolean> {
     if (await rejectGroupRoleInPrivate(e, Config.bilibili.push?.permission)) return true
     const query = e.msg
-      .replace(/^#设置[bB]站推送/, '')
+      .replace(/^#(?:设置|订阅)[bB]站推送/, '')
       .replace(/^(?:[Uu][Ii][Dd]:)?/, '')
       .trim()
 

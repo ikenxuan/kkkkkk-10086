@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Networks, normalizeDownloadOptions, toAxiosError } from '../../src/module/utils/Network/index'
 import { clampConcurrency } from '../../src/module/utils/Network/DownloadBudget'
-// 默认值从源头 import，不抄字面量：抄了之后改常量测试照样绿，这组用例的意义就没了
+// 默认值从运行时入口取，用独立期望钉住低速阈值，避免常量与测试一起漂移
 import {
   DEFAULT_BACKPRESSURE_SKIP_RATIO,
   DEFAULT_SLOW_FLOOR_BYTES,
@@ -107,8 +107,8 @@ describe('normalizeDownloadOptions', () => {
         minSpeed: 2 * 1024 * 1024,
         autoReduce: false
       },
-      // 主动限速开着、限速值 8MB/s，地板速取 min(默认 1MB/s, 8MB/s ÷ 2) = 1MB/s。
-      // 这里没被压到是因为默认地板速本来就低于一半限速值；把限速调到 2MB/s 以下
+      // 主动限速开着、限速值 8MB/s，地板速取 min(默认 0.9MB/s, 8MB/s ÷ 2) = 0.9MB/s。
+      // 这里没被压到是因为默认地板速本来就低于一半限速值；把限速调到 1.8MB/s 以下
       // 才会看到压制生效，那条在下面「低速看守的参数归一化」里单独钉。
       slowGuard: {
         enabled: true,
@@ -177,7 +177,10 @@ describe('低速看守的参数归一化', () => {
     // 关掉时 floorBytesPerSecond 必须一起归零，因为三条下载路都是拿
     // `slowGuard.enabled ? floorBytesPerSecond : 0` 往下传的，留个非零值在里面
     // 迟早会有人漏判 enabled 直接读它。
-    expect(normalizeDownloadOptions({}, { downloadSlowRestart: false }).slowGuard).toEqual({
+    expect(normalizeDownloadOptions({}, {
+      downloadSlowRestart: false,
+      downloadSlowFloor: '0.9m/s'
+    }).slowGuard).toEqual({
       enabled: false,
       floorBytesPerSecond: 0,
       sustainMs: DEFAULT_SUSTAIN_MS,
@@ -191,14 +194,33 @@ describe('低速看守的参数归一化', () => {
     })
   })
 
-  it('开关缺省算开着 —— 老配置文件升级上来不该静默少一道保护', () => {
-    expect(normalizeDownloadOptions({}, {}).slowGuard.enabled).toBe(true)
+  it('缺省或无效下限回落到 0.9MiB/s，开关缺省仍开启', () => {
+    expect(normalizeDownloadOptions({}, {}).slowGuard).toMatchObject({
+      enabled: true,
+      floorBytesPerSecond: 943718.4
+    })
+    expect(normalizeDownloadOptions({}, {
+      downloadSlowFloor: 'bad'
+    }).slowGuard.floorBytesPerSecond).toBe(943718.4)
+  })
+
+  it.each([
+    [1, 524288],
+    [2, 943718.4]
+  ])('默认下限在主动限速 %sMiB/s 时取 %sB/s', (cap, expected) => {
+    expect(normalizeDownloadOptions({}, {
+      downloadThrottle: true,
+      downloadMaxSpeed: cap
+    }).slowGuard.floorBytesPerSecond).toBe(expected)
+    expect(normalizeDownloadOptions({}, {
+      downloadSlowFloor: '0.9m/s',
+      downloadThrottle: true,
+      downloadMaxSpeed: cap
+    }).slowGuard.floorBytesPerSecond).toBe(expected)
   })
 
   it('主动限速开着时地板速被压到限速值的一半', () => {
-    // 这正是 normalizes-multipart 那条用例里注释说「单独钉」的分支：把限速调到
-    // 2MB/s 以下，默认地板速就高于一半限速值了。不压的话我们会把**自己**限出来的
-    // 速度当成对端在限速，一路重启到重试次数用完。
+    // 主动限速低于 1.8MB/s 时，默认地板速须降至限速值的一半，避免把自身限速误判成对端限速并耗尽重试。
     const { slowGuard } = normalizeDownloadOptions({}, {
       downloadThrottle: true,
       downloadMaxSpeed: 0.25

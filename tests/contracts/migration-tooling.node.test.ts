@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, extname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -49,10 +50,10 @@ test('default checks run the committed test tree', () => {
   assert.match(packageJson.scripts?.['typecheck:test'] ?? '', /\btsc\b/)
   assert.match(packageJson.scripts?.['typecheck:test'] ?? '', /-p tsconfig\.test\.json --noEmit$/)
   assert.equal(packageJson.scripts?.['test:baseline'], undefined)
-  // test:dist 单独存在的理由：vitest.config.ts 把 tests/contracts/ 下的 *.test.mjs 与 *.node.test.ts
+  // test:dist 单独存在的理由：vitest.config.ts 把 tests/contracts/ 下的 *.test.mjs、*.node.test.ts 与 *.node.test.mts
   // 排除给 node --test，没有这个脚本，整批契约测试（含本文件）没有任何
   // 东西会运行——standalone 迁移那次就是这样让四个测试文件悄悄烂掉的。
-  assert.equal(packageJson.scripts?.['test:dist'], 'node --test tests/contracts/*.test.mjs tests/contracts/*.node.test.ts')
+  assert.equal(packageJson.scripts?.['test:dist'], 'node --test tests/contracts/*.test.mjs tests/contracts/*.node.test.ts tests/contracts/*.node.test.mts')
   // test 不带 --passWithNoTests：tests/ 已经进仓库，「一个测试都没找到」
   // 不再是 CI 的正常状态，而是解析或 glob 出了问题，必须让它红。
   assert.doesNotMatch(packageJson.scripts?.test ?? '', /--passWithNoTests/)
@@ -76,6 +77,65 @@ test('default checks run the committed test tree', () => {
 test('project verification runs standard checks without generated output enforcement', () => {
   assert.equal(packageJson.scripts?.['verify:generated'], undefined)
   assert.deepStrictEqual(scriptSteps('verify'), ['pnpm check'])
+})
+
+test('TS6/TS7 显式接线 C01：普通开发依赖固定为 6.0.3', () => {
+  assert.equal(packageJson.devDependencies?.typescript, '6.0.3')
+})
+
+test('TS6/TS7 显式接线 C02：别名开发依赖固定为 npm:typescript@7.0.2', () => {
+  assert.equal(packageJson.devDependencies?.typescript7, 'npm:typescript@7.0.2')
+})
+
+test('TS6/TS7 显式接线 C03：四套类型检查使用 TS7 且保留配置与 noEmit', () => {
+  assert.equal(
+    packageJson.scripts?.typecheck,
+    'node ./node_modules/typescript7/bin/tsc -p tsconfig.json --noEmit'
+  )
+  assert.equal(
+    packageJson.scripts?.['typecheck:test'],
+    'node ./node_modules/typescript7/bin/tsc -p tsconfig.test.json --noEmit'
+  )
+  assert.equal(
+    packageJson.scripts?.['typecheck:render'],
+    'node ./node_modules/typescript7/bin/tsc -p tsconfig.render.json --noEmit'
+  )
+  assert.equal(
+    packageJson.scripts?.['typecheck:template'],
+    'node ./node_modules/typescript7/bin/tsc -p tsconfig.template.json --noEmit'
+  )
+})
+
+test('TS6/TS7 显式接线 C04：build 仅用一个 TS7 编译入口且保留原步骤顺序', () => {
+  assert.deepStrictEqual(scriptSteps('build'), [
+    'pnpm exec rimraf lib',
+    'node ./node_modules/typescript7/bin/tsc -p tsconfig.json',
+    'pnpm exec tsc-alias -p tsconfig.json',
+    'node lib/module/tooling/build-metadata.js',
+    'pnpm template:build'
+  ])
+})
+
+test('TS6/TS7 显式接线 C05：watch 使用 TS7 且保留并行终止参数与其它步骤', () => {
+  assert.equal(
+    packageJson.scripts?.['build:watch'],
+    'pnpm exec rimraf lib && pnpm template:build && pnpm exec concurrently --kill-others-on-fail "node ./node_modules/typescript7/bin/tsc -p tsconfig.json --watch" "pnpm exec tsc-alias -p tsconfig.json --watch"'
+  )
+})
+
+test('TS6/TS7 显式接线 C06：根项目普通 API 保持 TS6 且别名实际包为 TS7', () => {
+  const fromRoot = createRequire(join(repositoryRoot, 'package.json'))
+  const compiler = fromRoot('typescript')
+  const compilerPackage = fromRoot('typescript/package.json')
+  const aliasPackage = JSON.parse(readFileSync(join(repositoryRoot, 'node_modules/typescript7/package.json'), 'utf8'))
+
+  assert.equal(compilerPackage.name, 'typescript')
+  assert.equal(compilerPackage.version, '6.0.3')
+  assert.equal(compiler.version, '6.0.3')
+  assert.equal(typeof compiler.createProgram, 'function')
+  assert.equal(typeof compiler.sys, 'object')
+  assert.equal(aliasPackage.name, 'typescript')
+  assert.equal(aliasPackage.version, '7.0.2')
 })
 
 /**
@@ -107,6 +167,7 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
     'eslint',
     'oxlint',
     'tsc',
+    'tsx',
     'tsc-alias',
     'vitest',
     'rimraf',
@@ -114,6 +175,8 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
     'ktr'
   ]
   const guardedBinaries = [...hostShadowedBinaries, ...locallyResolvedBinaries]
+
+  assert.equal(packageJson.devDependencies?.tsx, '4.23.15', 'tsx 必须声明为精确版本 4.23.15 的直接开发依赖')
 
   for (const [scriptName, rawScript] of Object.entries(packageJson.scripts ?? {})) {
     const script = String(rawScript)
@@ -155,17 +218,22 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
   // lint 在 check 链的最前面，拿到错版本会让后面所有步骤的失败都指向错误的方向。
   // ox 排在 eslint 前面：导入护栏在它那边几百毫秒就报出来，不用等 eslint 跑完全量
   assert.deepStrictEqual(
-    scriptSteps('lint').map(step => step.split(/\s+/).slice(0, 3).join(' ')),
-    ['pnpm lint:ox', 'pnpm exec eslint'],
+    scriptSteps('lint'),
+    ['pnpm lint:ox', 'pnpm lint:es'],
     'lint 必须先跑 oxlint 再跑本地 eslint'
   )
-  assert.match(
-    packageJson.scripts?.fix ?? '',
-    /^pnpm exec eslint\s/,
+  assert.equal(
+    packageJson.scripts?.fix,
+    'pnpm lint:es --fix',
     'fix 必须和 lint 用同一个 eslint'
   )
+  assert.match(
+    scriptSteps('lint:es')[0] ?? '',
+    /^pnpm exec eslint\s/,
+    'lint:es 必须使用 pnpm exec eslint'
+  )
   // eslint.config.ts 只许走 Node 原生类型擦除：不带 flag 时 eslint 会静默改用 jiti，而 jiti 只是别的包顺带装进来的
-  for (const name of ['lint', 'fix']) {
+  for (const name of ['lint:es']) {
     assert.match(
       scriptSteps(name).find(step => step.startsWith('pnpm exec eslint ')) ?? '',
       /\s--flag unstable_native_nodejs_ts_config\s/,
@@ -174,9 +242,9 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
   }
   // 两条 lint 的受检路径必须逐字一致：给 eslint 加了目录却忘了 oxlint，那批文件会静默漏掉三条导入护栏
   assert.deepStrictEqual(
-    lintTargets(scriptSteps('lint').find(step => step.includes(' eslint ')) ?? ''),
+    lintTargets(scriptSteps('lint:es')[0] ?? ''),
     lintTargets(packageJson.scripts?.['lint:ox'] ?? ''),
-    'lint 与 lint:ox 必须检查同一批路径'
+    'lint:es 与 lint:ox 必须检查同一批路径'
   )
   // tsc 的拼写不锁，钉住查的是哪份 tsconfig 就够了
   assert.match(
@@ -226,8 +294,9 @@ test('test TypeScript project covers source, tests, and Vitest configuration', (
   assert.deepStrictEqual(config.include, [
     'src/**/*.ts',
     'tests/**/*.ts',
+    'tests/**/*.mts',
     'vitest.config.ts',
-    // strip-types 构建脚本在根 tsconfig 的 include 之外，这里不纳进来就没有任何 tsc 看着它们
+    // tsx 跑的构建脚本在根 tsconfig 的 include 之外，这里不纳进来就没有任何 tsc 看着它们
     'scripts/**/*.ts',
     // 仓库根的 karin.template.ts 没有别的 tsconfig 覆盖，编辑器打开它会报假错
     'karin.template.ts',
@@ -266,6 +335,85 @@ test('eslint 与 oxlint 各持一份的 PLATFORMS_WITH_BARREL 必须逐条一致
   )
 })
 
+const readGitFiles = () => {
+  // 只列索引会漏掉未暂存的新路径、又会读到已从工作树删除的旧路径；--others 补进未跟踪文件（它单独出现会顶掉默认的 --cached，两个都要写）
+  return execFileSync('git', ['ls-files', '--eol', '-z', '--cached', '--others', '--exclude-standard'], { cwd: repositoryRoot })
+    .toString('utf8')
+    .split('\0')
+    .filter(Boolean)
+    .map(record => {
+      const [meta, path] = record.split('\t')
+      return { meta, path }
+    })
+    // 索引里的旧路径在工作树已不存在（未暂存的重命名），跳过；内容由新路径那份覆盖
+    .filter(({ path }) => existsSync(join(repositoryRoot, path)))
+}
+
+const strayContractTests = (paths: string[]): string[] => paths.filter(path =>
+  /^tests\/contracts\/.+\/[^/]+(?:\.test\.mjs|\.node\.test\.(?:ts|mts))$/.test(path)
+)
+
+const BINARY_EXTENSIONS = new Set(['.woff2', '.png', '.webp', '.gif'])
+const replacementCharacter = Buffer.from([0xEF, 0xBF, 0xBD])
+const hasBrokenText = (path: string, buffer: Buffer): boolean =>
+  !BINARY_EXTENSIONS.has(extname(path)) && buffer.includes(replacementCharacter)
+
+test('tests/contracts 子目录不能放 test:dist 收不到的契约测试', () => {
+  assert.deepStrictEqual(
+    strayContractTests(readGitFiles().map(({ path }) => path)),
+    [],
+    '这些契约测试不在 test:dist 的顶层通配范围内，请移到 tests/contracts 顶层'
+  )
+})
+
+test('B7 自测：嵌套契约只匹配三种 runner 后缀', () => {
+  assert.deepStrictEqual(strayContractTests([
+    'tests/contracts/sub/sample.test.mjs',
+    'tests/contracts/sub/sample.node.test.ts',
+    'tests/contracts/sub/deep/sample.node.test.mts',
+    'tests/contracts/sample.test.mjs',
+    'tests/contracts/sample.node.test.ts',
+    'tests/contracts/sample.node.test.mts',
+    'tests/unit/sub/sample.test.mjs',
+    'tests/unit/sub/sample.node.test.ts',
+    'tests/unit/sub/sample.node.test.mts',
+    'tests/contracts/sub/sample.test.ts',
+    'tests/contracts/sub/sample.test.mts'
+  ]), [
+    'tests/contracts/sub/sample.test.mjs',
+    'tests/contracts/sub/sample.node.test.ts',
+    'tests/contracts/sub/deep/sample.node.test.mts'
+  ])
+})
+
+test('B7 自测：文本扫描只豁免固定输入的字体和图片扩展名', () => {
+  const broken = Buffer.from([0xEF, 0xBF, 0xBD])
+  for (const path of ['sample.ts', 'sample.txt', 'sample.bin', 'resources/image/sample.txt']) {
+    assert.equal(hasBrokenText(path, broken), true, path)
+  }
+  for (const path of ['sample.woff2', 'sample.png', 'sample.webp']) {
+    assert.equal(hasBrokenText(path, broken), false, path)
+  }
+  assert.equal(hasBrokenText('sample.ts', Buffer.from('正常中文')), false)
+})
+
+test('B7 自测：NUL 不能遮住文本 U+FFFD', () => {
+  for (const path of [
+    'src/module/utils/Network/api-cache.ts',
+    'tests/unit/douyin-danmaku.test.ts',
+    'sample.txt'
+  ]) {
+    assert.equal(hasBrokenText(path, Buffer.from([0x00, 0xEF, 0xBF, 0xBD])), true, path)
+    assert.equal(hasBrokenText(path, Buffer.from('\0正常中文')), false, path)
+  }
+})
+
+test('GIF 二进制数据与含 NUL 的文本分别检查', () => {
+  const bytes = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00, 0xEF, 0xBF, 0xBD])
+  assert.equal(hasBrokenText('resources/image/sample.gif', bytes), false)
+  assert.equal(hasBrokenText('sample.txt', bytes), true)
+})
+
 /**
  * git 的 text 自动检测只看内容里有没有 NUL 字节，本仓这两个真文本文件恰好含 NUL（缓存键拿 \0 当分隔符），
  * 于是也被标成 -text。跳过名单必须把它们摘回来：ripgrep 同样会静默跳过它们，本仓「全仓共 N 处」的统计
@@ -276,31 +424,27 @@ const NUL_BEARING_TEXT_FILES = [
   'tests/unit/douyin-danmaku.test.ts'
 ]
 
-test('全仓没有写坏的中文（U+FFFD 替换符）', () => {
-  // 只列索引会漏掉未暂存的新路径、又会读到已从工作树删除的旧路径；--others 补进未跟踪文件（它单独出现会顶掉默认的 --cached，两个都要写）
-  const records = execFileSync('git', ['ls-files', '--eol', '-z', '--cached', '--others', '--exclude-standard'], { cwd: repositoryRoot })
-    .toString('utf8')
-    .split('\0')
-    .filter(Boolean)
-
-  const tracked = []
-  const binary = new Set()
-  for (const record of records) {
-    const [meta, path] = record.split('\t')
-    tracked.push(path)
-    if (meta.split(/\s+/).some(field => field.endsWith('/-text'))) binary.add(path)
-  }
+test('Git 判为 -text 的非字体图片文件必须登记 NUL 文本例外', () => {
+  const binary = new Set(readGitFiles()
+    .filter(({ meta }) => meta.split(/\s+/).some(field => field.endsWith('/-text')))
+    .map(({ path }) => path))
 
   for (const path of NUL_BEARING_TEXT_FILES) {
     assert.ok(binary.has(path), `${path}: 已不在 git 的 -text 名单里，NUL_BEARING_TEXT_FILES 该更新了`)
   }
 
-  const replacementCharacter = Buffer.from([0xEF, 0xBF, 0xBD])
-  const broken = tracked
-    .filter(path => !binary.has(path) || NUL_BEARING_TEXT_FILES.includes(path))
-    // 索引里的旧路径在工作树已不存在（未暂存的重命名），跳过；内容由新路径那份覆盖
-    .filter(path => existsSync(join(repositoryRoot, path)))
-    .filter(path => readFileSync(join(repositoryRoot, path)).includes(replacementCharacter))
+  assert.deepStrictEqual(
+    [...binary].filter(path => !BINARY_EXTENSIONS.has(extname(path)) && !NUL_BEARING_TEXT_FILES.includes(path)),
+    [],
+    '这些文本文件被 Git 判为 -text，请核实并登记 NUL_BEARING_TEXT_FILES，不能跳过乱码检查'
+  )
+})
+
+test('全仓没有写坏的中文（U+FFFD 替换符）', () => {
+  const broken = readGitFiles()
+    .map(({ path }) => path)
+    .filter(path => !BINARY_EXTENSIONS.has(extname(path)))
+    .filter(path => hasBrokenText(path, readFileSync(join(repositoryRoot, path))))
 
   assert.deepStrictEqual(
     broken,

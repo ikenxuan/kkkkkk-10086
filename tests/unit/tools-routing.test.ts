@@ -5,6 +5,7 @@ import type { getDouyinID } from '../../src/module/platform/douyin/getid'
 import type { GetKuaishouID } from '../../src/module/platform/kuaishou/getid'
 import type { getXiaohongshuID } from '../../src/module/platform/xiaohongshu/getid'
 import { SUPPORTED_PLATFORM_REGISTRY } from '../../src/module/platform/supported-links'
+import { getRuntime as getHotReloadRuntime } from '../../src/module/hot-reload/runtime'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
 
@@ -113,7 +114,22 @@ const createDeferred = <T>(): { promise: Promise<T>, resolve: (value: T) => void
   return { promise, resolve: resolveDeferred }
 }
 
+let restoreRuntime: (() => void) | undefined
+
+beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase
+  }
+  restoreRuntime = () => Object.assign(runtime, previous)
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
+})
+
 afterEach(() => {
+  restoreRuntime?.()
+  restoreRuntime = undefined
   resetPluginContexts()
 })
 

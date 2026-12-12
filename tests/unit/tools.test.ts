@@ -1,4 +1,11 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getRuntime as getHotReloadRuntime } from '@/module/hot-reload/runtime'
+import { currentMediaDirectories, currentRemoveCacheSnapshot } from '@/module/utils/cache/media-scope'
+import * as cacheRuntime from '@/module/utils/cache/runtime'
+import { CacheManager, createCacheLifecycle } from '@/module/utils/cache/workspace'
 
 import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 import { PluginContextDouble, dispatchWithContext, resetPluginContexts } from '../helpers/plugin-context'
@@ -24,6 +31,7 @@ const getXiaohongshuIDMock = vi.hoisted(() => vi.fn<typeof getXiaohongshuID>())
 const xiaohongshuResourcesMock = vi.hoisted(() => vi.fn())
 const recordParseMock = vi.hoisted(() => vi.fn())
 const recordMediaMetricsMock = vi.hoisted(() => vi.fn())
+const reactionStates = vi.hoisted(() => new Map<string, string[]>())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 const getReplyMessageMock = vi.hoisted(() => vi.fn<typeof HostCommon.getReplyMessage>())
 const hasQuoteSignalMock = vi.hoisted(() => vi.fn<typeof HostCommon.hasQuoteSignal>())
@@ -31,6 +39,8 @@ const qrScanMock = vi.hoisted(() => vi.fn<(imageData: Uint8Array) => Promise<str
 const imageFetchMock = vi.hoisted(() => vi.fn<() => Promise<Buffer>>())
 const resolveCardTitleMock = vi.hoisted(() => vi.fn<typeof resolveCardTitle>())
 const readTitleMock = vi.hoisted(() => vi.fn<typeof readBilibiliMiniappTitle>())
+const fetchMusicInfoMock = vi.hoisted(() => vi.fn())
+const uploadRecordMock = vi.hoisted(() => vi.fn())
 
 /**
  * 四个平台解析器实例暴露给统计埋点的 `workType`。
@@ -46,7 +56,7 @@ const workTypeRefs = vi.hoisted(() => ({
 }))
 
 const config = vi.hoisted(() => ({
-  app: { videoTool: true, defaulttool: false, priority: 500 },
+  app: { videoTool: true, defaulttool: false, priority: 500, removeCache: false },
   douyin: { switch: true, douyintool: true, sendHDrecord: false },
   bilibili: { switch: true, bilibilitool: true },
   kuaishou: { switch: true, kuaishoutool: true },
@@ -65,10 +75,31 @@ vi.mock('../../src/module/platform/live/record', () => ({
   recordLiveRoom: recordLiveRoomMock
 }))
 
+vi.mock('../../src/module/utils/host/emoji-reaction', () => ({
+  EmojiReactionManager: class {
+    event: { message_id?: string }
+
+    constructor (event: { message_id?: string }) {
+      this.event = event
+    }
+  }
+}))
+
+vi.mock('../../src/module/utils/parse/parse-reaction-adapter', () => ({
+  createEmojiParseReactionPort: (manager: { event: { message_id?: string } }) => ({
+    setState: (state: string) => {
+      const key = manager.event.message_id || 'unknown'
+      const states = reactionStates.get(key) || []
+      states.push(state)
+      reactionStates.set(key, states)
+    }
+  })
+}))
+
 vi.mock('../../src/module/utils/index', () => ({
   Config: config,
   Common: { getReplyMessage: getReplyMessageMock, hasQuoteSignal: hasQuoteSignalMock },
-  UploadRecord: vi.fn(),
+  UploadRecord: uploadRecordMock,
   wrapWithErrorHandler: (fn: () => unknown) => async () => await fn(),
   downloadVideo: downloadVideoMock,
   baseHeaders: {}
@@ -117,7 +148,9 @@ vi.mock('../../src/module/platform/douyin/index', () => ({
 
 // 任何方法都返回 undefined，与旧的 `getDouyinData: vi.fn()` 同义：这些用例不该走到取数
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
-  douyinFetcher: new Proxy({}, { get: () => vi.fn() }),
+  douyinFetcher: new Proxy({ fetchMusicInfo: fetchMusicInfoMock }, {
+    get: (target, prop) => (prop in target ? target[prop as keyof typeof target] : vi.fn())
+  }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
@@ -185,7 +218,12 @@ const createDeferred = <T>(): Deferred<T> => {
   return { promise, resolve: resolveDeferred }
 }
 
+let restoreRuntime: () => void
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = { admittingNewTasks: runtime.admittingNewTasks, deactivated: runtime.deactivated, switchPhase: runtime.switchPhase }
+  restoreRuntime = () => Object.assign(runtime, previous)
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   vi.useFakeTimers()
   for (const constructor of Object.values(parserConstructors)) vi.mocked(constructor).mockClear()
   getKuaishouIDMock.mockReset()
@@ -222,9 +260,13 @@ beforeEach(() => {
   recordLiveRoomMock.mockResolvedValue(true)
   resolveCardTitleMock.mockReset()
   readTitleMock.mockReset()
+  fetchMusicInfoMock.mockReset()
+  uploadRecordMock.mockReset()
 })
 
 afterEach(() => {
+  restoreRuntime()
+  reactionStates.clear()
   resetPluginContexts()
   vi.useRealTimers()
 })
@@ -345,7 +387,10 @@ describe('kkkTools episode selection state', () => {
     await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
 
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
-    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(expect.objectContaining({ ...BANGUMI, Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...BANGUMI, Episode: '3' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     expect(bilibiliResourcesMock.mock.calls[0]?.[0]).toEqual(BANGUMI)
     expect(bilibiliResourcesMock.mock.calls[1]?.[0]).not.toHaveProperty('outcome')
     expect(getBilibiliIDMock).toHaveBeenCalledTimes(1)
@@ -395,7 +440,10 @@ describe('kkkTools episode selection state', () => {
     // 番剧待选时纯数字就是集号；抖音主页的序号走另一份待选集，不会撞
     await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '2' })).resolves.toBe(true)
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2)
-    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(expect.objectContaining({ Episode: '2' }))
+    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ Episode: '2' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
   })
 
   it('非番剧的B站解析不设上下文', async () => {
@@ -451,7 +499,10 @@ describe('kkkTools episode selection state', () => {
     vi.advanceTimersByTime(100_000)
 
     await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第3集' })).resolves.toBe(true)
-    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(expect.objectContaining({ Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ Episode: '3' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
   })
 
   it('会话 scope 与登记者不符（同群同一人、另一个 Bot 拿到共享结果）：不登记槽', async () => {
@@ -475,7 +526,10 @@ describe('kkkTools episode selection state', () => {
     const click = createButtonEvent('owner', `#kkk选集 ${session.token} 3`)
     await expect(dispatchWithContext(ToolsApp, click)).resolves.toBe(true)
 
-    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...BANGUMI, Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ...BANGUMI, Episode: '3' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     const target = submit.mock.calls.at(-1)?.[0].target
     expect(target?.type).toBe('work-id')
     expect(target?.type === 'work-id' ? target.value.split('|').at(-1) : undefined).toBe('3')
@@ -522,7 +576,10 @@ describe('kkkTools episode selection state', () => {
 
     await expect(dispatchWithContext(ToolsApp, createButtonEvent('owner', `#kkk选集 ${first.token} 3`))).resolves.toBe(true)
 
-    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ Episode: '3' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     expect(getEpisodeSession(first.token, first.scope)).toBeUndefined()
   })
 
@@ -587,7 +644,10 @@ describe('kkkTools episode selection state', () => {
     bilibiliResourcesMock.mockClear()
 
     await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '#第3集' })).resolves.toBe(true)
-    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ Episode: '3' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
   })
 
   it('按钮会话里发起人发新链接：放行，槽与会话都不动，随后点按钮仍选中', async () => {
@@ -601,39 +661,153 @@ describe('kkkTools episode selection state', () => {
     expect(session.ended).toBe(false)
 
     await expect(dispatchWithContext(ToolsApp, createButtonEvent('owner', `#kkk选集 ${session.token} 3`))).resolves.toBe(true)
-    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ Episode: '3' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
   })
+  it.each([
+    { mode: 'text', resultName: 'false', result: false },
+    { mode: 'text', resultName: 'error', result: { error: [new Error('send failed')] } },
+    { mode: 'text', resultName: 'undefined', result: undefined },
+    { mode: 'button', resultName: 'false', result: false },
+    { mode: 'button', resultName: 'error', result: { error: [new Error('send failed')] } },
+    { mode: 'button', resultName: 'undefined', result: undefined }
+  ] as const)('$mode 翻页返回 $resultName：保留旧图、页码、槽和原期限，到期不延长', async ({ mode, result }) => {
+    vi.setSystemTime(1_000)
+    const owner = mode === 'button'
+      ? createButtonEvent('owner', BILIBILI_LINK, { callback: false })
+      : { ...createEvent('owner'), msg: BILIBILI_LINK }
+    const { session, renderPage } = await primeEpisodeSelection(owner, { mode })
+    session.recordMessage(['m1'], Date.now())
+    const previous = session.lastMessage
+    const expiresAt = session.expiresAt
+    const slot = createApp(owner).getContext('kkkSelection')
+    const recordMessage = vi.spyOn(session, 'recordMessage')
+    vi.advanceTimersByTime(30_000)
+
+    const { event: next, recallMsg } = withGroup(mode === 'button'
+      ? createButtonEvent('owner', `#kkk选集 ${session.token} page:2`)
+      : { ...createEvent('owner'), msg: '下一页' })
+    next.reply.mockResolvedValueOnce(result)
+    reactionStates.clear()
+    await expect(dispatchWithContext(ToolsApp, next)).resolves.toBe(true)
+
+    expect(renderPage).toHaveBeenCalledExactlyOnceWith(2)
+    expect(next.reply).toHaveBeenCalledExactlyOnceWith(['poster-2'])
+    expect.soft(recallMsg).not.toHaveBeenCalled()
+    expect.soft(recordMessage).not.toHaveBeenCalled()
+    expect.soft(session.lastMessage).toBe(previous)
+    expect.soft(session.page).toBe(1)
+    expect.soft(session.expiresAt).toBe(expiresAt)
+    expect.soft(createApp(owner).getContext('kkkSelection')).toBe(slot)
+    expect.soft(session.busy).toBe(false)
+    expect.soft([...reactionStates.values()]).toEqual(mode === 'text' ? [['queued', 'processing', 'failed']] : [])
+
+    vi.advanceTimersByTime(expiresAt - Date.now() + 1)
+    expect.soft(getEpisodeSession(session.token, session.scope)).toBeUndefined()
+    expect.soft(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+  })
+
+  it('翻页发送 reject：保留旧图、页码、原期限和槽，记错误并释放 busy', async () => {
+    vi.setSystemTime(1_000)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    const { session, renderPage } = await primeEpisodeSelection(owner)
+    session.recordMessage(['m1'], Date.now())
+    const previous = session.lastMessage
+    const expiresAt = session.expiresAt
+    const slot = createApp(owner).getContext('kkkSelection')
+    const recordMessage = vi.spyOn(session, 'recordMessage')
+    vi.advanceTimersByTime(30_000)
+    const { event: next, recallMsg } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    const error = new Error('send failed')
+    next.reply.mockRejectedValueOnce(error)
+    vi.mocked(logger.error).mockClear()
+
+    await expect(dispatchWithContext(ToolsApp, next)).resolves.toBe(true)
+
+    expect(renderPage).toHaveBeenCalledExactlyOnceWith(2)
+    expect(next.reply).toHaveBeenCalledExactlyOnceWith(['poster-2'])
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith('[选集] 翻页失败', error)
+    expect(recallMsg).not.toHaveBeenCalled()
+    expect(recordMessage).not.toHaveBeenCalled()
+    expect(session.lastMessage).toBe(previous)
+    expect(session.page).toBe(1)
+    expect(session.expiresAt).toBe(expiresAt)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(slot)
+    expect(session.busy).toBe(false)
+  })
+
   it('文字「下一页」：只为第 2 页渲染一次、撤回上一张、发起人的槽续期', async () => {
+    vi.setSystemTime(1_000)
     const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
     const { session, renderPage } = await primeEpisodeSelection(owner)
     session.recordMessage(['m1', 'm2'], Date.now())
-    vi.advanceTimersByTime(100_000)
+    const expiresAt = session.expiresAt
+    vi.advanceTimersByTime(30_000)
 
     const { event: next, recallMsg } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    next.reply.mockResolvedValueOnce({ message_id: 'm3' })
     await expect(dispatchWithContext(ToolsApp, next)).resolves.toBe(true)
 
     expect(renderPage).toHaveBeenCalledExactlyOnceWith(2)
     expect(next.reply).toHaveBeenCalledExactlyOnceWith(['poster-2'])
     expect(recallMsg.mock.calls).toEqual([['m1'], ['m2']])
+    expect(session.lastMessage).toEqual({ ids: ['m3'], sentAt: Date.now() })
     expect(session.page).toBe(2)
+    expect(session.expiresAt).toBe(expiresAt + 30_000)
+    expect(session.busy).toBe(false)
     vi.advanceTimersByTime(100_000)
     expect(createApp(owner).getContext('kkkSelection')).toBe(next)
     expect(getEpisodeSession(session.token, session.scope)).toBe(session)
   })
 
   it('按钮 page:2：只为第 2 页渲染一次、撤回上一张、槽换到这次点击', async () => {
+    vi.setSystemTime(1_000)
     const owner = { ...createButtonEvent('owner', BILIBILI_LINK, { callback: false }), msg: BILIBILI_LINK }
     const { session, renderPage } = await primeEpisodeSelection(owner, { mode: 'button' })
     session.recordMessage(['m1'], Date.now())
+    const expiresAt = session.expiresAt
+    vi.advanceTimersByTime(30_000)
 
     const { event: click, recallMsg } = withGroup(createButtonEvent('owner', `#kkk选集 ${session.token} page:2`))
+    click.reply.mockResolvedValueOnce({ message_id: 'm2' })
     await expect(dispatchWithContext(ToolsApp, click)).resolves.toBe(true)
 
     expect(renderPage).toHaveBeenCalledExactlyOnceWith(2)
     expect(click.reply).toHaveBeenCalledTimes(1)
     expect(recallMsg).toHaveBeenCalledExactlyOnceWith('m1')
+    expect(session.lastMessage).toEqual({ ids: ['m2'], sentAt: Date.now() })
     expect(session.page).toBe(2)
+    expect(session.expiresAt).toBe(expiresAt + 30_000)
+    expect(session.busy).toBe(false)
     expect(createApp(owner).getContext('kkkSelection')).toBe(click)
+  })
+
+  it('翻页返回无 ID 的成功对象：撤旧图、记录空 ID，页码和当前槽续期', async () => {
+    vi.setSystemTime(1_000)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    const { session } = await primeEpisodeSelection(owner)
+    session.recordMessage(['m1'], Date.now())
+    const expiresAt = session.expiresAt
+    vi.advanceTimersByTime(30_000)
+    const { event: next, recallMsg } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    next.reply.mockResolvedValueOnce({})
+    reactionStates.clear()
+
+    await expect(dispatchWithContext(ToolsApp, next)).resolves.toBe(true)
+
+    expect(next.reply).toHaveBeenCalledExactlyOnceWith(['poster-2'])
+    expect(recallMsg).toHaveBeenCalledExactlyOnceWith('m1')
+    expect(session.lastMessage).toEqual({ ids: [], sentAt: 0 })
+    expect([...reactionStates.values()]).toEqual([['queued', 'processing', 'succeeded']])
+    expect(session.page).toBe(2)
+    expect(session.expiresAt).toBe(expiresAt + 30_000)
+    expect(session.busy).toBe(false)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(next)
+    vi.advanceTimersByTime(expiresAt - Date.now() + 1)
+    expect(getEpisodeSession(session.token, session.scope)).toBe(session)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(next)
   })
 
   it('同群两份按钮会话、槽指向 B：在 A 的旧海报上点 page:2 不重登 B 的槽、不续 B 的期', async () => {
@@ -646,11 +820,79 @@ describe('kkkTools episode selection state', () => {
     vi.advanceTimersByTime(10_000)
     const bExpiresAt = b.expiresAt
 
-    await expect(dispatchWithContext(ToolsApp, createButtonEvent('owner', `#kkk选集 ${a.token} page:2`))).resolves.toBe(true)
+    const aExpiresAt = a.expiresAt
+    const click = createButtonEvent('owner', `#kkk选集 ${a.token} page:2`)
+    click.reply.mockResolvedValueOnce({ message_id: 'a-page-2' })
+    await expect(dispatchWithContext(ToolsApp, click)).resolves.toBe(true)
 
     expect(a.page).toBe(2)
+    expect(a.expiresAt).toBe(aExpiresAt + 20_000)
     expect(b.expiresAt).toBe(bExpiresAt)
     expect(createApp(firstLink).getContext('kkkSelection')).toBe(secondLink)
+  })
+
+  it('同群两份按钮会话、槽指向 B：A 翻页失败不撤旧、不提交，也不延长 B 的槽', async () => {
+    vi.setSystemTime(1_000)
+    const firstLink = createButtonEvent('owner', BILIBILI_LINK, { callback: false })
+    const { session: a } = await primeEpisodeSelection(firstLink, { mode: 'button' })
+    a.recordMessage(['m1'], Date.now())
+    const previous = a.lastMessage
+    const aExpiresAt = a.expiresAt
+    const recordMessage = vi.spyOn(a, 'recordMessage')
+    vi.advanceTimersByTime(10_000)
+    const secondLink = createButtonEvent('owner', BILIBILI_LINK, { callback: false })
+    const { session: b } = await primeEpisodeSelection(secondLink, { mode: 'button' })
+    const bExpiresAt = b.expiresAt
+    const slot = createApp(secondLink).getContext('kkkSelection')
+    expect(slot).toBe(secondLink)
+    vi.advanceTimersByTime(20_000)
+
+    const { event: click, recallMsg } = withGroup(createButtonEvent('owner', `#kkk选集 ${a.token} page:2`))
+    click.reply.mockResolvedValueOnce(false)
+    await expect(dispatchWithContext(ToolsApp, click)).resolves.toBe(true)
+
+    expect(click.reply).toHaveBeenCalledExactlyOnceWith(['poster-2'])
+    expect.soft(recallMsg).not.toHaveBeenCalled()
+    expect.soft(recordMessage).not.toHaveBeenCalled()
+    expect.soft(a.lastMessage).toBe(previous)
+    expect.soft(a.page).toBe(1)
+    expect.soft(a.expiresAt).toBe(aExpiresAt)
+    expect.soft(a.busy).toBe(false)
+    expect.soft(b.page).toBe(1)
+    expect.soft(b.expiresAt).toBe(bExpiresAt)
+    expect.soft(createApp(secondLink).getContext('kkkSelection')).toBe(slot)
+
+    vi.advanceTimersByTime(bExpiresAt - Date.now() + 1)
+    expect.soft(getEpisodeSession(a.token, a.scope)).toBeUndefined()
+    expect.soft(getEpisodeSession(b.token, b.scope)).toBeUndefined()
+    expect.soft(createApp(secondLink).getContext('kkkSelection')).toBeUndefined()
+  })
+
+  it('翻页发送成功但撤回 reject：继续撤下一条，仍提交新图、页码和续期', async () => {
+    vi.setSystemTime(1_000)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    const { session } = await primeEpisodeSelection(owner)
+    session.recordMessage(['m1', 'm2'], Date.now())
+    const expiresAt = session.expiresAt
+    vi.advanceTimersByTime(30_000)
+    const { event: next, recallMsg } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    const error = new Error('recall failed')
+    next.reply.mockResolvedValueOnce({ message_id: 'm3' })
+    recallMsg.mockRejectedValueOnce(error)
+    vi.mocked(logger.debug).mockClear()
+
+    await expect(dispatchWithContext(ToolsApp, next)).resolves.toBe(true)
+
+    expect(next.reply).toHaveBeenCalledExactlyOnceWith(['poster-2'])
+    expect(recallMsg).toHaveBeenCalledTimes(2)
+    expect(recallMsg).toHaveBeenNthCalledWith(1, 'm1')
+    expect(recallMsg).toHaveBeenNthCalledWith(2, 'm2')
+    expect(logger.debug).toHaveBeenCalledExactlyOnceWith('[选集] 撤回上一张海报失败: Error: recall failed')
+    expect(session.lastMessage).toEqual({ ids: ['m3'], sentAt: Date.now() })
+    expect(session.page).toBe(2)
+    expect(session.expiresAt).toBe(expiresAt + 30_000)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(next)
+    expect(session.busy).toBe(false)
   })
 
   it('撤回决策线：上一张发出 110 001 ms 不撤回，110 000 ms 撤回', async () => {
@@ -659,12 +901,14 @@ describe('kkkTools episode selection state', () => {
     session.recordMessage(['late'], Date.now())
     vi.advanceTimersByTime(110_001)
     const { event: first, recallMsg: lateRecall } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    first.reply.mockResolvedValueOnce({ message_id: 'page-2' })
     await dispatchWithContext(ToolsApp, first)
     expect(lateRecall).not.toHaveBeenCalled()
 
     session.recordMessage(['onTime'], Date.now())
     vi.advanceTimersByTime(110_000)
     const { event: second, recallMsg: onTimeRecall } = withGroup({ ...createEvent('owner'), msg: '上一页' })
+    second.reply.mockResolvedValueOnce({ message_id: 'page-1' })
     await dispatchWithContext(ToolsApp, second)
     expect(onTimeRecall).toHaveBeenCalledExactlyOnceWith('onTime')
   })
@@ -698,15 +942,25 @@ describe('kkkTools episode selection state', () => {
       return await gate.promise
     })
 
-    const flipping = dispatchWithContext(ToolsApp, withGroup({ ...createEvent('owner'), msg: '下一页' }).event)
-    await called.promise
-    expect(session.busy).toBe(true)
-    await expect(dispatchWithContext(ToolsApp, withGroup({ ...createEvent('owner'), msg: '下一页' }).event)).resolves.toBe(true)
-    gate.resolve(['poster-2'])
-    await expect(flipping).resolves.toBe(true)
+    const { event: next } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    next.reply.mockResolvedValueOnce({ message_id: 'page-2' })
+    const flipping = dispatchWithContext(ToolsApp, next)
+    try {
+      await Promise.race([called.promise, flipping])
+      expect(session.busy).toBe(true)
+      await expect(dispatchWithContext(ToolsApp, withGroup({ ...createEvent('owner'), msg: '下一页' }).event)).resolves.toBe(true)
+      gate.resolve(['poster-2'])
+      await expect(flipping).resolves.toBe(true)
 
-    expect(renderPage).toHaveBeenCalledTimes(1)
-    expect(session.page).toBe(2)
+      expect(renderPage).toHaveBeenCalledTimes(1)
+      expect(session.page).toBe(2)
+    } finally {
+      called.resolve()
+      gate.resolve(['poster-2'])
+      await flipping
+      renderPage.mockReset()
+      next.reply.mockReset()
+    }
   })
 
   it('翻页等待期间会话被选掉：页码不变、不续期', async () => {
@@ -719,26 +973,105 @@ describe('kkkTools episode selection state', () => {
       return await gate.promise
     })
 
-    const flipping = dispatchWithContext(ToolsApp, withGroup({ ...createEvent('owner'), msg: '下一页' }).event)
-    await called.promise
-    await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第3集' })).resolves.toBe(true)
-    gate.resolve(['poster-2'])
-    await expect(flipping).resolves.toBe(true)
+    const { event: next } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    next.reply.mockResolvedValueOnce({ message_id: 'page-2' })
+    const flipping = dispatchWithContext(ToolsApp, next)
+    try {
+      await Promise.race([called.promise, flipping])
+      expect(renderPage).toHaveBeenCalledExactlyOnceWith(2)
+      expect(next.reply).not.toHaveBeenCalled()
+      await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第3集' })).resolves.toBe(true)
+      gate.resolve(['poster-2'])
+      await expect(flipping).resolves.toBe(true)
 
-    expect(session.page).toBe(1)
-    expect(session.posters.size).toBe(0)
-    expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+      expect(session.page).toBe(1)
+      expect(session.posters.size).toBe(0)
+      expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+    } finally {
+      called.resolve()
+      gate.resolve(['poster-2'])
+      await flipping
+      renderPage.mockReset()
+      next.reply.mockReset()
+    }
+  })
+
+  it.each([
+    { resultName: '成功', result: { message_id: 'm2' }, recalls: 1 },
+    { resultName: '失败', result: false, recalls: 0 }
+  ])('reply 等待期间会话被选掉，随后发送$resultName：不提交、不续期、不重登', async ({ result, recalls }) => {
+    vi.setSystemTime(1_000)
+    const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
+    const { session, renderPage } = await primeEpisodeSelection(owner)
+    session.recordMessage(['m1'], Date.now())
+    const previous = session.lastMessage
+    const expiresAt = session.expiresAt
+    const recordMessage = vi.spyOn(session, 'recordMessage')
+    vi.advanceTimersByTime(30_000)
+    const { event: next, recallMsg } = withGroup({ ...createEvent('owner'), msg: '下一页' })
+    const called = createDeferred<void>()
+    const gate = createDeferred<unknown>()
+    next.reply.mockImplementationOnce(async () => {
+      called.resolve()
+      return await gate.promise
+    })
+
+    const flipping = dispatchWithContext(ToolsApp, next)
+    try {
+      await Promise.race([called.promise, flipping])
+      expect(next.reply).toHaveBeenCalledExactlyOnceWith(['poster-2'])
+      expect(renderPage).toHaveBeenCalledExactlyOnceWith(2)
+      expect(session.busy).toBe(true)
+      expect(recallMsg).not.toHaveBeenCalled()
+      await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '第3集' })).resolves.toBe(true)
+      expect(session.ended).toBe(true)
+      expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+      expect(recallMsg).not.toHaveBeenCalled()
+
+      gate.resolve(result)
+      await expect(flipping).resolves.toBe(true)
+
+      expect.soft(recallMsg).toHaveBeenCalledTimes(recalls)
+      if (recalls) expect(recallMsg).toHaveBeenCalledExactlyOnceWith('m1')
+      expect.soft(recordMessage).not.toHaveBeenCalled()
+      expect.soft(session.lastMessage).toBe(previous)
+      expect.soft(session.page).toBe(1)
+      expect.soft(session.expiresAt).toBe(expiresAt)
+      expect.soft(session.busy).toBe(false)
+      expect.soft(getEpisodeSession(session.token, session.scope)).toBeUndefined()
+      expect.soft(createApp(owner).getContext('kkkSelection')).toBeUndefined()
+    } finally {
+      called.resolve()
+      gate.resolve(result)
+      await flipping
+      next.reply.mockReset()
+    }
   })
 
   it('翻页时渲染抛错：记一条 error、busy 复位、吞掉消息', async () => {
+    vi.setSystemTime(1_000)
     const owner = { ...createEvent('owner'), msg: BILIBILI_LINK }
     const { session, renderPage } = await primeEpisodeSelection(owner)
+    session.recordMessage(['m1'], Date.now())
+    const previous = session.lastMessage
+    const expiresAt = session.expiresAt
+    const slot = createApp(owner).getContext('kkkSelection')
+    const recordMessage = vi.spyOn(session, 'recordMessage')
+    vi.advanceTimersByTime(30_000)
+    const { event: next, recallMsg } = withGroup({ ...createEvent('owner'), msg: '下一页' })
     renderPage.mockRejectedValueOnce(new Error('截图失败'))
     vi.mocked(logger.error).mockClear()
 
-    await expect(dispatchWithContext(ToolsApp, withGroup({ ...createEvent('owner'), msg: '下一页' }).event)).resolves.toBe(true)
+    await expect(dispatchWithContext(ToolsApp, next)).resolves.toBe(true)
 
     expect(vi.mocked(logger.error).mock.calls.filter(call => call[0] === '[选集] 翻页失败')).toHaveLength(1)
+    expect(renderPage).toHaveBeenCalledExactlyOnceWith(2)
+    expect(next.reply).not.toHaveBeenCalled()
+    expect(recallMsg).not.toHaveBeenCalled()
+    expect(recordMessage).not.toHaveBeenCalled()
+    expect(session.lastMessage).toBe(previous)
+    expect(session.expiresAt).toBe(expiresAt)
+    expect(createApp(owner).getContext('kkkSelection')).toBe(slot)
     expect(session.busy).toBe(false)
     expect(session.page).toBe(1)
   })
@@ -780,7 +1113,10 @@ describe('kkkTools episode selection state', () => {
     await expect(dispatchWithContext(ToolsApp, stranger)).resolves.toBeUndefined()
     await expect(dispatchWithContext(ToolsApp, createButtonEvent('owner', `#kkk选集 ${session.token} 3`, { callback: false }))).resolves.toBe(true)
 
-    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ Episode: '3' }))
+    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ Episode: '3' }),
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
   })
 
   it('点到没登记番剧来源的会话：吞掉、记一条 debug、不解析', async () => {
@@ -815,12 +1151,18 @@ describe('kkkTools episode selection state', () => {
     const first = createButtonEvent('owner', `#kkk选集 ${labelled.token} 3`)
     await expect(dispatchWithContext(ToolsApp, first)).resolves.toBe(true)
     expect(first.reply).toHaveBeenCalledWith('收到请求，第3集\n第 3 集 标题\n正在解析中')
-    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: 'aweme-3' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith(
+      { type: 'one_work', aweme_id: 'aweme-3' },
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
 
     const second = createButtonEvent('owner', `#kkk选集 ${bare.token} 2`)
     await expect(dispatchWithContext(ToolsApp, second)).resolves.toBe(true)
     expect(second.reply).toHaveBeenCalledWith('收到请求，第2集\n合集标题\n正在解析中')
-    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: 'aweme-2' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith(
+      { type: 'one_work', aweme_id: 'aweme-2' },
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     expect(bilibiliResourcesMock).toHaveBeenCalledTimes(1)
   })
 
@@ -840,7 +1182,10 @@ describe('kkkTools episode selection state', () => {
     const pick = { ...createEvent('owner'), msg: '第3集' }
     await expect(dispatchWithContext(ToolsApp, pick)).resolves.toBe(true)
     expect(pick.reply).toHaveBeenCalledWith('收到请求，第3集\n测试合集\n正在解析中')
-    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith(
+      { type: 'one_work', aweme_id: '1003' },
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     expect(recordParseMock).toHaveBeenCalledTimes(1)
   })
 
@@ -866,7 +1211,10 @@ describe('kkkTools episode selection state', () => {
 
     await expect(dispatchWithContext(ToolsApp, createButtonEvent('owner', `#kkk选集 ${session.token} 3`))).resolves.toBe(true)
 
-    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith(
+      { type: 'one_work', aweme_id: '1003' },
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     expect(vi.mocked(parserConstructors.douyin).mock.calls.map(call => call[2]?.forceBurnDanmaku)).toEqual(expected)
   })
 
@@ -946,7 +1294,10 @@ describe('kkkTools douyin work selection', () => {
 
     await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '#2' })).resolves.toBe(true)
 
-    expect(douyinResourcesMock).toHaveBeenCalledWith({ type: 'one_work', aweme_id: '222' })
+    expect(douyinResourcesMock).toHaveBeenCalledWith(
+      { type: 'one_work', aweme_id: '222' },
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     expect(createApp(owner).getContext('kkkSelection')).toBeUndefined()
   })
 
@@ -983,7 +1334,10 @@ describe('kkkTools douyin work selection', () => {
 
     await expect(dispatchWithContext(ToolsApp, { ...createEvent('owner'), msg: '#2' })).resolves.toBe(true)
 
-    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '222' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith(
+      { type: 'one_work', aweme_id: '222' },
+      { signal: expect.any(AbortSignal), registerDeadline: expect.any(Function) }
+    )
     expect(vi.mocked(parserConstructors.douyin).mock.calls.map(call => call[2]?.forceBurnDanmaku)).toEqual(expected)
   })
 })
@@ -1198,7 +1552,7 @@ describe('kkkTools 解析统计埋点', () => {
     await new ToolsApp()._douyin(event)
 
     expect(getDouyinIDMock).toHaveBeenCalledExactlyOnceWith(DOUYIN_WORK_LINK)
-    expect(douyinResourcesMock).toHaveBeenCalledExactlyOnceWith({ type: 'one_work', aweme_id: '7112233445566778899' })
+    expect(douyinResourcesMock).toHaveBeenCalledExactlyOnceWith({ type: 'one_work', aweme_id: '7112233445566778899' }, undefined)
     expect(recordParseMock).toHaveBeenCalledExactlyOnceWith(
       'group-1', 'user-getid-time', 'douyin', { workType: undefined, durationMs: 1000 }
     )
@@ -1694,5 +2048,190 @@ describe('kkkTools B站卡片兜底', () => {
 
     expect(getBilibiliIDMock).toHaveBeenCalledExactlyOnceWith(videoUrl('BV1xx411c7mZ'))
     expect(resolveCardTitleMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('CE06 独立 BGM 媒体作用域与准入', () => {
+  interface TrackedWorkspace {
+    path: string
+    readonly released: boolean
+    releaseSettled: Promise<void>
+  }
+
+  const validMusicPayload = {
+    data: {
+      music_info: {
+        title: '测试BGM',
+        play_url: { uri: 'https://example.com/bgm.mp3' }
+      }
+    }
+  }
+
+  let tempRoot = ''
+  let manager: CacheManager
+  let getCacheManagerSpy: { mockRestore: () => void } | undefined
+  let trackedWorkspaces: TrackedWorkspace[] = []
+
+  beforeEach(async () => {
+    vi.useRealTimers()
+    vi.mocked(globalThis.logger.error).mockClear()
+    config.app.removeCache = false
+    trackedWorkspaces = []
+    tempRoot = await mkdtemp(join(tmpdir(), 'kkk-tools-ce06-'))
+    manager = new CacheManager({
+      htmlRoot: join(tempRoot, 'html'),
+      mediaRoot: join(tempRoot, 'media'),
+      lifecycle: createCacheLifecycle(),
+      generation: getHotReloadRuntime().generation,
+      policy: { mediaTtlMs: 0, minAgeMs: 0 }
+    })
+    const originalCreateWorkspace = manager.createWorkspace.bind(manager)
+    vi.spyOn(manager, 'createWorkspace').mockImplementation(async kind => {
+      const workspace = await originalCreateWorkspace(kind)
+      const originalRelease = workspace.release
+      let released = false
+      let resolveSettled!: () => void
+      const releaseSettled = new Promise<void>(resolve => {
+        resolveSettled = resolve
+      })
+      trackedWorkspaces.push({
+        path: workspace.path,
+        get released () { return released },
+        releaseSettled
+      })
+      return {
+        ...workspace,
+        release: async (retainMs?: number) => {
+          released = true
+          try {
+            await originalRelease(retainMs)
+          } finally {
+            resolveSettled()
+          }
+        }
+      }
+    })
+    getCacheManagerSpy = vi.spyOn(cacheRuntime, 'getCacheManager').mockReturnValue(manager)
+  })
+
+  afterEach(async () => {
+    await Promise.allSettled(trackedWorkspaces.map(item => item.releaseSettled))
+    await manager.close()
+    getCacheManagerSpy?.mockRestore()
+    config.app.removeCache = false
+    if (tempRoot) await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  it('CE06-T01 removeCache=true 覆盖 fetchMusicInfo、UploadRecord 与外层 e.reply(record)，返回后才释放且中途改配置不影响在途快照', async () => {
+    config.app.removeCache = true
+    const recordSegment = { type: 'record', file: 'protobuf://ce06-bgm' }
+    const observedDirs: Array<string | undefined> = []
+    const observedSnapshots: Array<boolean | undefined> = []
+    const releasedStates: boolean[] = []
+
+    fetchMusicInfoMock.mockImplementation(async () => {
+      observedDirs.push(currentMediaDirectories()?.video)
+      observedSnapshots.push(currentRemoveCacheSnapshot())
+      releasedStates.push(trackedWorkspaces[0]?.released ?? true)
+      config.app.removeCache = false
+      return validMusicPayload
+    })
+
+    uploadRecordMock.mockImplementation(async () => {
+      observedDirs.push(currentMediaDirectories()?.video)
+      observedSnapshots.push(currentRemoveCacheSnapshot())
+      releasedStates.push(trackedWorkspaces[0]?.released ?? true)
+      return recordSegment
+    })
+
+    const event = { ...createEvent('ce06-bgm-on'), msg: '#BGM7123456789' }
+    event.reply.mockImplementation(async (payload: unknown) => {
+      if (payload === recordSegment) {
+        observedDirs.push(currentMediaDirectories()?.video)
+        observedSnapshots.push(currentRemoveCacheSnapshot())
+        releasedStates.push(trackedWorkspaces[0]?.released ?? true)
+      }
+      return { message_id: 'msg-bgm-1' }
+    })
+
+    await expect(createApp(event).uploadRecord(event)).resolves.toBe(true)
+
+    expect(manager.createWorkspace).toHaveBeenCalledExactlyOnceWith('media')
+    expect(observedDirs).toHaveLength(3)
+    const managedVideoDir = observedDirs[0]
+    expect(managedVideoDir).toBeTruthy()
+    expect(managedVideoDir?.startsWith(join(tempRoot, 'media'))).toBe(true)
+    expect(observedDirs).toEqual([managedVideoDir, managedVideoDir, managedVideoDir])
+    expect(observedSnapshots).toEqual([true, true, true])
+    expect(releasedStates).toEqual([false, false, false])
+
+    await trackedWorkspaces[0]!.releaseSettled
+    expect(trackedWorkspaces[0]?.released).toBe(true)
+  })
+
+  it('CE06-T01b removeCache=false 下 currentMediaDirectories() 为 undefined 且不调用 createWorkspace', async () => {
+    config.app.removeCache = false
+    const recordSegment = { type: 'record', file: 'protobuf://ce06-bgm-off' }
+    const observedDirs: Array<string | undefined> = []
+    const observedSnapshots: Array<boolean | undefined> = []
+
+    fetchMusicInfoMock.mockImplementation(async () => {
+      observedDirs.push(currentMediaDirectories()?.video)
+      observedSnapshots.push(currentRemoveCacheSnapshot())
+      return validMusicPayload
+    })
+    uploadRecordMock.mockImplementation(async () => {
+      observedDirs.push(currentMediaDirectories()?.video)
+      observedSnapshots.push(currentRemoveCacheSnapshot())
+      return recordSegment
+    })
+
+    const event = { ...createEvent('ce06-bgm-off'), msg: '#BGM7123456789' }
+    event.reply.mockImplementation(async (payload: unknown) => {
+      if (payload === recordSegment) {
+        observedDirs.push(currentMediaDirectories()?.video)
+        observedSnapshots.push(currentRemoveCacheSnapshot())
+      }
+      return { message_id: 'msg-bgm-2' }
+    })
+
+    await expect(createApp(event).uploadRecord(event)).resolves.toBe(true)
+
+    expect(manager.createWorkspace).not.toHaveBeenCalled()
+    expect(observedDirs).toEqual([undefined, undefined, undefined])
+    expect(observedSnapshots).toEqual([false, false, false])
+  })
+
+  it('CE06-T02 准入关闭时有效 #BGM 静默返回 false 且零业务调用；无效 #BGM 在进 scope 前回复未找到有效的音乐ID', async () => {
+    config.app.removeCache = true
+    getHotReloadRuntime().admittingNewTasks = false
+
+    const validEvent = { ...createEvent('ce06-bgm-closed'), msg: '#BGM7123456789' }
+    await expect(createApp(validEvent).uploadRecord(validEvent)).resolves.toBe(false)
+
+    expect(fetchMusicInfoMock).not.toHaveBeenCalled()
+    expect(uploadRecordMock).not.toHaveBeenCalled()
+    expect(manager.createWorkspace).not.toHaveBeenCalled()
+    expect(validEvent.reply).not.toHaveBeenCalled()
+    expect(globalThis.logger.error).not.toHaveBeenCalled()
+
+    const invalidEvent = { ...createEvent('ce06-bgm-invalid'), msg: '#BGM' }
+    await expect(createApp(invalidEvent).uploadRecord(invalidEvent)).resolves.toBe(false)
+
+    expect(invalidEvent.reply).toHaveBeenCalledExactlyOnceWith('未找到有效的音乐ID')
+    expect(manager.createWorkspace).not.toHaveBeenCalled()
+    expect(fetchMusicInfoMock).not.toHaveBeenCalled()
+    expect(uploadRecordMock).not.toHaveBeenCalled()
+  })
+
+  it('CE06-T02b 准入开启时普通业务异常仍打错误日志并回复处理音乐时发生错误', async () => {
+    config.app.removeCache = true
+    fetchMusicInfoMock.mockRejectedValueOnce(new Error('network boom'))
+
+    const event = { ...createEvent('ce06-bgm-err'), msg: '#BGM7123456789' }
+    await expect(createApp(event).uploadRecord(event)).resolves.toBe(false)
+
+    expect(globalThis.logger.error).toHaveBeenCalledTimes(1)
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('处理音乐时发生错误，请稍后重试')
   })
 })

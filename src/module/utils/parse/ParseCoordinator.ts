@@ -1,5 +1,7 @@
 import { MAX_MEDIA_TASK_TIMEOUT_MS } from './media-tasks'
 import { withDownloadBucket } from '@/module/utils/Network/DownloadBudget'
+import { withMediaTaskScope } from '@/module/utils/cache/media-scope'
+import Config from '@/module/utils/config/Config'
 import {
   isParseSucceeded,
   isParseUnresolved,
@@ -8,6 +10,7 @@ import {
 } from './parse-outcome'
 import {
   ParseScheduler,
+  PARSE_DISPATCH_HEADROOM_MS,
   type ParseSchedulerSnapshot,
   type ParseTask
 } from './ParseScheduler'
@@ -45,12 +48,9 @@ export interface ParseReactionPort {
 
 export interface ParseCoordinatorOptions {
   concurrency?: number | (() => number)
-  /** 整次解析的硬预算，默认 {@link DEFAULT_PARSE_TIMEOUT_MS}；这是最外层守卫，传得比 MAX_MEDIA_TASK_TIMEOUT_MS 小等于作废内层预算。 */
+  /** 显式传入时为整次解析的应计预算，不接受工作量扩展；省略时从 {@link DEFAULT_PARSE_TIMEOUT_MS} 起算并允许一次工作量登记。 */
   timeoutMs?: number
 }
-
-// 下载支线可合法跑满 MAX_MEDIA_TASK_TIMEOUT_MS，之后还有上传/发送/清理；这只是余量不是第二个业务预算，留太多会让死掉的解析长期占并发位
-const PARSE_DISPATCH_HEADROOM_MS = 120_000
 
 // 不变量：外层守卫必须严格晚于内层最重支线放弃，否则表情先翻 ERROR 而视频随后照发、指纹提前摘除、并发提前释放。只允许写成「内层上限 + 收尾余量」，要调就调 PARSE_DISPATCH_HEADROOM_MS，不要换成字面量
 export const DEFAULT_PARSE_TIMEOUT_MS = MAX_MEDIA_TASK_TIMEOUT_MS + PARSE_DISPATCH_HEADROOM_MS
@@ -140,7 +140,8 @@ export class ParseCoordinator {
     this.scheduler = new ParseScheduler({
       concurrency: options.concurrency,
       // 不把 undefined 传下去：ParseScheduler 会退到 guard 的 60s，那是单次网络请求的尺度
-      timeoutMs: options.timeoutMs ?? DEFAULT_PARSE_TIMEOUT_MS
+      timeoutMs: options.timeoutMs ?? DEFAULT_PARSE_TIMEOUT_MS,
+      allowDeadlineRegistration: options.timeoutMs === undefined
     })
   }
 
@@ -150,24 +151,40 @@ export class ParseCoordinator {
     reaction?: ParseReactionPort
   ): Promise<T> {
     const fingerprint = createParseFingerprint(identity)
+    let accepted = false
 
     // withDownloadBucket 必须套在任务闭包里面：run() 在任务真正开始时进入，排队后启动的任务才继承得到桶上下文；两层闭包都要把 signal 接住往里递，'queued' 只能走 onEnqueue，去重命中的一方进不来所以不会重复发
-    return this.scheduler.submit(fingerprint, async signal => await withDownloadBucket(identity.platform, async () => {
-      notifyReaction(reaction, 'processing')
+    const execution = this.scheduler.submit(fingerprint, async (signal, registerDeadline) => {
+      signal.throwIfAborted()
+      const removeCache = Boolean(Config.app.removeCache)
+      return await withMediaTaskScope({ removeCache }, () => withDownloadBucket(identity.platform, async () => {
+        // 工作区异步分配仍消耗原预算，交付后取消的任务不能开工。
+        signal.throwIfAborted()
+        notifyReaction(reaction, 'processing')
 
-      try {
-        const result = await task(signal)
+        const result = await task(signal, registerDeadline)
         if (isParseUnresolved(result)) throw new ParseUnresolvedSignal(result)
         if (!isParseSucceeded(result)) {
           throw new TypeError('parse task must return an explicit parse outcome')
         }
-        notifyReaction(reaction, 'succeeded')
         return result.value as T
-      } catch (error) {
-        notifyReaction(reaction, 'failed')
-        throw error
-      }
-    }), identity.owner, () => notifyReaction(reaction, 'queued'))
+      }))
+    }, identity.owner, () => {
+      accepted = true
+      notifyReaction(reaction, 'queued')
+    })
+    if (accepted) {
+      execution.then(
+        () => notifyReaction(reaction, 'succeeded'),
+        () => notifyReaction(reaction, 'failed')
+      )
+    }
+    return execution
+  }
+
+  submitMedia<T> (platform: string, workKey: string, owner: string, task: () => Promise<T>): Promise<T> {
+    const bucket = normalizePlatform(platform)
+    return this.scheduler.submitMedia(requiredText(workKey, 'media work key'), () => withDownloadBucket(bucket, task), owner)
   }
 
   getSnapshot (): ParseSchedulerSnapshot {
@@ -175,7 +192,26 @@ export class ParseCoordinator {
   }
 }
 
-// 协调器实例归 apps/tools.ts 所有，runtime-report 不能反向引 apps 层（成环且触发命令注册），所以由 tools.ts 主动登记。
+interface SharedParseCoordinator {
+  concurrency: () => number
+  coordinator?: ParseCoordinator
+}
+
+// 准入账本与配置读取口跨代保留，旧任务查实例不能重新绑定旧 Config。
+const SHARED_COORDINATOR_KEY = Symbol.for('kkkkkk-10086.parse.coordinator')
+const globalStore = globalThis as typeof globalThis & { [SHARED_COORDINATOR_KEY]?: SharedParseCoordinator }
+const shared = globalStore[SHARED_COORDINATOR_KEY] ??= { concurrency: () => 2 }
+
+export const bindSharedParseConcurrency = (readConcurrency: () => number): void => {
+  shared.concurrency = readConcurrency
+}
+
+export const getSharedParseCoordinator = (): ParseCoordinator => {
+  shared.coordinator ??= new ParseCoordinator({ concurrency: () => shared.concurrency() })
+  return shared.coordinator
+}
+
+// 协调器的诊断登记归 apps/tools.ts 所有，runtime-report 不能反向引 apps 层（成环且触发命令注册），所以由 tools.ts 主动登记。
 let activeCoordinator: ParseCoordinator | undefined
 
 export const setActiveParseCoordinator = (coordinator: ParseCoordinator | undefined): void => {

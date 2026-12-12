@@ -2,8 +2,8 @@
  * B站「图文动态」(`bilibili/dynamic/DYNAMIC_TYPE_DRAW`) 的开发面板 mock。
  *
  * 值照抄 src/module/platform/bilibili/parse/dynamic-parse.ts 图文分支的产物：计数走 `Common.count`
- * （过万才变 `x.x万`，否则是裸数字串），`imageLayout` 生产恒传 `'auto'`，由模板按图片张数挑布局
- * （≤4 竖排、5-8 瀑布流、≥9 九宫格），所以两个条目靠张数分别覆盖竖排与九宫格。
+ * （过万才变 `x.x万`，否则是裸数字串），`imageLayout` 读取用户配置，默认 `'auto'`。
+ * 自动布局按图片张数选择（≤4 竖排、5-8 瀑布流、≥9 九宫格），两个条目分别覆盖竖排与九宫格。
  */
 import { mockAvatar, mockImage } from '../../../_mock/media'
 import type { BilibiliDynamicData } from './components/types'

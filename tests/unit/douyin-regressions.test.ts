@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import type { DouyinIdData, getDouyinID } from '../../src/module/platform/douyin/getid'
 import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 
@@ -147,6 +148,9 @@ vi.mock('../../src/module/db/index', () => ({
     shouldFilter: shouldFilterMock,
     getLiveStatus: vi.fn(),
     updateLiveStatus: vi.fn(),
+    prepareLivePushTargets: vi.fn(async (_secUid: string, targets: { groupId: string; botId: string }[]) => targets),
+    completeLivePushTarget: vi.fn(),
+    clearLivePushCycle: vi.fn(),
     hasHistory: vi.fn(async () => false),
     isAwemePushed: vi.fn(async () => false),
     getGroupSubscriptions: getGroupSubscriptionsMock,
@@ -183,7 +187,20 @@ const { DouYinpush } = await import('../../src/module/platform/douyin/push/push'
 const { fetchContentList, buildLivePushItem } = await import('../../src/module/platform/douyin/push/fetch')
 const { DouyinPushPreview } = await import('../../src/module/platform/douyin/push/push-preview')
 
+let restoreRuntime: () => void
+
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   configMock.app.parseTip = true
   configMock.douyin.douyinTip = []
   configMock.douyin.sendContent = []
@@ -207,6 +224,10 @@ beforeEach(() => {
   getDouyinIdMock.mockImplementation(async () => parseSucceeded({ type: 'one_work', is_mp4: true }))
   guardedDouyinDataMock.mockReset()
   guardedDouyinDataMock.mockResolvedValue({})
+})
+
+afterEach(() => {
+  restoreRuntime()
 })
 
 describe('Douyin migration regressions', () => {
@@ -833,7 +854,7 @@ describe('Douyin migration regressions', () => {
         }
       } as never,
       { remark: 'author' } as never,
-      []
+      [{ groupId: 'group-1', botId: 'bot-1' }]
     )
 
     expect(result?.Detail_Data.live_data).toBe(liveData)

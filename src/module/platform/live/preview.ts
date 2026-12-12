@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { Common, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
+import { Common, getSharedParseCoordinator, sanitizeFilenameSegment, uploadFile, withVideoSend } from '@/module/utils/index'
 import { recordLiveStream } from '@/module/utils/media/ffmpeg'
 import { fromMilliseconds, reportMedia } from '@/module/utils/statistics/media-metrics'
 import { getLivePreviewDB } from '@/module/db/index'
@@ -9,8 +9,13 @@ import type { BaseEvent } from '@/module/utils/primitives/types'
 import type { LivePreviewRow } from '@/types/database'
 import type { MessageEvent } from '@/types/message'
 import type { LiveRecordPlatform } from '@/module/platform/common/types'
-import { registerDisposer } from '@/module/hot-reload/index'
+import { isNewTaskAdmitted, registerDisposer } from '@/module/hot-reload/index'
+import Config from '@/module/utils/config/Config'
+import { withMediaTaskScope } from '@/module/utils/cache/media-scope'
+import { getMediaScopeStorage } from '@/module/utils/cache/runtime'
+import { getErrorCode } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 
 /**
@@ -41,6 +46,9 @@ const PREVIEW_BILIBILI_QN = 250
  * 早先排上的那些人已经等了更久，把他们挤掉更亏。
  */
 const MAX_QUEUE_DEPTH = 20
+const MAX_BATCH_SIZE = 100
+const MAX_IDENTITIES = 2000
+const CAPACITY_REPLY = '直播预览待处理人数已达上限，本次未加入，请稍后再试。'
 
 /**
  * 预览路径要读的事件字段。
@@ -50,18 +58,35 @@ const MAX_QUEUE_DEPTH = 20
  */
 type LivePreviewEvent = BaseEvent & Pick<MessageEvent, 'self_id' | 'group_id' | 'user_id'>
 
+interface PreviewMember {
+  id?: number
+  event?: LivePreviewEvent
+  job?: PreviewJob
+  result: Promise<void>
+}
+
+interface PreviewRecovery {
+  maxId: number | null
+  afterId: number
+  hasMore: boolean
+  filling: Promise<number> | null
+}
+
 /** 队列里的一项：一个房间一项，订阅者可以有多个 */
 interface PreviewJob {
+  jobId: string
   platform: LiveRecordPlatform
   roomKey: string
   roomUrl: string
   /**
-   * 运行期的订阅者：事件对象直接留着，录完 `e.reply` 就发出去了。
+   * 按完整身份认领订阅者，运行期保留首次事件。
    *
-   * 重启后恢复的那些项这里是空的 —— `e` 序列化不了，那条路走
+   * 重启后恢复的成员没有事件 —— `e` 序列化不了，那条路走
    * `Bot[selfId].pickGroup/pickFriend`（见 {@link deliverToRow}）。
    */
-  events: LivePreviewEvent[]
+  members: Map<string, PreviewMember>
+  accepting: boolean
+  releaseFailed: boolean
   /**
    * 这一项的落盘写入链。
    *
@@ -75,6 +100,10 @@ interface PreviewJob {
 
 /** roomKey -> 待处理项。Map 同时充当去重表：同一个房间只会有一项 */
 const queue = new Map<string, PreviewJob>()
+const identities = new Map<string, PreviewMember>()
+let operations: Promise<void> = Promise.resolve()
+let pageSlots = 0
+let recovery: PreviewRecovery | null = null
 
 /**
  * 正在录的那一项。
@@ -131,11 +160,67 @@ const readSession = (e: LivePreviewEvent): {
   return undefined
 }
 
+const identityKey = (roomKey: string, session: Pick<LivePreviewRow, 'selfId' | 'sessionType' | 'sessionId'>): string =>
+  JSON.stringify([roomKey, session.selfId, session.sessionType, session.sessionId])
+
+const withLedger = <T>(operation: () => Promise<T>): Promise<T> => {
+  const result = operations.then(operation)
+  operations = result.then(() => undefined, () => undefined)
+  return result
+}
+
+const requireLedger = async () => {
+  const db = await getLivePreviewDB()
+  if (!db) throw new Error('[直播预览] 落盘账本不可用')
+  return db
+}
+
+const replyCapacityLimit = async (e: LivePreviewEvent): Promise<void> => {
+  if (!wasMessageSent(await e.reply?.(CAPACITY_REPLY))) kkkLogger.debug('[直播预览] 限额拒绝提示未送达')
+}
+
+const claimJob = (platform: LiveRecordPlatform, roomKey: string, roomUrl: string): PreviewJob | undefined => {
+  if (active?.roomKey === roomKey && active.accepting && active.members.size < MAX_BATCH_SIZE) return active
+  const waiting = queue.get(roomKey)
+  if (waiting) return waiting.accepting && waiting.members.size < MAX_BATCH_SIZE ? waiting : undefined
+  if (queue.size >= MAX_QUEUE_DEPTH) return undefined
+  const job: PreviewJob = {
+    jobId: randomUUID(),
+    platform,
+    roomKey,
+    roomUrl,
+    members: new Map(),
+    accepting: true,
+    releaseFailed: false,
+    ledger: Promise.resolve()
+  }
+  queue.set(roomKey, job)
+  return job
+}
+
+const forgetMember = (key: string, member: PreviewMember): void => {
+  if (identities.get(key) === member) identities.delete(key)
+  const job = member.job
+  job?.members.delete(key)
+  if (job && job !== active && job.members.size === 0 && queue.get(job.roomKey) === job) queue.delete(job.roomKey)
+  member.event = undefined
+  member.job = undefined
+}
+
+const nextReadyJob = (): PreviewJob | undefined => {
+  const [job] = queue.values()
+  if (job && Array.from(job.members.values()).some(member => member.id !== undefined)) return job
+  return undefined
+}
+
+const ownedIds = (job: PreviewJob): number[] =>
+  Array.from(job.members.values()).flatMap(member => member.id === undefined ? [] : [member.id]).sort((left, right) => left - right)
+
 /**
  * 把一个直播间排进预览队列。
  *
- * 全程静默：入队、开始录、录失败都不发消息。这条路径不是用户主动要的，
- * 每条直播链接都多两三条状态提示只会变成噪音。唯一会发出去的是录成功那一条视频。
+ * 入队、开始录、录失败不发状态消息，仅限额拒绝需要明确反馈。
+ * 这条路径不是用户主动要的，每条直播链接都多两三条状态提示只会变成噪音。
  *
  * ## 认领必须在 await 之前
  *
@@ -159,66 +244,113 @@ export const enqueueLivePreview = async (
     kkkLogger.debug('[直播预览] 事件里没有 self_id 或会话号，跳过')
     return
   }
+  if (stopped) return
 
   const roomKey = livePreviewRoomKey(platform, roomId)
-  const existing = queue.get(roomKey) ?? (active?.roomKey === roomKey ? active : undefined)
-
-  // 深度上限只拦「新房间」：已经在队里的房间再来一个订阅者只是名单加一行，不多一次录制，没有理由拒绝
-  if (!existing && queue.size >= MAX_QUEUE_DEPTH) {
-    kkkLogger.debug(`[直播预览] 队列已满（${MAX_QUEUE_DEPTH}），丢弃 ${roomKey}`)
+  const key = identityKey(roomKey, session)
+  const existing = identities.get(key)
+  if (existing) {
+    if (!existing.event && existing.job?.accepting) existing.event = e
+    return existing.result
+  }
+  if (identities.size + pageSlots >= MAX_IDENTITIES) {
+    await replyCapacityLimit(e)
     return
   }
 
-  const write = async (): Promise<void> => {
-    const db = await getLivePreviewDB()
-    await db?.enqueue({ ...session, platform, roomKey, roomUrl })
-  }
+  const job = claimJob(platform, roomKey, roomUrl)
+  const member: PreviewMember = { event: e, job, result: Promise.resolve() }
+  identities.set(key, member)
+  job?.members.set(key, member)
+  const admission = withLedger(async () => {
+    try {
+      const db = await requireLedger()
+      const result = await db.enqueue({ ...session, platform, roomKey, roomUrl })
+      if (result.status === 'rejected') {
+        forgetMember(key, member)
+        return false
+      }
+      if (stopped || !job) {
+        forgetMember(key, member)
+        if (!stopped) kkkLogger.debug(`[直播预览] 队列已满（${MAX_QUEUE_DEPTH}），丢弃 ${roomKey}`)
+        return true
+      }
+      member.id = result.status === 'accepted' ? result.id : result.row.id
+      return true
+    } catch (error) {
+      forgetMember(key, member)
+      kkkLogger.debug(`[直播预览] ${roomKey} 落盘失败`, error)
+      throw error
+    }
+  })
+  member.result = admission.then(async accepted => {
+    if (!accepted) await replyCapacityLimit(e)
+  }).finally(startDraining)
+  const settled = admission.then(() => undefined, () => undefined)
+  if (job) job.ledger = job.ledger.then(() => settled)
 
-  const job = existing ?? { platform, roomKey, roomUrl, events: [], ledger: Promise.resolve() }
-  job.events.push(e)
-  // 串在现有链后面而不是并发发起：同一房间的多个订阅者写同一张表，顺序写让「先到的排在前面」在账本里也成立；catch 收在这里，否则一次落盘失败会让 drain 那边的 await 变成未处理的 rejection
-  job.ledger = job.ledger
-    .then(write)
-    .catch(error => kkkLogger.debug(`[直播预览] ${roomKey} 落盘失败`, error))
-  if (!existing) queue.set(roomKey, job)
-
-  startDraining()
   // 认领已经在上面同步做完了，这里 await 只是让调用点的「入队完成」包含落盘，不影响去重；录制本身不在这条 await 上，那才是「不占解析预算」的关键
-  await job.ledger
+  await member.result
 }
 
 /**
  * 启动消费循环。已经在跑就什么都不做 —— 这是「全局并发 1」的全部实现。
  */
 const startDraining = (): void => {
-  if (stopped) return
+  if (draining || stopped || !isNewTaskAdmitted() || recovery?.filling || (!nextReadyJob() && !recovery?.hasMore)) return
   // 取流失败只记 debug，不值得为没人要的预览发码等 110 秒；包在单例这层，免得整个循环继承首个入队那条解析的处理器
-  draining ??= runWithRiskChallengeHandler(undefined, () => drain()).finally(() => {
+  draining = getMediaScopeStorage().run(undefined, () => runWithRiskChallengeHandler(undefined, () => drain()))
+  draining.catch(error => {
+    kkkLogger.debug(`[直播预览] ${active?.roomKey ?? '恢复补读'} 队列消费失败`, error)
+  }).finally(() => {
+    const releaseFailed = active?.releaseFailed
+    active = null
     draining = null
     // 收尾时队列又非空：最后一项录制期间有新的进来，接着跑而不是等下一次入队来唤醒
-    if (!stopped && queue.size > 0) startDraining()
+    if (!stopped && isNewTaskAdmitted() && (nextReadyJob() || (releaseFailed && recovery?.hasMore))) startDraining()
   })
 }
 
 /** 顺序消费队列。一项失败不影响下一项 */
 const drain = async (): Promise<void> => {
-  while (queue.size > 0) {
-    const [job] = queue.values()
-    if (!job) break
+  for (;;) {
+    if (stopped || !isNewTaskAdmitted()) break
+    let job = nextReadyJob()
+    if (!job && recovery?.hasMore) {
+      await fillRecovery(recovery)
+      if (stopped || !isNewTaskAdmitted()) break
+      job = nextReadyJob()
+    }
+    if (!job || !isNewTaskAdmitted()) break
     // 从 Map 移到 active：两处合起来才是完整的去重域（见 active 的注释）
     queue.delete(job.roomKey)
     active = job
     try {
-      await runJob(job)
+      await getSharedParseCoordinator().submitMedia(job.platform, `q8:preview:${job.roomKey}:${job.jobId}`, `q8:preview:${job.roomKey}`, () => runJob(job))
     } catch (error) {
+      if (getErrorCode(error) === 'HOT_RELOAD_ADMISSION_CLOSED') {
+        await job.ledger
+        if (!stopped) queue.set(job.roomKey, job)
+        active = null
+        break
+      }
       kkkLogger.debug(`[直播预览] ${job.roomKey} 录制失败`, error)
     }
-    // 发完就退出去重域：这之后同一个房间再被转应该重新录一段新的，挂到这个已经发完的项上只会让那个人什么都收不到
-    active = null
-    // 无论成败都放掉账本（失败了不该下次重启又试一遍，那时直播多半已结束）；先等落盘链跑完 —— 迟到的那条订阅行落在 release 之后就成了孤儿，下次启动会把它当未完成的项再录一遍（见 PreviewJob.ledger）
+    job.accepting = false
     await job.ledger
-    const db = await getLivePreviewDB()
-    await db?.release(job.roomKey)
+    const finished = job
+    await withLedger(async () => {
+      try {
+        const db = await requireLedger()
+        await db.releaseRows(finished.roomKey, ownedIds(finished))
+        for (const [key, member] of finished.members) forgetMember(key, member)
+        active = null
+      } catch (error) {
+        finished.releaseFailed = true
+        throw error
+      }
+    })
+    if (!stopped && isNewTaskAdmitted() && recovery?.hasMore) await fillRecovery(recovery)
   }
 }
 
@@ -226,7 +358,7 @@ const drain = async (): Promise<void> => {
  * 录一项并发给它的所有订阅者。
  * @param job 队列项
  */
-const runJob = async (job: PreviewJob): Promise<void> => {
+const runJob = async (job: PreviewJob): Promise<void> => withMediaTaskScope({ removeCache: Boolean(Config.app.removeCache) }, async () => {
   const resolved = await resolveLiveSource(job.platform, job.roomUrl, {
     douyinQuality: PREVIEW_DOUYIN_QUALITY,
     bilibiliQn: PREVIEW_BILIBILI_QN
@@ -253,16 +385,19 @@ const runJob = async (job: PreviewJob): Promise<void> => {
     return
   }
 
-  const sizeMB = await Common.getVideoFileSize(result.filePath)
-  reportMedia({
-    kind: 'video',
-    durationMs: fromMilliseconds(result.durationMs),
-    bytes: result.bytes
-  })
+  try {
+    const sizeMB = await Common.getVideoFileSize(result.filePath)
+    reportMedia({
+      kind: 'video',
+      durationMs: fromMilliseconds(result.durationMs),
+      bytes: result.bytes
+    })
 
-  await deliver(job, result.filePath, sizeMB, `${source.name}.${source.suffix}`)
-  await Common.removeFile(result.filePath, true)
-}
+    await deliver(job, result.filePath, sizeMB, `${source.name}.${source.suffix}`)
+  } finally {
+    await Common.removeFile(result.filePath, true)
+  }
+})
 
 /**
  * 把录好的文件发给所有订阅者。
@@ -281,23 +416,27 @@ const deliver = async (
   sizeMB: number,
   originTitle: string
 ): Promise<void> => {
-  const db = await getLivePreviewDB()
-  const rows = await db?.subscribers(job.roomKey) ?? []
-  const delivered = new Set<string>()
+  const cutoff = await withLedger(async () => {
+    const db = await requireLedger()
+    await db.rowsByIds(job.roomKey, ownedIds(job))
+    job.accepting = false
+    return { ledger: job.ledger }
+  })
+  await cutoff.ledger
+  const rows = await withLedger(async () => {
+    const db = await requireLedger()
+    return db.rowsByIds(job.roomKey, ownedIds(job))
+  })
 
-  for (const e of job.events) {
-    const session = readSession(e)
-    const tag = session ? `${session.selfId}:${session.sessionType}:${session.sessionId}` : ''
-    if (tag && delivered.has(tag)) continue
-    if (tag) delivered.add(tag)
+  for (const member of job.members.values()) {
+    if (member.id === undefined || !member.event) continue
     // 只发视频，不带说明文字：版式要求预览是一条独立的视频消息
-    await uploadFile(e, { filepath: filePath, totalBytes: sizeMB, originTitle }, '')
+    await uploadFile(member.event, { filepath: filePath, totalBytes: sizeMB, originTitle }, '')
   }
 
   for (const row of rows) {
-    const tag = `${row.selfId}:${row.sessionType}:${row.sessionId}`
-    if (delivered.has(tag)) continue
-    delivered.add(tag)
+    const member = job.members.get(identityKey(job.roomKey, row))
+    if (!member || member.id !== row.id || member.event) continue
     await deliverToRow(row, filePath)
   }
 }
@@ -328,7 +467,75 @@ const deliverToRow = async (row: LivePreviewRow, filePath: string): Promise<void
     return
   }
 
-  await target.sendMsg(segment.video(filePath))
+  await withVideoSend(bot, 'video', () => target.sendMsg(segment.video(filePath)))
+}
+
+const fillRecovery = (state: PreviewRecovery): Promise<number> => {
+  state.filling ??= (async () => {
+    let restored = 0
+    for (;;) {
+      if (stopped || recovery !== state || !state.hasMore) break
+      const page = await withLedger(async (): Promise<{ restored: number; paused: boolean; blocked?: Promise<void> }> => {
+        if (stopped || recovery !== state) return { restored: 0, paused: true }
+        const db = await requireLedger()
+        if (stopped || recovery !== state) return { restored: 0, paused: true }
+        if (state.maxId === null) state.maxId = await db.maxPendingId()
+        if (stopped || recovery !== state) return { restored: 0, paused: true }
+        const limit = Math.min(MAX_BATCH_SIZE, MAX_IDENTITIES - identities.size)
+        if (limit <= 0) {
+          for (const member of identities.values()) {
+            if (member.id === undefined) return { restored: 0, paused: true, blocked: member.result }
+          }
+          return { restored: 0, paused: true }
+        }
+        pageSlots = limit
+        try {
+          const rows = await db.pendingPage(state.afterId, state.maxId, limit)
+          if (stopped || recovery !== state) return { restored: 0, paused: true }
+          if (rows.length === 0) state.hasMore = false
+          let added = 0
+          for (const row of rows) {
+            pageSlots--
+            if (row.platform !== 'douyin' && row.platform !== 'bilibili') {
+              state.afterId = row.id
+              continue
+            }
+            const key = identityKey(row.roomKey, row)
+            const existing = identities.get(key)
+            if (existing) {
+              const owner = existing.job
+              if (existing.id === row.id && owner && (owner === active || queue.get(row.roomKey) === owner || owner.releaseFailed)) {
+                state.afterId = row.id
+                continue
+              }
+              return { restored: added, paused: true, blocked: existing.id === undefined ? existing.result : undefined }
+            }
+            const waiting = queue.has(row.roomKey)
+            const job = claimJob(row.platform, row.roomKey, row.roomUrl)
+            if (!job) return { restored: added, paused: true }
+            const member: PreviewMember = { id: row.id, job, result: Promise.resolve() }
+            identities.set(key, member)
+            job.members.set(key, member)
+            if (job !== active && !waiting) added++
+            state.afterId = row.id
+          }
+          return { restored: added, paused: false }
+        } finally {
+          if (recovery === state) pageSlots = 0
+        }
+      })
+      restored += page.restored
+      if (stopped || recovery !== state) break
+      if (!page.paused) continue
+      if (!page.blocked || nextReadyJob()) break
+      await page.blocked.catch(() => undefined)
+      if (stopped || recovery !== state || nextReadyJob()) break
+    }
+    return restored
+  })().finally(() => {
+    state.filling = null
+  })
+  return state.filling
 }
 
 /**
@@ -337,38 +544,26 @@ const deliverToRow = async (row: LivePreviewRow, filePath: string): Promise<void
  * 只重排，不在这里判直播还在不在播 —— {@link runJob} 的取流那一步本来就会判，
  * 关播时它返回「没开播」并静默收场。多写一次开播状态查询等于多一次请求、多一处判据。
  *
- * 恢复出来的项 `events` 是空的：`e` 序列化不了，所以这些项录完只走
+ * 恢复成员没有事件：`e` 序列化不了，没有新事件附着时录完只走
  * {@link deliverToRow} 那条主动发送的路。
  * @returns 重新排队的房间数
  */
 export const restoreLivePreviewQueue = async (): Promise<number> => {
-  const db = await getLivePreviewDB()
-  const rows = await db?.pending() ?? []
-
-  let restored = 0
-  for (const row of rows) {
-    // 同一个房间在账本里是多行（一行一个订阅者），只排一项
-    if (queue.has(row.roomKey) || active?.roomKey === row.roomKey) continue
-    if (queue.size >= MAX_QUEUE_DEPTH) {
-      kkkLogger.debug('[直播预览] 恢复时队列已满，剩下的行留在账本里等下次启动')
-      break
-    }
-    if (row.platform !== 'douyin' && row.platform !== 'bilibili') continue
-    queue.set(row.roomKey, {
-      platform: row.platform,
-      roomKey: row.roomKey,
-      roomUrl: row.roomUrl,
-      events: [],
-      // 这些行本来就在账本里，没有待写入的东西
-      ledger: Promise.resolve()
-    })
-    restored++
+  if (stopped) return 0
+  if (recovery) {
+    await recovery.filling
+    return 0
   }
-
+  const state: PreviewRecovery = { maxId: null, afterId: 0, hasMore: true, filling: null }
+  recovery = state
+  const restored = await fillRecovery(state).catch(error => {
+    if (nextReadyJob()) startDraining()
+    throw error
+  })
   if (restored > 0) {
     kkkLogger.info(`[直播预览] 从账本恢复 ${restored} 个直播间的预览录制`)
-    startDraining()
   }
+  startDraining()
   return restored
 }
 
@@ -377,7 +572,7 @@ export const restoreLivePreviewQueue = async (): Promise<number> => {
  *
  * 热重载专用。刻意另开一个导出而不是把 `__resetLivePreviewQueue` 改成生产可用：
  * 那个函数把 `draining` 直接置 null 就返回，而正在跑的 `drain()` 并不会因此停下 ——
- * 它录完照样 `release(roomKey)` 放掉账本行。新代此时已经按「还是 pending」把同一个
+ * 它录完照样 `releaseRows` 放掉本批账本行。新代此时已经按「还是 pending」把同一个
  * 房间排了队，于是两代同时在录，旧代的 release 还会把新代要用的账本行删掉。
  * 这里的语义是「先关闸、再等收尾」，两件事都做到才轮得到新代去读账本。
  *
@@ -390,14 +585,21 @@ export const stopLivePreviewQueue = async (timeoutMs = 30_000): Promise<number> 
   stopped = true
   const pendingCount = queue.size
   queue.clear()
+  recovery = null
+  pageSlots = 0
+  for (const [key, member] of identities) {
+    if (member.job !== active) forgetMember(key, member)
+  }
 
   const current = draining
-  if (current) {
+  try {
     // 超时只是放手不等，不取消录制：FFmpeg 那一段有自己的时长上限，强行中断反而会留下半个文件
     await Promise.race([
-      current,
+      Promise.all([current, operations]),
       new Promise<void>(resolve => { setTimeout(resolve, timeoutMs).unref?.() })
     ])
+  } finally {
+    identities.clear()
   }
   return pendingCount
 }
@@ -408,6 +610,10 @@ registerDisposer('livePreview:queue', () => stopLivePreviewQueue())
 /** 测试用：清掉内存队列。生产路径不该调它 */
 export const __resetLivePreviewQueue = (): void => {
   queue.clear()
+  identities.clear()
+  operations = Promise.resolve()
+  pageSlots = 0
+  recovery = null
   active = null
   draining = null
   stopped = false
@@ -426,7 +632,7 @@ export const __awaitLivePreviewIdle = async (timeoutMs = 5000): Promise<void> =>
   const deadline = Date.now() + timeoutMs
   for (;;) {
     // 每轮重新读：`draining` 由 startDraining 的 finally 改写，写在 while 条件里会被 no-unmodified-loop-condition 判成不变量
-    const current = draining
+    const current = draining ?? recovery?.filling
     if (!current) return
     if (Date.now() > deadline) throw new Error('直播预览队列在超时前没有跑空')
     await current

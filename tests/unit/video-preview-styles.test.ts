@@ -6,7 +6,6 @@ describe('video preview page styles', () => {
   it('embeds the layout CSS when no external stylesheet is supplied', () => {
     const html = renderVideoPreviewPage({
       filename: 'demo.mp4',
-      filePath: 'demo.mp4',
       videoUrl: '/kkk/v1/stream/demo.mp4',
       removeCache: true,
       createdAt: 1_700_000_000_000,

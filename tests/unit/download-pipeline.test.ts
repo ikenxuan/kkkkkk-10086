@@ -1,4 +1,4 @@
-import { getEventListeners } from 'node:events'
+import { EventEmitter, getEventListeners } from 'node:events'
 import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { AxiosError, type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from 'axios'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExternalDownloadOptions } from '../../src/module/utils/Network/ExternalDownloader'
 
 /**
  * `attemptDownloadStream` 的控制流。
@@ -45,7 +46,7 @@ vi.mock('../../src/module/utils/Network/errors', async importOriginal => ({
 
 /** 分片下载另有自己的一整套单测，这里只看 pipeline 交给它的参数 */
 const multipart = vi.hoisted(() => ({
-  download: vi.fn<(options: unknown) => Promise<{ filepath: string, totalBytes: number }>>()
+  download: vi.fn<typeof import('../../src/module/utils/Network/MultipartDownloader').downloadMultipart>()
 }))
 
 vi.mock('../../src/module/utils/Network/MultipartDownloader', async importOriginal => ({
@@ -56,7 +57,15 @@ vi.mock('../../src/module/utils/Network/MultipartDownloader', async importOrigin
 /** 外部工具同理：参数构造和子进程收场在 external-downloader 里测，这里只看 pipeline 交下去什么；工具探测换掉是为了不真 spawn */
 const external = vi.hoisted(() => ({
   resolve: vi.fn<(configured: unknown) => Promise<'builtin' | 'curl' | 'wget'>>(),
-  download: vi.fn<(tool: string, options: Record<string, unknown>) => Promise<{ filepath: string, totalBytes: number }>>()
+  download: vi.fn<typeof import('../../src/module/utils/Network/ExternalDownloader').downloadWithTool>()
+}))
+
+const childProcessMock = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }))
+
+vi.mock('node:child_process', async importOriginal => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawn: childProcessMock.spawn,
+  execFile: childProcessMock.execFile
 }))
 
 vi.mock('../../src/module/utils/Network/ExternalDownloader', async importOriginal => ({
@@ -80,7 +89,7 @@ vi.mock('../../src/module/utils/Network/CdnRegistry', async importOriginal => {
 })
 
 /** 只记参数、照常调真实 pipeline：缓冲上限要从交给 pipeline 的 Transform 上读 */
-const pipelineCalls = vi.hoisted(() => ({ list: [] as unknown[][] }))
+const pipelineCalls = vi.hoisted(() => ({ list: [] as unknown[][], settled: [] as unknown[][] }))
 
 vi.mock('node:stream/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:stream/promises')>()
@@ -88,7 +97,12 @@ vi.mock('node:stream/promises', async importOriginal => {
     ...actual,
     pipeline: (...args: unknown[]) => {
       pipelineCalls.list.push(args)
-      return Reflect.apply(actual.pipeline, undefined, args)
+      const result = Reflect.apply(actual.pipeline, undefined, args) as Promise<void>
+      result.then(
+        () => { pipelineCalls.settled.push(args) },
+        () => { pipelineCalls.settled.push(args) }
+      )
+      return result
     }
   }
 })
@@ -108,6 +122,12 @@ import {
   type DownloadPipelineContext
 } from '../../src/module/utils/Network/download-pipeline'
 import { MULTIPART_MIN_SIZE } from '../../src/module/utils/Network/MultipartDownloader'
+import {
+  acquireDownloadSlot,
+  getDownloadBudgetSnapshot,
+  resetDownloadBudget,
+  setDownloadBudgetLimitResolver
+} from '../../src/module/utils/Network/DownloadBudget'
 import { ThrottleStream } from '../../src/module/utils/Network/ThrottleStream'
 import type { DownloadOptions, FileInfo } from '../../src/types/platform'
 
@@ -155,7 +175,7 @@ interface FakeServer {
   waitForStream: (count: number) => Promise<void>
 }
 
-const createServer = (replies: readonly Reply[]): FakeServer => {
+const createServer = (replies: readonly Reply[] | ((config: AxiosRequestConfig) => Reply | Promise<Reply>)): FakeServer => {
   const server: FakeServer = {
     axiosInstance: null as never,
     requests: [],
@@ -167,7 +187,9 @@ const createServer = (replies: readonly Reply[]): FakeServer => {
   const respond = async (requestConfig: AxiosRequestConfig): Promise<unknown> => {
     server.requests.push({ url: String(requestConfig.url), headers: { ...requestConfig.headers } })
     // 脚本短了就一直用最后一条：尝试几次由重试预算决定，用例只关心前几次的差别
-    const reply = replies[Math.min(server.requests.length - 1, replies.length - 1)]
+    const reply = typeof replies === 'function'
+      ? await replies(requestConfig)
+      : replies[Math.min(server.requests.length - 1, replies.length - 1)]
     if (reply === undefined) throw new Error('假服务端没有拿到任何应答脚本')
     if (reply.kind === 'fail') throw reply.error
     const headers: Record<string, string> = { ...reply.headers }
@@ -177,9 +199,11 @@ const createServer = (replies: readonly Reply[]): FakeServer => {
     }
     const stream = new ManualStream()
     // signal 要真的接上：被测代码判低速之后是 controller.abort()，真实 axios 在那时会让流带着 ERR_CANCELED 挂掉，不照做的话流一直挂着，catch 那一段永远走不到
-    requestConfig.signal?.addEventListener?.('abort', () => {
+    const onAbort = (): void => {
       stream.destroy(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED' }))
-    })
+    }
+    requestConfig.signal?.addEventListener?.('abort', onAbort)
+    stream.once('close', () => requestConfig.signal?.removeEventListener?.('abort', onAbort))
     server.streams.push(stream)
     announce?.()
     return { status: reply.status ?? 200, headers, data: stream }
@@ -200,6 +224,7 @@ const createServer = (replies: readonly Reply[]): FakeServer => {
 
 interface PipelineRun {
   filepath: string
+  task: { ownedUrl: string | undefined }
   /** `retry` 收到的每一次调用，按发生顺序 */
   retries: { retryCount: number, options: DownloadOptions }[]
   outcome: Promise<{ status: 'resolved', value: FileInfo } | { status: 'rejected', error: unknown }>
@@ -225,7 +250,9 @@ interface RunOptions {
 const startPipeline = (server: FakeServer, run: RunOptions): PipelineRun => {
   const filepath = run.filepath ?? targetPath()
   const retries: PipelineRun['retries'] = []
-  const context: DownloadPipelineContext = {
+  const task = { ownedUrl: undefined as string | undefined }
+  const context: DownloadPipelineContext & { task: typeof task } = {
+    task,
     url: run.url,
     headers: {},
     userAgent: 'kkk-test/1.0',
@@ -250,7 +277,7 @@ const startPipeline = (server: FakeServer, run: RunOptions): PipelineRun => {
       value => ({ status: 'resolved' as const, value }),
       (error: unknown) => ({ status: 'rejected' as const, error })
     )
-  return { filepath, retries, outcome }
+  return { filepath, task, retries, outcome }
 }
 
 /**
@@ -285,10 +312,13 @@ beforeEach(() => {
   external.resolve.mockResolvedValue('builtin')
   external.download.mockReset()
   external.download.mockResolvedValue({ filepath: 'external', totalBytes: 0 })
+  childProcessMock.spawn.mockReset()
+  childProcessMock.execFile.mockReset()
   cdnFailures.list.length = 0
   waits.list.length = 0
   logs.warn.length = 0
   logs.debug.length = 0
+  pipelineCalls.settled.length = 0
 })
 
 afterAll(() => {
@@ -403,38 +433,55 @@ describe('换地址与断点续传互斥', () => {
 
   it('换过地址就丢掉上一个地址下到的部分数据', async () => {
     const filepath = targetPath()
-    writeFileSync(filepath, PARTIAL)
-    const server = createServer([{ kind: 'body', bytes: FRESH }])
-    // lastUrl 和这次挑中的地址不同：两个镜像未必给出同一份字节流，接错了不报错，只产出一个能落盘、播不动的文件
-    const run = startPipeline(server, { url: URL_A, options: { lastUrl: URL_B }, filepath })
-
-    const outcome = await run.outcome
-
-    expect(outcome.status).toBe('resolved')
-    expect(readFileSync(filepath)).toEqual(FRESH)
-    expect(server.requests[0]?.headers).not.toHaveProperty('Range')
-    expect(logs.debug.some(line => line.includes('丢弃上一个地址下到的部分数据'))).toBe(true)
+    const server = createServer([{ kind: 'manual' }, { kind: 'body', bytes: FRESH }])
+    const run = startPipeline(server, { url: URL_A, options: { candidates: [URL_B] }, maxRetries: 1, filepath })
+    try {
+      await server.waitForStream(1)
+      server.streams[0]?.push(PARTIAL)
+      await vi.waitFor(() => expect(readFileSync(filepath)).toEqual(PARTIAL))
+      server.streams[0]?.destroy(networkFailure('ECONNRESET'))
+      expect((await run.outcome).status).toBe('resolved')
+      expect(readFileSync(filepath)).toEqual(FRESH)
+      expect(urlsOf(server)).toEqual([URL_A, URL_B])
+      expect(server.requests[1]?.headers).not.toHaveProperty('Range')
+      expect(logs.debug.some(line => line.includes('丢弃上一个地址下到的部分数据'))).toBe(true)
+    } finally {
+      for (const stream of server.streams) stream.destroy()
+      await run.outcome
+    }
   })
 
   it('地址没换时接着上次的字节下', async () => {
     const filepath = targetPath()
-    writeFileSync(filepath, PARTIAL)
-    const server = createServer([{
+    const complete = Buffer.alloc(600 * 1024, 0xBB)
+    const server = createServer([{ kind: 'manual' }, {
       kind: 'body',
-      bytes: FRESH,
+      bytes: complete.subarray(RESUME_AT),
       status: 206,
-      headers: { 'content-range': `bytes ${RESUME_AT}-${RESUME_AT + FRESH.length - 1}/${RESUME_AT + FRESH.length}` }
+      headers: { 'content-range': `bytes ${RESUME_AT}-${complete.length - 1}/${complete.length}` }
     }])
-    const run = startPipeline(server, { url: URL_A, options: { lastUrl: URL_A }, filepath })
-
-    const outcome = await run.outcome
-
-    expect(outcome.status).toBe('resolved')
-    expect(server.requests[0]?.headers).toMatchObject({ Range: `bytes=${RESUME_AT}-` })
-    const written = readFileSync(filepath)
-    expect(written).toHaveLength(RESUME_AT + FRESH.length)
-    expect(written.subarray(0, RESUME_AT)).toEqual(PARTIAL.subarray(0, RESUME_AT))
-    expect(written.subarray(RESUME_AT)).toEqual(FRESH)
+    const writers = vi.spyOn(fs, 'createWriteStream')
+    const closedAtRetry: boolean[] = []
+    const run = startPipeline(server, {
+      url: URL_A,
+      filepath,
+      maxRetries: 1,
+      onRetry: () => { closedAtRetry.push(writers.mock.results[0]?.value.closed === true) }
+    })
+    try {
+      await server.waitForStream(1)
+      server.streams[0]?.push(complete.subarray(0, PARTIAL.length))
+      await vi.waitFor(() => expect(readFileSync(filepath)).toEqual(complete.subarray(0, PARTIAL.length)))
+      server.streams[0]?.destroy(httpFailure(503))
+      expect((await run.outcome).status).toBe('resolved')
+      expect(closedAtRetry).toEqual([true])
+      expect(server.requests[1]?.headers).toMatchObject({ Range: 'bytes=147456-' })
+      expect(readFileSync(filepath)).toEqual(complete)
+    } finally {
+      for (const stream of server.streams) stream.destroy()
+      await run.outcome
+      writers.mockRestore()
+    }
   })
 })
 
@@ -608,6 +655,57 @@ describe('低速看守的重试预算门控', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('内建请求未建连时 90 秒取消，低速豁免不能取消连接截止', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const caller = new AbortController()
+    const entered = Promise.withResolvers<void>()
+    let connection: AbortSignal | undefined
+    const server = createServer(request => new Promise<Reply>((_resolve, reject) => {
+      connection = request.signal as AbortSignal
+      connection.addEventListener('abort', () => reject(new AxiosError('连接取消', 'ERR_CANCELED')), { once: true })
+      entered.resolve()
+    }))
+    const run = startPipeline(server, { url: URL_A, signal: caller.signal, maxRetries: 0 })
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(89999)
+      expect(connection?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(connection?.aborted).toBe(true)
+      expect(await run.outcome).toMatchObject({ status: 'rejected' })
+      expect(run.retries).toEqual([])
+      expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
+    } finally {
+      caller.abort(new Error('测试收尾'))
+      await run.outcome
+    }
+  })
+
+  it('末次内建流仍按 30 秒零字节阈值在下一次五秒巡检取消并关闭资源', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const caller = new AbortController()
+    const server = createServer([slowReply])
+    const pipelineCount = pipelineCalls.list.length
+    const run = startPipeline(server, { url: URL_A, signal: caller.signal, maxRetries: 0 })
+    try {
+      await server.waitForStream(1)
+      await waitUntil(() => pipelineCalls.list.length > pipelineCount, () => '流尚未进入真实 pipeline')
+      const stream = server.streams[0] as ManualStream
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(stream.destroyed).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(stream.destroyed).toBe(true)
+      expect(await run.outcome).toMatchObject({ status: 'rejected' })
+      expect(run.retries).toEqual([])
+      expect(pipelineCalls.settled).toHaveLength(1)
+      expect(stream.closed).toBe(true)
+      expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
+    } finally {
+      caller.abort(new Error('测试收尾'))
+      await run.outcome
+    }
   })
 
   it.each([
@@ -907,7 +1005,7 @@ describe('调用方取消', () => {
  * 所以末次只留一道防卡死的下限；wget 自带 `--read-timeout 60`，末次什么都不用给。
  */
 describe('外部工具的低速参数按重试预算给', () => {
-  const runExternal = async (tool: 'curl' | 'wget', maxRetries: number, retryCount: number): Promise<Record<string, unknown>> => {
+  const runExternal = async (tool: 'curl' | 'wget', maxRetries: number, retryCount: number): Promise<ExternalDownloadOptions> => {
     external.resolve.mockResolvedValue(tool)
     const server = createServer([rangeProbeReply(EXTERNAL_TOTAL)])
     const run = startPipeline(server, { url: URL_A, maxRetries, retryCount, retry: 'stop' })
@@ -915,7 +1013,8 @@ describe('外部工具的低速参数按重试预算给', () => {
     expect((await run.outcome).status).toBe('resolved')
     const call = external.download.mock.calls[0]
     expect(call?.[0]).toBe(tool)
-    return call?.[1] ?? {}
+    if (!call) throw new Error('外部工具未被调用')
+    return call[1]
   }
 
   it.each(['curl', 'wget'] as const)('还有重试预算：%s 照旧拿默认地板速与持续窗口', async tool => {
@@ -1047,6 +1146,487 @@ describe('内建单流的缓冲上限', () => {
       for (const stream of server.streams) stream.destroy()
       await completion
       vi.restoreAllMocks()
+    }
+  })
+})
+
+const holdWriterClose = (
+  select: (writer: fs.WriteStream, options: Parameters<typeof fs.createWriteStream>[1]) => boolean = () => true
+) => {
+  const gate = Promise.withResolvers<void>()
+  const held = { writer: undefined as fs.WriteStream | undefined, closing: false }
+  const completions: Promise<void>[] = []
+  const original = fs.createWriteStream
+  const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((filename, options) => {
+    const writer = original(filename, options)
+    completions.push(new Promise<void>(resolve => writer.once('close', resolve)))
+    if (!held.writer && select(writer, options)) {
+      held.writer = writer
+      const destroy = writer._destroy
+      writer._destroy = (error, callback) => {
+        held.closing = true
+        if (error) writer.emit('error', error)
+        gate.promise.then(() => destroy.call(writer, error, callback)).catch(callback)
+      }
+    }
+    return writer
+  })
+  return { held, spy, completions, release: () => gate.resolve() }
+}
+
+describe('SDS T1–T7：任务归属与实际接管', () => {
+  const oldBytes = Buffer.alloc(400 * 1024, 0xA1)
+  const newBytes = Buffer.alloc(600 * 1024, 0xB2)
+
+  it('T1：内建新任务不能把同名 A 的前缀拼进 B', async () => {
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    const server = createServer(requestConfig => {
+      const range = String(requestConfig.headers?.Range ?? '')
+      const offset = Number(range.match(/^bytes=(\d+)-$/)?.[1] ?? 0)
+      return {
+        kind: 'body',
+        bytes: newBytes.subarray(offset),
+        status: offset > 0 ? 206 : 200,
+        headers: {
+          'content-length': String(newBytes.length - offset),
+          ...(offset > 0 ? { 'content-range': `bytes ${offset}-${newBytes.length - 1}/${newBytes.length}` } : {})
+        }
+      }
+    })
+    const run = startPipeline(server, { url: URL_A, filepath, options: { lastUrl: URL_A }, retryCount: 2 })
+    try {
+      expect((await run.outcome).status).toBe('resolved')
+      expect(server.requests[0]?.headers).not.toHaveProperty('Range')
+      expect(readFileSync(filepath)).toEqual(newBytes)
+      expect(run.task.ownedUrl).toBe(URL_A)
+    } finally {
+      await run.outcome
+    }
+  })
+
+  it.each(['curl', 'wget'] as const)('T1：%s 新任务按真实 argv 写入完整 B，不续传 A', async tool => {
+    config.upload = { downloadExternalMinSize: 0.1 }
+    external.resolve.mockResolvedValue(tool)
+    const actual = await vi.importActual<typeof import('../../src/module/utils/Network/ExternalDownloader')>(
+      '../../src/module/utils/Network/ExternalDownloader'
+    )
+    external.download.mockImplementation(actual.downloadWithTool)
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    const child = Object.assign(new EventEmitter(), { stderr: new ManualStream(), kill: vi.fn() })
+    let beforeSpawn: Buffer | undefined
+    childProcessMock.spawn.mockImplementation((_command: string, args: string[]) => {
+      beforeSpawn = readFileSync(filepath)
+      const output = args[args.indexOf(tool === 'curl' ? '--output' : '--output-document') + 1]
+      if (!output) throw new Error('外部 argv 没有输出路径')
+      const resume = args.includes('--continue-at') || args.includes('--continue')
+      const prefix = resume ? readFileSync(output) : Buffer.alloc(0)
+      writeFileSync(output, Buffer.concat([prefix, newBytes.subarray(prefix.length)]))
+      queueMicrotask(() => child.emit('close', 0))
+      return child
+    })
+    const run = startPipeline(createServer([rangeProbeReply(newBytes.length)]), { url: URL_A, filepath })
+    try {
+      expect((await run.outcome).status).toBe('resolved')
+      expect(beforeSpawn).toEqual(Buffer.alloc(0))
+      expect(external.download.mock.calls[0]?.[1].resume).toBe(false)
+      expect(childProcessMock.spawn).toHaveBeenCalledOnce()
+      expect(readFileSync(filepath)).toEqual(newBytes)
+      expect(run.task.ownedUrl).toBe(URL_A)
+    } finally {
+      child.emit('close', 0)
+      child.stderr.destroy()
+      await run.outcome
+    }
+  })
+
+  it.each(['请求失败', 'Range 探测失败'] as const)('T3：%s 不接管旧 A，随后重试从零', async failure => {
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    const firstError = httpFailure(503)
+    const snapshots: Buffer[] = []
+    let run: PipelineRun
+    if (failure === 'Range 探测失败') external.resolve.mockResolvedValue('curl')
+    const server = createServer([
+      { kind: 'fail', error: firstError },
+      ...(failure === 'Range 探测失败' ? [{ kind: 'fail' as const, error: firstError }, rangeProbeReply(1)] : []),
+      { kind: 'body', bytes: newBytes }
+    ])
+    run = startPipeline(server, {
+      url: URL_A,
+      filepath,
+      maxRetries: 1,
+      onRetry: () => {
+        snapshots.push(readFileSync(filepath))
+        expect(run.task.ownedUrl).toBeUndefined()
+      }
+    })
+    expect((await run.outcome).status).toBe('resolved')
+    expect(snapshots).toEqual([oldBytes])
+    expect(server.requests.at(-1)?.headers).not.toHaveProperty('Range')
+    expect(readFileSync(filepath)).toEqual(newBytes)
+  })
+
+  it.each(['内建 open', '外部 writeFile', '外部 mkdir'] as const)('T4：%s 失败不认领 A，下一次仍从零', async phase => {
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    const failure = new AxiosError(`受控 ${phase} 失败`, 'EACCES')
+    const snapshots: Array<{ bytes: Buffer, ownedUrl: string | undefined }> = []
+    const server = createServer(phase === '内建 open'
+      ? [{ kind: 'body', bytes: newBytes }]
+      : [rangeProbeReply(newBytes.length)])
+    let restore = (): void => {}
+    if (phase === '内建 open') {
+      const create = fs.createWriteStream
+      const spy = vi.spyOn(fs, 'createWriteStream').mockImplementationOnce((_filename, options) =>
+        create(filepath, {
+          ...(typeof options === 'object' ? options : {}),
+          fs: { ...fs, open: (_path, _flags, _mode, callback) => callback(failure, -1) }
+        })
+      )
+      restore = () => spy.mockRestore()
+    } else {
+      config.upload = { downloadExternalMinSize: 0.1 }
+      external.resolve.mockResolvedValue('curl')
+      external.download.mockImplementation(async (_tool, options) => {
+        expect(readFileSync(filepath)).toEqual(Buffer.alloc(0))
+        expect(options.resume).toBe(false)
+        writeFileSync(filepath, newBytes)
+        return { filepath, totalBytes: newBytes.length }
+      })
+      const spy = phase === '外部 mkdir'
+        ? vi.spyOn(fs.promises, 'mkdir').mockRejectedValueOnce(failure)
+        : vi.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(failure)
+      restore = () => spy.mockRestore()
+    }
+    let run: PipelineRun
+    run = startPipeline(server, {
+      url: URL_A,
+      filepath,
+      maxRetries: 1,
+      onRetry: () => {
+        snapshots.push({ bytes: readFileSync(filepath), ownedUrl: run.task.ownedUrl })
+        expect(external.download).not.toHaveBeenCalled()
+      }
+    })
+    try {
+      expect((await run.outcome).status).toBe('resolved')
+      expect(snapshots).toEqual([{ bytes: oldBytes, ownedUrl: undefined }])
+      expect(readFileSync(filepath)).toEqual(newBytes)
+      expect(server.requests.filter(request => request.headers.Range !== 'bytes=0-0').every(request => request.headers.Range === undefined)).toBe(true)
+    } finally {
+      await run.outcome
+      restore()
+    }
+  })
+
+  it.each(['mkdir', 'writeFile'] as const)('T4：外部 %s 的原错误保留，未启动工具也未登记', async phase => {
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    config.upload = { downloadExternalMinSize: 0.1 }
+    external.resolve.mockResolvedValue('curl')
+    const failure = new AxiosError(`${phase} denied`, 'EACCES')
+    const prepare = phase === 'mkdir'
+      ? vi.spyOn(fs.promises, 'mkdir').mockRejectedValueOnce(failure)
+      : vi.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(failure)
+    const run = startPipeline(createServer([rangeProbeReply(newBytes.length)]), { url: URL_A, filepath })
+    try {
+      expect(rejectionOf(await run.outcome)).toBe(failure)
+      expect(run.task.ownedUrl).toBeUndefined()
+      expect(readFileSync(filepath)).toEqual(oldBytes)
+      expect(external.download).not.toHaveBeenCalled()
+      expect(childProcessMock.spawn).not.toHaveBeenCalled()
+    } finally {
+      await run.outcome
+      prepare.mockRestore()
+    }
+  })
+
+  it('T4：外部父目录不存在时先选工具与探测，再 mkdir、清零、登记、启动', async () => {
+    const filepath = join(targetPath(), 'nested', 'video.bin')
+    const order: string[] = []
+    config.upload = { downloadExternalMinSize: 0.1 }
+    external.resolve.mockImplementation(async () => { order.push('tool'); return 'curl' })
+    const server = createServer(() => {
+      order.push('probe')
+      return rangeProbeReply(newBytes.length)
+    })
+    const mkdir = fs.promises.mkdir
+    const writeFile = fs.promises.writeFile
+    const directories = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+      order.push('mkdir')
+      return await Reflect.apply(mkdir, fs.promises, args)
+    })
+    const prepare = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+      order.push('clear')
+      return await writeFile(...args)
+    })
+    let run: PipelineRun
+    external.download.mockImplementation(async (_tool, options) => {
+      order.push('download')
+      expect(run.task.ownedUrl).toBe(URL_A)
+      expect(readFileSync(filepath)).toEqual(Buffer.alloc(0))
+      expect(options.resume).toBe(false)
+      writeFileSync(filepath, newBytes)
+      return { filepath, totalBytes: newBytes.length }
+    })
+    run = startPipeline(server, { url: URL_A, filepath })
+    try {
+      expect((await run.outcome).status).toBe('resolved')
+      expect(order).toEqual(['tool', 'probe', 'mkdir', 'clear', 'download'])
+      expect(directories).toHaveBeenCalledWith(join(filepath, '..'), { recursive: true })
+      expect(readFileSync(filepath)).toEqual(newBytes)
+    } finally {
+      await run.outcome
+      directories.mockRestore()
+      prepare.mockRestore()
+    }
+  })
+
+  it.each(['准备前取消', '准备后取消', 'spawn 失败'] as const)('T5：%s 保持接管边界，新任务不认残片', async phase => {
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    config.upload = { downloadExternalMinSize: 0.1 }
+    const controller = new AbortController()
+    const failure = new AxiosError(phase, 'EACCES')
+    external.resolve.mockResolvedValue('curl')
+    const writeFile = fs.promises.writeFile
+    const prepare = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+      await writeFile(...args)
+      if (phase === '准备后取消') controller.abort(failure)
+    })
+    if (phase === '准备前取消') {
+      external.resolve.mockImplementation(async () => { controller.abort(failure); return 'curl' })
+    }
+    const actual = await vi.importActual<typeof import('../../src/module/utils/Network/ExternalDownloader')>(
+      '../../src/module/utils/Network/ExternalDownloader'
+    )
+    external.download.mockImplementation(actual.downloadWithTool)
+    childProcessMock.spawn.mockImplementation(() => {
+      expect(readFileSync(filepath)).toEqual(Buffer.alloc(0))
+      throw failure
+    })
+    const run = startPipeline(createServer([rangeProbeReply(newBytes.length)]), {
+      url: URL_A, filepath, signal: controller.signal
+    })
+    try {
+      expect(rejectionOf(await run.outcome)).toBe(failure)
+      expect(run.retries).toEqual([])
+      if (phase === '准备前取消') {
+        expect(prepare).not.toHaveBeenCalled()
+        expect(run.task.ownedUrl).toBeUndefined()
+        expect(readFileSync(filepath)).toEqual(oldBytes)
+      } else {
+        expect(readFileSync(filepath)).toEqual(Buffer.alloc(0))
+        expect(run.task.ownedUrl).toBe(URL_A)
+      }
+      expect(childProcessMock.spawn).toHaveBeenCalledTimes(phase === 'spawn 失败' ? 1 : 0)
+      if (phase !== 'spawn 失败') expect(external.download).not.toHaveBeenCalled()
+      external.resolve.mockResolvedValue('builtin')
+      const nextServer = createServer([{ kind: 'body', bytes: newBytes }])
+      const next = startPipeline(nextServer, { url: URL_A, filepath, options: { lastUrl: URL_A }, retryCount: 1 })
+      expect((await next.outcome).status).toBe('resolved')
+      expect(next.task).not.toBe(run.task)
+      expect(nextServer.requests[0]?.headers).not.toHaveProperty('Range')
+      expect(readFileSync(filepath)).toEqual(newBytes)
+    } finally {
+      await run.outcome
+      prepare.mockRestore()
+    }
+  })
+
+  it('T6：旧 lastUrl 换源后请求失败，不能删未接管 A', async () => {
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    const failure = httpFailure(503)
+    const server = createServer([{ kind: 'fail', error: failure }])
+    const run = startPipeline(server, { url: URL_A, filepath, options: { lastUrl: URL_B } })
+    expect(rejectionOf(await run.outcome)).toBe(failure)
+    expect(readFileSync(filepath)).toEqual(oldBytes)
+    expect(run.task.ownedUrl).toBeUndefined()
+  })
+
+  it('T6：未接管 A 遇到 206 错误起点仍拒绝，但不删除 A', async () => {
+    const filepath = targetPath()
+    writeFileSync(filepath, oldBytes)
+    const server = createServer([{ kind: 'manual', status: 206, headers: { 'content-range': 'bytes 7-9/10' } }])
+    const run = startPipeline(server, { url: URL_A, filepath })
+    try {
+      expect(rejectionOf(await run.outcome)).toMatchObject({ message: 'Content-Range 起始位置不匹配' })
+      expect(server.streams[0]?.destroyed).toBe(true)
+      expect(readFileSync(filepath)).toEqual(oldBytes)
+      expect(run.task.ownedUrl).toBeUndefined()
+      expect(logs.warn.some(line => line.includes('Content-Range 起始位置不匹配'))).toBe(true)
+    } finally {
+      for (const stream of server.streams) stream.destroy()
+      await run.outcome
+    }
+  })
+
+  it.each(['200 忽略 Range', '206 起点错误'] as const)('T6：任务真实写入后的 %s 保留校验', async mode => {
+    const filepath = targetPath()
+    const server = createServer([
+      { kind: 'manual' },
+      mode === '200 忽略 Range'
+        ? { kind: 'body', bytes: newBytes }
+        : { kind: 'body', bytes: newBytes, status: 206, headers: { 'content-range': `bytes 7-${newBytes.length - 1}/${newBytes.length}` } }
+    ])
+    const run = startPipeline(server, { url: URL_A, filepath, maxRetries: 1 })
+    try {
+      await server.waitForStream(1)
+      server.streams[0]?.push(newBytes.subarray(0, 400 * 1024))
+      await vi.waitFor(() => expect(fs.statSync(filepath).size).toBe(400 * 1024))
+      server.streams[0]?.destroy(httpFailure(503))
+      const outcome = await run.outcome
+      expect(server.requests[1]?.headers.Range).toBe('bytes=147456-')
+      if (mode === '200 忽略 Range') {
+        expect(outcome.status).toBe('resolved')
+        expect(readFileSync(filepath)).toEqual(newBytes)
+        expect(logs.warn.some(line => line.includes('服务器不支持断点续传'))).toBe(true)
+      } else {
+        expect(rejectionOf(outcome)).toMatchObject({ message: 'Content-Range 起始位置不匹配' })
+        expect(fs.existsSync(filepath)).toBe(false)
+        expect(run.task.ownedUrl).toBeUndefined()
+      }
+    } finally {
+      for (const stream of server.streams) stream.destroy()
+      await run.outcome
+    }
+  })
+
+  it.each(['error', 'abort'] as const)('T7：内建 %s 后真实 writer close 前不重试或结算', async mode => {
+    const filepath = targetPath()
+    const failure = httpFailure(503)
+    const controller = new AbortController()
+    const close = holdWriterClose()
+    const intervals = vi.spyOn(globalThis, 'setInterval')
+    const cleared = vi.spyOn(globalThis, 'clearInterval')
+    const server = createServer([{ kind: 'manual' }, { kind: 'body', bytes: newBytes }])
+    const run = startPipeline(server, { url: URL_A, filepath, maxRetries: mode === 'error' ? 1 : 2, signal: controller.signal })
+    let settled = false
+    const observed = run.outcome.then(() => { settled = true })
+    try {
+      await server.waitForStream(1)
+      server.streams[0]?.push(newBytes.subarray(0, 1024))
+      await vi.waitFor(() => expect(fs.statSync(filepath).size).toBe(1024))
+      if (mode === 'abort') controller.abort(failure)
+      else server.streams[0]?.destroy(failure)
+      await vi.waitFor(() => expect(pipelineCalls.settled.some(args => args.includes(close.held.writer))).toBe(true))
+      expect(close.held.closing).toBe(true)
+      expect(close.held.writer?.closed).toBe(false)
+      expect(settled).toBe(false)
+      expect(run.retries).toEqual([])
+      expect(server.requests).toHaveLength(1)
+      close.release()
+      const outcome = await run.outcome
+      if (mode === 'abort') {
+        expect(rejectionOf(outcome)).toBe(failure)
+        expect(run.retries).toEqual([])
+      } else {
+        expect(outcome.status).toBe('resolved')
+        expect(run.retries).toHaveLength(1)
+        expect(readFileSync(filepath)).toEqual(newBytes)
+      }
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+      for (const interval of intervals.mock.results) expect(cleared).toHaveBeenCalledWith(interval.value)
+    } finally {
+      close.release()
+      for (const stream of server.streams) stream.destroy()
+      await observed
+      await Promise.all(close.completions)
+      close.spy.mockRestore()
+      intervals.mockRestore()
+      cleared.mockRestore()
+    }
+  })
+
+  it('T7：内建 finish 不等于 close，成功也等文件实际关闭', async () => {
+    const filepath = targetPath()
+    const close = holdWriterClose()
+    const run = startPipeline(createServer([{ kind: 'body', bytes: newBytes }]), { url: URL_A, filepath })
+    let settled = false
+    const observed = run.outcome.then(() => { settled = true })
+    try {
+      await vi.waitFor(() => expect(close.held.closing).toBe(true))
+      expect(close.held.writer?.writableFinished).toBe(true)
+      expect(close.held.writer?.closed).toBe(false)
+      expect(settled).toBe(false)
+      close.release()
+      expect((await run.outcome).status).toBe('resolved')
+      expect(close.held.writer?.closed).toBe(true)
+      expect(readFileSync(filepath)).toEqual(newBytes)
+    } finally {
+      close.release()
+      await observed
+      await Promise.all(close.completions)
+      close.spy.mockRestore()
+    }
+  })
+})
+
+describe('SDS T3 / MPT1：真实分片收场后才回落', () => {
+  it('staging 写者尚未 close 时不发单流请求、不释放分片额度，也不接管旧 A', async () => {
+    config.upload = { downloadMultiThread: true, downloadSlowRestart: false }
+    setDownloadBudgetLimitResolver(() => 2)
+    const heldSlot = await acquireDownloadSlot({ bucket: 'douyin' })
+    const actual = await vi.importActual<typeof import('../../src/module/utils/Network/MultipartDownloader')>(
+      '../../src/module/utils/Network/MultipartDownloader'
+    )
+    multipart.download.mockImplementation(actual.downloadMultipart)
+    const filepath = targetPath()
+    const oldBytes = Buffer.alloc(400 * 1024, 0xA1)
+    const newBytes = Buffer.alloc(600 * 1024, 0xB2)
+    writeFileSync(filepath, oldBytes)
+    const total = 8 * 1024 * 1024
+    const close = holdWriterClose((writer, options) =>
+      writer.path.toString().endsWith('.part') && typeof options === 'object' && options.start === total / 2
+    )
+    const server = createServer([
+      rangeProbeReply(total),
+      { kind: 'manual', status: 206, headers: { 'content-range': `bytes 0-${total / 2 - 1}/${total}` } },
+      { kind: 'manual', status: 206, headers: { 'content-range': `bytes ${total / 2}-${total - 1}/${total}` } },
+      { kind: 'body', bytes: newBytes }
+    ])
+    const failure = Object.assign(httpFailure(400), { code: 'MULTIPART_TEST_FAILURE' })
+    const run = startPipeline(server, { url: URL_A, filepath, maxRetries: 1 })
+    const cleanup = vi.spyOn(fs.promises, 'rm')
+    let settled = false
+    const observed = run.outcome.then(() => { settled = true })
+    try {
+      await server.waitForStream(2)
+      server.streams[1]?.push(Buffer.alloc(1024, 0xB2))
+      await vi.waitFor(() => expect(close.held.writer?.bytesWritten).toBe(1024))
+      server.streams[0]?.destroy(failure)
+      await vi.waitFor(() => expect(pipelineCalls.settled.some(args => args.includes(close.held.writer))).toBe(true))
+      const staging = close.held.writer?.path.toString()
+      expect(staging).toBeDefined()
+      expect(close.held.writer?.closed).toBe(false)
+      expect(settled).toBe(false)
+      expect(run.retries).toEqual([])
+      expect(server.requests.filter(request => request.headers.Range === undefined)).toEqual([])
+      expect(getDownloadBudgetSnapshot().buckets.find(item => item.bucket === 'douyin')?.running).toBe(2)
+      expect(cleanup).not.toHaveBeenCalled()
+      expect(fs.existsSync(staging ?? '')).toBe(true)
+      expect(readFileSync(filepath)).toEqual(oldBytes)
+      expect(run.task.ownedUrl).toBeUndefined()
+      close.release()
+      expect((await run.outcome).status).toBe('resolved')
+      expect(server.requests.at(-1)?.headers).not.toHaveProperty('Range')
+      expect(readFileSync(filepath)).toEqual(newBytes)
+      expect(cleanup.mock.calls.filter(([filename]) => filename === staging)).toHaveLength(1)
+      expect(fs.existsSync(staging ?? '')).toBe(false)
+      expect(getDownloadBudgetSnapshot().buckets.find(item => item.bucket === 'douyin')?.running).toBe(1)
+    } finally {
+      close.release()
+      for (const stream of server.streams) stream.destroy()
+      await observed
+      await Promise.all(close.completions)
+      close.spy.mockRestore()
+      cleanup.mockRestore()
+      heldSlot.release()
+      expect(getDownloadBudgetSnapshot().buckets.every(item => item.running === 0 && item.queued === 0)).toBe(true)
+      resetDownloadBudget()
     }
   })
 })

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RawDouyinComment } from '../../src/module/platform/douyin/types'
 
 /**
  * 一张评论配图取不到，不能把整批评论图带走。
@@ -15,6 +16,7 @@ vi.stubGlobal('logger', {
 const networksOptions = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 const getHeadersMock = vi.hoisted(() => vi.fn())
 const requestMock = vi.hoisted(() => vi.fn())
+const fetchCommentRepliesMock = vi.hoisted(() => vi.fn())
 
 vi.mock('../../src/module/utils/index', () => ({
   Config: { douyin: { subCommentLimit: 3 }, cookies: { douyin: '' } },
@@ -28,7 +30,7 @@ vi.mock('../../src/module/utils/index', () => ({
 
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: () => ({}),
-  douyinFetcher: { fetchCommentReplies: vi.fn(async () => ({ data: { comments: null } })) }
+  douyinFetcher: { fetchCommentReplies: fetchCommentRepliesMock }
 }))
 
 vi.mock('heic-convert', () => ({ default: vi.fn(async () => Buffer.from('jpeg-bytes')) }))
@@ -52,6 +54,7 @@ beforeEach(() => {
   networksOptions.length = 0
   getHeadersMock.mockReset()
   requestMock.mockReset()
+  fetchCommentRepliesMock.mockReset().mockResolvedValue({ data: { comments: null } })
   vi.mocked(convert).mockReset()
   vi.mocked(convert).mockResolvedValue(Buffer.from('jpeg-bytes') as never)
 })
@@ -69,8 +72,8 @@ describe('评论配图的失败降级', () => {
 
     expect(result.CommentsData).toHaveLength(2)
     expect(result.CommentsData.map(comment => comment.commentimage)).toEqual([
-      'https://p11-sign.douyinpic.com/first.image',
-      'https://p11-sign.douyinpic.com/second.image'
+      ['https://p11-sign.douyinpic.com/first.image'],
+      ['https://p11-sign.douyinpic.com/second.image']
     ])
     // 收集列表也要留住，「评论图片收集」的合并转发读的是它
     expect(result.image_url).toEqual([
@@ -87,7 +90,7 @@ describe('评论配图的失败降级', () => {
 
     const result = await run([withImage('https://p11-sign.douyinpic.com/broken.heic', 1)])
 
-    expect(result.CommentsData[0]!.commentimage).toBe('https://p11-sign.douyinpic.com/broken.heic')
+    expect(result.CommentsData[0]!.commentimage).toEqual(['https://p11-sign.douyinpic.com/broken.heic'])
   })
 
   it('探测请求不吃默认的 3 秒与 3 次重试', async () => {
@@ -105,8 +108,287 @@ describe('评论配图的失败降级', () => {
 
     const result = await run([withImage('https://p11-sign.douyinpic.com/real.heic', 1)])
 
-    expect(result.CommentsData[0]!.commentimage).toMatch(/^data:image\/jpeg;base64,/)
+    expect(result.CommentsData[0]!.commentimage).toEqual([expect.stringMatching(/^data:image\/jpeg;base64,/)])
     // 收集列表要的是宿主收得下的 base64:// 直链，不是 data URL
     expect(result.image_url[0]).toMatch(/^base64:\/\//)
   })
+})
+
+describe('评论 B1/B2 多图数据', () => {
+  const urls = {
+    mainA: 'https://example.com/A.jpg',
+    mainB: 'https://example.com/B.jpg',
+    replyC: 'https://example.com/C.jpg',
+    replyD: 'https://example.com/D.jpg',
+    mainE: 'https://example.com/E.jpg',
+    mainSticker: 'https://example.com/S.png',
+    replySticker: 'https://example.com/T.png',
+    stickerOnly: 'https://example.com/U.png'
+  }
+  const comment = (cid: string, images: string[] = []): RawDouyinComment => ({
+    cid,
+    aweme_id: 'work-1',
+    user: { nickname: cid, avatar_thumb: { url_list: ['https://example.com/avatar.jpg'] } },
+    text: cid,
+    create_time: 1_700_000_000,
+    digg_count: 1,
+    image_list: images.map(url => ({ origin_url: { url_list: [url] } }))
+  })
+  const mixedComments = (): RawDouyinComment[] => {
+    fetchCommentRepliesMock.mockImplementation(async ({ comment_id }: { comment_id: string }) => {
+      if (comment_id !== 'first') return { data: { comments: [] } }
+      return {
+        data: {
+          comments: [
+            { ...comment('reply-images', [urls.replyC, urls.replyD]), reply_to_reply_id: 'first', sticker: { animate_url: { url_list: [urls.replySticker] } } },
+            { ...comment('reply-sticker'), reply_to_reply_id: 'first', sticker: { animate_url: { url_list: [urls.stickerOnly] } } }
+          ]
+        }
+      }
+    })
+    return [
+      { ...comment('first', [urls.mainA, urls.mainB]), sticker: { animate_url: { url_list: [urls.mainSticker] } } },
+      { ...comment('second', [urls.mainE]), digg_count: 10 }
+    ]
+  }
+
+  beforeEach(() => {
+    getHeadersMock.mockResolvedValue({ 'content-type': 'image/jpeg' })
+  })
+
+  it('B1-T01 混合两楼保留全部图片、回复顺序和原楼层编号', async () => {
+    const result = await douyinComments({ data: { comments: mixedComments() } })
+
+    expect(result.CommentsData.map(item => [item.cid, item.id, item.commentimage])).toEqual([
+      ['second', 2, [urls.mainE]],
+      ['first', 1, [urls.mainA, urls.mainB]]
+    ])
+    expect(result.CommentsData[1]?.replyComment?.map(reply => [reply.cid, reply.image_list])).toEqual([
+      ['reply-images', [urls.replyC, urls.replyD]],
+      ['reply-sticker', [urls.stickerOnly]]
+    ])
+    expect(result.CommentsData[0]?.replyComment).toBeUndefined()
+    expect(result.CommentsData[1]?.sticker).toBe(urls.mainSticker)
+    expect(result.image_url).toEqual([urls.mainA, urls.mainB, urls.mainSticker, urls.replyC, urls.replyD, urls.stickerOnly, urls.mainE])
+    expect(fetchCommentRepliesMock.mock.calls).toEqual([
+      [{ aweme_id: 'work-1', comment_id: 'first', number: 3 }, {}],
+      [{ aweme_id: 'work-1', comment_id: 'second', number: 3 }, {}]
+    ])
+  })
+
+  it('B1-T02 每项只取首个非空候选，缺地址不挡后面的主评图和回复图', async () => {
+    const root = comment('first')
+    root.image_list = [
+      {},
+      { origin_url: { url_list: ['', urls.mainA, 'https://example.com/A-backup.jpg'] } },
+      { origin_url: { url_list: [] } },
+      { origin_url: { url_list: ['', ''] } },
+      { origin_url: { url_list: [urls.mainB] } }
+    ]
+    const reply = comment('reply-images')
+    reply.image_list = [
+      { origin_url: { url_list: ['', ''] } },
+      { origin_url: { url_list: ['', urls.replyC, 'https://example.com/C-backup.jpg'] } },
+      {},
+      { origin_url: { url_list: [] } },
+      { origin_url: { url_list: [urls.replyD] } }
+    ]
+    fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [reply] } })
+
+    const result = await douyinComments({ data: { comments: [root] } })
+
+    expect(result.CommentsData[0]?.commentimage).toEqual([urls.mainA, urls.mainB])
+    expect(result.CommentsData[0]?.replyComment?.[0]?.image_list).toEqual([urls.replyC, urls.replyD])
+    expect(result.image_url).toEqual([urls.mainA, urls.mainB, urls.replyC, urls.replyD])
+    expect(networksOptions.map(options => options.url)).toEqual([urls.mainA, urls.mainB, urls.replyC, urls.replyD])
+    expect(getHeadersMock).toHaveBeenCalledTimes(4)
+    expect(requestMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: '单图', mainImages: [urls.mainA], replyImages: [urls.replyC], mainSticker: undefined, replySticker: undefined, expectedMain: [urls.mainA], expectedReply: [urls.replyC], collected: [urls.mainA, urls.replyC] },
+    { name: '纯文字', mainImages: [], replyImages: [], mainSticker: undefined, replySticker: undefined, expectedMain: undefined, expectedReply: null, collected: [] },
+    { name: '纯贴纸', mainImages: [], replyImages: [], mainSticker: urls.mainSticker, replySticker: urls.stickerOnly, expectedMain: undefined, expectedReply: [urls.stickerOnly], collected: [urls.mainSticker, urls.stickerOnly] },
+    { name: '图片与贴纸并存', mainImages: [urls.mainA], replyImages: [urls.replyC], mainSticker: urls.mainSticker, replySticker: urls.replySticker, expectedMain: [urls.mainA], expectedReply: [urls.replyC], collected: [urls.mainA, urls.mainSticker, urls.replyC] }
+  ])('B1-T03 $name 保留主评和回复各自的图片与贴纸规则', async sample => {
+    const root = { ...comment('first', sample.mainImages), sticker: { animate_url: { url_list: sample.mainSticker ? [sample.mainSticker] : [] } } }
+    const reply = { ...comment('reply', sample.replyImages), sticker: { animate_url: { url_list: sample.replySticker ? [sample.replySticker] : [] } } }
+    fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [reply] } })
+
+    const result = await douyinComments({ data: { comments: [root] } })
+
+    expect(result.CommentsData[0]?.commentimage).toEqual(sample.expectedMain)
+    expect(result.CommentsData[0]?.sticker).toBe(sample.mainSticker)
+    expect(result.CommentsData[0]?.replyComment?.[0]?.image_list).toEqual(sample.expectedReply)
+    expect(result.image_url).toEqual(sample.collected)
+  })
+
+  it.each(['拒绝', 'null', '空数组'] as const)('B1-T04 回复 API %s 仍保留主评并处理下一楼', async failure => {
+    fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [comment('next-reply', [urls.replyC])] } })
+    if (failure === '拒绝') fetchCommentRepliesMock.mockRejectedValueOnce(new Error('reply unavailable'))
+    else fetchCommentRepliesMock.mockResolvedValueOnce({ data: { comments: failure === 'null' ? null : [] } })
+
+    const result = await douyinComments({ data: { comments: [comment('first', [urls.mainA]), comment('second', [urls.mainB])] } })
+
+    expect(result.CommentsData.map(item => [item.cid, item.commentimage])).toEqual([
+      ['first', [urls.mainA]],
+      ['second', [urls.mainB]]
+    ])
+    expect(result.CommentsData[0]?.replyComment).toBeUndefined()
+    expect(result.CommentsData[1]?.replyComment?.[0]?.image_list).toEqual([urls.replyC])
+    expect(result.image_url).toEqual([urls.mainA, urls.mainB, urls.replyC])
+    expect(fetchCommentRepliesMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['aweme_id', 'cid'] as const)('B1-T04 缺 %s 不请求回复，主评仍可用', async field => {
+    const root = { ...comment('first', [urls.mainA]), [field]: undefined }
+
+    const result = await douyinComments({ data: { comments: [root] } })
+
+    expect(result.CommentsData[0]?.commentimage).toEqual([urls.mainA])
+    expect(result.CommentsData[0]?.replyComment).toBeUndefined()
+    expect(result.image_url).toEqual([urls.mainA])
+    expect(fetchCommentRepliesMock).not.toHaveBeenCalled()
+  })
+
+  it.each([null, []])('B1-T04 根评论为 %j 时返回两组空数组', async comments => {
+    expect(await douyinComments({ data: { comments } })).toEqual({ CommentsData: [], image_url: [] })
+    expect(fetchCommentRepliesMock).not.toHaveBeenCalled()
+    expect(getHeadersMock).not.toHaveBeenCalled()
+  })
+
+  it('B1-T05 作者置顶、其余点赞降序，图片收集和原楼层编号不跟着重排', async () => {
+    const roots = mixedComments()
+    roots.push({ ...comment('author', ['https://example.com/author.jpg']), digg_count: 0, label_type: 1 })
+
+    const result = await douyinComments({ data: { comments: roots } })
+
+    expect(result.CommentsData.map(item => [item.cid, item.id, item.digg_count, item.commentimage])).toEqual([
+      ['author', 3, 0, ['https://example.com/author.jpg']],
+      ['second', 2, 10, [urls.mainE]],
+      ['first', 1, 1, [urls.mainA, urls.mainB]]
+    ])
+    expect(result.image_url).toEqual([urls.mainA, urls.mainB, urls.mainSticker, urls.replyC, urls.replyD, urls.stickerOnly, urls.mainE, 'https://example.com/author.jpg'])
+  })
+
+  it('B2-T01 收集按输入楼序包含主评贴纸，排除有图回复的贴纸', async () => {
+    const result = await douyinComments({ data: { comments: mixedComments() } })
+
+    expect(result.image_url).toEqual([urls.mainA, urls.mainB, urls.mainSticker, urls.replyC, urls.replyD, urls.stickerOnly, urls.mainE])
+  })
+
+  it('B2-T01 不同图片条目即使地址相同也保留各自位置', async () => {
+    fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [comment('reply', [urls.replyC, urls.replyC])] } })
+
+    const result = await douyinComments({ data: { comments: [comment('first', [urls.mainA, urls.mainA])] } })
+
+    expect(result.CommentsData[0]?.commentimage).toEqual([urls.mainA, urls.mainA])
+    expect(result.CommentsData[0]?.replyComment?.[0]?.image_list).toEqual([urls.replyC, urls.replyC])
+    expect(result.image_url).toEqual([urls.mainA, urls.mainA, urls.replyC, urls.replyC])
+    expect(getHeadersMock).toHaveBeenCalledTimes(4)
+  })
+
+  for (const location of ['主评', '回复'] as const) {
+    it.each(['探测', '下载', '转码'] as const)(`B2-T04 ${location}首图%s失败保留原图，继续处理下一张`, async failure => {
+      const broken = 'https://example.com/broken.heic'
+      const following = 'https://example.com/following.jpg'
+      if (failure === '探测') getHeadersMock.mockRejectedValueOnce(new Error('probe unavailable'))
+      else getHeadersMock.mockResolvedValueOnce({ 'content-type': 'image/heic' })
+      if (failure === '下载') requestMock.mockRejectedValueOnce(new Error('download unavailable'))
+      else requestMock.mockResolvedValue({ data: Buffer.from('heic') })
+      if (failure === '转码') vi.mocked(convert).mockRejectedValueOnce(new Error('convert unavailable'))
+      const root = comment('first', location === '主评' ? [broken, following] : [])
+      if (location === '回复') fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [comment('reply', [broken, following])] } })
+
+      const result = await douyinComments({ data: { comments: [root] } })
+
+      const rendered = location === '主评' ? result.CommentsData[0]?.commentimage : result.CommentsData[0]?.replyComment?.[0]?.image_list
+      expect(rendered).toEqual([broken, following])
+      expect(result.image_url).toEqual([broken, following])
+      expect(getHeadersMock).toHaveBeenCalledTimes(2)
+      expect(networksOptions.filter(options => options.headersTimeout !== undefined)).toEqual([
+        expect.objectContaining({ url: broken, headersTimeout: 8000, maxRetries: 0 }),
+        expect.objectContaining({ url: following, headersTimeout: 8000, maxRetries: 0 })
+      ])
+      expect(requestMock).toHaveBeenCalledTimes(failure === '探测' ? 0 : 1)
+      expect(convert).toHaveBeenCalledTimes(failure === '转码' ? 1 : 0)
+    })
+
+    it(`B2-T04 ${location}HEIC 成功时海报与收集的内容对应且位置不变`, async () => {
+      getHeadersMock.mockResolvedValueOnce({ 'content-type': 'image/heic' })
+      requestMock.mockResolvedValue({ data: Buffer.from('heic') })
+      vi.mocked(convert).mockResolvedValueOnce(Buffer.from('jpeg') as never)
+      const images = ['https://example.com/first.heic', 'https://example.com/following.jpg']
+      const root = comment('first', location === '主评' ? images : [])
+      if (location === '回复') fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [comment('reply', images)] } })
+
+      const result = await douyinComments({ data: { comments: [root] } })
+
+      const rendered = location === '主评' ? result.CommentsData[0]?.commentimage : result.CommentsData[0]?.replyComment?.[0]?.image_list
+      expect(rendered).toEqual(['data:image/jpeg;base64,anBlZw==', 'https://example.com/following.jpg'])
+      expect(result.image_url).toEqual(['base64://anBlZw==', 'https://example.com/following.jpg'])
+      expect(getHeadersMock).toHaveBeenCalledTimes(2)
+      expect(requestMock).toHaveBeenCalledOnce()
+      expect(convert).toHaveBeenCalledExactlyOnceWith({ buffer: Buffer.from('heic'), format: 'JPEG' })
+    })
+
+    it(`B2-T05 ${location}首张转码未结束时不探测下一张，最大活动处理数为一`, async () => {
+      const firstEntered = Promise.withResolvers<void>()
+      const firstRelease = Promise.withResolvers<void>()
+      const secondEntered = Promise.withResolvers<void>()
+      const secondRelease = Promise.withResolvers<void>()
+      let active = 0
+      let maxActive = 0
+      getHeadersMock.mockImplementation(async () => {
+        active++
+        maxActive = Math.max(maxActive, active)
+        return { 'content-type': 'image/heic' }
+      })
+      requestMock.mockResolvedValue({ data: Buffer.from('heic') })
+      vi.mocked(convert)
+        .mockImplementationOnce(async () => {
+          firstEntered.resolve()
+          await firstRelease.promise
+          active--
+          return Buffer.from('first') as never
+        })
+        .mockImplementationOnce(async () => {
+          secondEntered.resolve()
+          await secondRelease.promise
+          active--
+          return Buffer.from('second') as never
+        })
+      const images = ['https://example.com/first.heic', 'https://example.com/second.heic']
+      const root = comment('first', location === '主评' ? images : [])
+      if (location === '回复') fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [comment('reply', images)] } })
+      const execution = douyinComments({ data: { comments: [root] } })
+      const settled = execution.then(() => undefined, () => undefined)
+      try {
+        await Promise.race([firstEntered.promise, execution])
+        expect(getHeadersMock).toHaveBeenCalledTimes(1)
+        expect(requestMock).toHaveBeenCalledTimes(1)
+        expect(convert).toHaveBeenCalledTimes(1)
+        expect(active).toBe(1)
+        expect(maxActive).toBe(1)
+        firstRelease.resolve()
+        await Promise.race([secondEntered.promise, execution])
+        expect(getHeadersMock).toHaveBeenCalledTimes(2)
+        expect(requestMock).toHaveBeenCalledTimes(2)
+        expect(convert).toHaveBeenCalledTimes(2)
+        expect(active).toBe(1)
+        expect(maxActive).toBe(1)
+        secondRelease.resolve()
+        const result = await execution
+        const rendered = location === '主评' ? result.CommentsData[0]?.commentimage : result.CommentsData[0]?.replyComment?.[0]?.image_list
+        expect(rendered).toEqual(['data:image/jpeg;base64,Zmlyc3Q=', 'data:image/jpeg;base64,c2Vjb25k'])
+        expect(result.image_url).toEqual(['base64://Zmlyc3Q=', 'base64://c2Vjb25k'])
+        expect(active).toBe(0)
+        expect(maxActive).toBe(1)
+      } finally {
+        firstRelease.resolve()
+        secondRelease.resolve()
+        await settled
+      }
+    })
+  }
 })

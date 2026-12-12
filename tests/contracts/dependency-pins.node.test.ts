@@ -180,3 +180,23 @@ test('CLI 参数写错、文件读不了、JSON 坏了都是非 0，不会退化
 test('脚本不读环境变量：没有任何开关能把硬模式降成软模式', () => {
   assert.doesNotMatch(readFileSync(scriptPath, 'utf8'), /\benv\b/, '只有显式 --soft 能切软模式，CI 缺席或环境变量都不许改变结论')
 })
+
+// 发布前 devDependencies 被删除，点名单的精确度由本地契约守。
+const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/
+
+test('点名单依赖一律钉精确版本', () => {
+  const manifest = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
+  for (const name of ['@ikenxuan/amagi', 'neostandard', 'oxlint', 'eslint-plugin-oxlint', 'typescript', '@ikenxuan/qrcode']) {
+    const spec = { ...manifest.dependencies, ...manifest.devDependencies }[name]
+    assert.match(String(spec), EXACT, `${name} 必须钉精确版本，现在是 ${spec}`)
+  }
+})
+
+test('精确版本判据自测', () => {
+  for (const spec of ['6.0.3', '0.14.1', '7.0.0-beta.10', '1.90.0', '1.8.1']) {
+    assert.match(spec, EXACT, `${spec} 应当算精确版本`)
+  }
+  for (const spec of ['^6.0.3', '~6.0.3', '>=6.0.3', '6.x', '6', 'latest', '*', 'npm:typescript@6.0.3', '6.0.3 ', '']) {
+    assert.doesNotMatch(spec, EXACT, `${spec} 不该算精确版本`)
+  }
+})

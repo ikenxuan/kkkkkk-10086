@@ -39,7 +39,7 @@ const CHANNEL_LABELS = ['正式版', '预览版', '开发版', '本地版']
  * @param mode 明暗主题
  * @returns 去掉 React 文本分隔注释后的 HTML
  */
-const renderFooter = async (version: FooterVersion, mode: 'light' | 'dark'): Promise<string> => {
+const renderFooter = async (version: FooterVersion | undefined, mode: 'light' | 'dark'): Promise<string> => {
   const ctx: PosterContext = { scale: 1, theme: { mode }, version }
   // children 走第三个参数（oxlint no-children-prop），createElement 的重载看不见它，只好断 props
   const props = { ctx } as ComponentProps<typeof DefaultLayout>
@@ -51,7 +51,7 @@ const renderFooter = async (version: FooterVersion, mode: 'light' | 'dark'): Pro
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const layoutPath = join(repositoryRoot, 'ktr/template/components/DefaultLayout.tsx')
 
-/** 缩放档样本：p-31…p-42 照面板数据，p-43 是只进单测的合成样本（无哈希、三块、离 1344 只有 25px，专抓漏算「· 本地已修改」） */
+/** 缩放档样本：p-31…p-42 照面板数据；p-43 守「· 本地已修改」估宽，p-44 守 JiuLi 图标的额外宽度 */
 const SAMPLES = {
   'p-31': ['Stable', false, '2.41.0', 2, false, '20cff95c', 'TRSS-Yunzai', '3.1.3'],
   'p-32': ['Stable', false, '2.41.10', 0, true, '20cff95c', 'Miao-Yunzai', '3.1.10'],
@@ -65,7 +65,8 @@ const SAMPLES = {
   'p-40': ['Stable', false, '2.42.0-beta.10.20.30.40.50.60', 2, true, '20cff95c', 'Miao-Yunzai', '3.1.10'],
   'p-41': ['Stable', false, '2.41.10', 2, true, '20cff95c', 'Super-Long-Fork-X-Yunzai', '3.1.10'],
   'p-42': ['Dev', true, '2.41.0', 0, true, undefined, 'TRSS-Yunzai', '3.1.3'],
-  'p-43': ['Stable', true, '2.41.0', 2, true, undefined, 'TRSS-Yunzai-NG', '3.1.3']
+  'p-43': ['Stable', true, '2.41.0', 2, true, undefined, 'TRSS-Yunzai-NG', '3.1.3'],
+  'p-44': ['Stable', true, '2.42.0-rc.1', 2, true, '20cff95c', 'JiuLi', '3.1.10']
 } satisfies Record<string, [FooterVersion['releaseType'], boolean, string, number, boolean, string | undefined, string, string]>
 
 /**
@@ -165,6 +166,36 @@ const geistMonoBold = fontFile('@lobehub/webfont-geist-mono', 'fonts/GeistMono-B
 const HEX_DIGITS = [...'0123456789abcdef'].map(char => char.charCodeAt(0))
 
 describe.each(['light', 'dark'] as const)('页脚渠道徽章（%s）', (mode) => {
+  it.each([
+    ['JiuLi', '/image/jiuli-logo.gif', '/image/frame-logo.png', 'w-auto h-19'],
+    ['TRSS-Yunzai', '/image/frame-logo.png', '/image/jiuli-logo.gif', 'w-auto h-18 rounded-[16px]'],
+    ['Miao-Yunzai', '/image/frame-logo.png', '/image/jiuli-logo.gif', 'w-auto h-18 rounded-[16px]']
+  ])('%s 使用对应的本地图标，插件保留上游留白', async (poweredBy, logo, otherLogo, logoClass) => {
+    const html = await renderFooter({ ...baseVersion, poweredBy }, mode)
+    const images = html.match(/<img\b[^>]*>/g) ?? []
+    const frameworkImages = images.filter(image => image.includes(`src="${logo}"`) && !image.includes('aria-hidden="true"'))
+    const pluginMarks = (html.match(/<svg\b[^>]*>/g) ?? []).filter(svg => svg.includes('viewBox="0 0 230 221"'))
+
+    expect(frameworkImages).toHaveLength(1)
+    expect(frameworkImages[0]).toContain(`class="${logoClass}"`)
+    expect(pluginMarks).toHaveLength(2)
+    for (const mark of pluginMarks) expect(mark).toContain('class="w-auto h-18"')
+    expect(html).toContain('class="flex items-end h-18 space-x-8"')
+    expect(html).not.toContain(otherLogo)
+    expect(html).toContain('>Power By</span>')
+    if (poweredBy === 'JiuLi') expect(html).toContain('>JiuLi</span>')
+  })
+
+  it('没有版本信息时关闭品牌页脚', async () => {
+    const html = await renderFooter(undefined, mode)
+
+    expect(html).toContain('正文')
+    expect(html).toContain('<div class="h-24"></div>')
+    expect(html).not.toContain('Power By')
+    expect(html).not.toContain('/image/frame-logo.png')
+    expect(html).not.toContain('/image/jiuli-logo.gif')
+  })
+
   it('本地版印「本地版」并带 Laptop 图标，没有设计署名', async () => {
     const html = await renderFooter({ ...baseVersion, hasUpdate: false }, mode)
 
@@ -303,27 +334,28 @@ describe.each(['light', 'dark'] as const)('页脚渠道徽章（%s）', (mode) =
     ['p-38', 'transform:scale(0.9);transform-origin:center top;margin-bottom:-7.2px'],
     ['p-41', 'transform:scale(0.95);transform-origin:center top;margin-bottom:-3.6px'],
     ['p-43', 'transform:scale(0.95);transform-origin:center top;margin-bottom:-3.6px'],
+    ['p-44', 'transform:scale(0.95);transform-origin:center top;margin-bottom:-3.6px'],
     ['p-39', 'transform:scale(0.85);transform-origin:center top;margin-bottom:-10.8px'],
     ['p-40', 'transform:scale(0.85);transform-origin:center top;margin-bottom:-10.8px']
   ] as const)('%s 页脚行按档缩放并用负边距补回高度', async (name, style) => {
     expect(footerRow(await renderFooter(sample(name), mode)).style).toBe(style)
   })
 
-  it.each(['p-38', 'p-31'] as const)('%s 根开标签不含 zoom / transform', async (name) => {
+  it.each(['p-38', 'p-31', 'p-44'] as const)('%s 根开标签不含 zoom / transform', async (name) => {
     const openingTag = rootOpeningTag(await renderFooter(sample(name), mode))
 
     expect(openingTag).not.toContain('zoom')
     expect(openingTag).not.toContain('transform')
   })
 
-  it.each(['p-38', 'p-31'] as const)('%s 根元素 class 没有缩放类', async (name) => {
+  it.each(['p-38', 'p-31', 'p-44'] as const)('%s 根元素 class 没有缩放类', async (name) => {
     const openingTag = rootOpeningTag(await renderFooter(sample(name), mode))
 
     expect(must(/ class="([^"]*)"/.exec(openingTag)?.[1], '根元素 class')).not.toMatch(SCALE_CLASS)
   })
 
   // 只看 style：SVG 的 transform="matrix(…)" 是图形几何，不是布局缩放
-  it.each(['p-38', 'p-31'] as const)('%s 页脚行之外 style 带 transform 的只有辉光层', async (name) => {
+  it.each(['p-38', 'p-31', 'p-44'] as const)('%s 页脚行之外 style 带 transform 的只有辉光层', async (name) => {
     const html = await renderFooter(sample(name), mode)
     const transformed = (html.match(/<[a-z][^>]*>/g) ?? []).filter(tag => / style="[^"]*transform/.test(tag))
 
@@ -344,8 +376,9 @@ describe.each(['light', 'dark'] as const)('页脚渠道徽章（%s）', (mode) =
       'mb-1 space-x-2 text-xs leading-5',
       'text-5xl font-bold tracking-wide',
       'ml-2 align-baseline font-mono text-[15px]',
-      'w-auto h-16',
       'w-auto h-18',
+      'rounded-[16px]',
+      'flex items-end h-18 space-x-8',
       'text-5xl font-bold leading-none',
       'pb-1 text-2xl',
       'flex items-end h-12 space-x-2',
@@ -427,6 +460,21 @@ describe('页脚缩放只在页脚行', () => {
 })
 
 describe('页脚估宽常量对得上字体实物', () => {
+  it('图标固定宽度覆盖尺寸、原图宽高比和 32px 间距', () => {
+    const { init } = layoutConstant('FOOTER_PX')
+    if (!ts.isObjectLiteralExpression(init)) throw new Error('FOOTER_PX 不是对象字面量')
+    const values = Object.fromEntries(init.properties.map(property => {
+      if (!ts.isPropertyAssignment(property) || !ts.isNumericLiteral(property.initializer)) throw new Error('FOOTER_PX 的值必须是数字字面量')
+      return [property.name.getText(), Number(property.initializer.text)]
+    }))
+
+    expect(values.pluginLogo).toBeCloseTo(72 * 230 / 221 + 32, 2)
+    expect(values.pluginLogo).toBeGreaterThanOrEqual(72 * 230 / 221 + 32)
+    expect(values.frameLogo).toBe(72 + 32)
+    expect(values.jiuliLogo).toBeCloseTo(76 * 320 / 293 + 32, 2)
+    expect(values.jiuliLogo).toBeGreaterThanOrEqual(76 * 320 / 293 + 32)
+  })
+
   it('字宽表 95 项，值在 (0, 2) 内且 ×1000 是整数', () => {
     const table = charTable()
 

@@ -5,7 +5,8 @@
  * 对象，剩下的一律 `{}` + warn。挂错键时模板读不到任何内容，卡片照样渲染出来、只是空着，所以
  * 断言对象必须是 `Render` 的实参，不能是截图产物。
  */
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const mocks = vi.hoisted(() => ({
@@ -96,6 +97,26 @@ vi.mock('../../src/runtime/common', () => ({
 }))
 
 import { Bilibilipush } from '../../src/module/platform/bilibili/push/push'
+
+let restoreRuntime: () => void
+
+beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
+})
+
+afterEach(() => {
+  restoreRuntime()
+})
 
 const userProfile = {
   data: {

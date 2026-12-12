@@ -3,6 +3,7 @@ import puppeteer from '@/runtime/puppeteer'
 import { getBuildMetadata } from '@/module/tooling/build-metadata'
 import { sliceTallImage } from './image-slicer'
 import { getInstallState, getReleaseChannel } from '@/module/tooling/release-channel'
+import { getCacheManager, resolveProductionCacheOptions } from '@/module/utils/cache/runtime'
 import { Config } from '@/module/utils/index'
 import { resolveRenderTheme } from './cover-theme'
 import { renderReactTemplate, resolveReactTemplateRoute } from '@/module/utils/react-template/index'
@@ -117,7 +118,7 @@ export const Render = async <R extends ReactTemplateRoute> (
     commitsAhead: installState.ahead ?? undefined,
     dirty: installState.dirty === true,
     releaseType: getReleaseChannel(),
-    poweredBy: Version.BotName,
+    poweredBy: Version.hostDisplayName,
     frameworkVersion: Version.BotVersion,
     hasUpdate: getUpdateState().hasUpdate
   }
@@ -132,7 +133,8 @@ export const Render = async <R extends ReactTemplateRoute> (
         theme: { mode: useDarkTheme ? 'dark' : 'light' },
         ambientCover: Config.app.ambientCover,
         version
-      }
+      },
+      getCacheManager(resolveProductionCacheOptions(Config.app))
     )
   } catch (error: unknown) {
     const message = getErrorMessage(error)

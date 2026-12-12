@@ -222,7 +222,7 @@ export const collectRuntimeReport = (event: MessageEvent) => {
       pluginName: Version.pluginName,
       pluginVersion: Version.version,
       // 上游这格是 Karin 版本，本仓库跑在 Yunzai 上，填宿主名 + 版本
-      karinVersion: `${Version.BotName} ${Version.BotVersion}`,
+      karinVersion: `${Version.hostDisplayName} ${Version.BotVersion}`,
       releaseType: getReleaseChannel(),
       requiredNodeVersion: engines.node ?? '未声明',
       requiredKarinVersion: engines.karin ?? '未声明'

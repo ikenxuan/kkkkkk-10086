@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
-  runWithRequestGuard
+  RequestTimeoutError
 } from '@/module/utils/Network/request-guard'
 
 export type ParseSchedulerState = 'queued' | 'running' | 'succeeded' | 'failed' | 'deduplicated'
@@ -49,16 +50,22 @@ export interface ParseSchedulerOptions {
   concurrency?: number | (() => number)
   maxQueued?: number
   maxQueuedPerOwner?: number
-  /** 每个运行中的解析任务的硬超时。 */
+  /** 每个运行中任务的初始应计预算；未启用登记时不接受工作量扩展。 */
   timeoutMs?: number
+  allowDeadlineRegistration?: boolean
   onState?: (event: ParseSchedulerStateEvent) => void
+}
+
+export interface ParseExecutionContext {
+  signal: AbortSignal
+  registerDeadline?: (deadlineAt: number) => boolean
 }
 
 /**
  * 收到的 signal 是外层守卫的取消信号。参数可选着用是刻意放宽：零参 `() => ...` 调用点不用改。
  * 消费它的解析分支（图集 / 动态图片）会在超时后停下 ffmpeg 并丢弃晚到的结果，不消费的分支超时仍只是外层 Promise reject。
  */
-export type ParseTask<T> = (signal: AbortSignal) => T | PromiseLike<T>
+export type ParseTask<T> = (signal: AbortSignal, registerDeadline?: (deadlineAt: number) => boolean) => T | PromiseLike<T>
 
 type PendingState = 'queued' | 'running'
 
@@ -66,6 +73,9 @@ interface PendingTask {
   fingerprint: string
   owner?: string
   task: ParseTask<unknown>
+  directMedia: boolean
+  responsibility?: TaskResponsibility
+  logicalSettled: boolean
   promise: Promise<unknown>
   resolve: (value: unknown) => void
   reject: (reason?: unknown) => void
@@ -92,6 +102,9 @@ const DEFAULT_CONCURRENCY = 2
 const DEFAULT_MAX_QUEUED = 10
 const DEFAULT_MAX_QUEUED_PER_OWNER = 3
 
+// 下载支线可合法跑满 MAX_MEDIA_TASK_TIMEOUT_MS，之后还有上传/发送/清理；这只是余量不是第二个业务预算，留太多会让死掉的解析长期占并发位
+export const PARSE_DISPATCH_HEADROOM_MS = 120_000
+
 type ParseOwner = string | number
 
 const normalizeOwner = (owner: ParseOwner | undefined): string | undefined => {
@@ -101,11 +114,160 @@ const normalizeOwner = (owner: ParseOwner | undefined): string | undefined => {
   return normalized === '' ? undefined : normalized
 }
 
+class ProcessingBudget {
+  readonly controller = new AbortController()
+  private consumed = 0
+  private resumedAt = Date.now()
+  private exclusions = 0
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private ended = false
+
+  constructor (private duration: number) {
+    this.arm()
+  }
+
+  remaining (): number {
+    return Math.max(0, this.duration - this.consumed - (this.exclusions === 0 ? Date.now() - this.resumedAt : 0))
+  }
+
+  check (): void {
+    if (!this.ended && this.remaining() === 0) this.controller.abort(new RequestTimeoutError(this.duration))
+    this.controller.signal.throwIfAborted()
+  }
+
+  extend (remaining: number): boolean {
+    if (this.ended) return false
+    if (remaining > this.remaining()) {
+      this.duration += remaining - this.remaining()
+      if (this.exclusions === 0) this.arm()
+    }
+    return true
+  }
+
+  exclude (): () => void {
+    this.controller.signal.throwIfAborted()
+    if (this.ended) return () => {}
+    this.check()
+    if (this.exclusions++ === 0) {
+      this.consumed += Date.now() - this.resumedAt
+      clearTimeout(this.timer)
+    }
+    return () => {
+      if (this.ended || --this.exclusions > 0) return
+      this.resumedAt = Date.now()
+      this.arm()
+    }
+  }
+
+  run<T> (operation: () => T | PromiseLike<T>, parentSignal?: AbortSignal): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const signal = this.controller.signal
+      const parentAbort = (): void => this.controller.abort(parentSignal?.reason)
+      const finish = (): void => {
+        this.ended = true
+        clearTimeout(this.timer)
+        signal.removeEventListener('abort', abort)
+        parentSignal?.removeEventListener('abort', parentAbort)
+      }
+      const abort = (): void => {
+        finish()
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      parentSignal?.addEventListener('abort', parentAbort, { once: true })
+      if (parentSignal?.aborted) parentAbort()
+      Promise.resolve().then(() => {
+        this.check()
+        return operation()
+      }).then(value => {
+        if (this.ended) return
+        this.check()
+        finish()
+        resolve(value)
+      }).catch(error => {
+        if (this.ended) return
+        try {
+          this.check()
+        } catch (expired) {
+          error = expired
+        }
+        finish()
+        reject(error)
+      })
+    })
+  }
+
+  private arm (): void {
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.controller.abort(new RequestTimeoutError(this.duration)), this.remaining())
+  }
+}
+
+interface TaskResponsibility {
+  count: number
+  releaseSlot: () => void
+}
+
+interface TaskScope {
+  task?: TaskResponsibility
+  totalBudget?: ProcessingBudget
+  videoBudget?: ProcessingBudget
+}
+
+// 旧代下载完成后仍须找到同一任务令牌和预算，存储不能随模块换代重建。
+const TASK_SCOPE_KEY = Symbol.for('kkkkkk-10086.parse.task-scope')
+const globalStore = globalThis as typeof globalThis & { [TASK_SCOPE_KEY]?: AsyncLocalStorage<TaskScope> }
+const taskStorage = globalStore[TASK_SCOPE_KEY] ??= new AsyncLocalStorage<TaskScope>()
+
+export const beginTaskResponsibility = (): () => void => {
+  const task = taskStorage.getStore()?.task
+  if (!task) return () => {}
+  task.count++
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    task.count--
+    task.releaseSlot()
+  }
+}
+
+export const withVideoWait = async <T> (operation: () => T | PromiseLike<T>): Promise<T> => {
+  const scope = taskStorage.getStore()
+  const release = beginTaskResponsibility()
+  const resumes: Array<() => void> = []
+  try {
+    if (scope?.totalBudget) resumes.push(scope.totalBudget.exclude())
+    if (scope?.videoBudget && scope.videoBudget !== scope.totalBudget) resumes.push(scope.videoBudget.exclude())
+    return await operation()
+  } finally {
+    for (const resume of resumes) resume()
+    release()
+  }
+}
+
+export const getVideoBudgetRemainingMs = (): number | undefined => taskStorage.getStore()?.videoBudget?.remaining()
+
+export const runWithProcessingBudget = <T> (
+  operation: (signal: AbortSignal, deadlineAt: number) => T | PromiseLike<T>,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+  kind: 'total' | 'video' | 'independent' = 'independent'
+): Promise<T> => {
+  const budget = new ProcessingBudget(timeoutMs)
+  const current = taskStorage.getStore()
+  const scope: TaskScope = kind === 'total'
+    ? { ...current, totalBudget: budget }
+    : { ...current, videoBudget: kind === 'video' ? budget : undefined }
+  return taskStorage.run(scope, () => budget.run(() => operation(budget.controller.signal, Date.now() + budget.remaining()), parentSignal))
+}
+
 export class ParseScheduler {
   private readonly concurrency: number | (() => number)
   private readonly maxQueued: number
   private readonly maxQueuedPerOwner: number
   private readonly timeoutMs: number
+  private readonly allowDeadlineRegistration: boolean
   private readonly onState?: ParseSchedulerOptions['onState']
   private readonly queue: PendingTask[] = []
   private readonly pending = new Map<string, PendingTask>()
@@ -134,6 +296,7 @@ export class ParseScheduler {
     this.maxQueued = maxQueued
     this.maxQueuedPerOwner = maxQueuedPerOwner
     this.timeoutMs = timeoutMs
+    this.allowDeadlineRegistration = options.allowDeadlineRegistration ?? false
     this.onState = options.onState
   }
 
@@ -152,6 +315,20 @@ export class ParseScheduler {
   submit<T> (
     fingerprint: string,
     task: ParseTask<T>,
+    ownerOrOnEnqueue?: ParseOwner | (() => void),
+    onEnqueue?: () => void
+  ): Promise<T> {
+    return this.enqueue(fingerprint, task, false, ownerOrOnEnqueue, onEnqueue)
+  }
+
+  submitMedia<T> (fingerprint: string, task: () => T | PromiseLike<T>, owner?: ParseOwner): Promise<T> {
+    return this.enqueue(fingerprint, task, true, owner)
+  }
+
+  private enqueue<T> (
+    fingerprint: string,
+    task: ParseTask<T>,
+    directMedia: boolean,
     ownerOrOnEnqueue?: ParseOwner | (() => void),
     onEnqueue?: () => void
   ): Promise<T> {
@@ -181,6 +358,8 @@ export class ParseScheduler {
       fingerprint,
       owner: normalizedOwner,
       task,
+      directMedia,
+      logicalSettled: false,
       promise,
       resolve: resolveTask,
       reject: rejectTask,
@@ -245,15 +424,46 @@ export class ParseScheduler {
     this.running += 1
     this.emit({ fingerprint: task.fingerprint, state: 'running' })
 
-    Promise.resolve()
-      .then(() => runWithRequestGuard(
-        signal => task.task(signal),
-        { timeoutMs: this.timeoutMs, maxRetries: 0 }
-      ))
-      .then(
-        result => this.succeed(task, result),
-        error => this.fail(task, error)
-      )
+    const responsibility: TaskResponsibility = {
+      count: 0,
+      releaseSlot: () => {
+        if (!task.logicalSettled || responsibility.count > 0 || released) return
+        released = true
+        this.running -= 1
+        this.drain()
+      }
+    }
+    let released = false
+    task.responsibility = responsibility
+    taskStorage.run({ task: responsibility }, () => {
+      Promise.resolve()
+        .then(() => task.directMedia ? task.task(new AbortController().signal) : this.runWithDeadline(task.task))
+        .then(
+          result => this.succeed(task, result),
+          error => this.fail(task, error)
+        )
+    })
+  }
+
+  private runWithDeadline (task: ParseTask<unknown>): Promise<unknown> {
+    let registered = false
+    return runWithProcessingBudget(signal => {
+      const budget = taskStorage.getStore()!.totalBudget!
+      const registerDeadline = (deadlineAt: number): boolean => {
+        if (signal.aborted) return false
+        try {
+          budget.check()
+        } catch {
+          return false
+        }
+        const now = Date.now()
+        if (!this.allowDeadlineRegistration || registered || !Number.isFinite(deadlineAt) || deadlineAt <= now) return false
+        if (!budget.extend(deadlineAt - now)) return false
+        registered = true
+        return true
+      }
+      return task(signal, registerDeadline)
+    }, this.timeoutMs, undefined, 'total')
   }
 
   private succeed (task: PendingTask, result: unknown): void {
@@ -264,7 +474,7 @@ export class ParseScheduler {
       result
     })
     task.resolve(result)
-    this.drain()
+    task.responsibility?.releaseSlot()
   }
 
   private fail (task: PendingTask, error: unknown): void {
@@ -275,11 +485,11 @@ export class ParseScheduler {
       error
     })
     task.reject(error)
-    this.drain()
+    task.responsibility?.releaseSlot()
   }
 
   private release (task: PendingTask): void {
-    this.running -= 1
+    task.logicalSettled = true
     if (this.pending.get(task.fingerprint) === task) {
       this.pending.delete(task.fingerprint)
     }

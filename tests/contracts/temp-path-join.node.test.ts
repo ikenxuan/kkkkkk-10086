@@ -6,10 +6,8 @@ import ts from 'typescript'
 import { parseDiagnosticsOf } from '../helpers/comment-ast.ts'
 import { isSourceFile, readWorkingSources } from '../helpers/source-files.ts'
 
-/** 放行表：只剩日志文案靠 tempDri 的尾分隔符拼字串，路径一律走 join；按「文件 × 条数」完全相等判 */
-const allowlist: { file: string, count: number, reason: string }[] = [
-  { file: 'src/apps/admin.ts', count: 1, reason: 'deltemp 的日志文案，不是路径' }
-]
+/** 放行表：全仓 0 处 tempDri 字串手拼，路径一律走 join；按「文件 × 条数」完全相等判 */
+const allowlist: { file: string, count: number, reason: string }[] = []
 
 const tempDirKeys = new Set(['video', 'images', 'default'])
 

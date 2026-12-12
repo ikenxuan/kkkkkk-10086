@@ -7,12 +7,11 @@ import { readString } from '@/module/utils/primitives/record'
 import { resolveTriggerAvatarUrl, type AvatarTriggerEvent } from '@/module/utils/primitives/avatar'
 import type { MessageEvent } from '@/types/message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { releaseInFlight, tryAcquireInFlight } from '@/module/hot-reload/index'
 import {
   CONFIRM_TIMEOUT,
-  createLoginMessageTracker,
-  LOGIN_RECALL_DEADLINE_MS,
-  LoginWatchStopped,
-  scanWindow
+  createLoginSettler,
+  LOGIN_RECALL_DEADLINE_MS
 } from '@/module/platform/common/login-session'
 
 /**
@@ -28,27 +27,9 @@ export type BilibiliLoginEvent = AvatarTriggerEvent & Pick<MessageEvent, 'bot'> 
  * @param e 消息对象
  */
 export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
-  const tracker = createLoginMessageTracker(e, '[B站登录]')
+  const login = createLoginSettler(e, '[B站登录]')
+  const { tracker, finish, handleTimeout, stopWatch } = login
   let qrcodeMsgId: unknown
-  /** 二维码已扫描的提示只发一次，超时文案也按它分扫码前后 */
-  let scanned = false
-  /** 终态该做什么：onState 是同步回调没法 await，统一记在这里等 watch() 退出后再跑 */
-  let settle: (() => Promise<void>) | undefined
-  const abort = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  /** 扫码窗口到点时当场发起的撤回：B站扫码窗口正顶在 110 秒决策线上，等 watch() 返回再撤就过线了 */
-  let pendingRecall: Promise<void> | undefined
-
-  /**
-   * 收掉登录过程里的消息后给出结论
-   * @param message 给用户的结论文案
-   */
-  const finish = async (message: string): Promise<void> => {
-    await pendingRecall
-    // 再撤一次兜住到点之后才登记的消息（如二维码图到点后才发出）；recallAll 先摘表，不会双撤
-    await tracker.recallAll()
-    await e.reply(message, true)
-  }
 
   /**
    * 处理登录成功
@@ -92,11 +73,6 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     await finish('已在手机端取消登录')
   }
 
-  /** 等待超时。扫码前由扫码定时器触发，扫码后由引擎到总上限报 COOKIE_EXPIRED 换算而来，文案按 scanned 分 */
-  const handleTimeout = async (): Promise<void> => {
-    await finish(scanned ? '等待手机确认超时，登录已取消' : '登录超时！二维码已失效！')
-  }
-
   /**
    * 登录中断在错误上
    * @param detail 只进日志的错误详情，不发给用户
@@ -106,39 +82,15 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
     await finish('登录过程中发生错误，请重试')
   }
 
-  /**
-   * 记下终态处理并叫停轮询，先到的终态说话
-   * @param task watch() 退出后由外层 await 的终态处理
-   */
-  const stop = (task: () => Promise<void>): void => {
-    settle ??= task
-    abort.abort()
-  }
-
-  /**
-   * 记下终态处理并立刻退出 watch()
-   * @param task watch() 退出后由外层 await 的终态处理
-   * @throws LoginWatchStopped 恒抛。先 abort 是留一手：引擎万一吞了这个异常，下一轮开头的 signal 检查照样能收口
-   */
-  const stopWatch = (task: () => Promise<void>): never => {
-    stop(task)
-    throw new LoginWatchStopped('bilibili login watch stopped')
-  }
-
   try {
     await getAmagiClient().bilibili.login.qrcode(buildAmagiRequestConfig()).watch({
-      signal: abort.signal,
+      signal: login.signal,
       // 沿用 v6 的 3 秒节奏，默认 1 秒对 B站这条接口太密
       minIntervalMs: 3000,
       // 确认阶段的总上限就是它：扫码后只清掉扫码定时器，不另设窗口；不传的话引擎默认停在二维码 180 秒的 expiresAt 上
       timeoutMs: LOGIN_RECALL_DEADLINE_MS + CONFIRM_TIMEOUT,
       onQrcode: async qrcode => {
-        const scan = scanWindow(qrcode.expiresInSec)
-        if (timer) clearTimeout(timer)
-        timer = setTimeout(() => {
-          pendingRecall = tracker.recallAll()
-          stop(handleTimeout)
-        }, scan.ms)
+        const scan = login.armScan(qrcode.expiresInSec)
         const qrimg = await QRCode.toDataURL(qrcode.content) // 将二维码URL转换为base64图片
         const base64Data = qrimg ? qrimg.replace(/^data:image\/\w+;base64,/, '') : '' // 提取base64数据
         const buffer = Buffer.from(base64Data, 'base64') // 将base64数据转换为Buffer
@@ -157,20 +109,13 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
       },
       onScanned: async () => {
         // 叫停后在途那一轮带回的扫码不算数：结论已定，再提示「未确认」只会误导
-        if (scanned || abort.signal.aborted) return
-        scanned = true
-        if (timer) clearTimeout(timer)
+        if (!login.acceptScanned()) return
         await handleQrScanned()
       },
-      onSuccess: credential => {
-        const task = async (): Promise<void> => await handleLoginSuccess(credential.cookie.trim(), credential.raw)
-        // 照上游成功覆盖超时：其余终态都抛哨兵跳出循环，能抢在 success 前占住 settle 的只有扫码定时器
-        settle = task
-        return stopWatch(task)
-      },
+      onSuccess: credential => login.succeed(() => handleLoginSuccess(credential.cookie.trim(), credential.raw)),
       onError: error => {
         // 扫码后的引擎截止是确认超时，不是出错
-        if (scanned && error.code === 'COOKIE_EXPIRED') return stopWatch(handleTimeout)
+        if (login.scanned && error.code === 'COOKIE_EXPIRED') return stopWatch(handleTimeout)
         return stopWatch(() => handleLoginError(error))
       },
       onState: state => {
@@ -183,13 +128,11 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
       }
     })
   } catch (error) {
-    // 哨兵只是用来退出轮询循环，真异常才走错误处理；定时器先叫停时 abort 引出的异常不能盖掉超时结论
-    if (!(error instanceof LoginWatchStopped)) settle ??= async () => await handleLoginError(error)
+    login.settleCrash(error, () => handleLoginError(error))
   }
 
-  if (timer) clearTimeout(timer)
   // 引擎截止与取消都经 onError 收口，只有 watch() 不经任何回调直接返回时 settle 才是空的，按二维码失效处理
-  await (settle ?? handleQrExpired)()
+  await login.close(handleQrExpired)
 }
 
 /**
@@ -199,7 +142,13 @@ export const bilibiliLogin = async (e: BilibiliLoginEvent): Promise<void> => {
  * @param e 消息事件，只用它回复
  */
 export const bilibiliRefreshLogin = async (e: Pick<BilibiliLoginEvent, 'reply'>): Promise<void> => {
+  let owner: symbol | undefined
   try {
+    owner = tryAcquireInFlight()
+    if (owner === undefined) {
+      await e.reply('正在续期', true)
+      return
+    }
     const cookie = Config.cookies.bilibili
     const refreshToken = Config.bilibiliRefreshToken
     if (!cookie) {
@@ -219,7 +168,15 @@ export const bilibiliRefreshLogin = async (e: Pick<BilibiliLoginEvent, 'reply'>)
     }
 
     // 一次写两个键：旧令牌此刻已被服务端作废，只写进去一半等于两边都用不了
-    if (!Config.ModifyPro('cookies', { bilibili: result.credential.cookie, bilibiliRefreshToken: result.credential.refreshToken })) {
+    const saved = Config.saveBilibiliCredentialsIfCurrent(
+      { bilibili: cookie, bilibiliRefreshToken: refreshToken },
+      { bilibili: result.credential.cookie, bilibiliRefreshToken: result.credential.refreshToken }
+    )
+    if (saved === 'conflict') {
+      await e.reply('本次续期结果未写入，保留了期间更新的凭据。本次请求使用的旧续期令牌可能已失效；如后续续期失败，请重新扫码登录。', true)
+      return
+    }
+    if (saved === 'failed') {
       kkkLogger.error('[B站续期] 新凭证写入 cookies.yaml 失败')
       await e.reply('B站已完成续期，但新凭证没能写进 cookies.yaml；旧令牌已被服务端作废，请重新执行 B站扫码登录', true)
       return
@@ -229,5 +186,7 @@ export const bilibiliRefreshLogin = async (e: Pick<BilibiliLoginEvent, 'reply'>)
   } catch (error) {
     kkkLogger.error('[B站续期] 续期流程出错', error)
     await e.reply('续期过程中发生错误，请重试', true)
+  } finally {
+    if (owner !== undefined) releaseInFlight(owner)
   }
 }

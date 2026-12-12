@@ -23,17 +23,14 @@ import type {
 import { KEEP_PER_TARGET } from './retention'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
-interface AmagiDynamicTypes {
-  AV: string
-  FORWARD: string
-}
+type AmagiDynamicTypes = (typeof import('@ikenxuan/amagi'))['DynamicType']
 
 const require = createRequire(import.meta.url)
 let dynamicTypeCache: AmagiDynamicTypes | undefined
 
 /** amagi 的 package exports 在 Vite 下解析失败，沿用 Base.ts 的 CommonJS 兜底 */
 const getDynamicType = (): AmagiDynamicTypes => {
-  dynamicTypeCache ||= (require('@ikenxuan/amagi') as { DynamicType: AmagiDynamicTypes }).DynamicType
+  dynamicTypeCache ||= (require('@ikenxuan/amagi') as typeof import('@ikenxuan/amagi')).DynamicType
   return dynamicTypeCache
 }
 

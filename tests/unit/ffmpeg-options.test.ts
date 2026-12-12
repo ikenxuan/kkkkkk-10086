@@ -1,8 +1,11 @@
+import { constants } from 'node:buffer'
+import fs from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProxyConfig, ResolvedProxy } from '../../src/types/config'
 
 const commonMock = vi.hoisted(() => ({
+  canEncodeBase64: vi.fn<(byteLength: number) => boolean>().mockReturnValue(true),
   calculateBitrate: vi.fn(() => 100),
   getVideoFileSize: vi.fn(async () => 1),
   removeFile: vi.fn(),
@@ -68,6 +71,7 @@ vi.mock('../../src/module/utils/host/master-message', () => ({
 
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
+    pluginName: 'kkkkkk-10086',
     BotName: 'TRSS-Yunzai',
     BotVersion: 'test',
     version: 'test'
@@ -160,6 +164,165 @@ afterEach(() => {
   configMock.upload = {}
   configMock.app = {}
   mergeFileMock.mockReset()
+  commonMock.canEncodeBase64.mockReset().mockReturnValue(true)
+  commonMock.getVideoFileSize.mockReset().mockResolvedValue(1)
+})
+
+describe('C1 Common.canEncodeBase64 真实数字判据', () => {
+  it('包含前缀的临界值与十进制、二进制体积分别按运行时字符串上限判断', async () => {
+    const { default: common } = await vi.importActual<{ default: { canEncodeBase64: (byteLength: number) => boolean } }>('../../src/module/utils/host/Common')
+    expect(common).toHaveProperty('canEncodeBase64', expect.any(Function))
+    const byteLimit = Math.floor((constants.MAX_STRING_LENGTH - 9) / 4) * 3
+
+    for (const byteLength of [0, 1, 2, 3, byteLimit - 1, byteLimit]) {
+      expect(common.canEncodeBase64(byteLength), `byteLength=${byteLength}`).toBe(true)
+    }
+    expect(common.canEncodeBase64(byteLimit + 1)).toBe(false)
+    for (const { byteLength, encodedLength } of [
+      { byteLength: 400_000_000, encodedLength: 533_333_345 },
+      { byteLength: 400 * 1024 * 1024, encodedLength: 559_240_545 }
+    ]) {
+      expect(common.canEncodeBase64(byteLength), `byteLength=${byteLength}`)
+        .toBe(encodedLength <= constants.MAX_STRING_LENGTH)
+    }
+    expect(commonMock.canEncodeBase64).not.toHaveBeenCalled()
+  })
+})
+
+describe('V1/V2 uploadFile 的 base64 出口', () => {
+  it.each([
+    { entry: 'videoSendMode', encodable: false },
+    { entry: 'sendbase64', encodable: false },
+    { entry: 'videoSendMode', encodable: true },
+    { entry: 'sendbase64', encodable: true }
+  ])('$entry 入口只按压缩后路径决定是否编码：$encodable', async ({ entry, encodable }) => {
+    configMock.upload = {
+      compress: true,
+      compresstrigger: 100,
+      compressvalue: 50,
+      [entry]: entry === 'videoSendMode' ? 'base64' : true
+    }
+    mergeFileMock.mockResolvedValueOnce(10).mockResolvedValueOnce('compressed.mp4')
+    const byteLimit = Math.floor((constants.MAX_STRING_LENGTH - 9) / 4) * 3
+    const bytes = Buffer.from('abc')
+    const sourceSize = encodable ? byteLimit + 1 : bytes.length
+    const finalSize = encodable ? bytes.length : byteLimit + 1
+    const stats = fs.statSync(import.meta.filename)
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(filepath => (
+      Object.assign(stats, { size: filepath === 'compressed.mp4' ? finalSize : sourceSize })
+    ))
+    const asyncStat = vi.spyOn(fs.promises, 'stat').mockImplementation(async filepath => (
+      Object.assign(stats, { size: filepath === 'compressed.mp4' ? finalSize : sourceSize })
+    ))
+    const read = vi.spyOn(fs, 'readFileSync').mockReturnValue(bytes)
+    const encode = vi.spyOn(bytes, 'toString')
+    commonMock.canEncodeBase64.mockImplementation(byteLength => byteLength === bytes.length)
+    const reply = vi.fn().mockResolvedValue({ message_id: 'sent' })
+    try {
+      await expect(uploadFile(
+        createUploadEvent(reply, {}),
+        { filepath: 'source.mp4', totalBytes: 200 },
+        '',
+        undefined,
+        uploadDependencies
+      )).resolves.toBe(true)
+
+      expect([...stat.mock.calls, ...asyncStat.mock.calls].map(([filepath]) => filepath)).toEqual(['compressed.mp4'])
+      expect(commonMock.canEncodeBase64).toHaveBeenCalledExactlyOnceWith(finalSize)
+      expect(defaultSegment.video).toHaveBeenCalledExactlyOnceWith(encodable ? 'base64://YWJj' : 'file://compressed.mp4')
+      expect(reply).toHaveBeenCalledTimes(3)
+      expect(read).toHaveBeenCalledTimes(encodable ? 1 : 0)
+      expect(encode).toHaveBeenCalledTimes(encodable ? 1 : 0)
+      expect(loggerWarn).toHaveBeenCalledTimes(encodable ? 1 : 2)
+      if (encodable) {
+        expect(read).toHaveBeenCalledWith('compressed.mp4')
+        expect(commonMock.canEncodeBase64.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0])
+        expect(encode).toHaveBeenCalledWith('base64')
+        expect(defaultLogger.mark).toHaveBeenCalledWith('已开启base64转换...')
+      } else {
+        expect(defaultLogger.mark).not.toHaveBeenCalledWith('已开启base64转换...')
+      }
+    } finally {
+      encode.mockRestore()
+      read.mockRestore()
+      asyncStat.mockRestore()
+      stat.mockRestore()
+    }
+  })
+
+  it.each(['videoSendMode', 'sendbase64'])('%s 不得让群文件额外 stat、整读或编码', async entry => {
+    configMock.upload = { [entry]: entry === 'videoSendMode' ? 'base64' : true }
+    const bytes = Buffer.from('abc')
+    const stat = vi.spyOn(fs, 'statSync')
+    const asyncStat = vi.spyOn(fs.promises, 'stat')
+    const read = vi.spyOn(fs, 'readFileSync').mockReturnValue(bytes)
+    const encode = vi.spyOn(bytes, 'toString')
+    const upload = vi.fn().mockResolvedValue(undefined)
+    const reply = vi.fn().mockResolvedValue({ message_id: 'sent' })
+    try {
+      await expect(uploadFile(
+        createUploadEvent(reply, { fs: { upload } }),
+        { filepath: 'group.mp4', totalBytes: 500 },
+        '',
+        { useGroupFile: true },
+        uploadDependencies
+      )).resolves.toBe(true)
+
+      expect(upload).toHaveBeenCalledExactlyOnceWith('group.mp4')
+      expect(reply).not.toHaveBeenCalled()
+      expect(defaultSegment.video).not.toHaveBeenCalled()
+      expect(stat).not.toHaveBeenCalled()
+      expect(asyncStat).not.toHaveBeenCalled()
+      expect(commonMock.canEncodeBase64).not.toHaveBeenCalled()
+      expect(read).not.toHaveBeenCalled()
+      expect(encode).not.toHaveBeenCalled()
+      expect(loggerWarn).not.toHaveBeenCalled()
+    } finally {
+      encode.mockRestore()
+      read.mockRestore()
+      asyncStat.mockRestore()
+      stat.mockRestore()
+    }
+  })
+
+  it.each([
+    { active: true, messageId: 'sent', expected: true },
+    { active: true, messageId: 0, expected: false },
+    { active: false, messageId: 'sent', expected: true },
+    { active: false, messageId: 0, expected: false }
+  ])('非 base64 保持 active=$active、message_id=$messageId 的返回值', async ({ active, messageId, expected }) => {
+    configMock.upload = { videoSendMode: 'file' }
+    const stat = vi.spyOn(fs, 'statSync')
+    const asyncStat = vi.spyOn(fs.promises, 'stat')
+    const read = vi.spyOn(fs, 'readFileSync')
+    const reply = vi.fn().mockResolvedValue({ message_id: messageId })
+    const sendMsg = vi.fn().mockResolvedValue({ message_id: messageId })
+    const pickGroup = vi.fn(() => ({ sendMsg }))
+    vi.stubGlobal('Bot', { 'test-bot': { pickGroup } })
+    try {
+      await expect(uploadFile(
+        createUploadEvent(reply, {}),
+        { filepath: 'local.mp4', totalBytes: 1 },
+        '',
+        { active, activeOption: { uin: 'test-bot', group_id: 'test-group' } },
+        uploadDependencies
+      )).resolves.toBe(expected)
+
+      expect(defaultSegment.video).toHaveBeenCalledExactlyOnceWith('file://local.mp4')
+      expect(reply).toHaveBeenCalledTimes(active ? 0 : 1)
+      expect(sendMsg).toHaveBeenCalledTimes(active ? 1 : 0)
+      if (active) expect(pickGroup).toHaveBeenCalledExactlyOnceWith('test-group')
+      expect(stat).not.toHaveBeenCalled()
+      expect(asyncStat).not.toHaveBeenCalled()
+      expect(commonMock.canEncodeBase64).not.toHaveBeenCalled()
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      read.mockRestore()
+      asyncStat.mockRestore()
+      stat.mockRestore()
+    }
+  })
 })
 
 describe('Base compatibility', () => {
@@ -366,9 +529,35 @@ describe('uploadFile 群文件分流', () => {
     }
   }
 
+  it.each([
+    { groupfilevalue: undefined, totalBytes: 1536, fileCalls: 0 },
+    { groupfilevalue: undefined, totalBytes: 1536.01, fileCalls: 1 },
+    { groupfilevalue: 0, totalBytes: 1536, fileCalls: 0 },
+    { groupfilevalue: 0, totalBytes: 1536.01, fileCalls: 1 }
+  ])('阈值为 $groupfilevalue 时，$totalBytes MB 的文件通道调用 $fileCalls 次', async ({ groupfilevalue, totalBytes, fileCalls }) => {
+    configMock.upload = {
+      compress: false,
+      usegroupfile: true,
+      ...(groupfilevalue === undefined ? {} : { groupfilevalue })
+    }
+    const { upload, reply, event } = createGroupFileEvent()
+
+    await expect(uploadFile(
+      event,
+      { filepath: 'boundary.mp4', totalBytes },
+      '',
+      undefined,
+      uploadDependencies
+    )).resolves.toBe(true)
+
+    expect(upload).toHaveBeenCalledTimes(fileCalls)
+    expect(reply).toHaveBeenCalledTimes(1 - fileCalls)
+    expect(defaultSegment.video).toHaveBeenCalledTimes(1 - fileCalls)
+  })
+
   it('尊重调用方传入的 useGroupFile: true，即使 usegroupfile 开关是关着的', async () => {
     // 回归：旧实现在读取之前就用配置覆盖了这个入参，导致 filelimit 放到 1536 也永远走不到群文件
-    configMock.upload = {}
+    configMock.upload = { compress: false, usegroupfile: false }
     const { upload, reply, event } = createGroupFileEvent()
 
     await expect(uploadFile(
@@ -383,37 +572,41 @@ describe('uploadFile 群文件分流', () => {
     expect(reply).not.toHaveBeenCalled()
   })
 
-  it('调用方传入的 false 只表示「不强制」，不会否决用户配置的分流线', async () => {
+  it.each([
+    { groupfilevalue: 50, totalBytes: 60 },
+    { groupfilevalue: 100, totalBytes: 200 }
+  ])('调用方传入的 false 只表示「不强制」，不会否决用户配置的 $groupfilevalue MB 分流线', async ({ groupfilevalue, totalBytes }) => {
     // 如果这里写成 `options?.useGroupFile ?? 配置`，downloadVideo 对小文件传的 false
     // 会把用户设的 groupfilevalue 一起吃掉，这条断言就是防止那种退化
-    configMock.upload = { usegroupfile: true, groupfilevalue: 50 }
-    const { upload, event } = createGroupFileEvent()
+    configMock.upload = { compress: false, usegroupfile: true, groupfilevalue }
+    const { upload, reply, event } = createGroupFileEvent()
 
     await expect(uploadFile(
       event,
-      { filepath: 'mid.mp4', totalBytes: 60 },
+      { filepath: 'mid.mp4', totalBytes },
       '',
       { useGroupFile: false },
       uploadDependencies
     )).resolves.toBe(true)
 
-    expect(upload).toHaveBeenCalledWith('mid.mp4')
+    expect(upload).toHaveBeenCalledExactlyOnceWith('mid.mp4')
+    expect(reply).not.toHaveBeenCalled()
   })
 
-  it('调用方没要求、配置也没开时仍然走消息段', async () => {
-    configMock.upload = { usegroupfile: false }
+  it.each([500, 1536.01])('调用方没要求、配置也没开时，%s MB 仍然走消息段', async totalBytes => {
+    configMock.upload = { compress: false, usegroupfile: false }
     const { upload, reply, event } = createGroupFileEvent()
 
     await expect(uploadFile(
       event,
-      { filepath: 'small.mp4', totalBytes: 500 },
+      { filepath: 'small.mp4', totalBytes },
       '',
       undefined,
       uploadDependencies
     )).resolves.toBe(true)
 
     expect(upload).not.toHaveBeenCalled()
-    expect(reply).toHaveBeenCalledWith({ type: 'video', file: 'file://small.mp4' })
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ type: 'video', file: 'file://small.mp4' })
   })
 
   it('配置的分流线未越过时不会误走群文件', async () => {
@@ -430,6 +623,37 @@ describe('uploadFile 群文件分流', () => {
 
     expect(upload).not.toHaveBeenCalled()
     expect(reply).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { useGroupFile: true, fileCalls: 1 },
+    { useGroupFile: false, fileCalls: 0 }
+  ])('压缩后低于阈值时，useGroupFile=$useGroupFile 的文件通道调用 $fileCalls 次', async ({ useGroupFile, fileCalls }) => {
+    configMock.upload = {
+      compress: true,
+      compresstrigger: 100,
+      compressvalue: 50,
+      usegroupfile: true,
+      groupfilevalue: 1536
+    }
+    mergeFileMock.mockResolvedValueOnce(10).mockResolvedValueOnce('compressed.mp4')
+    commonMock.getVideoFileSize.mockResolvedValueOnce(50)
+    const { upload, reply, event } = createGroupFileEvent()
+
+    await expect(uploadFile(
+      event,
+      { filepath: 'huge.mp4', totalBytes: 1536.01 },
+      '',
+      { useGroupFile },
+      uploadDependencies
+    )).resolves.toBe(true)
+
+    expect(mergeFileMock).toHaveBeenCalledTimes(2)
+    expect(commonMock.getVideoFileSize).toHaveBeenCalledExactlyOnceWith('compressed.mp4')
+    expect(upload).toHaveBeenCalledTimes(fileCalls)
+    if (useGroupFile) expect(upload).toHaveBeenCalledWith('compressed.mp4')
+    expect(defaultSegment.video).toHaveBeenCalledTimes(1 - fileCalls)
+    expect(reply).toHaveBeenCalledTimes(3 - fileCalls)
   })
 
   it('群文件接口缺失时如实报失败，不再假装发送成功', async () => {

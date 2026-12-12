@@ -4,8 +4,7 @@
  * `isRecord` 排除数组：`YamlReader.ts` / `Config.ts` 的报错把它当前提，
  * 且数组的键是数字下标，放过它 `Record<string, unknown>` 谓词就是假的。
  *
- * 独立文件是为了让 `runtime/screenshot-options.ts` 和 `module/guoba/index.ts`
- * 直接引：走 `utils/index.js` barrel 会拉进 `Render` -> puppeteer，从宿主适配层引就绕回自己。
+ * `module/guoba/index.ts` 直接引用本文件，避免经 `utils/index.js` 拉入 `Render` 和 puppeteer，造成循环依赖。
  */
 
 /**

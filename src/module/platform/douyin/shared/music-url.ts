@@ -74,6 +74,7 @@ export interface PickReachableMusicUrlOptions {
   timeoutMs?: number
   fetchImpl?: typeof fetch
   probeBytes?: number
+  signal?: AbortSignal
 }
 
 /**
@@ -84,6 +85,8 @@ export const pickReachableMusicUrl = async (
   candidates: string[],
   options: PickReachableMusicUrlOptions = {}
 ): Promise<string | undefined> => {
+  const signal = options.signal
+  signal?.throwIfAborted()
   if (!Array.isArray(candidates) || candidates.length === 0) return undefined
   if (candidates.length === 1) return candidates[0]
 
@@ -93,23 +96,30 @@ export const pickReachableMusicUrl = async (
   if (typeof fetchImpl !== 'function') return candidates[0]
 
   for (const url of candidates) {
+    signal?.throwIfAborted()
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const res = await fetchImpl(url, {
         headers: { Range: `bytes=0-${probeBytes}`, Referer: 'https://www.douyin.com/' },
-        signal: controller.signal
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
       })
+      signal?.throwIfAborted()
       // 206 是 Range 命中，200 是服务端不支持 Range 但内容能取
       if (res.ok || res.status === 206) {
         // 放掉 body，别把探测请求的连接吊在半开状态
         try {
           await res.arrayBuffer()
-        } catch { /* 读不完无所谓，状态码已说明可达 */ }
+        } catch {
+          signal?.throwIfAborted()
+          /* 读不完无所谓，状态码已说明可达 */
+        }
+        signal?.throwIfAborted()
         return url
       }
       kkkLogger.debug(`[抖音原声] 候选不可用 HTTP ${res.status}：${url}`)
     } catch {
+      signal?.throwIfAborted()
       kkkLogger.debug(`[抖音原声] 候选探测失败：${url}`)
     } finally {
       clearTimeout(timer)

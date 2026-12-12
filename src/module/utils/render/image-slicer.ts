@@ -1,7 +1,12 @@
+import { once } from 'node:events'
+import { Readable, Writable } from 'node:stream'
+import { finished } from 'node:stream/promises'
+import zlib from 'node:zlib'
+
 import { readImageBytes, replaceImageBytes, type ImageMessage } from './image-payload'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
+import { pngChunk, readPngSize } from '@/module/utils/media/sharp-loader'
 
 /**
  * 超高成图的分片。
@@ -16,12 +21,137 @@ import { loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
  * 自己切是从元素截图的那张 png 上裁，不存在这个问题。
  */
 
+const paeth = (left: number, up: number, corner: number): number => {
+  const leftDistance = Math.abs(up - corner)
+  const upDistance = Math.abs(left - corner)
+  const cornerDistance = Math.abs(left + up - 2 * corner)
+  if (leftDistance <= upDistance && leftDistance <= cornerDistance) return left
+  return upDistance <= cornerDistance ? up : corner
+}
+
+const restoreRow = (row: Buffer, previous: Buffer, channels: number): void => {
+  const filter = row[0]!
+  if (filter === 0) return
+  if (filter > 4) throw new Error(`PNG 行滤波类型无效：${filter}`)
+  for (let index = 1; index < row.length; index++) {
+    const left = index > channels ? row[index - channels]! : 0
+    const up = previous[index]!
+    const corner = index > channels ? previous[index - channels]! : 0
+    let prediction = left
+    if (filter === 2) prediction = up
+    if (filter === 3) prediction = (left + up) >>> 1
+    if (filter === 4) prediction = paeth(left, up, corner)
+    row[index] = row[index]! + prediction
+  }
+  row[0] = 0
+}
+
+const slicePng = async (bytes: Buffer, sliceHeight: number): Promise<Buffer[]> => {
+  const header = bytes.subarray(16, 29)
+  const height = header.readUInt32BE(4)
+  const color = header[9]!
+  const channels = color === 6 ? 4 : color === 2 ? 3 : color === 4 ? 2 : 1
+  const idats: Buffer[] = []
+  const colors: Buffer[] = []
+  const transparency: Buffer[] = []
+  for (let offset = 33; ;) {
+    if (offset + 8 > bytes.length) throw new Error('PNG 缺少完整块头或 IEND')
+    const length = bytes.readUInt32BE(offset)
+    const type = bytes.toString('latin1', offset + 4, offset + 8)
+    const end = offset + length + 12
+    if (end > bytes.length) throw new Error(`PNG 块截断：${type}`)
+    const data = bytes.subarray(offset + 8, end - 4)
+    if (type === 'IEND') {
+      if (length !== 0) throw new Error('PNG 结尾块不为空')
+      break
+    }
+    if (type === 'IDAT') idats.push(data)
+    if (['cHRM', 'gAMA', 'iCCP', 'sRGB'].includes(type)) colors.push(pngChunk(type, data))
+    if (type === 'tRNS' && (color === 0 || color === 2)) transparency.push(pngChunk(type, data))
+    offset = end
+  }
+  if (!idats.length) throw new Error('PNG 缺少 IDAT')
+
+  const slices: Buffer[] = []
+  const rowLength = 1 + header.readUInt32BE() * channels
+  let row = Buffer.allocUnsafe(rowLength)
+  let previous = Buffer.alloc(rowLength)
+  let filled = 0
+  let rows = 0
+  const stop = new AbortController()
+  const input = Readable.from(idats, { objectMode: false })
+  const inflate = zlib.createInflate()
+  const startSlice = () => {
+    const ihdr = Buffer.from(header)
+    ihdr.writeUInt32BE(Math.min(height - rows, sliceHeight), 4)
+    const chunks = [bytes.subarray(0, 8), pngChunk('IHDR', ihdr), ...colors, ...transparency]
+    const stream = zlib.createDeflate({ level: 6 })
+    const collect = (data: Buffer) => { chunks.push(pngChunk('IDAT', data)) }
+    stream.on('data', collect)
+    const done = finished(stream, { cleanup: true }).finally(() => stream.off('data', collect))
+    done.catch((error: Error) => sink.destroy(error))
+    return { stream, chunks, done }
+  }
+  let part: ReturnType<typeof startSlice> | undefined
+  const consume = async (data: Buffer): Promise<void> => {
+    for (let offset = 0; offset < data.length;) {
+      const size = Math.min(data.length - offset, rowLength - filled)
+      data.copy(row, filled, offset, offset + size)
+      offset += size
+      filled += size
+      if (filled < rowLength) continue
+      if (rows === height) throw new Error('PNG 行数超过图头高度')
+      const output = !part || row[0] === 0 ? row : Buffer.from(row)
+      restoreRow(row, previous, channels)
+      part ??= startSlice()
+      if (!part.stream.write(output)) await once(part.stream, 'drain', { signal: stop.signal })
+      previous = row
+      row = Buffer.allocUnsafe(rowLength)
+      filled = 0
+      rows++
+      if (rows % sliceHeight === 0 || rows === height) {
+        part.stream.end()
+        await part.done
+        part.chunks.push(pngChunk('IEND', Buffer.alloc(0)))
+        slices.push(Buffer.concat(part.chunks))
+        part = undefined
+      }
+    }
+  }
+  const sink = new Writable({
+    highWaterMark: 1,
+    write (data: Buffer, _encoding, callback) {
+      consume(data).then(() => callback(), callback)
+    }
+  })
+  const inflated = finished(inflate, { cleanup: true })
+  inflated.catch((error: Error) => sink.destroy(error))
+  const supplied = finished(input, { cleanup: true })
+  supplied.catch((error: Error) => sink.destroy(error))
+  const consumed = finished(sink, { cleanup: true })
+  try {
+    inflate.pipe(sink)
+    input.pipe(inflate)
+    await consumed
+    await Promise.all([supplied, inflated])
+    if (rows !== height || filled !== 0) throw new Error('PNG 行数据与图头高度不符')
+    return slices
+  } finally {
+    stop.abort()
+    input.destroy()
+    inflate.destroy()
+    part?.stream.destroy()
+    sink.destroy()
+    await Promise.allSettled([supplied, inflated, consumed, part?.done])
+  }
+}
+
 /**
  * 把一张过高的图按最大高度纵向切片。
  *
  * @param image 单张成图消息段
  * @param maxHeight 每片的最大高度；小于等于 0 视为不限制
- * @returns 切好的消息段数组；不需要切、sharp 不可用、或者切失败时原样返回单元素数组
+ * @returns 切好的消息段数组；不需要切、不是可切的 PNG、或者切失败时原样返回单元素数组
  */
 export const sliceTallImage = async (image: ImageMessage, maxHeight: number): Promise<ImageMessage[]> => {
   if (!Number.isFinite(maxHeight) || maxHeight <= 0) return [image]
@@ -30,34 +160,21 @@ export const sliceTallImage = async (image: ImageMessage, maxHeight: number): Pr
   if (!bytes) return [image]
 
   try {
-    const size = await readImageSize(bytes)
-    if (!size) return [image]
-    const { height = 0, width = 0 } = size
-    if (!height || !width || height <= maxHeight) return [image]
-
-    // 确定要切了才加载 sharp，不超高的 PNG 成图全程不碰它
-    const sharp = await loadSharp()
-    if (!sharp) return [image]
+    const size = readPngSize(bytes)
+    if (!size || size.height <= maxHeight) return [image]
+    const { height } = size
+    const [bitDepth, colorType, compression, filter, interlace] = bytes.subarray(24, 29)
+    if (bitDepth !== 8 || ![0, 2, 4, 6].includes(colorType!) || compression !== 0 || filter !== 0 || interlace !== 0) {
+      kkkLogger.debug(`[Render] 成图 PNG 位深 ${bitDepth}、颜色类型 ${colorType}、隔行 ${interlace}、压缩方法 ${compression}、滤波方法 ${filter}，不在可切范围内，整张发送`)
+      return [image]
+    }
 
     // 向上取整，保证每片都不超过 maxHeight（宿主用的是 Math.round，四舍五入到下时最后一片会比 pageHeight 高出一截）
     const count = Math.ceil(height / maxHeight)
     const sliceHeight = Math.ceil(height / count)
 
-    const slices: ImageMessage[] = []
-    for (let index = 0; index < count; index++) {
-      const top = index * sliceHeight
-      const remaining = height - top
-      if (remaining <= 0) break
-      const extractHeight = Math.min(sliceHeight, remaining)
-      // 每片都重新走一次 sharp：png 编码器保留 alpha，圆角在首片和末片上照常成立
-      const buffer = await sharp(bytes)
-        .extract({ left: 0, top, width, height: extractHeight })
-        .png()
-        .toBuffer()
-      slices.push(replaceImageBytes(image, buffer))
-    }
-
-    return slices.length > 0 ? slices : [image]
+    const slices = await slicePng(bytes, sliceHeight)
+    return slices.map(buffer => replaceImageBytes(image, buffer))
   } catch (error: unknown) {
     // 分片只是为了迁就上传限制，失败时把整张发出去，好过一张都发不出去
     kkkLogger.warn(`[Render] 成图分片失败，改为发送整张：${getErrorMessage(error)}`)

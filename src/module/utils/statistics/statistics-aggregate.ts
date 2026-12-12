@@ -81,7 +81,7 @@ export const buildDateWindow = (days: number): string[] => {
  * 平台计数表 → 排行榜用的堆叠分段。
  * 固定按次数降序，堆叠条的色块才会从粗到细，读起来有主次。
  */
-const toSegments = (byPlatform?: Map<StatisticsPlatform, number>): Array<{ platform: StatisticsPlatform; count: number }> =>
+export const toSegments = (byPlatform?: Map<StatisticsPlatform, number>): Array<{ platform: StatisticsPlatform; count: number }> =>
   [...(byPlatform ?? new Map<StatisticsPlatform, number>()).entries()]
     .map(([platform, count]) => ({ platform, count }))
     .filter((segment) => segment.count > 0)
@@ -296,14 +296,6 @@ export const aggregateGroup = (input: GroupAggregateInput) => {
     return values ? [{ platform: item.platform, values }] : []
   })
 
-  // 每个用户的平台构成，给活跃用户榜做堆叠条
-  const userPlatforms = new Map<string, Map<StatisticsPlatform, number>>()
-  for (const stat of groupStats) {
-    const byPlatform = userPlatforms.get(stat.userId) ?? new Map<StatisticsPlatform, number>()
-    byPlatform.set(stat.platform, (byPlatform.get(stat.platform) ?? 0) + stat.parseCount)
-    userPlatforms.set(stat.userId, byPlatform)
-  }
-
   return {
     groupTotalParses,
     groupUniqueUsers: uniqueUsers,
@@ -313,10 +305,6 @@ export const aggregateGroup = (input: GroupAggregateInput) => {
     platformData,
     trend,
     globalDailyAverage,
-    /** 活跃用户榜的原始行，昵称由调用方补（要打 bot API） */
-    topUserRows: sumBy(groupStats.map((stat) => ({ key: stat.userId, count: stat.parseCount })))
-      .slice(0, TOP_USER_LIMIT)
-      .map((row) => ({ ...row, segments: toSegments(userPlatforms.get(row.key)) })),
     hourly,
     weekday,
     platformHourly,
@@ -330,15 +318,15 @@ export const aggregateGroup = (input: GroupAggregateInput) => {
 
 /** 全局聚合的输入 */
 export interface GlobalAggregateInput {
-  /** 全量 群 × 人 × 平台 累计行 */
+  /** 调用方已排除私聊的 群 × 人 × 平台 累计行 */
   allStats: Array<GroupStatRow & { groupId: string; updatedAt: string }>
-  /** 全局日粒度行 */
+  /** 群解析日粒度行，缺日期按 0 展示，不代表记录完整 */
   historyData: Array<{ date: string; totalParses: number; douyin: number; bilibili: number; kuaishou: number; xiaohongshu: number }>
-  /** 每个群首次出现解析的日期 */
+  /** 调用方已排除私聊的群首次解析日期 */
   firstSeen: Array<{ groupId: string; firstSeen: string }>
-  /** 全局内容形态行 */
+  /** 群解析内容形态行 */
   workTypeRows: Array<{ platform: StatisticsPlatform; workType: ParseWorkType; parseCount: number }>
-  /** 全局耗时分布行 */
+  /** 群解析耗时分布行 */
   metricRows: ParseMetricBucketRow[]
   /** 趋势可信起始日 */
   historyCompleteFrom?: string

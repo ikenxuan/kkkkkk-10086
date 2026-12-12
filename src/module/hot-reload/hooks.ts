@@ -4,7 +4,9 @@ import type { ResolveHookSync } from 'node:module'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import {
   currentGeneration,
+  GENERATION_QUERY,
   generationForSpecifier,
+  isTemplateBundleUrl,
   MIN_NODE_VERSION,
   satisfiesVersion,
   shouldTagUrl,
@@ -46,6 +48,25 @@ export const isHotReloadSupported = (): boolean => {
  */
 const tagResolved: ResolveHookSync = (specifier, context, nextResolve) => {
   const resolved = nextResolve(specifier, context)
+  if (isTemplateBundleUrl(resolved.url)) {
+    let parsed = new URL(resolved.url)
+    if (!parsed.searchParams.has(GENERATION_QUERY)) return resolved
+    if (isTemplateBundleUrl(specifier)) {
+      const requested = new URL(specifier)
+      const resolvedQuery = new URLSearchParams(parsed.search)
+      const requestedQuery = new URLSearchParams(requested.search)
+      resolvedQuery.delete(GENERATION_QUERY)
+      requestedQuery.delete(GENERATION_QUERY)
+      if (parsed.hash === requested.hash && resolvedQuery.toString() === requestedQuery.toString()) {
+        parsed = requested
+      }
+    }
+    if (parsed.searchParams.has(GENERATION_QUERY)) {
+      parsed.search = parsed.search.slice(1).split('&')
+        .filter(parameter => !new URLSearchParams(`?${parameter}`).has(GENERATION_QUERY)).join('&')
+    }
+    return { ...resolved, url: parsed.href }
+  }
   if (!shouldTagUrl(resolved.url)) return resolved
   // 显式标记优先：入口是 reload.js 以旧代身份请求新代
   const generation = generationForSpecifier(specifier, context.parentURL, currentGeneration())

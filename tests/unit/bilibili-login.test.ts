@@ -26,6 +26,9 @@ const doubles = vi.hoisted(() => ({
   Render: vi.fn(),
   mkdir: vi.fn(),
   modifyPro: vi.fn(),
+  saveBilibiliCredentialsIfCurrent: vi.fn(),
+  readCookie: vi.fn(),
+  readRefreshToken: vi.fn(),
   writeFileSync: vi.fn(),
   toDataURL: vi.fn()
 }))
@@ -42,10 +45,13 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
 vi.mock('../../src/module/utils/index', () => ({
   Config: {
     ModifyPro: doubles.modifyPro,
+    saveBilibiliCredentialsIfCurrent: doubles.saveBilibiliCredentialsIfCurrent,
     get cookies () {
+      doubles.readCookie()
       return { douyin: '', bilibili: stored.cookie, kuaishou: '', xiaohongshu: '' }
     },
     get bilibiliRefreshToken () {
+      doubles.readRefreshToken()
       return stored.refreshToken
     }
   },
@@ -80,6 +86,13 @@ const REFRESH_TOKEN = 'rt-placeholder'
 
 /** 续期成功时 amagi 换回来的那组新凭证，同样是占位值 */
 const RENEWED = { cookie: 'SESSDATA=renewed-placeholder; bili_jct=renewed-placeholder', refreshToken: 'rt-renewed-placeholder' }
+
+const CONFLICT_REPLY = '本次续期结果未写入，保留了期间更新的凭据。本次请求使用的旧续期令牌可能已失效；如后续续期失败，请重新扫码登录。'
+const runtimeKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
+
+const resetRuntime = (): void => {
+  delete (globalThis as Record<PropertyKey, unknown>)[runtimeKey]
+}
 
 /** 引擎给出的失败详情，`{ code, message }` 就是源码用到的全部 */
 interface SessionError { code: string, message: string }
@@ -318,6 +331,7 @@ const runRefresh = async (outcome: () => Promise<unknown>) => {
 }
 
 beforeEach(() => {
+  resetRuntime()
   vi.clearAllMocks()
   timers.length = 0
   vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms) => {
@@ -345,12 +359,26 @@ beforeEach(() => {
   doubles.Render.mockResolvedValue([{ file: 'base64://qrcode-png' }])
   doubles.toDataURL.mockResolvedValue('data:image/png;base64,AAAA')
   // ModifyPro 返回写入成功与否；留 undefined 会让落盘失败那条分支误判
-  doubles.modifyPro.mockReturnValue(true)
+  doubles.modifyPro.mockReset().mockImplementation((_name: string, value: { bilibili: string, bilibiliRefreshToken: string }) => {
+    stored.cookie = value.bilibili
+    stored.refreshToken = value.bilibiliRefreshToken
+    return true
+  })
+  doubles.saveBilibiliCredentialsIfCurrent.mockReset().mockImplementation((
+    expected: { bilibili: string, bilibiliRefreshToken: string },
+    next: { bilibili: string, bilibiliRefreshToken: string }
+  ) => {
+    if (stored.cookie.trim() !== expected.bilibili.trim() || stored.refreshToken.trim() !== expected.bilibiliRefreshToken.trim()) return 'conflict'
+    stored.cookie = next.bilibili
+    stored.refreshToken = next.bilibiliRefreshToken
+    return 'written'
+  })
   stored.cookie = COOKIE
   stored.refreshToken = REFRESH_TOKEN
 })
 
 afterEach(() => {
+  resetRuntime()
   vi.restoreAllMocks()
 })
 describe('等待窗口', () => {
@@ -601,26 +629,36 @@ describe('扫码窗口到点后的收口', () => {
       { kind: 'inFlight', step: { kind: 'gate', release: release.promise } }
     ])
 
-    await waitUntil(() => client.executed.includes('gate'))
-    expect(event.recalled).toEqual(['msg-1', 'msg-2'])
-    expect(client.returned).toBe(false)
+    try {
+      await waitUntil(() => client.executed.includes('gate'))
+      expect(event.recalled).toEqual(['msg-1', 'msg-2'])
+      expect(client.returned).toBe(false)
 
-    release.resolve()
-    await done
-    expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+      release.resolve()
+      await done
+      expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+    } finally {
+      release.resolve()
+      await done
+    }
   })
 
   it('到点那次撤回完成之前不发结论', async () => {
     const gate = Promise.withResolvers<void>()
     const { done, event, client } = start([{ kind: 'qrcode' }, { kind: 'timeout' }], createEvent(gate.promise))
 
-    await waitUntil(() => client.returned)
-    expect(event.reply).toHaveBeenCalledTimes(2)
+    try {
+      await waitUntil(() => client.returned)
+      expect(event.reply).toHaveBeenCalledTimes(2)
 
-    gate.resolve()
-    await done
-    expect(event.reply).toHaveBeenCalledTimes(3)
-    expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+      gate.resolve()
+      await done
+      expect(event.reply).toHaveBeenCalledTimes(3)
+      expect(event.replies.at(-1)).toBe('登录超时！二维码已失效！')
+    } finally {
+      gate.resolve()
+      await done
+    }
   })
 
   it('叫停后在途那一轮带回扫码：不提示未确认，仍按二维码失效收口', async () => {
@@ -689,13 +727,48 @@ describe('撤回与结论的先后', () => {
 })
 
 describe('B站续期', () => {
+  it('A4 / §6.1 迟到旧请求不得覆盖期间更新的 stored', async () => {
+    const response = Promise.withResolvers<{ ok: true, credential: typeof RENEWED }>()
+    const client = createClientDouble([])
+    client.refreshCredential.mockReturnValue(response.promise)
+    doubles.getAmagiClient.mockReturnValue(client)
+    const event = createEvent()
+    const done = bilibiliRefreshLogin(event)
+    const laterCredentials = { cookie: 'SESSDATA=later-placeholder', refreshToken: 'rt-later-placeholder' }
+
+    try {
+      expect(client.refreshCredential).toHaveBeenCalledWith({ cookie: COOKIE, refreshToken: REFRESH_TOKEN }, requestConfig)
+      Object.assign(stored, laterCredentials)
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+
+      expect(stored).toMatchObject(laterCredentials)
+      expect(doubles.saveBilibiliCredentialsIfCurrent).toHaveBeenCalledWith(
+        { bilibili: COOKIE, bilibiliRefreshToken: REFRESH_TOKEN },
+        { bilibili: RENEWED.cookie, bilibiliRefreshToken: RENEWED.refreshToken }
+      )
+      expect(event.reply).toHaveBeenCalledExactlyOnceWith(CONFLICT_REPLY, true)
+      expect(said(event)).not.toContain('B站登录态已续期')
+      expect(vi.mocked(globalThis.logger.mark)).not.toHaveBeenCalled()
+    } finally {
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+    }
+  })
+
   it('拿当前 cookie 与 refresh_token 续期，新凭证整组一次写盘', async () => {
     const { event, client } = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
 
+    expect(client.refreshCredential).toHaveBeenCalledTimes(1)
     expect(client.refreshCredential).toHaveBeenCalledWith({ cookie: COOKIE, refreshToken: REFRESH_TOKEN }, requestConfig)
-    expect(doubles.modifyPro).toHaveBeenCalledTimes(1)
-    expect(doubles.modifyPro).toHaveBeenCalledWith('cookies', { bilibili: RENEWED.cookie, bilibiliRefreshToken: RENEWED.refreshToken })
-    expect(said(event)).toContain('B站登录态已续期')
+    expect(doubles.saveBilibiliCredentialsIfCurrent).toHaveBeenCalledExactlyOnceWith(
+      { bilibili: COOKIE, bilibiliRefreshToken: REFRESH_TOKEN },
+      { bilibili: RENEWED.cookie, bilibiliRefreshToken: RENEWED.refreshToken }
+    )
+    expect(doubles.modifyPro).not.toHaveBeenCalled()
+    expect(stored).toEqual(RENEWED)
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('B站登录态已续期，新的 cookie 与续期令牌已保存', true)
+    expect(vi.mocked(globalThis.logger.mark)).toHaveBeenCalledExactlyOnceWith('[B站续期] 新 cookie 与 refresh_token 已保存')
   })
 
   it('没配 cookie 时不发请求，提示先扫码登录', async () => {
@@ -704,7 +777,13 @@ describe('B站续期', () => {
     const { event, client } = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
 
     expect(client.refreshCredential).not.toHaveBeenCalled()
+    expect(doubles.saveBilibiliCredentialsIfCurrent).not.toHaveBeenCalled()
     expect(said(event)).toContain('请先执行 B站扫码登录')
+
+    stored.cookie = COOKIE
+    const retried = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
+    expect(retried.client.refreshCredential).toHaveBeenCalledTimes(1)
+    expect(said(retried.event)).toContain('B站登录态已续期')
   })
 
   it('没有续期令牌时不发请求，提示重新扫码把令牌存下来', async () => {
@@ -713,7 +792,13 @@ describe('B站续期', () => {
     const { event, client } = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
 
     expect(client.refreshCredential).not.toHaveBeenCalled()
+    expect(doubles.saveBilibiliCredentialsIfCurrent).not.toHaveBeenCalled()
     expect(said(event)).toContain('没有可用的续期令牌')
+
+    stored.refreshToken = REFRESH_TOKEN
+    const retried = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
+    expect(retried.client.refreshCredential).toHaveBeenCalledTimes(1)
+    expect(said(retried.event)).toContain('B站登录态已续期')
   })
 
   it('服务端拒绝续期时不动配置，把原因告诉用户', async () => {
@@ -723,18 +808,25 @@ describe('B站续期', () => {
     }))
 
     expect(doubles.modifyPro).not.toHaveBeenCalled()
+    expect(doubles.saveBilibiliCredentialsIfCurrent).not.toHaveBeenCalled()
     expect(said(event)).toContain('B站登录态续期失败：账号未登录')
     expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledWith('[B站续期] 失败：kind=auth code=COOKIE_EXPIRED 账号未登录')
   })
 
   it('续期成功但写盘失败时说明旧令牌已作废，不报续期成功', async () => {
-    doubles.modifyPro.mockReturnValue(false)
+    doubles.saveBilibiliCredentialsIfCurrent.mockReturnValueOnce('failed')
 
     const { event } = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
 
     expect(said(event)).toContain('旧令牌已被服务端作废')
     expect(said(event)).not.toContain('B站登录态已续期')
+    expect(event.replies).not.toContain(CONFLICT_REPLY)
+    expect(stored).toEqual({ cookie: COOKIE, refreshToken: REFRESH_TOKEN })
     expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalledWith('[B站续期] 新凭证写入 cookies.yaml 失败')
+
+    const retried = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
+    expect(retried.client.refreshCredential).toHaveBeenCalledTimes(1)
+    expect(said(retried.event)).toContain('B站登录态已续期')
   })
 
   it('续期请求抛异常时兜住，提示重试且不动配置', async () => {
@@ -745,8 +837,314 @@ describe('B站续期', () => {
     })
 
     expect(doubles.modifyPro).not.toHaveBeenCalled()
+    expect(doubles.saveBilibiliCredentialsIfCurrent).not.toHaveBeenCalled()
     expect(said(event)).toContain('续期过程中发生错误，请重试')
     expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalledWith('[B站续期] 续期流程出错', thrown)
+  })
+
+  it.each([
+    { name: '原凭据不变', cookie: COOKIE, refreshToken: REFRESH_TOKEN },
+    { name: '期间换了两键', cookie: 'SESSDATA=later-placeholder', refreshToken: 'rt-later-placeholder' },
+    { name: '期间清空两键', cookie: '', refreshToken: '' }
+  ])('A3 / 同代在途时 $name，后来调用只报忙、不读配置、不发请求', async laterCredentials => {
+    const response = Promise.withResolvers<{ ok: true, credential: typeof RENEWED }>()
+    const client = createClientDouble([])
+    client.refreshCredential.mockResolvedValue({ ok: true, credential: RENEWED }).mockReturnValueOnce(response.promise)
+    doubles.getAmagiClient.mockReturnValue(client)
+    const event = createEvent()
+    const done = bilibiliRefreshLogin(event)
+    const pending = [done]
+
+    try {
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      Object.assign(stored, { cookie: laterCredentials.cookie, refreshToken: laterCredentials.refreshToken })
+      doubles.readCookie.mockClear()
+      doubles.readRefreshToken.mockClear()
+      const busyEvent = createEvent()
+      const busy = bilibiliRefreshLogin(busyEvent)
+      pending.push(busy)
+      await busy
+
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      expect(busyEvent.reply).toHaveBeenCalledExactlyOnceWith('正在续期', true)
+      const anotherBusyEvent = createEvent()
+      const anotherBusy = bilibiliRefreshLogin(anotherBusyEvent)
+      pending.push(anotherBusy)
+      await anotherBusy
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      expect(anotherBusyEvent.reply).toHaveBeenCalledExactlyOnceWith('正在续期', true)
+      expect(doubles.readCookie).not.toHaveBeenCalled()
+      expect(doubles.readRefreshToken).not.toHaveBeenCalled()
+      expect(doubles.saveBilibiliCredentialsIfCurrent).not.toHaveBeenCalled()
+
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+    } finally {
+      response.resolve({ ok: true, credential: RENEWED })
+      await Promise.allSettled(pending)
+    }
+  })
+
+  it.each([
+    { name: '只改 cookie', cookie: 'SESSDATA=later-placeholder', refreshToken: REFRESH_TOKEN },
+    { name: '只改令牌', cookie: COOKIE, refreshToken: 'rt-later-placeholder' },
+    { name: '改两键', cookie: 'SESSDATA=later-placeholder', refreshToken: 'rt-later-placeholder' },
+    { name: '清 cookie', cookie: '', refreshToken: REFRESH_TOKEN },
+    { name: '清令牌', cookie: COOKIE, refreshToken: '' }
+  ])('A4 / $name 后旧请求成功，保留后来值并逐字提示冲突', async ({ cookie, refreshToken }) => {
+    const response = Promise.withResolvers<{ ok: true, credential: typeof RENEWED }>()
+    const client = createClientDouble([])
+    client.refreshCredential.mockReturnValue(response.promise)
+    doubles.getAmagiClient.mockReturnValue(client)
+    const event = createEvent()
+    const done = bilibiliRefreshLogin(event)
+    const laterCredentials = { cookie, refreshToken }
+
+    try {
+      expect(client.refreshCredential).toHaveBeenCalledWith({ cookie: COOKIE, refreshToken: REFRESH_TOKEN }, requestConfig)
+      Object.assign(stored, laterCredentials)
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+
+      expect(stored).toEqual(laterCredentials)
+      expect(doubles.saveBilibiliCredentialsIfCurrent).toHaveBeenCalledExactlyOnceWith(
+        { bilibili: COOKIE, bilibiliRefreshToken: REFRESH_TOKEN },
+        { bilibili: RENEWED.cookie, bilibiliRefreshToken: RENEWED.refreshToken }
+      )
+      expect(doubles.modifyPro).not.toHaveBeenCalled()
+      expect(event.reply).toHaveBeenCalledExactlyOnceWith(CONFLICT_REPLY, true)
+      expect(vi.mocked(globalThis.logger.mark)).not.toHaveBeenCalled()
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      const levels = ['info', 'mark', 'warn', 'error', 'debug'] as const
+      const visible = JSON.stringify({
+        replies: event.replies,
+        logs: levels.flatMap(level => vi.mocked(globalThis.logger[level]).mock.calls)
+      })
+      for (const secret of [COOKIE, REFRESH_TOKEN, RENEWED.cookie, RENEWED.refreshToken, 'SESSDATA=later-placeholder', 'rt-later-placeholder']) {
+        expect(visible).not.toContain(secret)
+      }
+    } finally {
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+    }
+  })
+
+  it.each(['同值重登', '首尾空白', 'ABA 恢复原值'])('A4 / 接受的按值边界：%s 不拒写', async scenario => {
+    const response = Promise.withResolvers<{ ok: true, credential: typeof RENEWED }>()
+    const client = createClientDouble([])
+    client.refreshCredential.mockReturnValue(response.promise)
+    doubles.getAmagiClient.mockReturnValue(client)
+    const event = createEvent()
+    const done = bilibiliRefreshLogin(event)
+
+    try {
+      expect(client.refreshCredential).toHaveBeenCalledWith({ cookie: COOKIE, refreshToken: REFRESH_TOKEN }, requestConfig)
+      if (scenario === 'ABA 恢复原值') Object.assign(stored, RENEWED)
+      Object.assign(stored, scenario === '首尾空白'
+        ? { cookie: ` ${COOKIE} `, refreshToken: ` ${REFRESH_TOKEN} ` }
+        : { cookie: COOKIE, refreshToken: REFRESH_TOKEN })
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+
+      expect(stored).toEqual(RENEWED)
+      expect(doubles.saveBilibiliCredentialsIfCurrent).toHaveBeenCalledExactlyOnceWith(
+        { bilibili: COOKIE, bilibiliRefreshToken: REFRESH_TOKEN },
+        { bilibili: RENEWED.cookie, bilibiliRefreshToken: RENEWED.refreshToken }
+      )
+      expect(event.replies).not.toContain(CONFLICT_REPLY)
+      expect(said(event)).toContain('B站登录态已续期')
+    } finally {
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+    }
+  })
+
+  it.each(['成功', '业务拒绝', '同步抛错', 'Promise 拒绝', '本地 failed', '保存抛错'])(
+    'A5 / %s 路径结束后，下一次显式调用可以发新请求',
+    async scenario => {
+      const thrown = new Error('synthetic refresh failure')
+      if (scenario === '本地 failed') doubles.saveBilibiliCredentialsIfCurrent.mockReturnValueOnce('failed')
+      if (scenario === '保存抛错') doubles.saveBilibiliCredentialsIfCurrent.mockImplementationOnce(() => { throw thrown })
+      const { event, client } = await runRefresh(() => {
+        if (scenario === '同步抛错') throw thrown
+        if (scenario === 'Promise 拒绝') return Promise.reject(thrown)
+        if (scenario === '业务拒绝') {
+          return Promise.resolve({ ok: false, error: { kind: 'auth', code: 'COOKIE_EXPIRED', message: '账号未登录' } })
+        }
+        return Promise.resolve({ ok: true, credential: RENEWED })
+      })
+
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      if (scenario === '成功') {
+        expect(said(event)).toContain('B站登录态已续期')
+      } else if (scenario === '业务拒绝') {
+        expect(said(event)).toContain('B站登录态续期失败：账号未登录')
+        expect(vi.mocked(globalThis.logger.warn)).toHaveBeenCalledWith('[B站续期] 失败：kind=auth code=COOKIE_EXPIRED 账号未登录')
+        expect(doubles.saveBilibiliCredentialsIfCurrent).not.toHaveBeenCalled()
+      } else if (scenario === '本地 failed') {
+        expect(said(event)).toContain('旧令牌已被服务端作废')
+        expect(event.replies).not.toContain(CONFLICT_REPLY)
+        expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalledWith('[B站续期] 新凭证写入 cookies.yaml 失败')
+      } else {
+        expect(event.reply).toHaveBeenCalledWith('续期过程中发生错误，请重试', true)
+        expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalledWith('[B站续期] 续期流程出错', thrown)
+      }
+      if (scenario !== '成功') expect(stored).toEqual({ cookie: COOKIE, refreshToken: REFRESH_TOKEN })
+
+      const retried = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
+      expect(retried.client.refreshCredential).toHaveBeenCalledTimes(1)
+      expect(said(retried.event)).toContain('B站登录态已续期')
+    }
+  )
+
+  it.each([
+    { result: 'written', catchThrows: false },
+    { result: 'written', catchThrows: true },
+    { result: 'conflict', catchThrows: false },
+    { result: 'conflict', catchThrows: true },
+    { result: 'failed', catchThrows: false },
+    { result: 'failed', catchThrows: true }
+  ])('A6 / $result 反馈抛错，catch 再抛=$catchThrows，仍释放占用', async ({ result, catchThrows }) => {
+    const feedbackError = new Error('synthetic feedback failure')
+    const catchError = new Error('synthetic catch feedback failure')
+    if (result === 'failed') doubles.saveBilibiliCredentialsIfCurrent.mockReturnValueOnce('failed')
+    const client = createClientDouble([])
+    client.refreshCredential.mockImplementation(async () => {
+      if (result === 'conflict') stored.refreshToken = 'rt-later-placeholder'
+      return { ok: true, credential: RENEWED }
+    })
+    doubles.getAmagiClient.mockReturnValue(client)
+    const event = createEvent()
+    event.reply.mockRejectedValueOnce(feedbackError)
+    if (catchThrows) event.reply.mockRejectedValueOnce(catchError)
+    const settled = bilibiliRefreshLogin(event).then(() => undefined, error => error)
+
+    expect(await settled).toBe(catchThrows ? catchError : undefined)
+    expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(globalThis.logger.error)).toHaveBeenCalledWith('[B站续期] 续期流程出错', feedbackError)
+    expect(event.reply).toHaveBeenNthCalledWith(2, '续期过程中发生错误，请重试', true)
+    if (result === 'conflict') expect(event.reply).toHaveBeenNthCalledWith(1, CONFLICT_REPLY, true)
+    if (result === 'failed') expect(String(event.reply.mock.calls[0]?.[0])).toContain('旧令牌已被服务端作废')
+    if (result === 'written') expect(String(event.reply.mock.calls[0]?.[0])).toContain('B站登录态已续期')
+
+    const retried = await runRefresh(async () => ({ ok: true, credential: RENEWED }))
+    expect(retried.client.refreshCredential).toHaveBeenCalledTimes(1)
+    expect(said(retried.event)).toContain('B站登录态已续期')
+    const levels = ['info', 'mark', 'warn', 'error', 'debug'] as const
+    const visible = JSON.stringify({
+      replies: event.reply.mock.calls,
+      logs: levels.flatMap(level => vi.mocked(globalThis.logger[level]).mock.calls)
+    })
+    for (const secret of [COOKIE, REFRESH_TOKEN, RENEWED.cookie, RENEWED.refreshToken, 'rt-later-placeholder']) {
+      expect(visible).not.toContain(secret)
+    }
+  })
+
+  it.each(['written', 'conflict', 'failed'])('A6 / %s 反馈仍在等待时，后来调用继续忙', async result => {
+    const entered = Promise.withResolvers<void>()
+    const feedback = Promise.withResolvers<void>()
+    if (result === 'failed') doubles.saveBilibiliCredentialsIfCurrent.mockReturnValueOnce('failed')
+    const client = createClientDouble([])
+    client.refreshCredential.mockImplementation(async () => {
+      if (result === 'conflict') stored.refreshToken = 'rt-later-placeholder'
+      return { ok: true, credential: RENEWED }
+    })
+    doubles.getAmagiClient.mockReturnValue(client)
+    const event = createEvent()
+    event.reply.mockImplementationOnce(async (message: unknown) => {
+      event.replies.push(message)
+      entered.resolve()
+      await feedback.promise
+      return { message_id: 'pending-feedback' }
+    })
+    const done = bilibiliRefreshLogin(event)
+    const pending = [done]
+
+    try {
+      await entered.promise
+      const busyEvent = createEvent()
+      const busy = bilibiliRefreshLogin(busyEvent)
+      pending.push(busy)
+      await busy
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      expect(busyEvent.reply).toHaveBeenCalledExactlyOnceWith('正在续期', true)
+
+      feedback.resolve()
+      await done
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      await bilibiliRefreshLogin(createEvent())
+      expect(client.refreshCredential).toHaveBeenCalledTimes(2)
+    } finally {
+      entered.resolve()
+      feedback.resolve()
+      await Promise.allSettled(pending)
+    }
+  })
+
+  it.each([false, true])('A7 / 实际 disposer 与模块重求值不释放在途占用，凭据改变=%s', async changed => {
+    const oldRuntime = await import('@/module/hot-reload/runtime')
+    const oldIndex = await import('@/module/hot-reload/index')
+    const oldLogin = await import('@/module/platform/bilibili/login')
+    const runtime = oldRuntime.getRuntime()
+    const generation = runtime.generation
+    const disposed = vi.fn()
+    oldIndex.registerDisposer('test:bilibili-refresh', disposed)
+    const response = Promise.withResolvers<{ ok: true, credential: typeof RENEWED }>()
+    const client = createClientDouble([])
+    client.refreshCredential.mockResolvedValue({ ok: true, credential: RENEWED }).mockReturnValueOnce(response.promise)
+    doubles.getAmagiClient.mockReturnValue(client)
+    const event = createEvent()
+    const done = oldLogin.bilibiliRefreshLogin(event)
+    const pending = [done]
+    const laterCredentials = { cookie: 'SESSDATA=later-placeholder', refreshToken: 'rt-later-placeholder' }
+
+    try {
+      expect(client.refreshCredential).toHaveBeenCalledWith({ cookie: COOKIE, refreshToken: REFRESH_TOKEN }, requestConfig)
+      await oldIndex.runDisposers()
+      expect(disposed).toHaveBeenCalledTimes(1)
+      runtime.generation++
+      if (changed) Object.assign(stored, laterCredentials)
+      vi.resetModules()
+      const newRuntime = await import('@/module/hot-reload/runtime')
+      const newIndex = await import('@/module/hot-reload/index')
+      const newLogin = await import('@/module/platform/bilibili/login')
+      expect(newRuntime.getRuntime).not.toBe(oldRuntime.getRuntime)
+      expect(newIndex.runDisposers).not.toBe(oldIndex.runDisposers)
+      expect(newLogin.bilibiliRefreshLogin).not.toBe(oldLogin.bilibiliRefreshLogin)
+      expect(newRuntime.getRuntime()).toBe(runtime)
+      expect(newIndex.currentGeneration()).toBe(generation + 1)
+
+      const busyEvent = createEvent()
+      const busy = newLogin.bilibiliRefreshLogin(busyEvent)
+      pending.push(busy)
+      await busy
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+      expect(busyEvent.reply).toHaveBeenCalledExactlyOnceWith('正在续期', true)
+      expect(doubles.saveBilibiliCredentialsIfCurrent).not.toHaveBeenCalled()
+
+      response.resolve({ ok: true, credential: RENEWED })
+      await done
+      expect(stored).toEqual(changed ? laterCredentials : RENEWED)
+      expect(doubles.saveBilibiliCredentialsIfCurrent).toHaveBeenCalledExactlyOnceWith(
+        { bilibili: COOKIE, bilibiliRefreshToken: REFRESH_TOKEN },
+        { bilibili: RENEWED.cookie, bilibiliRefreshToken: RENEWED.refreshToken }
+      )
+      if (changed) expect(event.reply).toHaveBeenCalledExactlyOnceWith(CONFLICT_REPLY, true)
+      else expect(said(event)).toContain('B站登录态已续期')
+      expect(client.refreshCredential).toHaveBeenCalledTimes(1)
+
+      const nextSnapshot = { ...stored }
+      const nextEvent = createEvent()
+      await newLogin.bilibiliRefreshLogin(nextEvent)
+      expect(client.refreshCredential).toHaveBeenCalledTimes(2)
+      expect(client.refreshCredential).toHaveBeenNthCalledWith(2, nextSnapshot, requestConfig)
+      expect(said(nextEvent)).toContain('B站登录态已续期')
+    } finally {
+      response.resolve({ ok: true, credential: RENEWED })
+      await Promise.allSettled(pending)
+      vi.resetModules()
+    }
   })
 })
 

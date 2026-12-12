@@ -6,6 +6,7 @@
 export interface DouyinDynamicData {
   /** 图片URL */
   image_url: string
+  article_body_image_url?: string
   /** 描述内容 */
   desc: string
   /** 点赞数 */

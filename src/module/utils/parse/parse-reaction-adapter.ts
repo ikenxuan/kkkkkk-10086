@@ -24,16 +24,17 @@ const REACTION_TRANSITIONS: Record<ParseReactionState, { from?: EmojiType, to: E
 const applyReactionState = async (
   manager: ReactionManager,
   state: ParseReactionState,
-  terminalDelayMs: number
+  terminalDelayMs: number,
+  signal: AbortSignal
 ): Promise<void> => {
   const { from, to } = REACTION_TRANSITIONS[state]
 
   if (from === undefined) {
-    await manager.add(to)
+    await manager.add(to, signal)
     return
   }
 
-  await manager.replace(from, to, terminalDelayMs)
+  await manager.replace(from, to, terminalDelayMs, signal)
 }
 
 /** 把远端表情更新串行化，同时让它们留在解析主链路之外。 */
@@ -50,7 +51,7 @@ export const createEmojiParseReactionPort = (
       const update = async (): Promise<void> => {
         try {
           await runWithRequestGuard(
-            async () => await applyReactionState(manager, state, terminalDelayMs),
+            signal => applyReactionState(manager, state, terminalDelayMs, signal),
             { timeoutMs, maxRetries: 0 }
           )
         } catch {

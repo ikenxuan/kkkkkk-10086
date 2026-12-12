@@ -22,6 +22,8 @@ test/
 /temp/
 .claude/
 /.omc/
+/.superpowers/
+/.ua/
 .truecourse/
 graphify-out/
 .graphifyignore

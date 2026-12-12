@@ -409,6 +409,8 @@ const ReplyItemComponent: React.FC<{ reply: ReplyNode; depth?: number; isLast?: 
  * @returns JSX元素
  */
 const CommentItemComponent: React.FC<DouyinCommentData['CommentsData'][number] & { isLast?: boolean; maxDepth?: number }> = (props) => {
+  const commentImages = props.commentimage?.length ? props.commentimage : props.sticker ? [props.sticker] : []
+
   return (
     <div className={cn('flex flex-col px-6 pt-8', { 'pb-0': props.isLast, 'pb-10': !props.isLast })}>
       {/* 根网格 - 单列主体（根节点没有连接列） */}
@@ -459,11 +461,11 @@ const CommentItemComponent: React.FC<DouyinCommentData['CommentsData'][number] &
             </div>
 
             {/* 评论图片 */}
-            {(props.commentimage || props.sticker) && (
-              <div className="my-6 overflow-hidden shadow-sm rounded-2xl max-w-200">
-                <img className="object-contain w-full h-auto rounded-2xl" src={props.commentimage || props.sticker} alt="评论图片" />
+            {commentImages.map((image, index) => (
+              <div key={index} className="my-6 overflow-hidden shadow-sm rounded-2xl max-w-200">
+                <img className="object-contain w-full h-auto rounded-2xl" src={image} alt="评论图片" />
               </div>
-            )}
+            ))}
 
             <div className="flex justify-between items-center text-muted">
               <div className="flex gap-6 items-center shrink-0">

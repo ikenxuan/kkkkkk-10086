@@ -65,7 +65,7 @@ export interface DouyinComment {
   /** 评论正文富文本 */
   text: RichTextDocument
   /** 评论图片 */
-  commentimage?: string
+  commentimage?: string[]
   /** 贴纸 */
   sticker?: string
   /** 创建时间戳（秒） */

@@ -1,5 +1,5 @@
 import { existsSync, statSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { lstat, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -7,6 +7,7 @@ import type { RenderContext } from '@/template-sdk/index'
 import { PluginPath, TempPath } from '@/dir'
 import { getErrorCode, getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import type { CacheManager } from '@/module/utils/cache/workspace'
 import { templateFonts } from '@/module/utils/render/template-fonts'
 import { resolveReactTemplateRoute } from './routes'
 import type { ReactTemplateRoute } from './types'
@@ -31,25 +32,6 @@ interface StandaloneModule {
 }
 
 const standaloneEntry = join(PluginPath, 'lib', 'react-template', 'index.mjs')
-
-/**
- * 开发面板（`pnpm template:dev`）的数据来源：置 `KKK_TEMPLATE_CAPTURE=1` 后，
- * 每次真实渲染都会把这一次的 props 快照写成 `ktr/template/<路由>/data/captured.json`，
- * 面板左侧选中它就能拿线上真实数据回放，不用手写 mock。
- *
- * 必须显式传 captureDir，不能依赖 ktr 自己的默认值：它是
- * `process.env.NODE_ENV === 'development' ? resolve('ktr/template') : undefined`，
- * 按 `process.cwd()` 解析 —— 而 Yunzai 启动时 cwd 是宿主根
- * （见 `src/dir.ts` 的 `ClientPath`；本插件的渲染临时目录 `TempPath` 也由它派生），
- * 那样会把快照写到 `<宿主根>/ktr/template/` 这个不存在的目录去。
- * 所以按 PluginPath 拼，无论从哪个 cwd 启动都落在本插件的模板树里。
- *
- * 默认关闭：捕获会在每次渲染时多写一次磁盘，且快照里含群号/用户昵称等真实数据。
- * `ktr/.gitignore` 的 `template/**\/*.json` 已经挡住这些文件，不会被提交。
- */
-const captureDir = process.env.KKK_TEMPLATE_CAPTURE === '1'
-  ? join(PluginPath, 'ktr', 'template')
-  : undefined
 const renderOutputRoot = join(TempPath, 'html')
 let standaloneModulePromise: Promise<StandaloneModule> | undefined
 
@@ -82,7 +64,6 @@ const getStandaloneModule = (): Promise<StandaloneModule> => {
 
 /** `renderOutputRoot` 是宿主共用的 temp/html，只认这个前缀，别的插件的目录不碰 */
 const RENDER_DIR_PREFIX = 'kkkkkk-10086-ktr-'
-let swept = false
 
 interface RenderDirSweepResult { removed: number, failed: number, firstFailure?: { code: string, path: string } }
 
@@ -126,20 +107,6 @@ export const sweepStaleRenderDirs = async (maxAgeMs: number): Promise<RenderDirS
   return result
 }
 
-const createRenderOutputDir = async (): Promise<string> => {
-  await mkdir(renderOutputRoot, { recursive: true })
-  if (!swept) {
-    swept = true
-    // 不 await：清残留不该拖慢这一次截图
-    sweepStaleRenderDirs(60 * 60 * 1000).then(({ removed, failed, firstFailure }) => {
-      if (firstFailure) kkkLogger.debug(`[Render] 启动清理 ktr 残留目录：删除 ${removed} 个，${failed} 个失败，第一个失败：${firstFailure.code} ${firstFailure.path}`)
-    }).catch((error: unknown) => {
-      kkkLogger.debug(`[Render] 清理 ktr 残留目录失败：${getErrorMessage(error)}`)
-    })
-  }
-  return await mkdtemp(join(renderOutputRoot, RENDER_DIR_PREFIX))
-}
-
 export interface RenderReactTemplateResult {
   route: ReactTemplateRoute
   htmlPath: string
@@ -149,19 +116,17 @@ export interface RenderReactTemplateResult {
 export const renderReactTemplate = async (
   path: string,
   data: unknown,
-  context: RenderContext
+  context: RenderContext,
+  manager: Pick<CacheManager, 'createWorkspace'>
 ): Promise<RenderReactTemplateResult> => {
   const route = resolveReactTemplateRoute(path)
   if (!route) throw new Error(`未注册 React 模板路由：${path}`)
 
-  const outputDir = await createRenderOutputDir()
-  let cleaned = false
-  // rm 成功后才置位：失败时留给下一次调用重试，否则目录就永久留在 temp/html 里
-  const cleanup = async (): Promise<void> => {
-    if (cleaned) return
-    await rm(outputDir, { recursive: true, force: true, maxRetries: 3 })
-    cleaned = true
-  }
+  const explicitCapture = process.env.KKK_TEMPLATE_CAPTURE === '1'
+  const captureDirEnabled = explicitCapture || process.env.NODE_ENV === 'development'
+  const workspace = await manager.createWorkspace(explicitCapture ? 'debug' : 'render')
+  const outputDir = workspace.path
+  const captureDir = captureDirEnabled ? join(outputDir, 'capture') : undefined
 
   try {
     const module = await getStandaloneModule()
@@ -176,10 +141,10 @@ export const renderReactTemplate = async (
     if (!result.success || !result.htmlPath) {
       throw new Error(result.error || `React standalone 模板渲染失败：${route}`)
     }
-    return { route, htmlPath: result.htmlPath, cleanup }
+    return { route, htmlPath: result.htmlPath, cleanup: workspace.cleanup }
   } catch (error) {
     // 清理失败不能盖掉渲染错误，调用方要看的是后者
-    await cleanup().catch((cleanupError: unknown) => {
+    await (explicitCapture ? workspace.release(0) : workspace.cleanup()).catch((cleanupError: unknown) => {
       kkkLogger.warn(`[Render] 渲染失败后清理临时目录失败（${outputDir}）：${getErrorMessage(cleanupError)}`)
     })
     throw error

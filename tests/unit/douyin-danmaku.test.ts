@@ -24,6 +24,12 @@ vi.mock('../../src/runtime/puppeteer', () => ({
   }
 }))
 
+const configAppState = vi.hoisted(() => ({ removeCache: true as boolean | undefined }))
+
+vi.mock('@/module/utils/config/Config', () => ({
+  default: { app: configAppState }
+}))
+
 // burnDouyinDanmaku 的失败分支现在会记日志再降级，所以这个文件也得和其余 26 个用例文件
 // 一样先把全局 logger 补上，否则 catch 块自己抛 ReferenceError，把「退回无弹幕原视频」
 // 的优雅降级变成硬失败。
@@ -58,6 +64,8 @@ import {
   splitDanmakuSegments
 } from '@/module/platform/douyin/parse/danmaku-ass'
 import { buildDouyinFfmpegPlan } from '@/module/platform/douyin/parse/danmaku-ffmpeg'
+import { currentMediaDirectories, withMediaTaskScope } from '@/module/utils/cache/media-scope'
+import { CacheManager, createCacheLifecycle } from '@/module/utils/cache/workspace'
 
 const temporaryDirectories: string[] = []
 
@@ -843,5 +851,288 @@ describe('burnDouyinDanmaku', () => {
       killSignal: 'SIGKILL',
       maxBuffer: 16777216
     })
+  })
+})
+
+describe('CE01-T05 / HV09 受管弹幕临时目录与生命周期持责', () => {
+  it('HV09 受管 scope 下中间产物落入受管 video 目录，true→false 在途不漂移，FFmpeg 挂起防跨代 sweep 回收且 finally 后才落盘释放', async () => {
+    const cacheRoot = await createTemporaryDirectory()
+    const ioDir = await createTemporaryDirectory()
+    const videoPath = join(ioDir, 'source.mp4')
+    const outputPath = join(ioDir, 'output.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+
+    const lifecycle = createCacheLifecycle()
+    const makeManager = (generation: number): CacheManager => new CacheManager({
+      htmlRoot: join(cacheRoot, 'html'),
+      mediaRoot: join(cacheRoot, 'media'),
+      lifecycle,
+      generation,
+      policy: { mediaTtlMs: 0, minAgeMs: 0 }
+    })
+    const gen0 = makeManager(0)
+    let gen1: CacheManager | undefined
+    const directTempFiles: string[] = []
+    const ffmpegEntered = Promise.withResolvers<void>()
+    const ffmpegResume = Promise.withResolvers<void>()
+    let burnTask: Promise<boolean> | undefined
+
+    try {
+      configAppState.removeCache = true
+      await withMediaTaskScope({ removeCache: true, manager: gen0, requireAdmission: false }, async () => {
+        const directDir = currentMediaDirectories()!.video
+        expect(directDir).not.toBe(DEFAULT_DANMAKU_TEMP_DIR)
+        const directResult = await generateDouyinASS([
+          makeDanmaku('direct-1', 20, '直调一[笑哭]', 0),
+          makeDanmaku('direct-2', 30, '直调二[抱抱]', 300)
+        ], 1080, 1920, {
+          emojiList,
+          renderStrip: async request => {
+            configAppState.removeCache = false
+            await writeFile(request.htmlPath, request.html, 'utf8')
+            return createPng(180, 34)
+          }
+        })
+        directTempFiles.push(...directResult.tempFiles)
+        expect(directResult.tempFiles.length).toBeGreaterThanOrEqual(4)
+        for (const file of directResult.tempFiles) {
+          expect(dirname(file)).toBe(directDir)
+        }
+      })
+
+      configAppState.removeCache = true
+      let managedVideoDir = ''
+      let scriptPath = ''
+      const stripDirs: string[] = []
+      let inFlightFiles: string[] = []
+
+      await withMediaTaskScope({ removeCache: true, manager: gen0, requireAdmission: false }, async () => {
+        managedVideoDir = currentMediaDirectories()!.video
+        expect(managedVideoDir).not.toBe(DEFAULT_DANMAKU_TEMP_DIR)
+        burnTask = burnDouyinDanmaku(videoPath, [
+          makeDanmaku('burn-1', 100, '第一条[笑哭]', 0),
+          makeDanmaku('burn-2', 200, '第二条[抱抱]', 400)
+        ], outputPath, {
+          emojiList,
+          ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+          renderStrip: async request => {
+            stripDirs.push(dirname(request.htmlPath))
+            configAppState.removeCache = false
+            await writeFile(request.htmlPath, request.html, 'utf8')
+            return createPng(200, 36)
+          },
+          ffmpegRunner: async (args, options) => {
+            scriptPath = resolve(options?.cwd ?? '', args[args.indexOf('-filter_complex_script') + 1] ?? '')
+            inFlightFiles = (await readdir(managedVideoDir)).filter(name => name.startsWith('douyin_danmaku_'))
+            ffmpegEntered.resolve()
+            await ffmpegResume.promise
+            await writeFile(outputPath, Buffer.from('burned-video'))
+            return { status: true }
+          }
+        })
+        await ffmpegEntered.promise
+      })
+
+      expect(configAppState.removeCache).toBe(false)
+      expect(stripDirs).toEqual([managedVideoDir, managedVideoDir])
+      expect(dirname(scriptPath)).toBe(managedVideoDir)
+      const suffixes = new Set(inFlightFiles.map(name => name.slice(name.indexOf('.'))))
+      expect([...suffixes].sort()).toEqual(['.ass', '.filter_complex.txt', '.html', '.png'])
+
+      const workspaceDir = dirname(managedVideoDir)
+      const metadata = JSON.parse(await readFile(join(workspaceDir, '.kkk-cache.json'), 'utf8')) as { workspaceNonce: string }
+      const [leaseName] = await readdir(join(workspaceDir, '.leases'))
+      expect(leaseName).toBeDefined()
+      const lease = JSON.parse(await readFile(join(workspaceDir, '.leases', leaseName!), 'utf8')) as { nonce: string }
+      const donePath = join(dirname(workspaceDir), '.kkkkkk-10086-control', metadata.workspaceNonce, 'done', leaseName!)
+      expect(lifecycle.responsibilities.get(lease.nonce)).toMatchObject({ state: 'active' })
+      await expect(access(donePath)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      await gen0.close()
+      gen1 = makeManager(1)
+      await gen1.sweep()
+
+      for (const name of inFlightFiles) {
+        const content = await readFile(join(managedVideoDir, name))
+        expect(content.byteLength).toBeGreaterThan(0)
+      }
+
+      ffmpegResume.resolve()
+      await expect(burnTask).resolves.toBe(true)
+      expect((await readFile(outputPath)).toString('utf8')).toBe('burned-video')
+
+      for (const name of inFlightFiles) {
+        await expect(access(join(managedVideoDir, name))).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+
+      await vi.waitFor(async () => {
+        expect(JSON.parse(await readFile(donePath, 'utf8'))).toMatchObject({ leaseNonce: lease.nonce })
+        expect(lifecycle.responsibilities.size).toBe(0)
+      })
+      for (let round = 0; round < 8; round++) await gen1.sweep()
+      await expect(access(workspaceDir)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      ffmpegResume.resolve()
+      await burnTask?.catch(() => {})
+      await vi.waitFor(() => {
+        expect(lifecycle.responsibilities.size).toBe(0)
+      })
+      configAppState.removeCache = true
+      await Promise.all(directTempFiles.map(file => rm(file, { force: true })))
+      await gen0.close()
+      await gen1?.close()
+    }
+  })
+
+  it('HV09 非受管 scope（false→true 反向锁定）、无 scope 回退及显式 options.tempDir 优先', async () => {
+    const cacheRoot = await createTemporaryDirectory()
+    const ioDir = await createTemporaryDirectory()
+    const customTempDir = await createTemporaryDirectory()
+    const videoPath = join(ioDir, 'source.mp4')
+    const outputPath = join(ioDir, 'output.mp4')
+    await writeFile(videoPath, Buffer.from('video-stub'))
+
+    const lifecycle = createCacheLifecycle()
+    const gen0 = new CacheManager({
+      htmlRoot: join(cacheRoot, 'html'),
+      mediaRoot: join(cacheRoot, 'media'),
+      lifecycle,
+      generation: 0,
+      policy: { mediaTtlMs: 0, minAgeMs: 0 }
+    })
+    const preexisting = new Set(existsSync(DEFAULT_DANMAKU_TEMP_DIR) ? await readdir(DEFAULT_DANMAKU_TEMP_DIR) : [])
+    const trackedDefaultFiles = new Set<string>()
+
+    try {
+      configAppState.removeCache = false
+      const stripDirs: string[] = []
+      let unmanagedScriptDir = ''
+      let unmanagedBurnCreated: string[] = []
+      const directInFalseScopeDirs: string[] = []
+
+      await withMediaTaskScope({ removeCache: false, manager: gen0, requireAdmission: false }, async () => {
+        const ok = await burnDouyinDanmaku(videoPath, [
+          makeDanmaku('unmanaged-1', 50, '非受管一[笑哭]', 0),
+          makeDanmaku('unmanaged-2', 60, '非受管二[抱抱]', 300)
+        ], outputPath, {
+          emojiList,
+          ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+          renderStrip: async request => {
+            stripDirs.push(dirname(request.htmlPath))
+            trackedDefaultFiles.add(request.htmlPath)
+            configAppState.removeCache = true
+            await writeFile(request.htmlPath, request.html, 'utf8')
+            return createPng(180, 34)
+          },
+          ffmpegRunner: async (args, options) => {
+            const script = resolve(options?.cwd ?? '', args[args.indexOf('-filter_complex_script') + 1] ?? '')
+            unmanagedScriptDir = dirname(script)
+            unmanagedBurnCreated = (await readdir(unmanagedScriptDir))
+              .filter(name => name.startsWith('douyin_danmaku_') && !preexisting.has(name))
+              .map(name => join(unmanagedScriptDir, name))
+            for (const fullPath of unmanagedBurnCreated) trackedDefaultFiles.add(fullPath)
+
+            const directAss = await generateDouyinASS([
+              makeDanmaku('unmanaged-direct', 15, '挂起直调[笑哭]', 0)
+            ], 1080, 1920, {
+              emojiList,
+              renderStrip: async request => {
+                trackedDefaultFiles.add(request.htmlPath)
+                await writeFile(request.htmlPath, request.html, 'utf8')
+                return createPng(160, 32)
+              }
+            })
+            for (const file of directAss.tempFiles) {
+              directInFalseScopeDirs.push(dirname(file))
+              trackedDefaultFiles.add(file)
+              await rm(file, { force: true })
+            }
+            await writeFile(outputPath, Buffer.from('unmanaged-video'))
+            return { status: true }
+          }
+        })
+        expect(ok).toBe(true)
+      })
+
+      expect(configAppState.removeCache).toBe(true)
+      expect(stripDirs).toEqual([DEFAULT_DANMAKU_TEMP_DIR, DEFAULT_DANMAKU_TEMP_DIR])
+      expect(unmanagedScriptDir).toBe(DEFAULT_DANMAKU_TEMP_DIR)
+      expect(directInFalseScopeDirs).toEqual([DEFAULT_DANMAKU_TEMP_DIR, DEFAULT_DANMAKU_TEMP_DIR])
+      expect(lifecycle.responsibilities.size).toBe(0)
+      await expect(access(join(cacheRoot, 'media'))).rejects.toMatchObject({ code: 'ENOENT' })
+      for (const fullPath of unmanagedBurnCreated) {
+        await expect(access(fullPath)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+
+      const noScopeAss = await generateDouyinASS([
+        makeDanmaku('no-scope', 10, '无作用域[笑哭]', 0)
+      ], 1080, 1920, {
+        emojiList,
+        renderStrip: async request => {
+          trackedDefaultFiles.add(request.htmlPath)
+          await writeFile(request.htmlPath, request.html, 'utf8')
+          return createPng(160, 32)
+        }
+      })
+      expect(noScopeAss.tempFiles.map(file => dirname(file))).toEqual([
+        DEFAULT_DANMAKU_TEMP_DIR,
+        DEFAULT_DANMAKU_TEMP_DIR
+      ])
+      for (const file of noScopeAss.tempFiles) {
+        trackedDefaultFiles.add(file)
+        await rm(file, { force: true })
+      }
+
+      let customScriptDir = ''
+      let customCreated: string[] = []
+      let managedVideoDir = ''
+      await withMediaTaskScope({ removeCache: true, manager: gen0, requireAdmission: false }, async () => {
+        managedVideoDir = currentMediaDirectories()!.video
+        const customDirect = await generateDouyinASS([
+          makeDanmaku('custom-direct', 10, '显式目录直调[笑哭]', 0)
+        ], 1080, 1920, {
+          tempDir: customTempDir,
+          emojiList,
+          renderStrip: async request => {
+            await writeFile(request.htmlPath, request.html, 'utf8')
+            return createPng(160, 32)
+          }
+        })
+        expect(customDirect.tempFiles.map(file => dirname(file))).toEqual([customTempDir, customTempDir])
+        for (const file of customDirect.tempFiles) await rm(file, { force: true })
+
+        const ok = await burnDouyinDanmaku(videoPath, [
+          makeDanmaku('custom-burn', 30, '显式目录烧录[笑哭]', 0)
+        ], join(ioDir, 'custom-out.mp4'), {
+          tempDir: customTempDir,
+          emojiList,
+          ffprobeRunner: async () => ({ status: true, stdout: '1080x1920' }),
+          renderStrip: async request => {
+            await writeFile(request.htmlPath, request.html, 'utf8')
+            return createPng(180, 34)
+          },
+          ffmpegRunner: async (args, options) => {
+            const script = resolve(options?.cwd ?? '', args[args.indexOf('-filter_complex_script') + 1] ?? '')
+            customScriptDir = dirname(script)
+            customCreated = (await readdir(customTempDir)).filter(name => name.startsWith('douyin_danmaku_'))
+            return { status: true }
+          }
+        })
+        expect(ok).toBe(true)
+        expect(await readdir(managedVideoDir)).toEqual([])
+      })
+
+      expect(customScriptDir).toBe(customTempDir)
+      expect(customCreated.length).toBeGreaterThanOrEqual(4)
+      for (const name of customCreated) {
+        await expect(access(join(customTempDir, name))).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+    } finally {
+      configAppState.removeCache = true
+      for (const fullPath of trackedDefaultFiles) {
+        await rm(fullPath, { force: true }).catch(() => undefined)
+      }
+      await gen0.close()
+    }
   })
 })

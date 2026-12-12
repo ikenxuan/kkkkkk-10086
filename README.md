@@ -57,14 +57,55 @@ pnpm install
 error: pathspec 'master' did not match any file(s) known to git
 ```
 
-要换分支，得先让 git 认识目标分支，再切过去。在**插件目录**执行（把三处 `master` 换成你要切的分支名）：
+先进入**插件目录**。以下以 `master` 为例；换成其他分支时，把每一处目标分支名替换为要切换的分支。按顺序手工执行，任何一步失败都停止：
 
 ```bash
 cd ./plugins/kkkkkk-10086
-git remote set-branches --add origin master
-git fetch --depth=1 origin master
-git checkout -B master origin/master
 ```
+
+先检查工作区：
+
+```bash
+git status --short
+```
+
+有修改、未跟踪文件或命令失败就停止；自行处理后重新检查，只有检查成功且无输出才能继续。
+
+检查通过后执行：
+
+```bash
+git remote set-branches --add origin master
+```
+
+上一步成功后才执行：
+
+```bash
+git fetch --depth=1 origin master
+```
+
+上一步成功后才检查本地目标分支：
+
+```bash
+git branch --list master
+```
+
+检查失败就停止；只有成功且无输出才代表本地目标不存在。
+
+以下两种情况只执行符合条件的一条，失败就停止，不能再试另一条：
+
+**本地已有 `master` 时，只切换已有分支：**
+
+```bash
+git checkout master
+```
+
+**本地没有 `master` 时，才新建跟踪分支：**
+
+```bash
+git checkout --track -b master origin/master
+```
+
+切换已有分支不等于更新到远端最新。本地提交历史和已有分支的 upstream 保持原样；upstream 未配置或指向其他分支时不自动设置或修正，需自行检查处理。
 
 然后回到 **Yunzai 根目录**装一次依赖，再重启 Yunzai：
 
@@ -78,7 +119,7 @@ pnpm install
 
 > [!TIP]
 >
-> 切完之后 `#kkk更新` 更新的就是新分支，不需要额外设置。
+> `#kkk更新` 只会更新当前安装的分支，不会自动修复已有分支缺失或错误的 upstream。
 
 切到源码分支（`dev`）用的是同一套命令，但源码分支不含 `lib/`，切过去必须自己构建才能运行，见下面的开发说明。
 
@@ -94,6 +135,12 @@ pnpm install
 - `rc` 后面的数字只增不减，新的正式版发布后从头计数。
 - `beta` 只在 GitHub Releases 里标为 Pre-release，不推送到任何安装分支。
 - `#kkk更新` 只更新当前安装的分支；更新提醒默认也只看它，可在锅巴「额外提醒的渠道」里另外订阅其他分支。
+
+## WebUI（开发中）
+
+WebUI 主要提供扩展页面，仅支持 [QQBot-Web-Adapter](https://gitcode.com/wind-trace/QQBot-Web-Adapter) 和 [guoba-plugin-next](https://github.com/cchanlan/guoba-plugin-next)，不替代旧版锅巴的配置入口。
+
+旧版 Guoba-Plugin 不注入 WebUI，继续使用锅巴原有的 Vue 配置组件；可配置项与 WebUI 同步，不要求照搬扩展页面。
 
 ## 开发说明 🛠️
 
@@ -126,7 +173,7 @@ pnpm --dir ./plugins/kkkkkk-10086 check
 pnpm --dir ./plugins/kkkkkk-10086 build:watch
 ```
 
-提交开发改动前请再次运行 `pnpm check`。`lib/`、`.generated/` 等生成目录不会提交，由 GitHub Actions 重新构建；`tests/**` 随源码一起提交，`pnpm check` 会跑其中的单元测试与契约测试。
+提交开发改动前请再次运行 `pnpm check`。`lib/` 等生成目录不会提交，由 GitHub Actions 重新构建；`tests/**` 随源码一起提交，`pnpm check` 会跑其中的单元测试与契约测试。
 
 ## 贡献者 🌟
 

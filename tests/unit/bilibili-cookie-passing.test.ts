@@ -11,7 +11,8 @@
  * 这里立刻变红，让它变成一次显式决定。真要改的时候，连同
  * `docs/upstream-sync.md` 的「已决：三处 B站 调用刻意匿名取」一节一起更新。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const configMock = vi.hoisted(() => ({
@@ -228,7 +229,20 @@ const playUrl = {
   }
 }
 
+let restoreRuntime: () => void
+
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   vi.clearAllMocks()
   handles.render.mockResolvedValue([{ type: 'image' }])
   handles.processImageUrl.mockResolvedValue('https://example.com/img.jpg')
@@ -241,6 +255,10 @@ beforeEach(() => {
   handles.moduleFetchVideoInfo.mockResolvedValue(videoInfo)
   handles.fetchVideoStreamUrl.mockResolvedValue(playUrl)
   handles.fetchComments.mockResolvedValue({ data: { replies: [{ rpid: 1 }] } })
+})
+
+afterEach(() => {
+  restoreRuntime()
 })
 
 /** 一条视频动态推送项，够 `getdata` 走完 DYNAMIC_TYPE_AV 分支 */

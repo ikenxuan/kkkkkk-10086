@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ParseQueueCapacityError,
   ParseScheduler,
+  beginTaskResponsibility,
+  withVideoWait,
   type ParseSchedulerStateEvent
 } from '../../src/module/utils/parse/ParseScheduler'
 
@@ -37,6 +39,456 @@ const waitForCondition = async (condition: () => boolean): Promise<void> => {
 }
 
 describe('ParseScheduler', () => {
+  it('Q8：总预算已取消后，迟到的视频等待不再启动实际作业', async () => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ timeoutMs: 100 })
+    const entered = createDeferred<void>()
+    const trigger = createDeferred<void>()
+    const finished = createDeferred<unknown>()
+    const operation = vi.fn(async () => 'video')
+    const execution = scheduler.submit('late-video-wait', async () => {
+      entered.resolve()
+      await trigger.promise
+      try {
+        return await withVideoWait(operation)
+      } catch (error) {
+        finished.resolve(error)
+        throw error
+      } finally {
+        finished.resolve(undefined)
+      }
+    })
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(100)
+      const failure = await observed
+      trigger.resolve()
+      expect(await finished.promise).toBe(failure)
+      expect(operation).not.toHaveBeenCalled()
+    } finally {
+      trigger.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('Q8：新代等待与责任接口继承旧代真实任务令牌及预算', async () => {
+    vi.resetModules()
+    const nextGeneration = await import('../../src/module/utils/parse/ParseScheduler')
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
+    const entered = createDeferred<void>()
+    const download = createDeferred<void>()
+    let release = () => {}
+    const execution = scheduler.submit('cross-generation-scope', async () => {
+      entered.resolve()
+      await nextGeneration.withVideoWait(() => download.promise)
+      release = nextGeneration.beginTaskResponsibility()
+      return 'done'
+    })
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, pending: 1 })
+      download.resolve()
+      expect(await observed).toBe('done')
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, pending: 0 })
+      const outside = beginTaskResponsibility()
+      outside()
+      outside()
+      expect(scheduler.getSnapshot().running).toBe(1)
+      release()
+      release()
+      expect(scheduler.getSnapshot().running).toBe(0)
+    } finally {
+      download.resolve()
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('Q8：100秒预算排除150秒视频等待，20加79加1秒触发边界', async () => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100_000 })
+    const entered = createDeferred<void>()
+    const download = createDeferred<void>()
+    const tail = createDeferred<void>()
+    const execution = scheduler.submit('paused-budget', async () => {
+      entered.resolve()
+      await new Promise(resolve => setTimeout(resolve, 20_000))
+      await withVideoWait(() => download.promise)
+      await tail.promise
+    })
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(150_000)
+      expect(scheduler.getSnapshot().pending).toBe(1)
+      download.resolve()
+      await vi.advanceTimersByTimeAsync(79_000)
+      expect(scheduler.getSnapshot().pending).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, pending: 0 })
+      expect((await observed).code).toBe('ERR_REQUEST_TIMEOUT')
+    } finally {
+      download.resolve()
+      tail.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])('Q8：交叠等待按并集恢复，逆序退出=%s', async reverse => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ timeoutMs: 100_000 })
+    const entered = createDeferred<void>()
+    const left = createDeferred<void>()
+    const right = createDeferred<void>()
+    const tail = createDeferred<void>()
+    const execution = scheduler.submit('overlap', async () => {
+      entered.resolve()
+      await new Promise(resolve => setTimeout(resolve, 10_000))
+      const first = withVideoWait(() => left.promise)
+      await new Promise(resolve => setTimeout(resolve, 20_000))
+      const second = withVideoWait(() => right.promise)
+      await Promise.all([first, second])
+      await tail.promise
+    })
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(50_000)
+      ;(reverse ? right : left).resolve()
+      await vi.advanceTimersByTimeAsync(20_000)
+      ;(reverse ? left : right).resolve()
+      await vi.advanceTimersByTimeAsync(89_000)
+      expect(scheduler.getSnapshot().pending).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect((await observed).code).toBe('ERR_REQUEST_TIMEOUT')
+    } finally {
+      left.resolve()
+      right.resolve()
+      tail.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['reject', 'throw'])('Q8：视频等待%s仍退出排除并保留原错误', async mode => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ timeoutMs: 100_000 })
+    const entered = createDeferred<void>()
+    const pause = createDeferred<void>()
+    const handled = createDeferred<void>()
+    const tail = createDeferred<void>()
+    const error = new Error('video failed')
+    const execution = scheduler.submit('wait-error', async () => {
+      entered.resolve()
+      await new Promise(resolve => setTimeout(resolve, 20_000))
+      await expect(withVideoWait(() => {
+        if (mode === 'throw') throw error
+        return pause.promise
+      })).rejects.toBe(error)
+      handled.resolve()
+      await tail.promise
+    })
+    const observed = execution.catch(reason => reason)
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(20_000)
+      if (mode === 'reject') {
+        await vi.advanceTimersByTimeAsync(150_000)
+        expect(scheduler.getSnapshot().pending).toBe(1)
+        pause.reject(error)
+      }
+      await handled.promise
+      await vi.advanceTimersByTimeAsync(79_000)
+      expect(scheduler.getSnapshot().pending).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(scheduler.getSnapshot().running).toBe(0)
+      expect((await observed).code).toBe('ERR_REQUEST_TIMEOUT')
+    } finally {
+      pause.resolve()
+      tail.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('Q8：逻辑超时摘指纹但真实责任完成前不复用槽，释放幂等', async () => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
+    const entered = createDeferred<void>()
+    const tail = createDeferred<void>()
+    let release = () => {}
+    const execution = scheduler.submit('responsible', async () => {
+      release = beginTaskResponsibility()
+      entered.resolve()
+      await tail.promise
+    })
+    const observed = execution.catch(error => error)
+    const next = vi.fn(async () => 'next')
+    try {
+      await entered.promise
+      const queued = scheduler.submitMedia('media-next', next, 'q8:push:douyin')
+      await vi.advanceTimersByTimeAsync(100)
+      expect((await observed).code).toBe('ERR_REQUEST_TIMEOUT')
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, pending: 1, queued: 1 })
+      expect(next).not.toHaveBeenCalled()
+      release()
+      release()
+      expect(await queued).toBe('next')
+      expect(scheduler.getSnapshot().running).toBe(0)
+    } finally {
+      release()
+      tail.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('Q8：直接媒体不建总截止，与解析共用满队去重和容量', async () => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100, maxQueued: 1 })
+    const entered = createDeferred<void>()
+    const gate = createDeferred<string>()
+    const execution = scheduler.submitMedia('media-running', async () => {
+      entered.resolve()
+      return await gate.promise
+    }, 'q8:push:douyin')
+    try {
+      await entered.promise
+      const queued = scheduler.submit('parse-queued', async () => 'parse')
+      expect(scheduler.submit('parse-queued', async () => 'duplicate')).toBe(queued)
+      await expect(scheduler.submitMedia('full', async () => 'no')).rejects.toMatchObject({ scope: 'global' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(scheduler.getSnapshot().running).toBe(1)
+      gate.resolve('media')
+      expect(await execution).toBe('media')
+      expect(await queued).toBe('parse')
+    } finally {
+      gate.resolve('media')
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it('S1-T06：拒绝非法值与重复登记，较短未来值消耗机会但不缩短期限', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    const entered = createDeferred<void>()
+    const gate = createDeferred<void>()
+    let registerDeadline: (deadlineAt: number) => boolean = () => false
+    const scheduler = new ParseScheduler({ timeoutMs: 100, allowDeadlineRegistration: true })
+    const execution = scheduler.submit('short-registration', (_signal, register) => {
+      registerDeadline = register ?? (() => false)
+      entered.resolve()
+      return gate.promise
+    })
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      for (const invalid of [Number.NaN, Infinity, -Infinity, 999, 1_000]) {
+        expect(registerDeadline(invalid)).toBe(false)
+      }
+      expect(registerDeadline(1_050)).toBe(true)
+      expect(registerDeadline(2_000)).toBe(false)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, pending: 1 })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await observed).toMatchObject({ code: 'ERR_REQUEST_TIMEOUT', timeoutMs: 100 })
+      expect(registerDeadline(2_000)).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      gate.resolve()
+      await Promise.allSettled([gate.promise, execution, observed])
+      vi.useRealTimers()
+    }
+  })
+
+  it('S1-T06：绝对时间已到但timer尚未执行，登记仍失败并取消任务', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const entered = createDeferred<void>()
+    const gate = createDeferred<void>()
+    let signal: AbortSignal | undefined
+    let registerDeadline: (deadlineAt: number) => boolean = () => false
+    const scheduler = new ParseScheduler({ timeoutMs: 50, allowDeadlineRegistration: true })
+    const execution = scheduler.submit('expired-registration', (received, register) => {
+      signal = received
+      registerDeadline = register ?? (() => false)
+      entered.resolve()
+      return gate.promise
+    })
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      vi.setSystemTime(50)
+      expect(registerDeadline(1_000)).toBe(false)
+      expect(await observed).toMatchObject({ code: 'ERR_REQUEST_TIMEOUT' })
+      expect(signal?.aborted).toBe(true)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, pending: 0 })
+    } finally {
+      gate.resolve()
+      await Promise.allSettled([gate.promise, execution, observed])
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { outcome: 'resolve', allowDeadlineRegistration: true },
+    { outcome: 'reject', allowDeadlineRegistration: true },
+    { outcome: 'resolve', allowDeadlineRegistration: false },
+    { outcome: 'reject', allowDeadlineRegistration: false }
+  ])('S1-T06：任务$outcome时先检查绝对截止，迟到结算只释放一次，登记=$allowDeadlineRegistration', async ({ outcome, allowDeadlineRegistration }) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const entered = createDeferred<void>()
+    const gate = createDeferred<void>()
+    const events: ParseSchedulerStateEvent[] = []
+    let signal: AbortSignal | undefined
+    const scheduler = new ParseScheduler({
+      timeoutMs: 50,
+      allowDeadlineRegistration,
+      onState: event => events.push(event)
+    })
+    const execution = scheduler.submit('expired-result', received => {
+      signal = received
+      entered.resolve()
+      return gate.promise
+    })
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      vi.setSystemTime(50)
+      if (outcome === 'resolve') gate.resolve()
+      else gate.reject(new Error('late rejection'))
+      expect(await observed).toMatchObject({ code: 'ERR_REQUEST_TIMEOUT' })
+      if (allowDeadlineRegistration) expect(signal?.aborted).toBe(true)
+      expect(events.map(event => event.state)).toEqual(['queued', 'running', 'failed'])
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, pending: 0 })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      gate.resolve()
+      await Promise.allSettled([gate.promise, execution, observed])
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['resolve', 'reject'] as const)('S1-T06：任务%s终态后不能登记或再次启动', async outcome => {
+    const entered = createDeferred<void>()
+    const gate = createDeferred<string>()
+    let registerDeadline: (deadlineAt: number) => boolean = () => false
+    const scheduler = new ParseScheduler({ allowDeadlineRegistration: true })
+    const failure = new Error('task failure')
+    const task = vi.fn((_signal: AbortSignal, register?: (deadlineAt: number) => boolean) => {
+      registerDeadline = register ?? (() => false)
+      entered.resolve()
+      return gate.promise
+    })
+    const execution = scheduler.submit('terminal-registration', task)
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      if (outcome === 'resolve') gate.resolve('done')
+      else gate.reject(failure)
+      expect(await observed).toBe(outcome === 'resolve' ? 'done' : failure)
+      expect(registerDeadline(Date.now() + 100_000)).toBe(false)
+      expect(task).toHaveBeenCalledTimes(1)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, pending: 0 })
+    } finally {
+      gate.resolve('cleanup')
+      await Promise.allSettled([gate.promise, execution, observed])
+    }
+  })
+
+  it('S1-T06：排队时间不占运行期限', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const firstEntered = createDeferred<void>()
+    const secondEntered = createDeferred<void>()
+    const firstGate = createDeferred<void>()
+    const secondGate = createDeferred<void>()
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 50, allowDeadlineRegistration: true })
+    const first = scheduler.submit('first-deadline', () => {
+      firstEntered.resolve()
+      return firstGate.promise
+    })
+    const second = scheduler.submit('queued-deadline', () => {
+      secondEntered.resolve()
+      return secondGate.promise
+    })
+    const observed = second.catch(error => error)
+    try {
+      await firstEntered.promise
+      await vi.advanceTimersByTimeAsync(49)
+      firstGate.resolve()
+      await first
+      await secondEntered.promise
+      await vi.advanceTimersByTimeAsync(49)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, queued: 0, pending: 1 })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await observed).toMatchObject({ code: 'ERR_REQUEST_TIMEOUT' })
+    } finally {
+      firstGate.resolve()
+      secondGate.resolve()
+      await Promise.allSettled([firstGate.promise, secondGate.promise, first, second, observed])
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['resolve', 'reject'] as const)('S1-T05：前置耗时后登记长截止，跨原期限仍占一个并发位，迟到%s不改终态', async outcome => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const entered = createDeferred<void>()
+    const gate = createDeferred<string>()
+    const events: ParseSchedulerStateEvent[] = []
+    let registerDeadline: ((deadlineAt: number) => boolean) | undefined
+    let signal: AbortSignal | undefined
+    const options = { concurrency: 1, timeoutMs: 720_000, allowDeadlineRegistration: true }
+    const scheduler = new ParseScheduler({ ...options, onState: event => events.push(event) })
+    const task = vi.fn((received: AbortSignal, register?: (deadlineAt: number) => boolean) => {
+      signal = received
+      registerDeadline = register
+      entered.resolve()
+      return gate.promise
+    })
+    const execution = scheduler.submit('long-work', task)
+    const observed = execution.catch(error => error)
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(100_000)
+      const accepted = registerDeadline?.(1_000_000)
+      await vi.advanceTimersByTimeAsync(620_000)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, pending: 1 })
+      expect(accepted).toBe(true)
+      expect(scheduler.submit('long-work', () => 'duplicate')).toBe(execution)
+      expect(task).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(279_999)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await observed).toMatchObject({ code: 'ERR_REQUEST_TIMEOUT' })
+      expect(signal?.aborted).toBe(true)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, pending: 0 })
+      if (outcome === 'resolve') gate.resolve('late')
+      else gate.reject(new Error('late task rejection'))
+      await Promise.allSettled([gate.promise])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events.filter(event => event.state === 'failed')).toHaveLength(1)
+      expect(events.filter(event => event.state === 'succeeded')).toHaveLength(0)
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, pending: 0 })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      gate.resolve('cleanup')
+      await Promise.allSettled([gate.promise, execution, observed])
+      vi.useRealTimers()
+    }
+  })
+
   it('enforces bounded concurrency and starts queued tasks in FIFO order', async () => {
     const scheduler = new ParseScheduler({ concurrency: 2 })
     const firstGate = createDeferred<string>()

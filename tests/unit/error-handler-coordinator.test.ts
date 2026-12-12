@@ -6,6 +6,7 @@ const sendErrorToTriggerMock = vi.hoisted(() => vi.fn(async () => {}))
 const sendErrorToMasterMock = vi.hoisted(() => vi.fn(async () => {}))
 const sendErrorToAllMastersMock = vi.hoisted(() => vi.fn(async () => {}))
 const sendErrorToTriggerAsFallbackMock = vi.hoisted(() => vi.fn(async () => {}))
+const hasErrorReportTargetMock = vi.hoisted(() => vi.fn(async () => true))
 
 vi.mock('../../src/module/utils/host/emoji-reaction', () => ({
   EmojiReactionManager: emojiManagerMock
@@ -21,9 +22,8 @@ vi.mock('../../src/module/utils/ErrorHandler/sender', () => ({
   sendErrorToAllMasters: sendErrorToAllMastersMock,
   // 三个正式出口都没落地时 handler 调兜底出口；真实实现发不发卡取决于 errorLogSendTo 是否含 trigger（含则已试过，不再重发）
   sendErrorToTriggerAsFallback: sendErrorToTriggerAsFallbackMock,
-  // handler 现在先问「有没有人收得到」再决定要不要渲染错误卡片；
-  // 本用例关心的是失败只处理一次并原样抛出，所以恒定有收件人。
-  hasErrorReportTarget: () => true
+  // 默认有收件人，等待行为由各用例控制。
+  hasErrorReportTarget: hasErrorReportTargetMock
 }))
 
 vi.mock('../../src/module/utils/ErrorHandler/strategy', () => ({
@@ -39,6 +39,63 @@ const { currentRiskChallengeHandler } = await import('../../src/module/utils/ama
 
 beforeEach(() => {
   vi.clearAllMocks()
+  hasErrorReportTargetMock.mockReset().mockResolvedValue(true)
+})
+
+describe('B8C T6 等待收件人判定', () => {
+  it.each(['false', 'true', 'reject'] as const)('目标最终 %s：等待期间不渲染、不发送', async outcome => {
+    const entered = Promise.withResolvers<void>()
+    const target = Promise.withResolvers<boolean>()
+    const failure = new Error('目标判定失败')
+    const businessFailure = new Error('业务失败')
+    const customErrorHandler = vi.fn(async () => {})
+    const reply = vi.fn(async () => undefined)
+    hasErrorReportTargetMock.mockImplementationOnce(() => {
+      entered.resolve()
+      return target.promise
+    })
+    const targetObserved = target.promise.catch(() => undefined)
+    const wrapped = wrapWithErrorHandler(() => { throw businessFailure }, {
+      businessName: 'B8C 等待目标', emojiReaction: false, customErrorHandler
+    })
+    const settled = wrapped({ reply } as never).then(
+      value => ({ value, error: undefined }),
+      (error: unknown) => ({ value: undefined, error })
+    )
+    try {
+      await entered.promise
+      expect(renderErrorReportMock).not.toHaveBeenCalled()
+      for (const send of [sendErrorToTriggerMock, sendErrorToMasterMock, sendErrorToAllMastersMock, sendErrorToTriggerAsFallbackMock]) {
+        expect(send).not.toHaveBeenCalled()
+      }
+      expect(customErrorHandler).not.toHaveBeenCalled()
+      expect(reply).not.toHaveBeenCalled()
+
+      if (outcome === 'reject') target.reject(failure)
+      else target.resolve(outcome === 'true')
+      const result = await settled
+      expect(result.error).toBe(outcome === 'reject' ? failure : undefined)
+      expect(renderErrorReportMock).toHaveBeenCalledTimes(outcome === 'true' ? 1 : 0)
+      const sends = [sendErrorToTriggerMock, sendErrorToMasterMock, sendErrorToAllMastersMock, sendErrorToTriggerAsFallbackMock]
+      for (const send of sends) expect(send).toHaveBeenCalledTimes(outcome === 'true' ? 1 : 0)
+      if (outcome === 'true') {
+        const order = [renderErrorReportMock, ...sends, customErrorHandler, reply].map(mock => mock.mock.invocationCallOrder[0])
+        expect(order).toEqual([...order].sort((left, right) => left! - right!))
+        for (const send of sends) expect(send).toHaveBeenCalledWith(expect.objectContaining({ error: businessFailure }), ['error-report'])
+      }
+      if (outcome === 'reject') {
+        expect(customErrorHandler).not.toHaveBeenCalled()
+        expect(reply).not.toHaveBeenCalled()
+      } else {
+        expect(result.value).toBe(true)
+        expect(customErrorHandler).toHaveBeenCalledExactlyOnceWith(businessFailure, expect.any(Array))
+        expect(reply).toHaveBeenCalledExactlyOnceWith('处理失败：业务失败')
+      }
+    } finally {
+      target.resolve(false)
+      await Promise.all([targetObserved, settled])
+    }
+  })
 })
 
 describe('wrapWithErrorHandler coordinated mode', () => {

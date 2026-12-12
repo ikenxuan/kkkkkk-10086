@@ -1,4 +1,5 @@
 import type { ExecFileException } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -143,5 +144,90 @@ describe('loopVideoWithTransition 的 abort 与缓冲', () => {
     const { options } = encodeCalls()[0] as RecordedCall
     expect(options.signal).toBeUndefined()
     expect(options.maxBuffer).toBe(LOOP_VIDEO_MAX_BUFFER)
+  })
+})
+
+describe('S2-T05 受管合成的逐步取消', () => {
+  it('仅传signal的旧调用仍返回失败结果，不改成抛取消', async () => {
+    const entered = Promise.withResolvers<void>()
+    let finish: ExecFileCallback | undefined
+    const controller = new AbortController()
+    childProcessMock.execFile.mockImplementation((file: string, args: string[], options: Record<string, unknown>, callback: ExecFileCallback) => {
+      calls.push({ file, args, options })
+      if (file === 'ffmpeg') {
+        finish = callback
+        entered.resolve()
+        return
+      }
+      callback(null, args.includes('stream=avg_frame_rate') ? '30/1' : '3', '')
+    })
+    const task = loopVideoWithTransition({ ...baseOptions, signal: controller.signal })
+    const observed = task.then(value => ({ value }), error => ({ error }))
+    try {
+      await entered.promise
+      expect(calls.filter(call => call.file === 'ffprobe').every(call => call.options.signal === undefined)).toBe(true)
+      controller.abort(new Error('旧调用取消'))
+      finish?.(Object.assign(new Error('旧进程退出'), { code: 'ABORT_ERR' }), '', '')
+      expect(await observed).toEqual({ value: { success: false } })
+    } finally {
+      finish?.(null, '', '')
+      await observed
+    }
+  })
+
+  it.each([
+    { stage: '源时长', target: 0, bgm: true },
+    { stage: '帧率', target: 1, bgm: true },
+    { stage: 'BGM时长', target: 2, bgm: true },
+    { stage: '源音轨', target: 3, bgm: true },
+    { stage: 'BGM编码', target: 4, bgm: true },
+    { stage: '输出时长', target: 5, bgm: true },
+    { stage: '无BGM编码', target: 2, bgm: false }
+  ])('$stage 取消后等进程退出，禁止后继操作', async ({ target, bgm }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const entered = Promise.withResolvers<void>()
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: vi.fn() })
+    let finish: ExecFileCallback | undefined
+    const controller = new AbortController()
+    const reason = new Error('合成已取消')
+    let settled = 0
+    childProcessMock.execFile.mockImplementation((file: string, args: string[], options: Record<string, unknown>, callback: ExecFileCallback) => {
+      const index = calls.length
+      calls.push({ file, args, options })
+      if (index === target) {
+        finish = callback
+        entered.resolve()
+        return child
+      }
+      const entries = args[args.indexOf('-show_entries') + 1]
+      callback(null, entries === 'stream=avg_frame_rate' ? '30/1' : '3', '')
+      return Object.assign(new EventEmitter(), { kill: vi.fn() })
+    })
+    const options = {
+      ...baseOptions,
+      bgmPath: bgm ? '/tmp/bgm.mp3' : undefined,
+      mergeMode: 'continuous' as const,
+      signal: controller.signal,
+      killSignal: 'SIGTERM' as const
+    }
+    const task = loopVideoWithTransition(options)
+    const observed = task.then(value => { settled += 1; return { value } }, error => { settled += 1; return { error } })
+    try {
+      await entered.promise
+      expect(calls[target]?.options).not.toHaveProperty('signal')
+      controller.abort(reason)
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+      await vi.advanceTimersByTimeAsync(5001)
+      expect(settled).toBe(0)
+      expect(calls).toHaveLength(target + 1)
+      finish?.(null, '3', '')
+      expect(await observed).toEqual({ error: reason })
+      expect(calls).toHaveLength(target + 1)
+      expect(settled).toBe(1)
+    } finally {
+      finish?.(null, '3', '')
+      await observed
+      vi.useRealTimers()
+    }
   })
 })

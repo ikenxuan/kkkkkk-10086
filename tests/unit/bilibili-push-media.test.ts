@@ -7,18 +7,24 @@
  * 一律从 `Bilibilipush.getdata()` 驱动、不直接 import `deliver`：锁的是对外可见行为，
  * 内部模块怎么拆、怎么搬目录都不该让这些断言跟着改，否则它们就不再是重构的证据。
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
+import { PluginContextDouble } from '../helpers/plugin-context'
 import type { AmagiFetchers } from '../../src/module/utils/primitives/types'
+import type { BilibiliPushItem, UploadConfig } from '../../src/types/config'
 
 /** 方法名取自生产代码用的同一份 fetcher 声明，上游改名会在 typecheck 报错而不是留个假绿替身 */
 type BilibiliApiMethod = keyof AmagiFetchers['bilibili']
 
+const fallbackTempDri = vi.hoisted(() => ({ images: '', video: '' }))
+const getCacheManagerMock = vi.hoisted(() => vi.fn())
+
 const commonMock = vi.hoisted(() => ({
-  tempDri: { images: '', video: '' },
+  tempDri: fallbackTempDri,
   useDarkTheme: () => false,
   count: (value: unknown) => String(value ?? 0),
   convertTimestampToDateTime: () => '2026-08-18 08:00:00',
@@ -27,31 +33,37 @@ const commonMock = vi.hoisted(() => ({
 }))
 
 const configMock = vi.hoisted(() => ({
+  pushlistParseFailed: () => false,
+  update: vi.fn(),
+  douyin: { push: {} },
   cookies: { bilibili: 'SESSDATA=test' },
   bilibili: {
     bilibiliCdnProbe: true as boolean | undefined,
     push: {
+      switch: true,
       parsedynamic: true,
       parseDynamicTypes: undefined as string[] | undefined,
       pushVideoQuality: 80,
       pushMaxAutoVideoSize: 0
     }
   },
-  pushlist: { bilibili: [] },
+  pushlist: { bilibili: [] as BilibiliPushItem[] },
   app: {},
   upload: {
     usefilelimit: false,
     filelimit: 100,
     compress: false,
     groupfilevalue: 100
-  }
+  } as UploadConfig
 }))
 
 /** 合并转发分支按 `Version.BotName` 分流，逐例改写它 */
 const versionMock = vi.hoisted(() => ({ BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }))
 
 const mocks = vi.hoisted(() => ({
+  submitMedia: vi.fn<(platform: string, workKey: string, owner: string, task: () => Promise<unknown>) => Promise<unknown>>(),
   render: vi.fn(),
+  shouldFilter: vi.fn(async (_item?: unknown, _extra?: { dynamicId?: string }) => false),
   addDynamicCache: vi.fn(),
   downloadFile: vi.fn(),
   mergeFile: vi.fn(),
@@ -61,6 +73,7 @@ const mocks = vi.hoisted(() => ({
   /** Miao 分支的合并转发入口 */
   botMakeForwardMsg: vi.fn(),
   buildDynamicImageMessages: vi.fn(),
+  liveBatch: vi.fn(),
   createForwardMessage: vi.fn(),
   loadArticle: vi.fn(),
   buildArticleCardPayload: vi.fn(),
@@ -76,6 +89,7 @@ const mocks = vi.hoisted(() => ({
   moduleFetchVideoInfo: vi.fn(),
   bilibiliApi: {
     fetchUserCard: vi.fn(),
+    fetchUserDynamicList: vi.fn(),
     fetchEmojiList: vi.fn(),
     fetchVideoInfo: vi.fn(),
     fetchVideoStreamUrl: vi.fn(),
@@ -84,8 +98,11 @@ const mocks = vi.hoisted(() => ({
   } satisfies Partial<Record<BilibiliApiMethod, Mock>>
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Base: class {},
+vi.mock('../../src/module/utils/index', async () => ({
+  withVideoWait: (await import('../../src/module/utils/parse/ParseScheduler')).withVideoWait,
+  getSharedParseCoordinator: () => ({ submitMedia: mocks.submitMedia }),
+  Base: class { amagi = { bilibili: mocks.bilibiliApi } },
+  wrapWithErrorHandler: (fn: unknown) => fn,
   baseHeaders: {},
   Common: commonMock,
   Config: configMock,
@@ -94,7 +111,7 @@ vi.mock('../../src/module/utils/index', () => ({
   downloadFile: mocks.downloadFile,
   mergeFile: mocks.mergeFile,
   uploadFile: mocks.uploadFile,
-  processImageUrl: vi.fn(),
+  processImageUrl: vi.fn(async (url: string) => url),
   // 镜像 host/upload.ts 的 readMessageId（真实语义由 upload-send-result.test.ts 直接测）；漏掉它，超限提示那条会在 runPushBatch 的 catch 里静默变成一条 error
   readMessageId: (value: unknown): string | number | undefined => {
     const result = Array.isArray(value) ? value[0] : value
@@ -109,7 +126,9 @@ vi.mock('../../src/module/utils/index', () => ({
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
   getBilibiliDB: async () => ({
-    shouldFilter: vi.fn(async () => false),
+    isDynamicPushed: vi.fn(async () => false),
+    syncConfigSubscriptions: vi.fn(),
+    shouldFilter: mocks.shouldFilter,
     addDynamicCache: mocks.addDynamicCache
   })
 }))
@@ -142,8 +161,8 @@ vi.mock('../../src/module/platform/bilibili/shared/dynamic-images', () => ({
 // 上面的 dynamic-images 替身若因模块搬家脱靶，真实现会经这里去下实况图；挡住免得打真网络
 vi.mock('../../src/module/platform/common/live-photo', () => ({
   buildLivePhotoMessages: vi.fn(),
-  buildLivePhotoMessagesBatch: vi.fn(async () => ({ results: [], tempFiles: [], generatedLivePhoto: false })),
-  buildLivePhotoTipMessage: vi.fn()
+  buildLivePhotoMessagesBatch: mocks.liveBatch,
+  buildLivePhotoTipMessage: vi.fn(async () => ({ type: 'text', text: '实况图提示' }))
 }))
 
 vi.mock('../../src/module/platform/bilibili/shared/article-loader', () => ({
@@ -164,15 +183,32 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
 }))
 
 vi.mock('../../src/runtime/common', () => ({
-  default: { makeForwardMsg: mocks.makeForwardMsg }
+  default: { makeForwardMsg: vi.fn() }
+}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/cache/runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/cache/runtime')>()),
+  getCacheManager: getCacheManagerMock
+}))
+vi.mock('../../src/module/platform/douyin/index', () => ({ DouYinpush: vi.fn(), getDouyinID: vi.fn() }))
+vi.mock('../../src/module/platform/bilibili/index', async () => ({
+  Bilibilipush: (await import('../../src/module/platform/bilibili/push/push')).Bilibilipush,
+  getBilibiliID: vi.fn()
 }))
 
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { Bilibilipush } from '../../src/module/platform/bilibili/push/push'
+import { beginMediaUse, currentMediaDirectories } from '../../src/module/utils/cache/media-scope'
+import { CacheManager, createCacheLifecycle } from '../../src/module/utils/cache/workspace'
+import { ParseCoordinator } from '../../src/module/utils/parse/ParseCoordinator'
 
 /** 合并产物要被真的 renameSync / statSync 处理，所以给 `Common.tempDri.video` 一个真目录，省掉打桩 node:fs */
 const videoTempRoot = mkdtempSync(`${tmpdir()}/kkk-bili-push-`)
 const videoTempDir = `${videoTempRoot}/`
-commonMock.tempDri.video = videoTempDir
+fallbackTempDri.video = videoTempDir
+Object.defineProperty(commonMock, 'tempDri', {
+  get: () => currentMediaDirectories() ?? fallbackTempDri
+})
 
 afterAll(() => {
   rmSync(videoTempRoot, { recursive: true, force: true })
@@ -319,11 +355,11 @@ let pickGroup: Mock
 /** `pickGroup` 必须每次返回同一个对象：超限提示与图片转发都要先用它做真值判断再取一次发送 */
 const installBot = (): void => {
   sendMsg = vi.fn(async () => ({ message_id: 'msg-1' }))
-  const group = { sendMsg }
+  const group = { sendMsg, makeForwardMsg: mocks.makeForwardMsg }
   pickGroup = vi.fn(() => group)
   vi.stubGlobal('Bot', {
-    'bot-1': { pickGroup },
-    makeForwardMsg: mocks.botMakeForwardMsg
+    'bot-1': { pickGroup, makeForwardMsg: mocks.botMakeForwardMsg },
+    makeForwardMsg: vi.fn()
   })
 }
 
@@ -351,8 +387,25 @@ const mergeWithRealResult = (sizeInBytes: number): void => {
   })
 }
 
+let restoreRuntime: () => void
+
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   vi.clearAllMocks()
+  getCacheManagerMock.mockReset().mockImplementation(() => {
+    throw new Error('测试不得访问生产缓存')
+  })
+  mocks.shouldFilter.mockReset().mockResolvedValue(false)
   vi.stubGlobal('logger', {
     debug: vi.fn(),
     error: vi.fn(),
@@ -372,8 +425,11 @@ beforeEach(() => {
     image: vi.fn((url: string) => ({ type: 'image', url }))
   })
   installBot()
+  mocks.submitMedia.mockReset().mockImplementation((_platform, _key, _owner, task) => task())
 
   versionMock.BotName = 'TRSS-Yunzai'
+  configMock.app = { removeCache: false }
+  configMock.pushlist.bilibili = []
   configMock.bilibili.bilibiliCdnProbe = true
   configMock.bilibili.push.parsedynamic = true
   configMock.bilibili.push.parseDynamicTypes = undefined
@@ -413,12 +469,7 @@ beforeEach(() => {
   mocks.uploadFile.mockResolvedValue(true)
 
   mocks.buildDynamicImageMessages.mockResolvedValue([{ type: 'image', url: 'https://i.example.com/a.jpg' }])
-  // 同步替身对应宿主 common.makeForwardMsg 的 Bot 兜底分支（TRSS-Yunzai d94cb7f8，lib/common/common.js:48-56；lib/bot.js:661-663），不把它假定为 Promise
-  mocks.makeForwardMsg.mockImplementation((_bot: unknown, messages: unknown[], title: string) => ({
-    type: 'forward',
-    messages,
-    title
-  }))
+  mocks.makeForwardMsg.mockImplementation((nodes: unknown[]) => ({ type: 'forward', nodes }))
   mocks.botMakeForwardMsg.mockImplementation(async (nodes: unknown[]) => ({ type: 'miao-forward', nodes }))
 
   mocks.loadArticle.mockResolvedValue(loadedArticle)
@@ -432,6 +483,140 @@ beforeEach(() => {
     type: 'article-forward',
     made: await options.makeForwardMsg(['seg-1'], options.title)
   }))
+})
+
+afterEach(() => {
+  restoreRuntime()
+})
+
+describe('Q8 推送共享准入', () => {
+  it('队满不下载或合并，卡片仍按原规则记账', async () => {
+    const { getRuntime } = await import('@/module/hot-reload/runtime')
+    const runtime = getRuntime()
+    const previous = { admittingNewTasks: runtime.admittingNewTasks, deactivated: runtime.deactivated, switchPhase: runtime.switchPhase }
+    Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
+    const { getSharedParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
+    const { parseSucceeded } = await import('../../src/module/utils/parse/parse-outcome')
+    const coordinator = getSharedParseCoordinator()
+    const pending = Promise.withResolvers<void>()
+    const hold = vi.fn(async () => { await pending.promise; return parseSucceeded() })
+    // 填队避开被测媒体入口，绕过准入的变异才能检验生产 IO。
+    const jobs = [0, 1].map(index => coordinator.submit({
+      platform: 'bilibili',
+      target: { type: 'work-id', value: `q8:full:bilibili:${index}` },
+      scope: { type: 'private', id: 'q8:full:bilibili' },
+      owner: `q8:full:bilibili:${index}`
+    }, hold))
+    try {
+      await vi.waitFor(() => expect(hold).toHaveBeenCalledTimes(2))
+      jobs.push(...Array.from({ length: 10 }, (_, index) => coordinator.submit({
+        platform: 'bilibili',
+        target: { type: 'work-id', value: `q8:queued:bilibili:${index}` },
+        scope: { type: 'private', id: 'q8:full:bilibili' },
+        owner: `q8:queued:bilibili:${index}`
+      }, hold)))
+      expect(getSharedParseCoordinator()).toBe(coordinator)
+      expect(coordinator.getSnapshot()).toMatchObject({ concurrency: 2, running: 2, queued: 10 })
+      mocks.submitMedia.mockImplementation((platform, key, owner, task) => coordinator.submitMedia(platform, key, owner, task))
+      expect(await newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)).toBe(true)
+      expect(mocks.submitMedia).toHaveBeenCalledTimes(1)
+      expect(sendMsg).toHaveBeenCalledTimes(1)
+      expect(mocks.downloadFile).not.toHaveBeenCalled()
+      expect(mocks.mergeFile).not.toHaveBeenCalled()
+      expect(mocks.uploadFile).not.toHaveBeenCalled()
+      expect(mocks.addDynamicCache).toHaveBeenCalledTimes(1)
+      expect(hostLogger().error).toHaveBeenCalled()
+      expect(coordinator.getSnapshot()).toMatchObject({ concurrency: 2, running: 2, queued: 10 })
+    } finally {
+      pending.resolve()
+      await Promise.all(jobs).finally(() => Object.assign(runtime, previous))
+      mocks.submitMedia.mockImplementation((_platform, _key, _owner, task) => task())
+      expect(coordinator.getSnapshot()).toMatchObject({ running: 0, queued: 0, pending: 0 })
+    }
+  })
+
+  it.each(['DYNAMIC_TYPE_DRAW', 'DYNAMIC_TYPE_ARTICLE'])('%s 不进入视频共享准入', async (type) => {
+    const item = type === 'DYNAMIC_TYPE_DRAW' ? drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } }) : articleDynamic('article-1', '42')
+    expect(await newPush().getdata({ 'non-video': item } as never)).toBe(true)
+    expect(mocks.submitMedia).not.toHaveBeenCalled()
+    expect(mocks.downloadFile).not.toHaveBeenCalled()
+    expect(mocks.addDynamicCache).toHaveBeenCalledTimes(1)
+    if (type === 'DYNAMIC_TYPE_DRAW') expect(mocks.buildDynamicImageMessages).toHaveBeenCalledTimes(1)
+    else expect(mocks.loadArticle).toHaveBeenCalledTimes(1)
+  })
+
+  it('大小拒绝先于准入，保留提示与卡片记账', async () => {
+    configMock.upload.usefilelimit = true
+    mocks.getvideosize.mockResolvedValue('101')
+    expect(await newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)).toBe(true)
+    expect(mocks.submitMedia).not.toHaveBeenCalled()
+    expect(mocks.downloadFile).not.toHaveBeenCalled()
+    expect(sendMsg).toHaveBeenCalledTimes(2)
+    expect(sendMsg.mock.calls[1]?.[0]).toEqual(expect.arrayContaining([expect.stringContaining('视频太大了')]))
+    expect(mocks.addDynamicCache).toHaveBeenCalledTimes(1)
+  })
+
+  it('首目标实际视频 pending 时不启动次目标，准入键精确且只占一次', async () => {
+    const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
+    const scheduler = new ParseScheduler({ concurrency: 1 })
+    mocks.submitMedia.mockImplementation((_platform, key, owner, task) => scheduler.submitMedia(key, task, owner))
+    const pending = Promise.withResolvers<{ message_id: string }>()
+    let videos = 0
+    sendMsg.mockImplementation(async (message: unknown) => {
+      if ((message as { type?: string }).type === 'video' && ++videos === 1) return pending.promise
+      return { message_id: 'sent' }
+    })
+    mergeWithRealResult(1024)
+    mocks.uploadFile.mockImplementation(async (_e, _file, _url, options) => pickGroup(options.activeOption.group_id).sendMsg({ type: 'video' }))
+    const item = avDynamic()
+    item.targets.push({ botId: 'bot-1', groupId: 'group-2' })
+    const task = newPush().getdata({ 'dynamic-av-1': item } as never)
+    try {
+      await vi.waitFor(() => expect(videos).toBe(1))
+      expect(sendMsg).toHaveBeenCalledTimes(2)
+      expect(mocks.downloadFile).toHaveBeenCalledTimes(2)
+      expect(mocks.submitMedia.mock.calls.map(call => call.slice(0, 3))).toEqual([['bilibili', 'q8:push:bilibili:dynamic-av-1:bot-1:group-1', 'q8:push:bilibili']])
+      expect(scheduler.getSnapshot().running).toBe(1)
+    } finally {
+      pending.resolve({ message_id: 'sent' })
+      await task
+    }
+    expect(await task).toBe(true)
+    expect(videos).toBe(2)
+    expect(mocks.submitMedia).toHaveBeenCalledTimes(2)
+    expect(mocks.addDynamicCache).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['video', 'audio'])('%s 长下载不扣视频处理预算，顺序下载只占一次准入', async (stream) => {
+    vi.useFakeTimers()
+    const { runWithProcessingBudget, getVideoBudgetRemainingMs } = await import('../../src/module/utils/parse/ParseScheduler')
+    mocks.submitMedia.mockImplementation((_platform, _key, _owner, task) => runWithProcessingBudget(task, 180_000, undefined, 'video'))
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<void>()
+    const selected = stream === 'video' ? 1 : 2
+    let downloads = 0
+    mocks.downloadFile.mockImplementation(async (_url: string, options: { title: string }) => {
+      if (++downloads === selected) {
+        started.resolve()
+        await pending.promise
+      }
+      return { filepath: videoTempDir + options.title, totalBytes: 1 }
+    })
+    let remainingAtMerge: number | undefined
+    mocks.mergeFile.mockImplementation(async () => { remainingAtMerge = getVideoBudgetRemainingMs() })
+    try {
+      const task = newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)
+      await started.promise
+      await vi.advanceTimersByTimeAsync(200_000)
+      pending.resolve()
+      expect(await task).toBe(true)
+      expect(remainingAtMerge).toBe(180_000)
+      expect(mocks.downloadFile).toHaveBeenCalledTimes(2)
+      expect(mocks.submitMedia).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('B站视频动态的二次解析', () => {
@@ -630,6 +815,57 @@ describe('B站视频动态的二次解析', () => {
     expect(commonMock.removeFile.mock.invocationCallOrder[1]).toBeLessThan(mocks.uploadFile.mock.invocationCallOrder[0] ?? -Infinity)
   })
 
+  it.each([
+    { groupfilevalue: undefined, totalBytes: 200, useGroupFile: false },
+    { groupfilevalue: undefined, totalBytes: 1536, useGroupFile: false },
+    { groupfilevalue: undefined, totalBytes: 1536.01, useGroupFile: true },
+    { groupfilevalue: 0, totalBytes: 200, useGroupFile: false },
+    { groupfilevalue: 0, totalBytes: 1536, useGroupFile: false },
+    { groupfilevalue: 0, totalBytes: 1536.01, useGroupFile: true },
+    { groupfilevalue: 100, totalBytes: 200, useGroupFile: true }
+  ])('合并产物 $totalBytes MB、阈值 $groupfilevalue 时，强制文件标记为 $useGroupFile', async ({ groupfilevalue, totalBytes, useGroupFile }) => {
+    configMock.upload = {
+      usefilelimit: false,
+      filelimit: 100,
+      compress: false,
+      usegroupfile: false,
+      ...(groupfilevalue === undefined ? {} : { groupfilevalue })
+    }
+    mergeWithRealResult(1024)
+    const realStatSync = fs.statSync
+    const renameSpy = vi.spyOn(fs, 'renameSync')
+    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation((filepath, options) => {
+      const stats = realStatSync(filepath, options)
+      const destination = renameSpy.mock.calls.find(([source]) => source === join(videoTempRoot, `Bil_Result_${STAGE2_BVID}.mp4`))?.[1]
+      // 只替换本例合并产物的体积，保留真实 Stats 和小文件，避免分配 GB 级缓冲区。
+      if (filepath === destination && typeof stats?.size === 'number') stats.size = Math.ceil(totalBytes * 1024 * 1024)
+      return stats
+    })
+
+    try {
+      await newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)
+
+      expect(mocks.uploadFile).toHaveBeenCalledExactlyOnceWith(
+        {},
+        {
+          filepath: expect.stringContaining(join(videoTempRoot, 'tmp_')),
+          totalBytes,
+          ...(useGroupFile ? { originTitle: '视频简介' } : {})
+        },
+        '',
+        {
+          ...(useGroupFile ? { useGroupFile: true } : {}),
+          active: true,
+          activeOption: { group_id: 'group-1', uin: 'bot-1' }
+        }
+      )
+      expect(hostLogger().error).not.toHaveBeenCalled()
+    } finally {
+      statSpy.mockRestore()
+      renameSpy.mockRestore()
+    }
+  })
+
   it('合并产物未超过 groupfilevalue 时走普通上传且不带 originTitle', async () => {
     configMock.upload = { usefilelimit: false, filelimit: 100, compress: false, groupfilevalue: 100 }
     mergeWithRealResult(1024 * 1024)
@@ -654,6 +890,105 @@ describe('B站图文动态的二次解析', () => {
     title: string
     tempFiles: Array<{ filepath?: string }>
   }] => mocks.buildDynamicImageMessages.mock.calls[0] as never
+
+  it.each(['TRSS-Yunzai', 'Miao-Yunzai'].flatMap(host =>
+    ['trigger', 'custom', 'manager'].map(mode => ({ host, mode }))
+  ))('订阅制卡完成前不投递：B站动态图片 $host $mode，甲群强推只到乙群', async ({ host, mode }) => {
+    versionMock.BotName = host
+    const miao = host === 'Miao-Yunzai'
+    configMock.app = { forwardAuthorMode: mode, forwardAuthorAccount: '809', forwardAuthorNickname: '动态: 作者' }
+    configMock.pushlist.bilibili = [{ host_mid: 10086, remark: '测试UP', group_id: ['602:202'], switch: true, pushTypes: ['draw'] }]
+    const real = await vi.importActual<typeof import('../../src/module/platform/bilibili/shared/dynamic-images')>('../../src/module/platform/bilibili/shared/dynamic-images')
+    mocks.buildDynamicImageMessages.mockImplementation(real.buildDynamicImageMessages)
+    const image = { type: 'image', file: drawItems[0].src, summary: '动态配图' }
+    const video = { type: 'video', file: 'file:///tmp/bili-live.mp4' }
+    const tip = { type: 'text', text: '实况图提示' }
+    vi.stubGlobal('segment', { image: (file: string) => ({ type: 'image', file, summary: '动态配图' }) })
+    mocks.liveBatch.mockResolvedValue({ results: [undefined, { messages: [video] }], generatedLivePhoto: true, tempFiles: [{ filepath: '/tmp/bili-live.mp4' }] })
+
+    const entered = Promise.withResolvers<unknown>()
+    const release = Promise.withResolvers<void>()
+    type Part = string | { type: string, summary?: string, text?: string }
+    type ForwardNode = { user_id: number, nickname: string, message: Part | Part[], preview?: string }
+    let builds = 0
+    const pack = vi.fn(async function (this: unknown, nodes: ForwardNode[]) {
+      entered.resolve(this)
+      if (++builds === 1) await release.promise
+      const news = nodes.slice(0, 4).map(node => {
+        const brief = [node.message].flat().map(part => typeof part === 'string' ? part : part.type === 'video' ? '[视频]' : part.text ?? part.summary ?? '[图片]').join('')
+        return { text: !miao && node.preview !== undefined ? node.preview : `${node.nickname}: ${brief.slice(0, 50)}` }
+      })
+      return { type: 'json', data: { app: 'com.tencent.multimsg', meta: { detail: { news, resid: 'bili-602', uniseq: 'bili-202' } } } }
+    })
+    const sdk = { uin: 202 }
+    const raw = { c: sdk, makeForwardMsg: pack }
+    const other = { makeForwardMsg: pack, sendMsg: vi.fn() }
+    const group = { raw, makeForwardMsg: pack, sendMsg }
+    const bot = { uin: 202, sdk, adapter: { id: 'QQ', name: 'ICQQ' }, makeForwardMsg: pack, pickGroup: vi.fn((id: string) => id === '602' ? group : other) }
+    const defaultBot = { 202: bot, makeForwardMsg: pack, pickGroup: vi.fn(() => other), sendMsg: vi.fn() }
+    vi.stubGlobal('Bot', defaultBot)
+    vi.stubGlobal('plugin', PluginContextDouble)
+    const { kkkPush: PushApp } = await import('../../src/apps/push')
+    const app = new PushApp()
+    const draw = drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } }).Dynamic_Data
+    mocks.bilibiliApi.fetchUserDynamicList.mockResolvedValue({
+      data: {
+        data: {
+          items: [{
+            ...draw, modules: { ...(draw.modules as object), module_author: { ...moduleAuthor, pub_ts: Math.floor(Date.now() / 1000) } }
+          }]
+        }
+      }
+    })
+    const event = { msg: '#B站强制推送', group_id: 601, user_id: 901, isMaster: true, reply: vi.fn() }
+    const work = app.forcePush(event)
+    try {
+      const receiver = await Promise.race([entered.promise, work.then(() => '任务已结束但未进入制卡')])
+      if (miao) expect(receiver).toBe(bot)
+      else expect([group, raw]).toContain(receiver)
+      expect(sendMsg.mock.calls).toEqual([[{ type: 'poster' }]])
+      expect(commonMock.removeFile).not.toHaveBeenCalled()
+      const scheduled = [app.task ?? []].flat().find(task => task.name === '哔哩哔哩更新推送')
+      if (!scheduled) throw new Error('B站定时任务没有注册')
+      await (scheduled.fnc as () => Promise<void>)()
+      const busyReply = vi.fn()
+      await app.forcePush({ ...event, reply: busyReply })
+      expect(busyReply).toHaveBeenCalledExactlyOnceWith('上一轮B站推送还没跑完，这次没有执行')
+      release.resolve()
+      expect(await work).toBe(true)
+      const author = mode === 'custom' ? { user_id: 809, nickname: '动态: 作者' } : { user_id: 2854196310, nickname: 'Q群管家' }
+      const messages = miao ? [image, video, tip] : ['动态图片', image, video, tip]
+      expect(pack).toHaveBeenCalledOnce()
+      expect(pack.mock.calls[0][0].map(node => ({ user_id: node.user_id, nickname: node.nickname, message: [node.message].flat() })))
+        .toEqual(messages.map(part => ({ ...author, message: [part] })))
+      const old = miao
+        ? ['2854196310: 动态配图', '2854196310: [视频]', '2854196310: 实况图提示']
+        : ['匿名消息: 动态图片', '匿名消息: 动态配图', '匿名消息: [视频]', '匿名消息: 实况图提示']
+      expect(sendMsg.mock.calls).toEqual([[{ type: 'poster' }], [{
+        type: 'json',
+        data: {
+          app: 'com.tencent.multimsg',
+          meta: {
+            detail: {
+              news: old.map(text => ({ text })), resid: 'bili-602', uniseq: 'bili-202'
+            }
+          }
+        }
+      }]])
+      expect(sendMsg.mock.calls[1][0]).not.toHaveProperty('then')
+      expect(event.reply).not.toHaveBeenCalled()
+      expect(other.sendMsg).not.toHaveBeenCalled()
+      expect(defaultBot.sendMsg).not.toHaveBeenCalled()
+      expect(defaultBot.pickGroup).not.toHaveBeenCalled()
+      expect(bot.pickGroup.mock.calls.every(([id]) => id === '602')).toBe(true)
+      expect(mocks.bilibiliApi.fetchUserDynamicList).toHaveBeenCalledExactlyOnceWith({ host_mid: 10086 }, {})
+      expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-draw-1', 10086, '602', 'DYNAMIC_TYPE_DRAW')
+      expect(commonMock.removeFile).toHaveBeenCalledExactlyOnceWith('/tmp/bili-live.mp4', true)
+    } finally {
+      release.resolve()
+      await work
+    }
+  })
 
   it('图片取自 major.draw.items，实况图与普通图各走一套请求头', async () => {
     expect(await newPush().getdata({
@@ -683,6 +1018,29 @@ describe('B站图文动态的二次解析', () => {
     expect(imageCallArgs()[0]).toEqual(opusPics)
   })
 
+  it.each(['拒绝', '无卡'])('动态图集构造%s：清理第一条临时文件，同批第二条仍投递', async result => {
+    const failure = new Error('动态图集制卡失败')
+    if (result === '拒绝') mocks.makeForwardMsg.mockRejectedValueOnce(failure)
+    else mocks.makeForwardMsg.mockResolvedValueOnce(null)
+    const next = { type: 'forward', id: 'second-draw' }
+    mocks.makeForwardMsg.mockResolvedValueOnce(next)
+    mocks.buildDynamicImageMessages.mockImplementationOnce(async (_images, { tempFiles }) => {
+      tempFiles.push({ filepath: '/tmp/first-draw.mp4' })
+      return [{ type: 'video', file: 'file:///tmp/first-draw.mp4' }]
+    })
+    const item = drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } })
+    await newPush().getdata({
+      'dynamic-draw-1': item,
+      'dynamic-draw-2': { ...item, Dynamic_Data: { ...item.Dynamic_Data, id_str: 'dynamic-draw-2' } }
+    } as never)
+
+    expect(sendMsg.mock.calls).toEqual([[{ type: 'poster' }], [{ type: 'poster' }], [next]])
+    expect(commonMock.removeFile).toHaveBeenCalledExactlyOnceWith('/tmp/first-draw.mp4', true)
+    expect(mocks.addDynamicCache.mock.calls.map(([id]) => id)).toEqual(['dynamic-draw-1', 'dynamic-draw-2'])
+    if (result === '拒绝') expect(hostLogger().error).toHaveBeenCalledExactlyOnceWith(failure)
+    else expect(hostLogger().warn).toHaveBeenCalledWith('botbot-1不存在或群group-1不存在')
+  })
+
   it('一张图都没解析出来时只告警，不发空的合并转发', async () => {
     mocks.buildDynamicImageMessages.mockResolvedValue([])
 
@@ -693,6 +1051,20 @@ describe('B站图文动态的二次解析', () => {
     expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
     expect(sendMsg).toHaveBeenCalledExactlyOnceWith({ type: 'poster' })
     expect(hostLogger().warn.mock.calls.some(call => String(call[0]).includes('没有可发送的图片内容'))).toBe(true)
+  })
+
+  it.each(['TRSS-Yunzai', 'Miao-Yunzai'])('%s 缺少订阅群时不借默认机器人制卡或投递', async host => {
+    versionMock.BotName = host
+    const fallback = { pickGroup: vi.fn(() => ({ sendMsg })), makeForwardMsg: vi.fn() }
+    pickGroup.mockReturnValue(undefined)
+    vi.stubGlobal('Bot', { ...fallback, 'bot-1': { pickGroup, makeForwardMsg: mocks.botMakeForwardMsg } })
+    const item = drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } })
+    await newPush().getdata({ 'dynamic-draw-1': item } as never)
+    expect(pickGroup).toHaveBeenCalledWith('group-1')
+    expect(fallback.makeForwardMsg).not.toHaveBeenCalled()
+    expect(fallback.pickGroup).not.toHaveBeenCalled()
+    expect(mocks.botMakeForwardMsg).not.toHaveBeenCalled()
+    expect(sendMsg).not.toHaveBeenCalled()
   })
 
   it('图片发出去之后清掉实况图临时文件', async () => {
@@ -708,11 +1080,10 @@ describe('B站图文动态的二次解析', () => {
       'dynamic-draw-1': drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } })
     } as never)
 
-    expect(mocks.makeForwardMsg).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pickGroup: expect.any(Function) }),
-      [{ type: 'video', file: 'file:///tmp/live-1.mp4' }],
-      '动态图片'
-    )
+    expect(mocks.makeForwardMsg).toHaveBeenCalledExactlyOnceWith([
+      { user_id: 2854196310, nickname: 'Q群管家', message: '动态图片' },
+      { user_id: 2854196310, nickname: 'Q群管家', message: { type: 'video', file: 'file:///tmp/live-1.mp4' } }
+    ])
     expect(sendMsg).toHaveBeenCalledTimes(2)
     expect(sendMsg.mock.calls[0]?.[0]).toEqual({ type: 'poster' })
     expect(sendMsg.mock.calls[1]?.[0]).toBe(mocks.makeForwardMsg.mock.results[0]?.value)
@@ -746,7 +1117,7 @@ describe('B站图文动态的二次解析', () => {
     expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-draw-1', 10086, 'group-1', 'DYNAMIC_TYPE_DRAW')
   })
 
-  it('Miao-Yunzai 下改走 Bot.makeForwardMsg 并自己包节点', async () => {
+  it('Miao 的动态图片不添标题，群收到订阅机器人打好的卡', async () => {
     versionMock.BotName = 'Miao-Yunzai'
 
     await newPush().getdata({
@@ -755,10 +1126,9 @@ describe('B站图文动态的二次解析', () => {
 
     expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
     expect(mocks.botMakeForwardMsg).toHaveBeenCalledExactlyOnceWith([
-      { user_id: 2854196310, message: { type: 'image', url: 'https://i.example.com/a.jpg' } }
+      { user_id: 2854196310, nickname: 'Q群管家', message: { type: 'image', url: 'https://i.example.com/a.jpg' } }
     ])
-    // 现状：这里不 await，Bot.makeForwardMsg 返回什么就原样交给 sendMsg（专栏那条会 await）
-    expect(sendMsg.mock.calls[1]?.[0]).toBe(mocks.botMakeForwardMsg.mock.results[0]?.value)
+    expect(sendMsg.mock.calls[1]?.[0]).toBe(await mocks.botMakeForwardMsg.mock.results[0]?.value)
   })
 })
 
@@ -780,31 +1150,29 @@ describe('B站专栏动态的合并转发', () => {
     expect(options.segmentFactory.image('https://i.example.com/body.jpg'))
       .toEqual({ type: 'image', url: 'https://i.example.com/body.jpg' })
 
-    expect(mocks.makeForwardMsg).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pickGroup: expect.any(Function) }),
-      ['seg-1'],
-      '专栏内容'
-    )
+    const expected = ['专栏内容', 'seg-1'].map(message => ({ user_id: 2854196310, nickname: 'Q群管家', message }))
+    expect(mocks.makeForwardMsg).toHaveBeenCalledExactlyOnceWith(expected)
 
     expect(sendMsg).toHaveBeenCalledTimes(2)
     expect(sendMsg.mock.calls[0]?.[0]).toEqual({
       type: 'article-forward',
-      made: { type: 'forward', messages: ['seg-1'], title: '专栏内容' }
+      made: { type: 'forward', nodes: expected }
     })
     expect(sendMsg.mock.calls[1]?.[0]).toEqual({ type: 'poster' })
     expect(mocks.render).toHaveBeenCalledExactlyOnceWith('bilibili/dynamic/DYNAMIC_TYPE_ARTICLE', { card: 'article' })
   })
 
-  it('Miao-Yunzai 下改走 Bot.makeForwardMsg 并自己包节点', async () => {
+  it('Miao 的专栏不添标题，逐节点带署名', async () => {
     versionMock.BotName = 'Miao-Yunzai'
 
     await newPush().getdata({ 'dynamic-article-1': articleDynamic('dynamic-article-1', '42') } as never)
 
     expect(mocks.makeForwardMsg).not.toHaveBeenCalled()
-    expect(mocks.botMakeForwardMsg).toHaveBeenCalledExactlyOnceWith([{ user_id: 2854196310, message: 'seg-1' }])
+    const nodes = [{ user_id: 2854196310, nickname: 'Q群管家', message: 'seg-1' }]
+    expect(mocks.botMakeForwardMsg).toHaveBeenCalledExactlyOnceWith(nodes)
     expect(sendMsg.mock.calls[0]?.[0]).toEqual({
       type: 'article-forward',
-      made: { type: 'miao-forward', nodes: [{ user_id: 2854196310, message: 'seg-1' }] }
+      made: { type: 'miao-forward', nodes }
     })
     expect(sendMsg.mock.calls[1]?.[0]).toEqual({ type: 'poster' })
   })
@@ -872,7 +1240,7 @@ describe('卡片送达门禁', () => {
   it('两个群一成一败：只渲染一次，图集转发与已推标记只落在送达的那个群', async () => {
     const groups = {
       'group-1': { sendMsg: vi.fn(async (_message: unknown) => ({})) },
-      'group-2': { sendMsg: vi.fn(async (_message: unknown) => ({ message_id: 'msg-2' })) }
+      'group-2': { sendMsg: vi.fn(async (_message: unknown) => ({ message_id: 'msg-2' })), makeForwardMsg: mocks.makeForwardMsg }
     }
     vi.stubGlobal('Bot', {
       'bot-1': { pickGroup: (groupId: keyof typeof groups) => groups[groupId] },
@@ -891,5 +1259,458 @@ describe('卡片送达门禁', () => {
     expect(groups['group-2'].sendMsg.mock.calls[1]?.[0]).toBe(mocks.makeForwardMsg.mock.results[0]?.value)
     expect(mocks.buildDynamicImageMessages).toHaveBeenCalledOnce()
     expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-draw-1', 10086, 'group-2', 'DYNAMIC_TYPE_DRAW')
+  })
+})
+
+describe('CE05 B站推送受管缓存与热重载门禁 (HV10)', () => {
+  let cacheRoot = ''
+  let manager: CacheManager | undefined
+  let workspaces: Array<Awaited<ReturnType<CacheManager['createWorkspace']>>> = []
+  let releases: Array<Promise<void>> = []
+
+  const setupManagedCache = async (onRelease?: () => Promise<void>) => {
+    cacheRoot = await mkdtemp(join(tmpdir(), 'kkk-bili-ce05-'))
+    const instance = new CacheManager({
+      htmlRoot: join(cacheRoot, 'html'),
+      mediaRoot: join(cacheRoot, 'media'),
+      lifecycle: createCacheLifecycle(),
+      generation: 1,
+      policy: { mediaTtlMs: 100, minAgeMs: 0 }
+    })
+    manager = instance
+    workspaces = []
+    releases = []
+    const createWorkspace = instance.createWorkspace.bind(instance)
+    vi.spyOn(instance, 'createWorkspace').mockImplementation(async kind => {
+      const workspace = await createWorkspace(kind)
+      workspaces.push(workspace)
+      return {
+        ...workspace,
+        release: retainMs => {
+          const pending = (onRelease ? onRelease().then(() => workspace.release(retainMs)) : workspace.release(retainMs))
+          releases.push(pending)
+          return pending
+        }
+      }
+    })
+    getCacheManagerMock.mockReturnValue(instance)
+    return instance
+  }
+
+  afterEach(async () => {
+    await Promise.allSettled(releases)
+    await Promise.allSettled(workspaces.map(workspace => workspace.release()))
+    if (manager) {
+      await manager.close()
+      manager = undefined
+    }
+    if (cacheRoot) {
+      await rm(cacheRoot, { recursive: true, force: true })
+      cacheRoot = ''
+    }
+    workspaces = []
+    releases = []
+  })
+
+  it('CE05-T01 AV 与 DRAW 在 removeCache=true 下逐作品逐 target 各分配独立工作区并在同一 scope 内完成下载合并发送与清理', async () => {
+    await setupManagedCache()
+    configMock.app = { removeCache: true }
+    const groups = {
+      'group-1': { sendMsg: vi.fn(async (_msg?: unknown) => ({ message_id: 'msg-g1' })), makeForwardMsg: mocks.makeForwardMsg },
+      'group-2': { sendMsg: vi.fn(async (_msg?: unknown) => ({ message_id: 'msg-g2' })), makeForwardMsg: mocks.makeForwardMsg }
+    }
+    vi.stubGlobal('Bot', {
+      'bot-1': { pickGroup: (groupId: keyof typeof groups) => groups[groupId] },
+      makeForwardMsg: mocks.botMakeForwardMsg
+    })
+
+    const avStageScopes: Array<{ stage: string, videoDir: string | undefined }> = []
+    mocks.downloadFile.mockImplementation(async (_url: string, opt: { title: string }) => {
+      const dirs = currentMediaDirectories()
+      avStageScopes.push({ stage: 'download', videoDir: dirs?.video })
+      const filepath = join(commonMock.tempDri.video, opt.title)
+      writeFileSync(filepath, 'part')
+      return { filepath, totalBytes: 4 }
+    })
+    mocks.mergeFile.mockImplementation(async (_type: string, opt: MergeOptions) => {
+      avStageScopes.push({ stage: 'merge', videoDir: currentMediaDirectories()?.video })
+      writeFileSync(opt.resultPath, Buffer.alloc(64))
+      return await opt.callback(true, opt.resultPath)
+    })
+    commonMock.removeFile.mockImplementation(async () => {
+      avStageScopes.push({ stage: 'remove', videoDir: currentMediaDirectories()?.video })
+      return true
+    })
+    mocks.uploadFile.mockImplementation(async (_ctx: unknown, file: { filepath: string }) => {
+      const dirs = currentMediaDirectories()
+      avStageScopes.push({ stage: 'upload', videoDir: dirs?.video })
+      expect(dirs?.video && file.filepath.startsWith(dirs.video)).toBe(true)
+      return true
+    })
+
+    const targets = [{ groupId: 'group-1', botId: 'bot-1' }, { groupId: 'group-2', botId: 'bot-1' }]
+    const av1 = { ...avDynamic(), targets }
+    const av2 = { ...avDynamic(), Dynamic_Data: { ...avDynamic().Dynamic_Data, id_str: 'dynamic-av-2' }, targets }
+    expect(await newPush().getdata({ 'dynamic-av-1': av1, 'dynamic-av-2': av2 } as never)).toBe(true)
+    await Promise.all(releases)
+
+    expect(workspaces).toHaveLength(4)
+    const avWorkspaceVideos = workspaces.map(workspace => join(workspace.path, 'video'))
+    expect(new Set(avWorkspaceVideos).size).toBe(4)
+    // 每个 target 依次经历 2 次 download、1 次 merge、2 次 remove、1 次 upload，共 6 步共享同一个受管 video 目录
+    for (let index = 0; index < 4; index++) {
+      const slice = avStageScopes.slice(index * 6, (index + 1) * 6)
+      expect(slice.map(entry => entry.stage)).toEqual(['download', 'download', 'merge', 'remove', 'remove', 'upload'])
+      expect(slice.every(entry => entry.videoDir === avWorkspaceVideos[index])).toBe(true)
+    }
+
+    const drawStageScopes: Array<{ stage: string, imagesDir: string | undefined }> = []
+    mocks.buildDynamicImageMessages.mockImplementation(async (_images: unknown, options: { tempFiles: Array<{ filepath?: string }> }) => {
+      const dirs = currentMediaDirectories()
+      drawStageScopes.push({ stage: 'build', imagesDir: dirs?.images })
+      options.tempFiles.push({ filepath: join(commonMock.tempDri.images, 'draw-0.jpg') })
+      return [{ type: 'image', url: 'https://i.example.com/a.jpg' }]
+    })
+    groups['group-1'].sendMsg.mockImplementation(async (msg: unknown) => {
+      if ((msg as { type?: string })?.type === 'forward') {
+        drawStageScopes.push({ stage: 'send', imagesDir: currentMediaDirectories()?.images })
+      }
+      return { message_id: 'msg-g1' }
+    })
+    groups['group-2'].sendMsg.mockImplementation(async (msg: unknown) => {
+      if ((msg as { type?: string })?.type === 'forward') {
+        drawStageScopes.push({ stage: 'send', imagesDir: currentMediaDirectories()?.images })
+      }
+      return { message_id: 'msg-g2' }
+    })
+    commonMock.removeFile.mockImplementation(async () => {
+      drawStageScopes.push({ stage: 'cleanup', imagesDir: currentMediaDirectories()?.images })
+      return true
+    })
+
+    const drawBase = drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } })
+    const draw1 = { ...drawBase, targets }
+    const draw2 = { ...drawBase, Dynamic_Data: { ...drawBase.Dynamic_Data, id_str: 'dynamic-draw-2' }, targets }
+    expect(await newPush().getdata({ 'dynamic-draw-1': draw1, 'dynamic-draw-2': draw2 } as never)).toBe(true)
+    await Promise.all(releases)
+
+    expect(workspaces).toHaveLength(8)
+    const drawWorkspaceImages = workspaces.slice(4).map(workspace => join(workspace.path, 'images'))
+    expect(new Set(drawWorkspaceImages).size).toBe(4)
+    for (let index = 0; index < 4; index++) {
+      const slice = drawStageScopes.slice(index * 3, (index + 1) * 3)
+      expect(slice.map(entry => entry.stage)).toEqual(['build', 'send', 'cleanup'])
+      expect(slice.every(entry => entry.imagesDir === drawWorkspaceImages[index])).toBe(true)
+    }
+  })
+
+  it('CE05-T01 removeCache=false、parsedynamic=false 以及文字/专栏/直播动态均不分配受管工作区', async () => {
+    await setupManagedCache()
+    mergeWithRealResult(32)
+    configMock.app = { removeCache: false }
+    expect(await newPush().getdata({
+      'dynamic-av-1': avDynamic(),
+      'dynamic-draw-1': drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } })
+    } as never)).toBe(true)
+    expect(getCacheManagerMock).not.toHaveBeenCalled()
+    expect(workspaces).toHaveLength(0)
+
+    configMock.app = { removeCache: true }
+    configMock.bilibili.push.parsedynamic = false
+    expect(await newPush().getdata({
+      'dynamic-av-2': avDynamic(),
+      'dynamic-draw-2': drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } })
+    } as never)).toBe(true)
+    expect(getCacheManagerMock).not.toHaveBeenCalled()
+    expect(workspaces).toHaveLength(0)
+
+    configMock.bilibili.push.parsedynamic = true
+    mocks.loadArticle.mockResolvedValue(loadedArticle)
+    mocks.buildArticleCardPayload.mockReturnValue({ articleCard: true })
+    const wordEntry = pushEntry('DYNAMIC_TYPE_WORD', {
+      id_str: 'dynamic-word-1',
+      type: 'DYNAMIC_TYPE_WORD',
+      modules: {
+        module_author: moduleAuthor,
+        module_dynamic: { topic: null, desc: { text: '纯文字', rich_text_nodes: [] } },
+        module_stat: moduleStat
+      }
+    })
+    const liveEntry = pushEntry('DYNAMIC_TYPE_LIVE_RCMD', {
+      id_str: 'dynamic-live-1',
+      type: 'DYNAMIC_TYPE_LIVE_RCMD',
+      modules: {
+        module_author: moduleAuthor,
+        module_dynamic: {
+          topic: null,
+          major: {
+            type: 'MAJOR_TYPE_LIVE_RCMD',
+            live_rcmd: {
+              content: JSON.stringify({
+                live_play_info: {
+                  room_id: 99,
+                  title: '直播间',
+                  cover: 'https://i.example.com/live.jpg',
+                  area_name: '杂谈',
+                  watched_show: { text_large: '100' },
+                  live_start_time: 1_723_900_000
+                }
+              })
+            }
+          }
+        },
+        module_stat: moduleStat
+      }
+    })
+    expect(await newPush().getdata({
+      'dynamic-word-1': wordEntry,
+      'dynamic-article-1': articleDynamic('dynamic-article-1', '42'),
+      'dynamic-live-1': liveEntry
+    } as never)).toBe(true)
+    expect(getCacheManagerMock).not.toHaveBeenCalled()
+    expect(workspaces).toHaveLength(0)
+  })
+
+  it('CE05-T02 视频分支在 beginMediaUse 未结束或 workspace.release 未 settle 前持续占用真实 ParseCoordinator 槽位', async () => {
+    const releaseEntered = Promise.withResolvers<void>()
+    const releaseGate = Promise.withResolvers<void>()
+    await setupManagedCache(async () => {
+      releaseEntered.resolve()
+      await releaseGate.promise
+    })
+    configMock.app = { removeCache: true }
+    const coordinator = new ParseCoordinator({ concurrency: 1 })
+    const taskReturned = Promise.withResolvers<void>()
+    mocks.submitMedia.mockImplementation((platform, workKey, owner, task) =>
+      coordinator.submitMedia(platform, workKey, owner, async () => {
+        try {
+          return await task()
+        } finally {
+          taskReturned.resolve()
+        }
+      })
+    )
+
+    let holdUse: (() => void) | undefined
+    mocks.downloadFile.mockImplementation(async (_url: string, opt: { title: string }) => {
+      const filepath = join(commonMock.tempDri.video, opt.title)
+      writeFileSync(filepath, 'part')
+      return { filepath, totalBytes: 4 }
+    })
+    mergeWithRealResult(32)
+    mocks.uploadFile.mockImplementation(async () => {
+      holdUse = beginMediaUse()
+      return true
+    })
+
+    const nextTask = vi.fn(async () => 'next-done')
+    const pushPromise = newPush().getdata({ 'dynamic-av-1': avDynamic() } as never)
+    try {
+      await taskReturned.promise
+      await Promise.resolve()
+      await Promise.resolve()
+      const nextPromise = coordinator.submitMedia('bilibili', 'bilibili:next', 'push:bilibili:g2', nextTask)
+      expect(workspaces).toHaveLength(1)
+      expect(releases).toHaveLength(0)
+      expect(coordinator.getSnapshot()).toMatchObject({ running: 1, queued: 1 })
+      expect(nextTask).not.toHaveBeenCalled()
+
+      holdUse?.()
+      holdUse = undefined
+      await releaseEntered.promise
+      expect(releases).toHaveLength(1)
+      expect(coordinator.getSnapshot()).toMatchObject({ running: 1, queued: 1 })
+      expect(nextTask).not.toHaveBeenCalled()
+
+      releaseGate.resolve()
+      expect(await pushPromise).toBe(true)
+      expect(await nextPromise).toBe('next-done')
+      expect(coordinator.getSnapshot()).toMatchObject({ running: 0, queued: 0 })
+    } finally {
+      holdUse?.()
+      releaseGate.resolve()
+      await pushPromise
+    }
+  })
+
+  it('CE05-T03 多作品多 target 首张卡片送达后关闭准入：首卡写已推且零 error，未开工视频/图集零取流零下载零工作区，剩余群与后续作品停止', async () => {
+    await setupManagedCache()
+    configMock.app = { removeCache: true }
+    const groups = {
+      'group-1': {
+        sendMsg: vi.fn(async () => {
+          getHotReloadRuntime().admittingNewTasks = false
+          return { message_id: 'msg-g1' }
+        }),
+        makeForwardMsg: mocks.makeForwardMsg
+      },
+      'group-2': {
+        sendMsg: vi.fn(async () => ({ message_id: 'msg-g2' })),
+        makeForwardMsg: mocks.makeForwardMsg
+      }
+    }
+    vi.stubGlobal('Bot', {
+      'bot-1': { pickGroup: (groupId: keyof typeof groups) => groups[groupId] },
+      makeForwardMsg: mocks.botMakeForwardMsg
+    })
+
+    const targets = [{ groupId: 'group-1', botId: 'bot-1' }, { groupId: 'group-2', botId: 'bot-1' }]
+    const av1 = { ...avDynamic(), targets }
+    const draw2 = {
+      ...drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } }),
+      Dynamic_Data: { ...drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } }).Dynamic_Data, id_str: 'dynamic-draw-2' },
+      targets
+    }
+
+    expect(await newPush().getdata({ 'dynamic-av-1': av1, 'dynamic-draw-2': draw2 } as never)).toBe(true)
+
+    expect(mocks.render).toHaveBeenCalledTimes(1)
+    expect(groups['group-1'].sendMsg).toHaveBeenCalledTimes(1)
+    expect(groups['group-2'].sendMsg).not.toHaveBeenCalled()
+    expect(mocks.bilibiliApi.fetchVideoStreamUrl).not.toHaveBeenCalled()
+    expect(mocks.downloadFile).not.toHaveBeenCalled()
+    expect(mocks.buildDynamicImageMessages).not.toHaveBeenCalled()
+    expect(workspaces).toHaveLength(0)
+    expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-av-1', 10086, 'group-1', 'DYNAMIC_TYPE_AV')
+    expect(hostLogger().error).not.toHaveBeenCalled()
+  })
+
+  it('CE05-T03 图集卡片送达后关闭准入：零工作区零转发，连后续被过滤跳过（skip=true）作品也不再渲染或写已推', async () => {
+    await setupManagedCache()
+    configMock.app = { removeCache: true }
+    mocks.shouldFilter.mockImplementation(async (_item: unknown, extra?: { dynamicId?: string }) => extra?.dynamicId === 'dynamic-av-skip')
+    const groups = {
+      'group-1': {
+        sendMsg: vi.fn(async () => {
+          getHotReloadRuntime().admittingNewTasks = false
+          return { message_id: 'msg-g1' }
+        }),
+        makeForwardMsg: mocks.makeForwardMsg
+      },
+      'group-2': {
+        sendMsg: vi.fn(async () => ({ message_id: 'msg-g2' })),
+        makeForwardMsg: mocks.makeForwardMsg
+      }
+    }
+    vi.stubGlobal('Bot', {
+      'bot-1': { pickGroup: (groupId: keyof typeof groups) => groups[groupId] },
+      makeForwardMsg: mocks.botMakeForwardMsg
+    })
+
+    const targets = [{ groupId: 'group-1', botId: 'bot-1' }, { groupId: 'group-2', botId: 'bot-1' }]
+    const draw1 = { ...drawDynamic({ type: 'MAJOR_TYPE_DRAW', draw: { items: drawItems } }), targets }
+    const avSkip = {
+      ...avDynamic(),
+      Dynamic_Data: { ...avDynamic().Dynamic_Data, id_str: 'dynamic-av-skip' },
+      targets
+    }
+
+    expect(await newPush().getdata({ 'dynamic-draw-1': draw1, 'dynamic-av-skip': avSkip } as never)).toBe(true)
+
+    expect(mocks.render).toHaveBeenCalledTimes(1)
+    expect(groups['group-1'].sendMsg).toHaveBeenCalledTimes(1)
+    expect(groups['group-2'].sendMsg).not.toHaveBeenCalled()
+    expect(mocks.buildDynamicImageMessages).not.toHaveBeenCalled()
+    expect(workspaces).toHaveLength(0)
+    expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-draw-1', 10086, 'group-1', 'DYNAMIC_TYPE_DRAW')
+    expect(hostLogger().error).not.toHaveBeenCalled()
+  })
+
+  it('CE05-T04 HV10 已开工旧媒体期间关闭准入、换代并重开准入：旧媒体完成释放且首卡写已推，旧批次不复活；同代普通媒体报错照常继续', async () => {
+    await setupManagedCache()
+    configMock.app = { removeCache: true }
+    const groups = {
+      'group-1': { sendMsg: vi.fn(async () => ({ message_id: 'msg-g1' })), makeForwardMsg: mocks.makeForwardMsg },
+      'group-2': { sendMsg: vi.fn(async () => ({ message_id: 'msg-g2' })), makeForwardMsg: mocks.makeForwardMsg }
+    }
+    vi.stubGlobal('Bot', {
+      'bot-1': { pickGroup: (groupId: keyof typeof groups) => groups[groupId] },
+      makeForwardMsg: mocks.botMakeForwardMsg
+    })
+    mergeWithRealResult(32)
+
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let pausedOnce = false
+    mocks.downloadFile.mockImplementation(async (_url: string, opt: { title: string }) => {
+      if (!pausedOnce) {
+        pausedOnce = true
+        entered.resolve()
+        await gate.promise
+      }
+      const filepath = join(commonMock.tempDri.video, opt.title)
+      writeFileSync(filepath, 'part')
+      return { filepath, totalBytes: 4 }
+    })
+
+    const targets = [{ groupId: 'group-1', botId: 'bot-1' }, { groupId: 'group-2', botId: 'bot-1' }]
+    const av1 = { ...avDynamic(), targets }
+    const av2 = { ...avDynamic(), Dynamic_Data: { ...avDynamic().Dynamic_Data, id_str: 'dynamic-av-2' }, targets: [{ groupId: 'group-1', botId: 'bot-1' }] }
+
+    const execution = newPush().getdata({ 'dynamic-av-1': av1, 'dynamic-av-2': av2 } as never)
+    try {
+      await entered.promise
+      const runtime = getHotReloadRuntime()
+      runtime.admittingNewTasks = false
+      runtime.generation += 1
+      runtime.admittingNewTasks = true
+      gate.resolve()
+      expect(await execution).toBe(true)
+      await Promise.all(releases)
+
+      expect(mocks.uploadFile).toHaveBeenCalledTimes(1)
+      expect(workspaces).toHaveLength(1)
+      expect(releases).toHaveLength(1)
+      expect(mocks.addDynamicCache).toHaveBeenCalledExactlyOnceWith('dynamic-av-1', 10086, 'group-1', 'DYNAMIC_TYPE_AV')
+      expect(groups['group-2'].sendMsg).not.toHaveBeenCalled()
+      expect(mocks.render).toHaveBeenCalledTimes(1)
+      expect(hostLogger().error).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      await execution
+    }
+
+    // 对照：同代且准入开放时，普通媒体下载报错只记一条 error，后续群与后续作品照常处理
+    vi.clearAllMocks()
+    getCacheManagerMock.mockReturnValue(manager)
+    mocks.render.mockResolvedValue({ type: 'poster' })
+    mocks.bilibiliApi.fetchUserCard.mockResolvedValue(userProfile)
+    mocks.bilibiliApi.fetchEmojiList.mockResolvedValue({ data: { data: { packages: [] } } })
+    mocks.moduleFetchVideoInfo.mockResolvedValue(videoInfo(STAGE1_BVID))
+    mocks.bilibiliApi.fetchVideoInfo.mockResolvedValue(videoInfo(STAGE2_BVID))
+    mocks.bilibiliApi.fetchVideoStreamUrl.mockResolvedValue({ playUrl: true })
+    mocks.getBilibiliPayload.mockReturnValue({ accept_description: ['高清 1080P'] })
+    mocks.getBilibiliDash.mockReturnValue({
+      video: [{ id: 80, base_url: 'https://cdn.example.com/v-raw.m4s' }],
+      audio: [{ base_url: 'https://cdn.example.com/a.m4s' }]
+    })
+    mocks.dedupeBilibiliVideoStreams.mockImplementation((streams: unknown[]) => streams ?? [])
+    mocks.collectBilibiliStreamUrls.mockImplementation((stream?: { base_url?: string }) => stream?.base_url ? [stream.base_url] : [])
+    mocks.pickBilibiliStreamUrl.mockReturnValue('picked-video')
+    mocks.pickFirstBilibiliStreamUrl.mockReturnValue('picked-audio')
+    mocks.bilibiliProcessVideos.mockResolvedValue({
+      videoList: [{ id: 80, base_url: 'https://cdn.example.com/v-picked.m4s' }],
+      accept_description: ['高清 1080P'],
+      selectedQuality: '高清 1080P'
+    })
+    mocks.getvideosize.mockResolvedValue('12.34')
+    mocks.submitMedia.mockImplementation((_platform, _key, _owner, task) => task())
+    mergeWithRealResult(32)
+    mocks.uploadFile.mockResolvedValue(true)
+
+    const downloadFailure = new Error('阶段二下载超时')
+    let callCount = 0
+    mocks.downloadFile.mockImplementation(async (_url: string, opt: { title: string }) => {
+      callCount += 1
+      if (callCount === 1) throw downloadFailure
+      const filepath = join(commonMock.tempDri.video, opt.title)
+      writeFileSync(filepath, 'part')
+      return { filepath, totalBytes: 4 }
+    })
+
+    expect(await newPush().getdata({ 'dynamic-av-1': av1, 'dynamic-av-2': av2 } as never)).toBe(true)
+    expect(hostLogger().error).toHaveBeenCalledExactlyOnceWith(downloadFailure)
+    expect(mocks.render).toHaveBeenCalledTimes(2)
+    expect(mocks.addDynamicCache).toHaveBeenCalledTimes(3)
   })
 })

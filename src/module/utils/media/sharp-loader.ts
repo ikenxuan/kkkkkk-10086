@@ -42,6 +42,15 @@ export const hasPngSignature = (bytes: Buffer): boolean => bytes.subarray(0, PNG
 
 const isPngDimension = (value: number): boolean => value >= 1 && value <= MAX_PNG_DIMENSION
 
+export const pngChunk = (type: string, data: Buffer): Buffer => {
+  const chunk = Buffer.allocUnsafe(data.length + 12)
+  chunk.writeUInt32BE(data.length)
+  chunk.write(type, 4, 4, 'latin1')
+  data.copy(chunk, 8)
+  chunk.writeUInt32BE(zlib.crc32(data, zlib.crc32(chunk.subarray(4, 8))), data.length + 8)
+  return chunk
+}
+
 /**
  * 同步读 PNG 头里的宽高，不碰 sharp。
  *

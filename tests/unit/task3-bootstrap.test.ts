@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { listDisposers } from '../../src/module/hot-reload/disposers'
+import { getRuntime } from '../../src/module/hot-reload/runtime'
 
 const bootstrapMocks = vi.hoisted(() => {
   let resolveDirectoryCreation = (): void => {}
@@ -11,14 +13,41 @@ const bootstrapMocks = vi.hoisted(() => {
   }
   resetDirectoryCreation()
   return {
+    apiServer: false,
+    order: [] as string[],
     mkdir: vi.fn(() => directoryCreation),
     loadApps: vi.fn(async () => ({ apps: {}, loadedFiles: [], failedFiles: [] })),
     initAllDatabases: vi.fn(async () => {}),
     installHostLoaderPatch: vi.fn(async () => ({ installed: false, restore: () => 'noop' as const })),
+    restoreLivePreviewQueue: vi.fn(() => {
+      bootstrapMocks.order.push('livePreview')
+      return new Promise<number>(() => {})
+    }),
+    startPluginServer: vi.fn(() => {
+      bootstrapMocks.order.push('server')
+    }),
+    stopPluginServer: vi.fn(async () => false),
+    getCacheManager: vi.fn(() => ({ id: 'task3-cache-manager' })),
+    resolveProductionCacheOptions: vi.fn((app: unknown) => ({ app })),
+    startProductionCacheSweepScheduler: vi.fn(() => {
+      bootstrapMocks.order.push('cacheScheduler')
+    }),
+    runProductionCacheSweep: vi.fn(async () => {
+      bootstrapMocks.order.push('startupSweep')
+    }),
     resolveDirectoryCreation: () => resolveDirectoryCreation(),
     resetDirectoryCreation
   }
 })
+
+vi.mock('../../src/runtime/onebot-video', () => ({
+  installOneBotVideoBridge: () => () => {}
+}))
+
+vi.mock('../../src/module/hot-reload/host-reload', () => ({
+  recordCommandShapeBaseline: vi.fn(),
+  reloadHostPlugin: vi.fn()
+}))
 
 vi.mock('../../src/module/loader/host-loader-patch', () => ({
   installHostLoaderPatch: bootstrapMocks.installHostLoaderPatch
@@ -39,7 +68,22 @@ vi.mock('../../src/module/utils/host/Common', () => ({
 }))
 
 vi.mock('../../src/module/utils/config/Config', () => ({
-  default: { app: { APIServer: false } }
+  default: {
+    get app () {
+      return { APIServer: bootstrapMocks.apiServer }
+    }
+  }
+}))
+
+vi.mock('../../src/module/utils/cache/runtime', () => ({
+  getCacheManager: bootstrapMocks.getCacheManager,
+  resolveProductionCacheOptions: bootstrapMocks.resolveProductionCacheOptions,
+  startProductionCacheSweepScheduler: bootstrapMocks.startProductionCacheSweepScheduler,
+  runProductionCacheSweep: bootstrapMocks.runProductionCacheSweep
+}))
+
+vi.mock('../../src/module/utils/config/app-config', () => ({
+  resolveCacheConfig: vi.fn(() => ({ sweepMinutes: 5 }))
 }))
 
 vi.mock('../../src/module/db/index', () => ({
@@ -48,11 +92,28 @@ vi.mock('../../src/module/db/index', () => ({
 
 // 只为挡掉 db / FFmpeg 那条重依赖链，顺序断言在 tests/contracts/bootstrap.test.ts 里
 vi.mock('../../src/module/platform/live/preview', () => ({
-  restoreLivePreviewQueue: vi.fn(async () => 0)
+  restoreLivePreviewQueue: bootstrapMocks.restoreLivePreviewQueue
+}))
+
+vi.mock('../../src/module/server/index', () => ({
+  startPluginServer: bootstrapMocks.startPluginServer,
+  stopPluginServer: bootstrapMocks.stopPluginServer
 }))
 
 describe('Task 3 bootstrap ordering', () => {
   afterEach(() => {
+    const runtime = getRuntime()
+    runtime.switchPhase = 'idle'
+    runtime.admittingNewTasks = false
+    runtime.deactivated = false
+    runtime.deactivationReason = undefined
+    runtime.nativeUnloadPending = false
+    runtime.stagedActivation = undefined
+    runtime.generation = 0
+    runtime.lastUnloadedGeneration = -1
+    runtime.disposers.clear()
+    bootstrapMocks.apiServer = false
+    bootstrapMocks.order.length = 0
     vi.resetModules()
     vi.clearAllMocks()
     bootstrapMocks.installHostLoaderPatch.mockImplementation(async () => ({
@@ -106,5 +167,32 @@ describe('Task 3 bootstrap ordering', () => {
     await entryPromise
 
     expect(bootstrapMocks.loadApps).toHaveBeenCalledOnce()
+  })
+
+  it('exports a staged startup entry point and completes livePreview before server and disposer registration before activate resolves', async () => {
+    globalThis.logger = {
+      info: vi.fn(),
+      error: vi.fn(),
+      warn: vi.fn(),
+      red: (value: string) => value
+    } as never
+    const runtime = getRuntime()
+    runtime.generation = 1
+    runtime.switchPhase = 'staging_new'
+    bootstrapMocks.apiServer = true
+
+    const entryPromise = import('../../src/index')
+    bootstrapMocks.resolveDirectoryCreation()
+    const entry = await entryPromise
+
+    expect(entry.stagePlugin).toBeTypeOf('function')
+    expect(bootstrapMocks.order).toEqual([])
+    expect(listDisposers()).not.toContain('pluginServer')
+
+    runtime.switchPhase = 'activating'
+    await runtime.stagedActivation?.activate()
+
+    expect(bootstrapMocks.order).toEqual(['livePreview', 'server', 'cacheScheduler', 'startupSweep'])
+    expect(listDisposers()).toContain('pluginServer')
   })
 })

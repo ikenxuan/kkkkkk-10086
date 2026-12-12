@@ -14,6 +14,8 @@ import { createElement, type ComponentType } from 'react'
 import { prerender } from 'react-dom/static'
 import { describe, expect, it, vi } from 'vitest'
 
+import type { PosterContext } from '../../ktr/template/types/ctx'
+
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: 'E:\\Yunzai\\plugins\\kkkkkk-10086', pluginName: 'kkkkkk-10086', version: 'test' }
 }))
@@ -155,13 +157,59 @@ describe('collectAmagiDetail', () => {
 const templateRoot = resolve(import.meta.dirname, '..', '..', 'ktr', 'template', 'other', 'handlerError')
 const importTemplate = async (file: string): Promise<Record<string, unknown>> => await import(pathToFileURL(resolve(templateRoot, file)).href)
 
-const renderCard = async (data: unknown): Promise<string> => {
+const renderCard = async (data: unknown, ctx: PosterContext = { scale: 1, theme: { mode: 'light' } }): Promise<string> => {
   const definition = (await importTemplate('index.tsx')).default as { component: ComponentType<{ data: unknown, ctx: unknown }> }
-  const { prelude } = await prerender(createElement(definition.component, { data, ctx: { scale: 1, theme: { mode: 'light' } } }))
+  const { prelude } = await prerender(createElement(definition.component, { data, ctx }))
   return await new Response(prelude).text()
 }
 
 const countOf = (haystack: string, needle: string) => haystack.split(needle).length - 1
+
+describe.each(['light', 'dark'] as const)('handlerError 框架图标（%s）', (mode) => {
+  it.each([
+    ['JiuLi', '/image/jiuli-logo.gif', '/image/frame-logo.png', 'h-17 w-auto object-contain', 'w-auto h-19'],
+    ['TRSS-Yunzai', '/image/frame-logo.png', '/image/jiuli-logo.gif', 'h-16 w-16 object-contain rounded-[14px]', 'w-auto h-18 rounded-[16px]'],
+    ['Miao-Yunzai', '/image/frame-logo.png', '/image/jiuli-logo.gif', 'h-16 w-16 object-contain rounded-[14px]', 'w-auto h-18 rounded-[16px]']
+  ])('%s 的正文版本网格和页脚使用同一图标及对应尺寸', async (poweredBy, logo, otherLogo, bodyClass, footerClass) => {
+    const mocks = await importTemplate('mock.ts')
+    const html = await renderCard(mocks.errorBusinessPlain, {
+      scale: 1,
+      theme: { mode },
+      version: {
+        plugin: 'yunzai-plugin',
+        pluginName: 'kkk',
+        pluginVersion: '2.39.3',
+        poweredBy,
+        frameworkVersion: '3.1.6',
+        releaseType: 'Local'
+      }
+    })
+    const images = html.match(/<img\b[^>]*>/g) ?? []
+    const frameworkImages = images.filter(image => image.includes('alt="Framework"'))
+    const pluginMarks = (html.match(/<svg\b[^>]*>/g) ?? []).filter(svg => svg.includes('viewBox="0 0 230 221"'))
+
+    expect(frameworkImages).toHaveLength(1)
+    expect(frameworkImages[0]).toContain(`src="${logo}"`)
+    expect(frameworkImages[0]).toContain(`class="${bodyClass}"`)
+    expect(pluginMarks).toHaveLength(3)
+    expect(pluginMarks.filter(svg => svg.includes('class="h-16 w-auto"'))).toHaveLength(1)
+    expect(pluginMarks.filter(svg => svg.includes('class="w-auto h-18"'))).toHaveLength(2)
+    expect(images.some(image => image.includes(`src="${logo}"`) && image.includes(`class="${footerClass}"`))).toBe(true)
+    expect(html).not.toContain(otherLogo)
+    expect(html).toContain('>Power By</span>')
+  })
+
+  it('没有版本上下文时保留正文旧图标，关闭品牌页脚', async () => {
+    const mocks = await importTemplate('mock.ts')
+    const html = await renderCard(mocks.errorBusinessPlain, { scale: 1, theme: { mode } })
+    const images = html.match(/<img\b[^>]*>/g) ?? []
+
+    expect(images.filter(image => image.includes('src="/image/frame-logo.png"'))).toHaveLength(1)
+    expect(images.find(image => image.includes('alt="Framework"'))).toContain('class="h-16 w-16 object-contain rounded-[14px]"')
+    expect(html).not.toContain('/image/jiuli-logo.gif')
+    expect(html).not.toContain('Power By')
+  })
+})
 
 describe('handlerError 模板的诊断块', () => {
   const SUMMARY_SENTINEL = '标题下那句摘要'

@@ -593,7 +593,7 @@ interface ExpectedDouyinComment {
   /** 评论正文富文本 */
   text: RichTextDocument
   /** 评论图片 */
-  commentimage?: string
+  commentimage?: string[]
   /** 贴纸 */
   sticker?: string
   /** 创建时间戳（秒） */
@@ -745,7 +745,7 @@ describe('平台原始 API DTO 与公开入口类型契约', () => {
     expectTypeOf<typeof bilibiliComments>().toEqualTypeOf<ExpectedBilibiliComments>()
   })
 
-  it('抖音评论首参必填、表情表可省，返回 Promise 的完整评论与图片集合', () => {
+  it('B1-T08 抖音评论首参必填、表情表可省，返回 Promise 的完整评论与图片数组', () => {
     expectTypeOf<RichTextEmojiDefinition>().toEqualTypeOf<ExpectedRichTextEmojiDefinition>()
     expectTypeOf<DouyinRootCommentsPayload>().toEqualTypeOf<ExpectedDouyinCommentsPayload>()
     expectTypeOf<Parameters<typeof douyinComments>>().toEqualTypeOf<ExpectedDouyinCommentsParameters>()

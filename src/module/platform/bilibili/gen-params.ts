@@ -12,16 +12,14 @@ interface BilibiliLoginInfo {
   }
 }
 
-interface AmagiWbiSignModule {
-  wbi_sign: (apiURL: string, cookie: string) => Promise<string>
-}
+type AmagiWbiSignModule = typeof import('@ikenxuan/amagi')
 
 const require = createRequire(import.meta.url)
 let wbiSign: AmagiWbiSignModule['wbi_sign'] | undefined
 
 /** amagi 的 package exports 在 Vite 下解析失败，沿用 Base.ts 的 CommonJS 兜底 */
 export const getWbiSign = (): AmagiWbiSignModule['wbi_sign'] => {
-  wbiSign ??= (require('@ikenxuan/amagi') as AmagiWbiSignModule).wbi_sign
+  wbiSign ??= (require('@ikenxuan/amagi') as typeof import('@ikenxuan/amagi')).wbi_sign
   return wbiSign
 }
 

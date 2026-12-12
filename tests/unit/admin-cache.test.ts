@@ -1,9 +1,15 @@
 /**
- * `kkkAdmin` 的缓存清理：自动 task 的登记与目录选择、`#kkk删除缓存` 的回复与日志。
+ * `kkkAdmin` 的缓存清理：不再注册宿主自动清缓存 task、`#kkk删除缓存` 委托统一生产清扫入口并汇总回复。
  *
- * 清扫函数全部替身，只断言调用参数与回复；`sweepStaleRenderDirs` 不替身会去扫宿主真实的 temp/html。
+ * 旧目录清扫函数全部替身，受管工作区落在临时目录；`sweepStaleRenderDirs` 不替身会去扫宿主真实的 temp/html。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { PluginPath, TempPath } from '@/dir'
+import { getCacheManager, getCurrentCacheManager, getMediaScopeStorage, runProductionCacheSweep, startProductionCacheSweepScheduler } from '@/module/utils/cache/runtime'
+import { getHotReloadRuntime, listDisposers, runDisposers } from '@/module/hot-reload/index'
 
 import type { CommandEvent } from '../../src/types/message'
 
@@ -13,23 +19,18 @@ type RenderSweepResult = { removed: number, failed: number, firstFailure?: { cod
 const doubles = vi.hoisted(() => ({
   app: { removeCache: true },
   sweepDirectory: vi.fn(async (_dir: string, _options: { olderThanMs: number }): Promise<SweepResult> => ({ removed: 0, skipped: 0, failed: 0 })),
-  sweepStaleRenderDirs: vi.fn(async (_maxAgeMs: number): Promise<RenderSweepResult> => ({ removed: 0, failed: 0 })),
-  resolveImageSendMode: vi.fn(() => 'url')
+  sweepStaleRenderDirs: vi.fn(async (_maxAgeMs: number): Promise<RenderSweepResult> => ({ removed: 0, failed: 0 }))
 }))
 
-const DIRS = { video: 'C:/cache/video', images: 'C:/cache/images', danmaku: 'C:/cache/danmaku' }
 const MINUTE = 60 * 1000
 
 vi.mock('../../src/module/utils/index', () => ({
   Config: new Proxy({}, { get: (_target, prop) => prop === 'app' ? doubles.app : {} }),
   Render: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-  Common: { tempDri: { images: DIRS.images, video: DIRS.video } }
+  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 vi.mock('../../src/module/utils/media/cache-sweep', () => ({ sweepDirectory: doubles.sweepDirectory }))
-vi.mock('../../src/module/utils/media/image-helper', () => ({ resolveImageSendMode: doubles.resolveImageSendMode }))
 vi.mock('../../src/module/utils/react-template/registry', () => ({ sweepStaleRenderDirs: doubles.sweepStaleRenderDirs }))
-vi.mock('../../src/module/platform/douyin/parse/danmaku-ass', () => ({ DEFAULT_DANMAKU_TEMP_DIR: DIRS.danmaku }))
 
 /** Yunzai `plugin` 基类的最小替身：把构造参数原样挂到实例上 */
 class PluginDouble {
@@ -53,145 +54,248 @@ const createEvent = () => {
   return { event: { msg: '#kkk删除缓存', reply } as unknown as CommandEvent, reply }
 }
 
-const sweptDirs = (): string[] => doubles.sweepDirectory.mock.calls.map(([dir]) => dir)
 const warnLines = (): string[] => vi.mocked(logger.warn).mock.calls.map(args => args.join(' '))
-
-/** 按目录给 sweepDirectory 定返回值，没列出的目录返回全 0 */
-const sweepReturns = (byDir: Record<string, SweepResult>): void => {
-  doubles.sweepDirectory.mockImplementation(async dir => byDir[dir] ?? { removed: 0, skipped: 0, failed: 0 })
-}
 
 beforeEach(() => {
   doubles.app.removeCache = true
   doubles.sweepDirectory.mockReset().mockResolvedValue({ removed: 0, skipped: 0, failed: 0 })
   doubles.sweepStaleRenderDirs.mockReset().mockResolvedValue({ removed: 0, failed: 0 })
-  doubles.resolveImageSendMode.mockReset().mockReturnValue('url')
   vi.mocked(logger.warn).mockClear()
   vi.mocked(logger.error).mockClear()
   vi.mocked(logger.debug).mockClear()
 })
 
+describe('CE01 生产清扫与调度定义', () => {
+  const cacheKey = Symbol.for('kkkkkk-10086.cache.lifecycle')
+  const hotKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
+  const globals = globalThis as Record<PropertyKey, unknown>
+  let root: string
+  let oldCache: unknown
+  let oldHot: unknown
+  beforeEach(async () => {
+    oldCache = globals[cacheKey]
+    oldHot = globals[hotKey]
+    delete globals[cacheKey]
+    delete globals[hotKey]
+    root = await mkdtemp(join(tmpdir(), 'kkk-production-sweep-'))
+  })
+  afterEach(async () => {
+    await runDisposers()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    if (oldCache === undefined) delete globals[cacheKey]
+    else globals[cacheKey] = oldCache
+    if (oldHot === undefined) delete globals[hotKey]
+    else globals[hotKey] = oldHot
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it.each([
+    { trigger: 'startup' as const, enabled: false, danmaku: undefined, html: 60 },
+    { trigger: 'manual' as const, enabled: false, danmaku: 10, html: 60 },
+    { trigger: 'periodic' as const, enabled: true, danmaku: 120, html: 60 },
+    { trigger: 'periodic' as const, enabled: false, danmaku: undefined, html: undefined }
+  ])('$trigger / legacy=$enabled 保持旧阈值，受管统计不受旧开关或预算影响', async ({ trigger, enabled, danmaku, html }) => {
+    doubles.app.removeCache = false
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    const managed = { scanned: 7, deleted: 2, bytes: 11, failed: 1 }
+    const sweep = vi.spyOn(manager, 'sweep').mockResolvedValue(managed)
+    doubles.sweepDirectory.mockResolvedValue({ removed: 700, skipped: 900, failed: 600 })
+    doubles.sweepStaleRenderDirs.mockResolvedValue({ removed: 400, failed: 300 })
+    const result = await runProductionCacheSweep(trigger, enabled)
+    expect(sweep).toHaveBeenCalledTimes(1)
+    expect(result.managed).toEqual(managed)
+    expect(result.legacy).toEqual({ removed: (danmaku ? 700 : 0) + (html ? 400 : 0), skipped: danmaku ? 900 : 0, failed: (danmaku ? 600 : 0) + (html ? 300 : 0) })
+    expect(doubles.sweepDirectory.mock.calls).toEqual(danmaku ? [[join(TempPath, basename(PluginPath), 'danmaku'), { olderThanMs: danmaku * MINUTE }]] : [])
+    expect(doubles.sweepStaleRenderDirs.mock.calls).toEqual(html ? [[html * MINUTE]] : [])
+  })
+
+  it('没有当前manager、已关闭或partial_stopped显式失败，不懒建或返回零统计', async () => {
+    const before = listDisposers()
+    await expect(runProductionCacheSweep('manual')).rejects.toThrow('CACHE_CLOSED')
+    expect(getCurrentCacheManager()).toBeUndefined()
+    expect(globals[cacheKey]).toBeUndefined()
+    expect(listDisposers()).toEqual(before)
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    const sweep = vi.spyOn(manager, 'sweep')
+    getHotReloadRuntime().switchPhase = 'partial_stopped'
+    await expect(runProductionCacheSweep('manual')).rejects.toThrow('HOT_RELOAD_ADMISSION_CLOSED')
+    getHotReloadRuntime().switchPhase = 'idle'
+    getHotReloadRuntime().deactivated = true
+    await expect(runProductionCacheSweep('manual')).rejects.toThrow('HOT_RELOAD_ADMISSION_CLOSED')
+    expect(sweep).not.toHaveBeenCalled()
+    getHotReloadRuntime().deactivated = false
+    await runDisposers()
+    await expect(runProductionCacheSweep('manual')).rejects.toThrow('CACHE_CLOSED')
+    expect(doubles.sweepDirectory).not.toHaveBeenCalled()
+  })
+
+  it('旧扫描调用失败保留原错误，单项失败统计后仍继续HTML扫描', async () => {
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    vi.spyOn(manager, 'sweep').mockResolvedValue({ scanned: 0, deleted: 0, bytes: 0, failed: 0 })
+    const failure = new Error('旧扫描调用失败')
+    doubles.sweepDirectory.mockRejectedValueOnce(failure)
+    await expect(runProductionCacheSweep('manual')).rejects.toBe(failure)
+    expect(doubles.sweepStaleRenderDirs).not.toHaveBeenCalled()
+    doubles.sweepDirectory.mockResolvedValueOnce({ removed: 0, skipped: 0, failed: 1 })
+    expect((await runProductionCacheSweep('manual')).legacy.failed).toBe(1)
+    expect(doubles.sweepStaleRenderDirs).toHaveBeenCalledTimes(1)
+  })
+
+  it('媒体scope内创建的真实timer首次回调不携带媒体ALS', async () => {
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    const firstSweep = Promise.withResolvers<unknown>()
+    vi.spyOn(manager, 'sweep').mockImplementation(async () => {
+      firstSweep.resolve(getMediaScopeStorage().getStore())
+      return { scanned: 0, deleted: 0, bytes: 0, failed: 0 }
+    })
+    getMediaScopeStorage().run({ removeCache: false, manager: undefined, workspace: undefined, directories: undefined, uses: 0, ended: false }, () => {
+      startProductionCacheSweepScheduler({ intervalMs: 1, legacyPeriodicEnabled: false })
+    })
+    expect(await firstSweep.promise).toBeUndefined()
+  })
+
+  it('调度器脱离媒体ALS，不因单轮失败停摆，重启不叠timer且disposer停止', async () => {
+    vi.useFakeTimers()
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    const stores: unknown[] = []
+    let calls = 0
+    vi.spyOn(manager, 'sweep').mockImplementation(async () => {
+      stores.push(getMediaScopeStorage().getStore())
+      if (++calls === 1) throw new Error('sweep失败')
+      return { scanned: 0, deleted: 0, bytes: 0, failed: 0 }
+    })
+    const start = () => startProductionCacheSweepScheduler({ intervalMs: 100, legacyPeriodicEnabled: false })
+    getMediaScopeStorage().run({ removeCache: false, manager: undefined, workspace: undefined, directories: undefined, uses: 0, ended: false }, start)
+    start()
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(calls).toBe(2)
+    expect(stores).toEqual([undefined, undefined])
+    expect(logger.warn).toHaveBeenCalled()
+    await runDisposers()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(calls).toBe(2)
+  })
+})
+
 describe('自动清缓存 task', () => {
-  it('removeCache 为 false 时不登记', () => {
+  it('removeCache 为 true 与 false 时均不再声明宿主自动清缓存定时任务', () => {
+    doubles.app.removeCache = true
+    expect(tasksOf(new KkkAdmin())).toEqual([])
+
     doubles.app.removeCache = false
     expect(tasksOf(new KkkAdmin())).toEqual([])
-  })
-
-  it('removeCache 为 true 时每 30 分钟跑一次、不打完成日志，name 不变', () => {
-    const [task, ...rest] = tasksOf(new KkkAdmin())
-    expect(rest).toEqual([])
-    expect(task).toMatchObject({ name: '[kkkkkk-10086] 视频缓存自动删除', cron: '0 */30 * * * *', log: false })
-  })
-
-  it('url 模式不清 images，video、danmaku 删 2 小时前的，ktr 残留按 1 小时', async () => {
-    await tasksOf(new KkkAdmin())[0]!.fnc()
-
-    expect(sweptDirs()).not.toContain(DIRS.images)
-    expect(doubles.sweepDirectory).toHaveBeenCalledWith(DIRS.video, { olderThanMs: 120 * MINUTE })
-    expect(doubles.sweepDirectory).toHaveBeenCalledWith(DIRS.danmaku, { olderThanMs: 120 * MINUTE })
-    expect(doubles.sweepStaleRenderDirs).toHaveBeenCalledWith(60 * MINUTE)
-  })
-
-  it('file 模式连 images 一起清', async () => {
-    doubles.resolveImageSendMode.mockReturnValue('file')
-    await tasksOf(new KkkAdmin())[0]!.fnc()
-
-    expect(doubles.sweepDirectory).toHaveBeenCalledWith(DIRS.images, { olderThanMs: 120 * MINUTE })
-  })
-
-  it('全部成功时汇总只打 debug，不打 warn', async () => {
-    sweepReturns({ [DIRS.video]: { removed: 3, skipped: 0, failed: 0 } })
-    await tasksOf(new KkkAdmin())[0]!.fnc()
-
-    expect(warnLines()).toEqual([])
-    expect(vi.mocked(logger.debug)).toHaveBeenCalled()
   })
 })
 
 describe('#kkk删除缓存', () => {
-  it.each(['url', 'file', 'base64'])('%s 模式下也不清 images，video、danmaku 跳过 10 分钟内的文件', async mode => {
-    doubles.resolveImageSendMode.mockReturnValue(mode)
-    const { event } = createEvent()
+  const cacheKey = Symbol.for('kkkkkk-10086.cache.lifecycle')
+  const hotKey = Symbol.for('kkkkkk-10086.hot-reload.runtime')
+  const globals = globalThis as Record<PropertyKey, unknown>
+  let root: string
+  let oldCache: unknown
+  let oldHot: unknown
 
-    await new KkkAdmin().deltemp(event)
+  beforeEach(async () => {
+    oldCache = globals[cacheKey]
+    oldHot = globals[hotKey]
+    delete globals[cacheKey]
+    delete globals[hotKey]
+    root = await mkdtemp(join(tmpdir(), 'kkk-admin-deltemp-'))
+  })
 
-    expect(sweptDirs()).not.toContain(DIRS.images)
-    expect(doubles.sweepDirectory).toHaveBeenCalledWith(DIRS.video, { olderThanMs: 10 * MINUTE })
-    expect(doubles.sweepDirectory).toHaveBeenCalledWith(DIRS.danmaku, { olderThanMs: 10 * MINUTE })
+  afterEach(async () => {
+    await runDisposers()
+    vi.restoreAllMocks()
+    if (oldCache === undefined) delete globals[cacheKey]
+    else globals[cacheKey] = oldCache
+    if (oldHot === undefined) delete globals[hotKey]
+    else globals[hotKey] = oldHot
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('受管与旧缓存均无清理项时（即使 managed.scanned > 0）回没有需要删除的缓存文件', async () => {
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    const sweep = vi.spyOn(manager, 'sweep').mockResolvedValue({ scanned: 12, deleted: 0, bytes: 0, failed: 0 })
+    doubles.sweepDirectory.mockResolvedValue({ removed: 0, skipped: 0, failed: 0 })
+    doubles.sweepStaleRenderDirs.mockResolvedValue({ removed: 0, failed: 0 })
+    const { event, reply } = createEvent()
+
+    expect(await new KkkAdmin().deltemp(event)).toBe(true)
+
+    expect(sweep).toHaveBeenCalledTimes(1)
+    expect(doubles.sweepDirectory).toHaveBeenCalledWith(join(TempPath, basename(PluginPath), 'danmaku'), { olderThanMs: 10 * MINUTE })
     expect(doubles.sweepStaleRenderDirs).toHaveBeenCalledWith(60 * MINUTE)
-  })
-
-  it('全为 0 时回没有需要删除的缓存文件', async () => {
-    const { event, reply } = createEvent()
-    expect(await new KkkAdmin().deltemp(event)).toBe(true)
+    expect(reply).toHaveBeenCalledTimes(1)
     expect(reply).toHaveBeenCalledWith('没有需要删除的缓存文件')
+    expect(warnLines().some(line => line.includes('所有文件已删除'))).toBe(false)
   })
 
-  it('只删了文件时回删除数，video、danmaku、ktr 三者相加', async () => {
-    sweepReturns({
-      [DIRS.video]: { removed: 2, skipped: 0, failed: 0 },
-      [DIRS.danmaku]: { removed: 1, skipped: 0, failed: 0 }
-    })
+  it('分离汇总受管缓存工作区与旧缓存清理计数，不打所有文件已删除日志', async () => {
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    vi.spyOn(manager, 'sweep').mockResolvedValue({ scanned: 5, deleted: 2, bytes: 1024, failed: 0 })
+    doubles.sweepDirectory.mockResolvedValue({ removed: 3, skipped: 0, failed: 0 })
     doubles.sweepStaleRenderDirs.mockResolvedValue({ removed: 1, failed: 0 })
-    const { event, reply } = createEvent()
-
-    await new KkkAdmin().deltemp(event)
-
-    expect(reply).toHaveBeenCalledWith('已删除 4 个缓存文件')
-    expect(warnLines()).toContain(`${DIRS.video}所有文件已删除`)
-  })
-
-  it('只删了 1 个 ktr 目录时回已删除 1 个缓存文件', async () => {
-    doubles.sweepStaleRenderDirs.mockResolvedValue({ removed: 1, failed: 0 })
-    const { event, reply } = createEvent()
-
-    await new KkkAdmin().deltemp(event)
-
-    expect(reply).toHaveBeenCalledWith('已删除 1 个缓存文件')
-  })
-
-  it('有跳过时附上跳过数', async () => {
-    sweepReturns({ [DIRS.video]: { removed: 2, skipped: 3, failed: 0 } })
-    const { event, reply } = createEvent()
-
-    await new KkkAdmin().deltemp(event)
-
-    expect(reply).toHaveBeenCalledWith('已删除 2 个缓存文件，跳过 3 个 10 分钟内仍在使用的文件')
-  })
-
-  it('有失败时附上失败数，并打一条带失败数与第一个失败的 code、path 的 warn', async () => {
-    // 删除数与失败数故意取不同的数，才分得出两个数字有没有填错位置
-    sweepReturns({
-      [DIRS.video]: { removed: 3, skipped: 0, failed: 1, firstFailure: { code: 'EBUSY', path: 'C:/cache/video/a.mp4' } },
-      [DIRS.danmaku]: { removed: 0, skipped: 0, failed: 1, firstFailure: { code: 'EPERM', path: 'C:/cache/danmaku/b.ass' } }
-    })
-    const { event, reply } = createEvent()
-
-    expect(await new KkkAdmin().deltemp(event)).toBe(true)
-
-    expect(reply).toHaveBeenCalledWith('已删除 3 个缓存文件，2 个删除失败（详见日志）')
-    const summary = warnLines().filter(line => line.includes('EBUSY'))
-    expect(summary).toEqual(['[缓存清理] 删除 3 项，2 项删除失败，第一个失败：EBUSY C:/cache/video/a.mp4'])
-  })
-
-  it('只有 ktr 目录失败时 warn 里带它的 path', async () => {
-    doubles.sweepStaleRenderDirs.mockResolvedValue({ removed: 0, failed: 1, firstFailure: { code: 'EBUSY', path: 'C:/temp/html/kkkkkk-10086-ktr-x' } })
-    const { event, reply } = createEvent()
-
-    await new KkkAdmin().deltemp(event)
-
-    expect(reply).toHaveBeenCalledWith('已删除 0 个缓存文件，1 个删除失败（详见日志）')
-    expect(warnLines().some(line => line.includes('C:/temp/html/kkkkkk-10086-ktr-x'))).toBe(true)
-  })
-
-  it('清扫整体出错时仍回复并返回 true，error 日志原文不变', async () => {
-    const failure = new Error('boom')
-    doubles.sweepStaleRenderDirs.mockRejectedValue(failure)
     const { event, reply } = createEvent()
 
     expect(await new KkkAdmin().deltemp(event)).toBe(true)
 
     expect(reply).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(logger.error)).toHaveBeenCalledWith('删除文件时出错:', failure)
+    expect(reply).toHaveBeenCalledWith('已清理受管缓存工作区 2 个、旧缓存 4 项')
+    expect(warnLines().some(line => line.includes('所有文件已删除'))).toBe(false)
+  })
+
+  it('带待续扫标记、保留期内跳过数与合并失败数时单次完整回复', async () => {
+    const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+    vi.spyOn(manager, 'sweep').mockResolvedValue({ scanned: 20, deleted: 1, bytes: 512, failed: 2, more: true })
+    doubles.sweepDirectory.mockResolvedValue({ removed: 0, skipped: 3, failed: 1 })
+    doubles.sweepStaleRenderDirs.mockResolvedValue({ removed: 2, failed: 1 })
+    const { event, reply } = createEvent()
+
+    expect(await new KkkAdmin().deltemp(event)).toBe(true)
+
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith('已清理受管缓存工作区 1 个、旧缓存 2 项（仍有待续扫受管项），跳过 3 个 10 分钟内仍在使用的文件，4 项清理失败（详见日志）')
+    expect(warnLines().some(line => line.includes('所有文件已删除'))).toBe(false)
+  })
+
+  it.each([
+    {
+      name: '无存活同代 CacheManager（CACHE_CLOSED）',
+      setup: () => {}
+    },
+    {
+      name: '热切换 partial_stopped 准入关闭',
+      setup: () => {
+        getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+        getHotReloadRuntime().switchPhase = 'partial_stopped'
+      }
+    },
+    {
+      name: '旧代 deactivated 准入关闭',
+      setup: () => {
+        getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+        getHotReloadRuntime().deactivated = true
+      }
+    },
+    {
+      name: '底层清扫抛错',
+      setup: () => {
+        const manager = getCacheManager({ htmlRoot: join(root, 'html'), mediaRoot: join(root, 'media') })
+        vi.spyOn(manager, 'sweep').mockRejectedValue(new Error('sweep boom'))
+      }
+    }
+  ])('$name 时记录 error、只回复一次失败提示且返回 true', async ({ setup }) => {
+    setup()
+    const { event, reply } = createEvent()
+
+    expect(await new KkkAdmin().deltemp(event)).toBe(true)
+
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply).toHaveBeenCalledWith('缓存清理失败，请查看后台日志')
+    expect(vi.mocked(logger.error)).toHaveBeenCalledWith('删除文件时出错:', expect.any(Error))
+    expect(warnLines().some(line => line.includes('所有文件已删除'))).toBe(false)
   })
 })

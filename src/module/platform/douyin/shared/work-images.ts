@@ -8,6 +8,7 @@ import { getDouyinLiveVideoUrl, type DouyinLiveImageVideo } from '@/module/platf
 import { at } from '@/module/utils/primitives/record'
 import type { FileInfo } from '@/types/platform'
 import type { AxiosRequestConfig } from 'axios'
+import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 
 /** 图集 / 合辑 / 推送三条路共用的图片形状，只声明这里真正读到的字段 */
 export interface DouyinWorkImage {
@@ -52,6 +53,8 @@ export interface BuildDouyinWorkImageOptions {
   tempFileSink?: FileInfo[]
   /** 超时守卫的 signal：abort 后停下剩余转码并杀掉在跑的 ffmpeg，推送路径没有守卫所以不传 */
   signal?: AbortSignal
+  itemTimeoutMs?: { download: number, compose: number }
+  imageContext?: ImageProcessingContext
 }
 
 export interface BuildDouyinWorkImageResult {
@@ -83,6 +86,7 @@ export const buildDouyinWorkImageMessages = async (
 ): Promise<BuildDouyinWorkImageResult> => {
   const messages: unknown[] = []
   const tempFiles: FileInfo[] = options.tempFileSink ?? []
+  options.signal?.throwIfAborted()
 
   const musicUrl = options.bgmMusic ? getDouyinMusicUrl(options.bgmMusic) : ''
   let bgm: FileInfo | null = null
@@ -91,7 +95,8 @@ export const buildDouyinWorkImageMessages = async (
     // 写入前先按 downloadFile 的落盘规则登记：下载中途抛错时半截文件已在盘上，调用方的 finally 要靠 tempFileSink 拿到它
     const entry: FileInfo = { filepath: join(Common.tempDri.video, title), totalBytes: 0 }
     tempFiles.push(entry)
-    bgm = Object.assign(entry, await downloadFile(musicUrl, { title, headers: options.headers }))
+    bgm = Object.assign(entry, await downloadFile(musicUrl, { title, headers: options.headers, signal: options.signal }))
+    options.signal?.throwIfAborted()
   }
 
   // 静态图的位置传空条目，让结果与 images 逐位对齐；连续 BGM 模式的 context 链由批量入口在内部按序串下去
@@ -111,11 +116,14 @@ export const buildDouyinWorkImageMessages = async (
     headers: options.headers,
     bgmPath: bgm?.filepath,
     mergeMode: options.mergeMode,
-    signal: options.signal
+    signal: options.signal,
+    itemTimeoutMs: options.itemTimeoutMs
   })
   tempFiles.push(...batch.tempFiles)
+  options.signal?.throwIfAborted()
 
   for (const [index, imageItem] of images.entries()) {
+    options.signal?.throwIfAborted()
     const livePhoto = batch.results[index]
     if (livePhoto !== undefined && livePhoto.messages.length > 0) {
       messages.push(...livePhoto.messages)
@@ -128,10 +136,27 @@ export const buildDouyinWorkImageMessages = async (
     const imageUrl = pickUrl(imageItem.url_list, rule.urlOrder)
     if (!imageUrl && rule.skipWhenMissing) continue
 
-    messages.push(segment.image(await processImageUrl(imageUrl, rule.title, index, options.imageHeaders)))
-    if (options.onStaticImage) await options.onStaticImage(imageUrl, index)
+    if (livePhoto?.timedOut) {
+      if (imageUrl) messages.push(segment.image(imageUrl))
+      continue
+    }
+    let downloadTimedOut = false
+    const imageContext = options.imageContext && {
+      ...options.imageContext,
+      onDownloadTimeout: () => {
+        downloadTimedOut = true
+        options.imageContext?.onDownloadTimeout?.()
+      }
+    }
+    const processed = await processImageUrl(imageUrl, rule.title, index, options.imageHeaders, imageContext)
+    options.signal?.throwIfAborted()
+    messages.push(segment.image(processed))
+    if (!downloadTimedOut && options.onStaticImage) await options.onStaticImage(imageUrl, index)
+    options.signal?.throwIfAborted()
   }
 
+  options.signal?.throwIfAborted()
   if (batch.generatedLivePhoto) messages.push(await buildLivePhotoTipMessage())
+  options.signal?.throwIfAborted()
   return { messages, tempFiles, generatedLivePhoto: batch.generatedLivePhoto }
 }

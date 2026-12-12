@@ -22,6 +22,7 @@ import {
   fiveNumberSummary,
   startOfLocalDay,
   sumBy,
+  toSegments,
   TOP_USER_LIMIT,
   TREND_DAYS,
   trimEmptyBuckets,
@@ -252,7 +253,7 @@ describe('fiveNumberSummary', () => {
 })
 
 describe('aggregateGroup', () => {
-  it('平台明细之和等于总量，堆叠分段之和等于该行总次数', () => {
+  it('T5：平台明细之和等于总量，平台人数与人均保留', () => {
     const aggregated = aggregateGroup(groupInput({
       groupStats: [
         { platform: 'douyin', userId: 'u1', parseCount: 3 },
@@ -268,12 +269,11 @@ describe('aggregateGroup', () => {
     expect(aggregated.platformData.reduce((sum, item) => sum + item.count, 0)).toBe(9)
     expect(aggregated.platformData.find((item) => item.platform === 'douyin')?.users).toBe(2)
 
-    for (const row of aggregated.topUserRows) {
-      const segmentSum = row.segments.reduce((sum, segment) => sum + segment.count, 0)
-      expect(segmentSum, `${row.key} 的分段之和应等于总次数`).toBe(row.count)
-    }
-    expect(aggregated.topUserRows.find((row) => row.key === 'u1')?.segments, '同一平台的多笔要合并成一段')
-      .toEqual([{ platform: 'douyin', count: 3 }, { platform: 'bilibili', count: 2 }])
+    expect(aggregated.platformData).toEqual([
+      { platform: 'douyin', count: 7, users: 2 },
+      { platform: 'bilibili', count: 2, users: 1 }
+    ])
+    expect(aggregated.groupUniqueUsers).toBe(2)
   })
 
   it('趋势补齐整个窗口、时段补满 24 格', () => {
@@ -304,7 +304,7 @@ describe('aggregateGroup', () => {
     }
   })
 
-  it('活跃用户榜截断到 TOP_USER_LIMIT', () => {
+  it('T5：群聚合不再承担排行，超过十人的汇总仍完整', () => {
     const aggregated = aggregateGroup(groupInput({
       groupStats: Array.from({ length: TOP_USER_LIMIT + 5 }, (_, index) => ({
         platform: 'douyin' as const,
@@ -313,7 +313,49 @@ describe('aggregateGroup', () => {
       })),
       uniqueUsers: TOP_USER_LIMIT + 5
     }))
-    expect(aggregated.topUserRows).toHaveLength(TOP_USER_LIMIT)
+    expect(aggregated).not.toHaveProperty('topUserRows')
+    expect(aggregated.groupTotalParses).toBe(120)
+    expect(aggregated.groupUniqueUsers).toBe(15)
+    expect(aggregated.parsesPerUser).toBe(8)
+    expect(aggregated.platformData).toEqual([{ platform: 'douyin', count: 120, users: 15 }])
+  })
+
+  it('T5：原群基准、活跃天数、形态与耗时保持原口径', () => {
+    const aggregated = aggregateGroup(groupInput({
+      activeDays: 8,
+      globalHistory: [{ totalParses: 100 }, { totalParses: 20 }],
+      workTypeRows: [{ workType: 'video', parseCount: 2 }, { workType: 'video', parseCount: 1 }],
+      metricRows: [{ metric: 'duration', bucket: '<0.5s', count: 3 }]
+    }))
+    expect(aggregated.activeDays).toBe(8)
+    expect(aggregated.globalDailyAverage).toBe(60)
+    expect(aggregated.workTypes).toEqual([{ workType: 'video', count: 3 }])
+    expect(aggregated.metrics).toEqual([{
+      metric: 'duration',
+      buckets: [
+        { label: '<0.5s', upper: '≤0.5s', count: 3 },
+        { label: '0.5-1s', upper: '≤1s', count: 0 }
+      ]
+    }])
+  })
+})
+
+describe('toSegments', () => {
+  it('T4：复用平台分段，按次数降序且不保留零平台', () => {
+    expect(toSegments(new Map([
+      ['xiaohongshu', 1], ['kuaishou', 2], ['douyin', 4], ['bilibili', 3]
+    ]))).toEqual([
+      { platform: 'douyin', count: 4 }, { platform: 'bilibili', count: 3 },
+      { platform: 'kuaishou', count: 2 }, { platform: 'xiaohongshu', count: 1 }
+    ])
+    expect(toSegments(new Map([['douyin', 3], ['bilibili', 2], ['kuaishou', 0]])))
+      .toEqual([{ platform: 'douyin', count: 3 }, { platform: 'bilibili', count: 2 }])
+  })
+
+  it('T4：全零、空 Map 与缺省均为空分段', () => {
+    expect(toSegments(new Map([['douyin', 0], ['bilibili', 0], ['kuaishou', 0], ['xiaohongshu', 0]]))).toEqual([])
+    expect(toSegments(new Map())).toEqual([])
+    expect(toSegments()).toEqual([])
   })
 })
 
@@ -412,5 +454,57 @@ describe('aggregateGlobal', () => {
         .toBe(aggregated.platformData.find((item) => item.platform === series.platform)?.count)
     }
     expect(aggregated.dailyAverage).toBeCloseTo(6 / TREND_DAYS)
+  })
+
+  it('T13：固定 30 天只在末日记 6 次，日均 0.2，五个周日均值 1', () => {
+    const aggregated = aggregateGlobal(globalInput({
+      allStats: [
+        { groupId: 'g1', userId: 'u1', platform: 'douyin', parseCount: 4, updatedAt: '2026-03-15T08:00:00Z' },
+        { groupId: 'g1', userId: 'u2', platform: 'bilibili', parseCount: 2, updatedAt: '2026-03-15T08:00:00Z' },
+        { groupId: 'g1', userId: 'u1', platform: 'kuaishou', parseCount: 1, updatedAt: '2026-01-01T08:00:00Z' },
+        { groupId: 'g1', userId: 'u1', platform: 'xiaohongshu', parseCount: 1, updatedAt: '2026-01-01T08:00:00Z' }
+      ],
+      historyData: [{ date: '2026-03-15', totalParses: 6, douyin: 4, bilibili: 2, kuaishou: 0, xiaohongshu: 0 }]
+    }))
+
+    expect(aggregated.trend).toHaveLength(30)
+    expect(aggregated.trend[0]).toEqual({ date: '2026-02-14', count: 0 })
+    expect(aggregated.trend.slice(0, 29).map(point => point.count)).toEqual(new Array(29).fill(0))
+    expect(aggregated.trend[29]).toEqual({ date: '2026-03-15', count: 6 })
+    expect(aggregated.dailyAverage).toBe(0.2)
+    expect(aggregated.weekday).toEqual([0, 0, 0, 0, 0, 0, 1])
+    expect(aggregated.platformTrend.series.map(series => [series.platform, series.values[29]])).toEqual([
+      ['douyin', 4], ['bilibili', 2], ['kuaishou', 0], ['xiaohongshu', 0]
+    ])
+    expect(aggregated.trendCompleteFrom).toBeUndefined()
+  })
+
+  it('T14：真实空输入的群数、人数、累计、平台与趋势全部为空或零', () => {
+    const aggregated = aggregateGlobal(globalInput())
+    expect(aggregated).toMatchObject({
+      totalGroups: 0,
+      totalUsers: 0,
+      totalParses: 0,
+      activePlatforms: 0,
+      platformData: [],
+      topGroupRows: [],
+      workTypes: [],
+      metrics: [],
+      dailyAverage: 0,
+      platformTrend: { series: [] },
+      userActivity: {
+        cells: [],
+        max: 0
+      },
+      groupActivity: []
+    })
+    expect(aggregated.trend.map(point => point.count)).toEqual(new Array(30).fill(0))
+    expect(aggregated.trendCompleteFrom).toBeUndefined()
+  })
+
+  it('T15：兼容显式历史起点，但省略时不从群首次出现时间推断', () => {
+    const input = globalInput({ firstSeen: [{ groupId: 'g1', firstSeen: '2020-01-01T00:00:00Z' }] })
+    expect(aggregateGlobal(input).trendCompleteFrom).toBeUndefined()
+    expect(aggregateGlobal({ ...input, historyCompleteFrom: '2026-03-01' }).trendCompleteFrom).toBe('2026-03-01')
   })
 })

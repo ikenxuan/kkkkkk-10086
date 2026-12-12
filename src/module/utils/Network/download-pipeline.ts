@@ -8,6 +8,7 @@
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
+import path from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type {
@@ -62,9 +63,9 @@ export type DownloadProgressCallback = (
 ) => void
 
 /**
- * 一次下载尝试要用到的实例状态。
+ * 一次下载尝试要用到的实例状态与任务归属。
  *
- * 全是 `Networks` 上的只读字段，逐个显式传进来而不是交整个实例，是为了让这个
+ * `Networks` 的只读字段与任务对象逐个显式传进来而不是交整个实例，是为了让这个
  * 函数的输入面在签名上就看得完 —— 它读了哪些状态、没读哪些，不必翻实现。
  */
 export interface DownloadPipelineContext {
@@ -85,9 +86,10 @@ export interface DownloadPipelineContext {
    * 不记地址簿、不换地址、不重试 —— 守卫已经判了失败，再下一遍只是白占带宽和下载额度。
    */
   signal: AbortSignal | undefined
+  task: { ownedUrl: string | undefined }
   /**
-   * 递归重试。必须打到 `Networks.downloadStream` 上而不是本函数上：
-   * 连接额度只在最外层那一次申请，重试要走那个方法里的 `retryCount > 0` 分支。
+   * 递归重试只回 `Networks` 的私有尝试入口，捕获同一任务对象；
+   * 公开入口才申请路径与连接额度，不能由重试计数代替任务身份。
    */
   retry: (retryCount: number, options: DownloadOptions) => Promise<FileInfo>
 }
@@ -114,6 +116,7 @@ export const attemptDownloadStream = async (
     maxRetries,
     downloadBucket,
     signal,
+    task,
     retry
   } = context
   const { isLiveStream = false } = options
@@ -200,9 +203,12 @@ export const attemptDownloadStream = async (
     let totalBytes = -1
     let startByte = 0
     // 换过地址就不能续传：两个镜像未必给出同一份字节流（抖音 `url_list[2]` 那种包装地址甚至可能给到另一个码率），接错了不报错，只产出一个能落盘、播不动的文件
-    if (options.lastUrl !== undefined && options.lastUrl !== url && fs.existsSync(filepath)) {
-      fs.unlinkSync(filepath)
-      kkkLogger.debug('[下载] 换了 CDN 地址，丢弃上一个地址下到的部分数据')
+    if (task.ownedUrl !== undefined && task.ownedUrl !== url) {
+      if (fs.existsSync(filepath)) {
+        fs.unlinkSync(filepath)
+        kkkLogger.debug('[下载] 换了 CDN 地址，丢弃上一个地址下到的部分数据')
+      }
+      task.ownedUrl = undefined
     }
     // 多线程下载放在 try 里面共用下面那套 catch，否则分片路上的 403 / 404 和低速判定到不了「换地址重试」，一个坏节点就能把整次下载判死；排在断点续传之前，因为它重建到独立 staging 再整体替换，先把目标文件截短纯属白做
     if (wantsMultipart && rangeProbe?.total !== undefined && rangeProbe.total >= MULTIPART_MIN_SIZE) {
@@ -232,7 +238,7 @@ export const attemptDownloadStream = async (
       return result
     }
 
-    if (!isLiveStream && fs.existsSync(filepath)) {
+    if (!isLiveStream && task.ownedUrl === url && fs.existsSync(filepath)) {
       const stats = fs.statSync(filepath)
       startByte = Math.max(0, stats.size - 256 * 1024)
       if (startByte > 0 && startByte < stats.size) {
@@ -247,6 +253,14 @@ export const attemptDownloadStream = async (
       kkkLogger.debug(`[下载] 交给 ${externalTool} 下载，${formatBytes(rangeProbe.total)}`)
       const curlStallGuard = externalTool === 'curl' && normalized.slowGuard.enabled && !judgeSlow
       try {
+        signal?.throwIfAborted()
+        if (startByte === 0) {
+          await fs.promises.mkdir(path.dirname(filepath), { recursive: true })
+          signal?.throwIfAborted()
+          await fs.promises.writeFile(filepath, '')
+          task.ownedUrl = url
+          signal?.throwIfAborted()
+        }
         const result = await downloadWithTool(externalTool, {
           url,
           filepath,
@@ -305,104 +319,126 @@ export const attemptDownloadStream = async (
     else if (url.startsWith('http:')) downloadConfig.httpAgent = httpAgent
     const response = await axiosInstance<Readable>(downloadConfig)
     clearTimeout(timeoutId)
-    if (response.status < 200 || response.status >= 300) throw new Error(`下载失败，状态码: ${response.status}`)
-    if (startByte > 0 && response.status !== 206) {
-      kkkLogger.warn('服务器不支持断点续传，将重新下载整个文件')
-      startByte = 0
-      if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
-    }
-    if (response.status === 206 && response.headers['content-range']) {
-      const rangeStart = Number(String(response.headers['content-range']).match(/bytes\s+(\d+)-/)?.[1])
-      if (Number.isFinite(rangeStart) && rangeStart !== startByte) {
-        kkkLogger.warn(`Content-Range 起始位置不匹配: 请求 ${startByte}, 实际 ${rangeStart}，将重新下载`)
-        if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
-        response.data.destroy?.()
-        throw new Error('Content-Range 起始位置不匹配')
-      }
-    }
-    if (!isLiveStream && response.headers['content-length']) {
-      const contentLength = parseInt(String(response.headers['content-length'])) || -1
-      totalBytes = response.status === 206 && contentLength > 0 ? startByte + contentLength : contentLength
-    }
-
-    // 每路最多攒 3×hwm：慢盘时缓冲会涨满，32MB 四路并行就是 384MB；1MB 只在整秒级的间歇写停顿里掉速，Node 默认的 16KB 在几百毫秒的停顿里就掉速
-    const bufferSize = MB
-    const writer = fs.createWriteStream(filepath, {
-      flags: startByte > 0 ? 'r+' : 'w',
-      start: startByte > 0 ? startByte : undefined,
-      highWaterMark: bufferSize
-    })
-    let downloadedBytes = startByte
-    let lastUpdate = 0
-    let lastChunkTime = Date.now()
-    let stuckCheckInterval: NodeJS.Timeout | undefined
-    const transform = new Transform({
-      highWaterMark: bufferSize,
-      transform (chunk: Buffer, _encoding, callback): void {
-        downloadedBytes += chunk.length
-        lastChunkTime = Date.now()
-        if (isLiveStream && downloadedBytes >= liveStreamMaxSize) {
-          controller.abort()
-          callback(null, chunk)
-          return
-        }
-        const now = Date.now()
-        if (now - lastUpdate > 2000) {
-          progressCallback(downloadedBytes, isLiveStream ? liveStreamMaxSize : totalBytes > 0 ? totalBytes : -1, isLiveStream)
-          lastUpdate = now
-        }
-        callback(null, chunk)
-      }
-    })
-    stuckCheckInterval = setInterval(() => {
-      if (Date.now() - lastChunkTime > STALL_TIMEOUT_MS) {
-        controller.abort()
-        if (stuckCheckInterval) clearInterval(stuckCheckInterval)
-      }
-    }, 5000)
-
-    // 和上面的断流看守并存：断流盯「连接死了」，低速盯「连接活着但被掐着脖子」，后者数据一直在来、断流看守永远不会响；直播一律不判，那种下载的速率就是对端推流码率，本来就可能低于任何地板速
-    const { floorBytesPerSecond, sustainMs, backpressureSkipRatio } = normalized.slowGuard
-    const slowGuard = judgeSlow && !isLiveStream
-      ? createSlowSpeedGuard({ floorBytesPerSecond, sustainMs, backpressureSkipRatio })
-      : undefined
-    let slowCheckInterval: NodeJS.Timeout | undefined
-    let backpressure: ReturnType<typeof watchBackpressure> | undefined
-    if (slowGuard) {
-      slowGuard.reset(Date.now())
-      // 本地盘排不空写缓冲时源侧被暂停，这期间字节不动、网络却可能是好的，算进去就是把慢盘判成慢节点
-      const meter = watchBackpressure(() => writer.writableNeedDrain)
-      backpressure = meter
-      slowCheckInterval = setInterval(() => {
-        const verdict = slowGuard.sample({ downloadedBytes, totalBytes, now: Date.now(), backpressureMs: meter.take() })
-        if (!verdict.triggered) return
-        const reason = createSlowDownloadError(verdict.bytesPerSecond, normalized.slowGuard.floorBytesPerSecond)
-        slowAbort = reason
-        kkkLogger.warn(`[下载] ${reason.message}，掐掉重来并换一个地址`)
-        controller.abort()
-        if (slowCheckInterval) clearInterval(slowCheckInterval)
-      }, SAMPLE_INTERVAL_MS)
-    }
-
+    const source = response.data
+    const onResponseError = (): void => {}
+    source.on('error', onResponseError)
+    const responseClosed = source.closed
+      ? Promise.resolve()
+      : new Promise<void>(resolve => source.once('close', resolve))
+    let writer: fs.WriteStream | undefined
+    let writerClosed: Promise<void> | undefined
     try {
-      if (throttle.enabled) {
-        kkkLogger.debug(`启用限速下载: ${formatBytes(throttle.currentSpeed)}/s`)
-        await pipeline(response.data, new ThrottleStream(throttle.currentSpeed), transform, writer)
-      } else {
-        await pipeline(response.data, transform, writer)
+      signal?.throwIfAborted()
+      if (response.status < 200 || response.status >= 300) throw new Error(`下载失败，状态码: ${response.status}`)
+      if (startByte > 0 && response.status !== 206) {
+        kkkLogger.warn('服务器不支持断点续传，将重新下载整个文件')
+        startByte = 0
+        if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
+        task.ownedUrl = undefined
       }
+      if (response.status === 206 && response.headers['content-range']) {
+        const rangeStart = Number(String(response.headers['content-range']).match(/bytes\s+(\d+)-/)?.[1])
+        if (Number.isFinite(rangeStart) && rangeStart !== startByte) {
+          kkkLogger.warn(`Content-Range 起始位置不匹配: 请求 ${startByte}, 实际 ${rangeStart}，将重新下载`)
+          if (task.ownedUrl === url) {
+            if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
+            task.ownedUrl = undefined
+          }
+          response.data.destroy?.()
+          throw new Error('Content-Range 起始位置不匹配')
+        }
+      }
+      if (!isLiveStream && response.headers['content-length']) {
+        const contentLength = parseInt(String(response.headers['content-length'])) || -1
+        totalBytes = response.status === 206 && contentLength > 0 ? startByte + contentLength : contentLength
+      }
+
+      // 每路最多攒 3×hwm：慢盘时缓冲会涨满，32MB 四路并行就是 384MB；1MB 只在整秒级的间歇写停顿里掉速，Node 默认的 16KB 在几百毫秒的停顿里就掉速
+      const bufferSize = MB
+      writer = fs.createWriteStream(filepath, {
+        flags: startByte > 0 ? 'r+' : 'w',
+        start: startByte > 0 ? startByte : undefined,
+        highWaterMark: bufferSize
+      })
+      writerClosed = new Promise<void>(resolve => writer?.once('close', resolve))
+      if (startByte === 0) writer.once('open', () => { task.ownedUrl = url })
+      let downloadedBytes = startByte
+      let lastUpdate = 0
+      let lastChunkTime = Date.now()
+      let stuckCheckInterval: NodeJS.Timeout | undefined
+      const transform = new Transform({
+        highWaterMark: bufferSize,
+        transform (chunk: Buffer, _encoding, callback): void {
+          downloadedBytes += chunk.length
+          lastChunkTime = Date.now()
+          if (isLiveStream && downloadedBytes >= liveStreamMaxSize) {
+            controller.abort()
+            callback(null, chunk)
+            return
+          }
+          const now = Date.now()
+          if (now - lastUpdate > 2000) {
+            progressCallback(downloadedBytes, isLiveStream ? liveStreamMaxSize : totalBytes > 0 ? totalBytes : -1, isLiveStream)
+            lastUpdate = now
+          }
+          callback(null, chunk)
+        }
+      })
+      stuckCheckInterval = setInterval(() => {
+        if (Date.now() - lastChunkTime > STALL_TIMEOUT_MS) {
+          controller.abort()
+          if (stuckCheckInterval) clearInterval(stuckCheckInterval)
+        }
+      }, 5000)
+
+      // 和上面的断流看守并存：断流盯「连接死了」，低速盯「连接活着但被掐着脖子」，后者数据一直在来、断流看守永远不会响；直播一律不判，那种下载的速率就是对端推流码率，本来就可能低于任何地板速
+      const { floorBytesPerSecond, sustainMs, backpressureSkipRatio } = normalized.slowGuard
+      const slowGuard = judgeSlow && !isLiveStream
+        ? createSlowSpeedGuard({ floorBytesPerSecond, sustainMs, backpressureSkipRatio })
+        : undefined
+      let slowCheckInterval: NodeJS.Timeout | undefined
+      let backpressure: ReturnType<typeof watchBackpressure> | undefined
+      if (slowGuard) {
+        slowGuard.reset(Date.now())
+        // 本地盘排不空写缓冲时源侧被暂停，这期间字节不动、网络却可能是好的，算进去就是把慢盘判成慢节点
+        const meter = watchBackpressure(() => writer?.writableNeedDrain ?? false)
+        backpressure = meter
+        slowCheckInterval = setInterval(() => {
+          const verdict = slowGuard.sample({ downloadedBytes, totalBytes, now: Date.now(), backpressureMs: meter.take() })
+          if (!verdict.triggered) return
+          const reason = createSlowDownloadError(verdict.bytesPerSecond, normalized.slowGuard.floorBytesPerSecond)
+          slowAbort = reason
+          kkkLogger.warn(`[下载] ${reason.message}，掐掉重来并换一个地址`)
+          controller.abort()
+          if (slowCheckInterval) clearInterval(slowCheckInterval)
+        }, SAMPLE_INTERVAL_MS)
+      }
+
+      try {
+        if (throttle.enabled) {
+          kkkLogger.debug(`启用限速下载: ${formatBytes(throttle.currentSpeed)}/s`)
+          await pipeline(response.data, new ThrottleStream(throttle.currentSpeed), transform, writer)
+        } else {
+          await pipeline(response.data, transform, writer)
+        }
+      } finally {
+        if (stuckCheckInterval) clearInterval(stuckCheckInterval)
+        if (slowCheckInterval) clearInterval(slowCheckInterval)
+        backpressure?.stop()
+      }
+      // `abort()` 和流的自然结束是并发的，掐掉的那一刻可能正好是最后一个块落盘，于是 pipeline 照样 resolve 而文件其实是完整的，所以只在真的没下完时才认领这次中断
+      const complete = totalBytes > 0 && downloadedBytes >= totalBytes
+      if (slowAbort && !complete) throw slowAbort
+      const finalTotal = totalBytes > 0 ? totalBytes : downloadedBytes
+      progressCallback(downloadedBytes, finalTotal, isLiveStream)
+      reportCdnSuccess(url)
+      return { filepath, totalBytes: downloadedBytes }
     } finally {
-      if (stuckCheckInterval) clearInterval(stuckCheckInterval)
-      if (slowCheckInterval) clearInterval(slowCheckInterval)
-      backpressure?.stop()
+      writer?.destroy()
+      source.destroy()
+      await Promise.all([writerClosed, responseClosed])
+      source.off('error', onResponseError)
     }
-    // `abort()` 和流的自然结束是并发的，掐掉的那一刻可能正好是最后一个块落盘，于是 pipeline 照样 resolve 而文件其实是完整的，所以只在真的没下完时才认领这次中断
-    const complete = totalBytes > 0 && downloadedBytes >= totalBytes
-    if (slowAbort && !complete) throw slowAbort
-    const finalTotal = totalBytes > 0 ? totalBytes : downloadedBytes
-    progressCallback(downloadedBytes, finalTotal, isLiveStream)
-    reportCdnSuccess(url)
-    return { filepath, totalBytes: downloadedBytes }
   } catch (error: unknown) {
     clearTimeout(timeoutId)
     // 先摘再递归：重试发生在这个 catch 里，等 finally 才摘的话每深一层就叠一个

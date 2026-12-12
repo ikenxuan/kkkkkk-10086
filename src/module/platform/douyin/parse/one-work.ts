@@ -1,12 +1,13 @@
-import { Common, Config, Networks, Render, UploadRecord, baseHeaders, downloadFile, downloadVideo, formatVideoLimitMessage, processImageUrl, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
+import { Common, Config, Networks, Render, UploadRecord, baseHeaders, downloadFile, downloadVideo, formatVideoLimitMessage, processImageUrl, sanitizeFilenameSegment, sendEventForward, uploadFile, withVideoWait, getVideoBudgetRemainingMs } from '@/module/utils/index'
+import { resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
 import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'
 import { getDouyinMusicUrl, getDouyinMusicUrlCandidates, pickReachableMusicUrl } from '@/module/platform/douyin/shared/music-url'
 import { Emoji, mergeDouyinEmojiList, syncDouyinEmojiResourceOnce } from './emoji-res'
-import { livePhotoBatchTimeoutMs, type MediaTaskName, PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/parse/media-tasks'
+import { livePhotoBatchTimeoutMs, type MediaTaskName, type PreparedMediaTask, type StagedMediaTask, PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/parse/media-tasks'
+import type { ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
 import { fromMilliseconds, reportMedia } from '@/module/utils/statistics/media-metrics'
 import { type ParseAttempt, parseUnresolved } from '@/module/utils/parse/parse-outcome'
-import common from '@/runtime/common'
 import { burnDouyinDanmaku, type DouyinEmojiInfo } from './danmaku'
 import { BURN_UPLOAD_RESERVE_MS, type BurnStopReason } from '@/module/utils/media/ffmpeg-budget'
 import { buildDouyinWorkImageMessages } from '@/module/platform/douyin/shared/work-images'
@@ -33,7 +34,8 @@ const MEDIA_TASK_LABELS: Record<MediaTaskName, string> = {
   poster: '作品信息海报/回复',
   video: '视频下载、弹幕烧录与发送',
   image: '图集/合辑/实况图与背景音乐发送',
-  comment: '评论图渲染与发送'
+  comment: '评论图渲染与发送',
+  audio: '独立背景音乐发送'
 }
 
 /**
@@ -77,7 +79,7 @@ export interface DouyinOneWorkFlags {
   is_slides: boolean
   /** 本次解析的内容形态，供统计埋点读取；取不到时只是不记这个维度 */
   workType?: ParseWorkType
-  /** 实况图已把 BGM 烧进视频的标记：图集分支写、BGM 分支读，顺序锁在 `image` 那一格里 */
+  /** 实况图或合辑已处理配乐；即使实况回退为静态图，也不再补发语音 */
   hasProcessedLiveImage: boolean
   readonly forceBurnDanmaku: boolean
 }
@@ -88,11 +90,24 @@ export interface DouyinOneWorkIo {
   e: DouyinRuntimeEvent
   headers: AxiosRequestConfig['headers']
   flags: DouyinOneWorkFlags
+  context?: ParseExecutionContext
   send: (...args: Parameters<DouyinRuntimeEvent['reply']>) => Promise<unknown>
-  /** 视频支线不经 send()，发出去了要单独记一笔 */
-  countOutput: () => void
+  sendMedia: (task: 'poster' | 'image' | 'comment' | 'audio', signal: AbortSignal, message: Parameters<DouyinRuntimeEvent['reply']>[0], deadlineAt?: number) => Promise<unknown>
+  confirmed: Readonly<Record<'poster' | 'image' | 'comment' | 'audio', boolean>>
+  /** 原生转发和视频不经普通回复，确认后各记一笔 */
+  countOutput: (task?: 'image' | 'comment') => void
   readOutputCount: () => number
   finish: <T> (value?: T) => ParseAttempt<T | undefined>
+}
+
+const sendWorkForward = async (
+  io: DouyinOneWorkIo, task: 'image' | 'comment', messages: unknown[], legacyTitle: string,
+  title: string, summary: string, prompt: string, signal: AbortSignal, deadlineAt: number
+): Promise<void> => {
+  const result = await sendEventForward(io.e, messages, legacyTitle, { title, preview: ['点击查看解析结果'], summary, prompt }, signal, deadlineAt)
+  if (result.kind === 'failed') throw result.error
+  if (result.kind === 'confirmed') io.countOutput(task)
+  if (result.kind === 'legacy') await io.sendMedia(task, signal, result.message, deadlineAt)
 }
 
 /**
@@ -197,10 +212,14 @@ const createOneWorkContext = async (
  * @param io - 发送与判型标记
  * @returns 视频、文章或关掉开关时返回 undefined
  */
-const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((signal: AbortSignal) => Promise<void>) | undefined =>
-  !ctx.isVideo && !ctx.isArticle && hasDouyinContent('image')
-    ? async (signal): Promise<void> => {
-      const { VideoData } = ctx
+const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo) => {
+  if (ctx.isVideo || ctx.isArticle || !hasDouyinContent('image')) return undefined
+  const { VideoData } = ctx
+  const { images } = VideoData.data.aweme_detail
+  const hasLiveImage = !io.flags.is_slides && !!images?.some(item => (item.clip_type ?? 2) !== 2)
+  return {
+    handlesMusic: images !== null && (io.flags.is_slides || hasLiveImage),
+    prepare: async (signal: AbortSignal): Promise<PreparedMediaTask> => {
       // 非视频且非文章时 g_title 必为字符串，`??` 只为收窄类型
       const title = ctx.g_title ?? '抖音图集'
       const imageHeaders = {
@@ -215,14 +234,16 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
       const mergeMode = Config.douyin.liveImageMergeMode || 'independent'
       switch (true) {
         // 图集
-        case io.flags.is_slides === false && VideoData.data.aweme_detail.images !== null: {
-          const images = VideoData.data.aweme_detail.images || []
-          const hasLiveImage = images.some(item => (item.clip_type ?? 2) !== 2)
+        case io.flags.is_slides === false && images !== null: {
           // 构建中途抛错时返回值拿不到，已落盘的文件只能从这个 sink 里清
           const tempFiles: FileInfo[] = []
+          let transferred = false
+          const dispose = async (): Promise<void> => {
+            for (const item of tempFiles) await Common.removeFile(item.filepath, true)
+          }
 
           try {
-            const built = await buildDouyinWorkImageMessages(images, {
+            const built = await buildDouyinWorkImageMessages(images || [], {
               // 静态图优先 url_list[2]、实况图失败后的回退只认 [0]，两条下标顺序不能合并掉；无实况图那条路更短一档（只到 [1]），也不能并进来
               staticRule: {
                 urlOrder: hasLiveImage ? [2, 1, 0] : [2, 1],
@@ -234,16 +255,27 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
               imageHeaders,
               mergeMode,
               signal,
+              itemTimeoutMs: { download: 120000, compose: 300000 },
+              imageContext: {
+                signal,
+                onTempFile: filepath => {
+                  if (resolveEffectiveRemoveCache()) tempFiles.push({ filepath, totalBytes: 0 })
+                }
+              },
               // 无实况图时压根不下 BGM：那条路没有实况图要配乐
               bgmMusic: hasLiveImage ? VideoData.data.aweme_detail.music : undefined,
-              onStaticImage: !hasLiveImage && Config.app.removeCache === false
+              onStaticImage: !hasLiveImage && resolveEffectiveRemoveCache() === false
                 ? async (url, index) => {
                   // 缓存是顺手的事：一张没存下就抛出去，会让整套已处理好的图集一张都不发
                   try {
                     await Common.mkdir(join(Common.tempDri.images, title))
+                    signal.throwIfAborted()
                     const path = join(Common.tempDri.images, title, `${index + 1}.png`)
-                    await new Networks({ url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
+                    const data = await new Networks({ url, type: 'arraybuffer', signal }).getData<Buffer>()
+                    signal.throwIfAborted()
+                    await fs.promises.writeFile(path, data)
                   } catch (error) {
+                    signal.throwIfAborted()
                     kkkLogger.error(`[抖音] 图集「${title}」第 ${index + 1} 张缓存失败`, error)
                   }
                 }
@@ -252,30 +284,41 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
             })
 
             // 超时后守卫已判失败，晚到的半截结果不再补发
-            if (signal.aborted) return
-            if (hasLiveImage) {
-              if (built.messages.length > 0) {
-                await io.send(await common.makeForwardMsg(io.e, built.messages, '图集内容'))
+            signal.throwIfAborted()
+            if (built.messages.at(-1) === false) built.messages.pop()
+            transferred = true
+            return {
+              dispose,
+              send: async (sendSignal, deadlineAt) => {
+                if (sendSignal.aborted || Date.now() >= deadlineAt) return
+                if (hasLiveImage) {
+                  if (built.messages.length > 0) {
+                    await sendWorkForward(io, 'image', built.messages, '图集内容', '图集内容', `查看${built.messages.length}张图片/视频消息`, '抖音图集解析结果', sendSignal, deadlineAt)
+                  }
+                  if (!sendSignal.aborted && Date.now() < deadlineAt) io.flags.hasProcessedLiveImage = true
+                } else if (built.messages.length === 1) {
+                  await io.sendMedia('image', sendSignal, built.messages[0], deadlineAt)
+                } else if (built.messages.length > 1) {
+                  await sendWorkForward(io, 'image', built.messages, '解析完的图集图片', '图片合集', `查看${built.messages.length}张图片消息`, '抖音图集解析结果', sendSignal, deadlineAt)
+                }
               }
-            } else if (built.messages.length === 1) {
-              await io.send(built.messages[0])
-            } else if (built.messages.length > 1) {
-              await io.send(await common.makeForwardMsg(io.e, built.messages, '解析完的图集图片'))
             }
           } finally {
-            for (const item of tempFiles) await Common.removeFile(item.filepath, true)
+            if (!transferred) await dispose()
           }
-          if (hasLiveImage) io.flags.hasProcessedLiveImage = true
-          break
         }
         // 合辑
-        case VideoData.data.aweme_detail.is_slides === true && VideoData.data.aweme_detail.images !== null: {
-          const images1 = VideoData.data.aweme_detail.images || []
+        case VideoData.data.aweme_detail.is_slides === true && images !== null: {
+          const images1 = images || []
           if (!images1.length) {
             kkkLogger.debug('未获取到合辑的图片数据')
           }
 
           const tempFiles: FileInfo[] = []
+          let transferred = false
+          const dispose = async (): Promise<void> => {
+            for (const item of tempFiles) await Common.removeFile(item.filepath, true)
+          }
           try {
             const built = await buildDouyinWorkImageMessages(images1, {
               staticRule: {
@@ -288,87 +331,115 @@ const buildWorkImagesTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((
               imageHeaders,
               mergeMode,
               signal,
+              itemTimeoutMs: { download: 120000, compose: 300000 },
+              imageContext: {
+                signal,
+                onTempFile: filepath => {
+                  if (resolveEffectiveRemoveCache()) tempFiles.push({ filepath, totalBytes: 0 })
+                }
+              },
               bgmMusic: VideoData.data.aweme_detail.music,
               tempFileSink: tempFiles
             })
 
-            // 只接发送的错：构建失败要冒泡给 runMediaTasks 记成这条支线失败
-            try {
-              if (signal.aborted) return
-              // 全部下载失败时 images 为空，照发就是一条点不开的空转发
-              if (built.messages.length === 0) {
-                kkkLogger.warn(`抖音合辑解析未生成可发送内容，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
-              } else {
-                // 漏 await 会让 reject 变成 unhandledRejection，绕过 runMediaTasks
-                await io.send(await common.makeForwardMsg(io.e, built.messages, '合辑内容'))
+            signal.throwIfAborted()
+            if (built.messages.at(-1) === false) built.messages.pop()
+            transferred = true
+            return {
+              dispose,
+              send: async (sendSignal, deadlineAt) => {
+                // 只接发送的错：构建失败要冒泡给 runMediaTasks 记成这条支线失败
+                try {
+                  if (sendSignal.aborted || Date.now() >= deadlineAt) return
+                  // 全部下载失败时 images 为空，照发就是一条点不开的空转发
+                  if (built.messages.length === 0) {
+                    kkkLogger.warn(`抖音合辑解析未生成可发送内容，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
+                  } else {
+                    // 漏 await 会让 reject 变成 unhandledRejection，绕过 runMediaTasks
+                    await sendWorkForward(io, 'image', built.messages, '合辑内容', '合辑内容', `查看${built.messages.length}张图片/视频消息`, '抖音合辑解析结果', sendSignal, deadlineAt)
+                  }
+                } catch (error) {
+                  kkkLogger.error(error)
+                }
+                if (!sendSignal.aborted && Date.now() < deadlineAt) io.flags.hasProcessedLiveImage = true
               }
-            } catch (error) {
-              kkkLogger.error(error)
             }
           } finally {
-            for (const item of tempFiles) {
-              await Common.removeFile(item.filepath, true)
-            }
+            if (!transferred) await dispose()
           }
-          io.flags.hasProcessedLiveImage = true
-          break
         }
       }
+      return { send: async () => {} }
     }
-    : undefined
+  }
+}
 
 /**
- * 背景音乐支线：图集、合辑、文章都发，闸门只看 `!isVideo` —— 多一道 `!isArticle` 会让文章作品永远收不到 BGM。
+ * 文章也可单发背景音乐，不能用 `!isArticle` 限制语音。
  * 内部的判据同样不读 `is_mp4`：`modal_id=` 链接在 getid 里被硬编码成
  * `is_mp4: true`（getid.ts:105），图集走这条链时 BGM 会静默不发。
  * @param ctx - 本次解析的可变上下文
  * @param io - 发送与判型标记
  * @returns 视频、关掉开关或没有 music 时返回 undefined
  */
-const buildWorkBgmTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() => Promise<void>) | undefined =>
+const buildWorkBgmTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): StagedMediaTask | undefined =>
   !ctx.isVideo && hasDouyinContent('music') && ctx.VideoData.data.aweme_detail.music
-    ? async (): Promise<void> => {
-      // 实况图已把 BGM 烧进视频里，再发一条语音是重复；这个标记由图集分支写，只能在运行时读
-      if (io.flags.hasProcessedLiveImage) return
-      const music = ctx.VideoData.data.aweme_detail.music
-      // 文章没有 g_title（读取点退回 desc），缓存目录也跟着退回它
-      const title = ctx.g_title ?? sanitizeFilenameSegment(ctx.VideoData.data.aweme_detail.desc, 50, '抖音作品')
-      // 逐个探活取第一条可达的镜像，全都不可达时退回旧行为让下游照原样报错
-      const musicCandidates = getDouyinMusicUrlCandidates(music)
-      const music_url = (await pickReachableMusicUrl(musicCandidates)) ?? getDouyinMusicUrl(music)
-      if (!ctx.isVideo && Config.app.removeCache === false && music_url !== undefined) {
-        try {
-          // 只有图集分支会顺手建这个目录，文章作品走不到它，直接写文件是 ENOENT
-          await Common.mkdir(join(Common.tempDri.images, title))
-          const path = join(Common.tempDri.images, title, 'BGM.mp3')
-          await new Networks({ url: music_url, type: 'arraybuffer' }).getData<Buffer>().then((data) => fs.promises.writeFile(path, data))
-        } catch (error) {
-          kkkLogger.error(error)
+    ? {
+      prepareTimeoutMs: livePhotoBatchTimeoutMs(ctx.imagenum),
+      prepare: async (signal): Promise<PreparedMediaTask> => {
+        const music = ctx.VideoData.data.aweme_detail.music
+        // 文章没有 g_title（读取点退回 desc），缓存目录也跟着退回它
+        const title = ctx.g_title ?? sanitizeFilenameSegment(ctx.VideoData.data.aweme_detail.desc, 50, '抖音作品')
+        // 逐个探活取第一条可达的镜像，全都不可达时退回旧行为让下游照原样报错
+        const musicCandidates = getDouyinMusicUrlCandidates(music)
+        const music_url = (await pickReachableMusicUrl(musicCandidates, { signal })) ?? getDouyinMusicUrl(music)
+        signal.throwIfAborted()
+        if (music_url === undefined) return { send: async () => {} }
+        if (resolveEffectiveRemoveCache() === false) {
+          try {
+            // 只有图集分支会顺手建这个目录，文章作品走不到它，直接写文件是 ENOENT
+            await Common.mkdir(join(Common.tempDri.images, title))
+            signal.throwIfAborted()
+            const path = join(Common.tempDri.images, title, 'BGM.mp3')
+            const data = await new Networks({ url: music_url, type: 'arraybuffer', signal }).getData<Buffer>()
+            signal.throwIfAborted()
+            await fs.promises.writeFile(path, data)
+          } catch (error) {
+            signal.throwIfAborted()
+            kkkLogger.error(error)
+          }
         }
-      }
-      const haspath = music_url && !ctx.isVideo && music_url !== undefined
-      if (haspath) {
-        await io.send(await UploadRecord(getUploadRecordEvent(io.e), music_url, 0, !Config.douyin.sendHDrecord))
+        signal.throwIfAborted()
+        const record = music_url
+          ? await UploadRecord(getUploadRecordEvent(io.e), music_url, 0, !Config.douyin.sendHDrecord, undefined, signal)
+          : undefined
+        signal.throwIfAborted()
+        return {
+          send: async (sendSignal, deadlineAt) => {
+            await io.sendMedia('audio', sendSignal, record, deadlineAt)
+          }
+        }
       }
     }
     : undefined
 
 /**
- * 图集与 BGM 共用 `image` 这一格：BGM 读的 `hasProcessedLiveImage` 由图集分支写，
- * 串行 await 保证它读到的是终值而不是中间值。图集抛错时 BGM 不发。
+ * 图集与独立语音各自准备和发送；是否内嵌配乐由原图类型决定，不能等转码或发送结果。
  * @param ctx - 本次解析的可变上下文
  * @param io - 发送与判型标记
- * @returns 两条支线都不排时返回 undefined
+ * @param io.flags - 已处理配乐的标记，决定是否建立独立语音任务
+ * @returns 图片与独立语音的可选阶段任务
  */
-const buildWorkImageBranchTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): ((signal: AbortSignal) => Promise<void>) | undefined => {
-  const sendWorkImages = buildWorkImagesTask(ctx, io)
-  const sendWorkBgm = buildWorkBgmTask(ctx, io)
-  return sendWorkImages || sendWorkBgm
-    ? async (signal): Promise<void> => {
-      if (sendWorkImages) await sendWorkImages(signal)
-      if (sendWorkBgm && !signal.aborted) await sendWorkBgm()
-    }
-    : undefined
+const buildWorkImageBranchTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo) => {
+  const imagesTask = buildWorkImagesTask(ctx, io)
+  const sendWorkBgm = !imagesTask?.handlesMusic && !io.flags.hasProcessedLiveImage ? buildWorkBgmTask(ctx, io) : undefined
+  return {
+    image: imagesTask && {
+      prepareTimeoutMs: livePhotoBatchTimeoutMs(ctx.imagenum),
+      prepare: imagesTask.prepare
+    },
+    audio: sendWorkBgm
+  }
 }
 
 /**
@@ -440,56 +511,90 @@ const workShortUrl = (ctx: DouyinOneWorkContext): Promise<string> => {
  * @param io - 发送与判型标记
  * @returns 关掉开关时返回 undefined
  */
-const buildVideoInfoTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): (() => Promise<void>) | undefined =>
+const buildVideoInfoTask = (ctx: DouyinOneWorkContext, io: DouyinOneWorkIo): StagedMediaTask | undefined =>
   hasDouyinContent('video', 'info')
-    ? async (): Promise<void> => {
-      const aweme = ctx.VideoData.data.aweme_detail
-      const statistics = aweme.statistics || {}
-      const displayContent: string[] = Config.douyin.displayContent || ['cover', 'title', 'author', 'stats']
-      if (Config.douyin.videoInfoMode === 'text') {
-        // `cover` 只在视频分支赋值，图集/合辑/文章各自取封面
-        const coverImageUrl = ctx.isArticle
-          ? firstUrl(aweme.video?.origin_cover)
-          : ctx.isVideo
-            ? ctx.cover
-            : firstUrl(at(aweme.images))
-        const processedCover = await processImageUrl(coverImageUrl, aweme.desc || ctx.g_title || '抖音作品封面', 0, {
-          Referer: 'https://www.douyin.com/',
-          Cookie: Config.cookies.douyin || ''
-        })
-        const contentMap = {
-          cover: segment.image(processedCover),
-          title: `\n标题：${aweme.desc || ctx.g_title}\n`,
-          author: `\n作者：${aweme.author?.nickname || '无法获取'}\n`,
-          stats: formatVideoStats(statistics)
+    ? {
+      prepareTimeoutMs: 60000,
+      prepare: async (signal): Promise<PreparedMediaTask> => {
+        const tempFiles: string[] = []
+        let transferred = false
+        const dispose = async (): Promise<void> => {
+          for (const filepath of tempFiles) await Common.removeFile(filepath, true)
         }
-        const replyContent = []
-        for (const item of Object.keys(contentMap) as Array<keyof typeof contentMap>) {
-          if (displayContent.includes(item) && contentMap[item]) replyContent.push(contentMap[item])
-        }
-        if (replyContent.length) await io.send(replyContent)
-      } else {
-        let userProfile: DouyinUser | undefined
         try {
-          // 失败就画缺粉丝数的信息图，不值得发码等 110 秒、占验证单飞位
-          const userProfileData = narrowApiResponse<UserInfoResponse>(await runWithRiskChallengeHandler(undefined, () => io.amagi.douyin.fetchUserProfile({
-            sec_uid: aweme.author.sec_uid ?? ''
-          }, buildAmagiRequestConfig())), '用户主页数据')
-          userProfile = userProfileData.data.user
-        } catch (error) {
-          kkkLogger.warn('[抖音] 获取作者主页信息失败，继续渲染视频信息图', error)
+          const aweme = ctx.VideoData.data.aweme_detail
+          const statistics = aweme.statistics || {}
+          const displayContent: string[] = Config.douyin.displayContent || ['cover', 'title', 'author', 'stats']
+          if (Config.douyin.videoInfoMode === 'text') {
+            // `cover` 只在视频分支赋值，图集/合辑/文章各自取封面
+            const coverImageUrl = ctx.isArticle
+              ? firstUrl(aweme.video?.origin_cover)
+              : ctx.isVideo
+                ? ctx.cover
+                : firstUrl(at(aweme.images))
+            const processedCover = await processImageUrl(coverImageUrl, aweme.desc || ctx.g_title || '抖音作品封面', 0, {
+              Referer: 'https://www.douyin.com/',
+              Cookie: Config.cookies.douyin || ''
+            }, {
+              signal,
+              onTempFile: filepath => {
+                if (resolveEffectiveRemoveCache()) tempFiles.push(filepath)
+              }
+            })
+            signal.throwIfAborted()
+            const contentMap = {
+              cover: segment.image(processedCover),
+              title: `\n标题：${aweme.desc || ctx.g_title}\n`,
+              author: `\n作者：${aweme.author?.nickname || '无法获取'}\n`,
+              stats: formatVideoStats(statistics)
+            }
+            const replyContent: Array<string | typeof contentMap.cover> = []
+            for (const item of Object.keys(contentMap) as Array<keyof typeof contentMap>) {
+              if (displayContent.includes(item) && contentMap[item]) replyContent.push(contentMap[item])
+            }
+            transferred = true
+            return {
+              dispose,
+              send: async (sendSignal, deadlineAt) => {
+                if (replyContent.length) await io.sendMedia('poster', sendSignal, replyContent, deadlineAt)
+              }
+            }
+          } else {
+            let userProfile: DouyinUser | undefined
+            try {
+              // 失败就画缺粉丝数的信息图，不值得发码等 110 秒、占验证单飞位
+              const userProfileData = narrowApiResponse<UserInfoResponse>(await runWithRiskChallengeHandler(undefined, () => io.amagi.douyin.fetchUserProfile({
+                sec_uid: aweme.author.sec_uid ?? ''
+              }, buildAmagiRequestConfig())), '用户主页数据')
+              userProfile = userProfileData.data.user
+            } catch (error) {
+              kkkLogger.warn('[抖音] 获取作者主页信息失败，继续渲染视频信息图', error)
+            }
+            signal.throwIfAborted()
+            const shareLink = await workShortUrl(ctx)
+            signal.throwIfAborted()
+            const workInfoImg = await renderWorkImage({
+              // 按模板契约把 .data.user 包回 user_info 的整条响应形状，render.ts 才读得到高清头像和粉丝数
+              Detail_Data: userProfile ? { ...aweme, user_info: { data: { user: userProfile } } } : aweme,
+              create_time: aweme.create_time,
+              // 页脚二维码：视频从选中那一路的 play_addr 拼（顶层默认档 + ratio=1080p 会让扫码拿到另一条流）；非视频用规范短链
+              shareLink,
+              dynamicTypeLabel: ctx.isArticle ? '文章作品' : ctx.isVideo ? '视频作品' : io.flags.is_slides ? '合辑作品' : '图文作品',
+              // 关了 autoResolution 时没有「选中」这回事，selectedVideo 留 undefined，卡片就不印清晰度
+              videoSource: ctx.selectedVideo
+            })
+            signal.throwIfAborted()
+            transferred = true
+            return {
+              dispose,
+              send: async (sendSignal, deadlineAt) => {
+                if (workInfoImg.length) await io.sendMedia('poster', sendSignal, workInfoImg, deadlineAt)
+              }
+            }
+          }
+        } finally {
+          if (!transferred) await dispose()
         }
-        const workInfoImg = await renderWorkImage({
-          // 按模板契约把 .data.user 包回 user_info 的整条响应形状，render.ts 才读得到高清头像和粉丝数
-          Detail_Data: userProfile ? { ...aweme, user_info: { data: { user: userProfile } } } : aweme,
-          create_time: aweme.create_time,
-          // 页脚二维码：视频从选中那一路的 play_addr 拼（顶层默认档 + ratio=1080p 会让扫码拿到另一条流）；非视频用规范短链
-          shareLink: await workShortUrl(ctx),
-          dynamicTypeLabel: ctx.isArticle ? '文章作品' : ctx.isVideo ? '视频作品' : io.flags.is_slides ? '合辑作品' : '图文作品',
-          // 关了 autoResolution 时没有「选中」这回事，selectedVideo 留 undefined，卡片就不印清晰度
-          videoSource: ctx.selectedVideo
-        })
-        if (workInfoImg.length) await io.send(workInfoImg)
       }
     }
     : undefined
@@ -509,7 +614,7 @@ const buildVideoTask = (
   // g_video_url 空只有一种来路：上面那层 try/catch 兜住了视频源挑选失败。没地址可下就别启动这条支线，让封面和评论安静发完
   ctx.isVideo && Boolean(ctx.g_video_url) && hasDouyinContent('video', 'video')
     ? async (signal: AbortSignal): Promise<void> => {
-      // 取弹幕（最长等 110 秒）与下载也在吃这 180 秒，截止线只能从支线起点算
+      // 独立调用没有视频预算上下文时，仍保留原来的处理截止。
       const burnDeadlineMs = Date.now() + PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS - BURN_UPLOAD_RESERVE_MS
       // 媒体度量只记一次，原视频与烧弹幕发的是同一条；video.duration 是毫秒
       reportMedia({ kind: 'video', durationMs: fromMilliseconds(ctx.video?.duration) })
@@ -571,7 +676,7 @@ const buildVideoTask = (
           }
         }
         try {
-          const videoFile = await downloadFile(ctx.g_video_url, {
+          const videoFile = await withVideoWait(() => downloadFile(ctx.g_video_url, {
             title: `Douyin_V_tmp_${Date.now()}_${randomUUID()}.mp4`,
             headers: {
               ...baseHeaders,
@@ -581,11 +686,12 @@ const buildVideoTask = (
             resource: `douyin:${data.aweme_id}:video`,
             probeCdn,
             signal
-          })
+          }))
           downloadedVideoPath = videoFile.filepath
           if (downloadedVideoPath) {
             resultPath = join(Common.tempDri.video, `Douyin_Danmaku_${Date.now()}_${randomUUID()}.mp4`)
             const emojiList = await ctx.getEmojiList()
+            const remainingMs = getVideoBudgetRemainingMs()
             const burnSucceeded = await burnDouyinDanmaku(downloadedVideoPath, danmakuList, resultPath, {
               danmakuArea: Config.douyin.danmakuArea,
               verticalMode: Config.douyin.verticalMode,
@@ -593,7 +699,7 @@ const buildVideoTask = (
               danmakuFontSize: Config.douyin.danmakuFontSize,
               danmakuOpacity: Config.douyin.danmakuOpacity,
               emojiList,
-              deadlineMs: burnDeadlineMs,
+              deadlineMs: remainingMs === undefined ? burnDeadlineMs : Date.now() + remainingMs - BURN_UPLOAD_RESERVE_MS,
               signal,
               onBudgetStop
             })
@@ -649,23 +755,27 @@ const buildCommentTask = (
   data: DouyinConstructorData,
   ctx: DouyinOneWorkContext,
   io: DouyinOneWorkIo
-): (() => Promise<void>) | undefined => {
+): ((signal: AbortSignal, deadlineAt: number) => Promise<void>) | undefined => {
   // 闸门与取数共用这一次读取；0 必须在这里挡掉，端点的 `int().min(1)` 会把它打成 PARAM_INVALID
   const commentLimit = douyinCommentLimit()
   return hasDouyinContent('comment', 'comment') && commentLimit > 0
-    ? async (): Promise<void> => {
+    ? async (signal, deadlineAt): Promise<void> => {
       // 取数留在闭包里：评论接口挂掉只记一条支线错误，视频照发；排在表情表之前省掉一次没用的请求
       const CommentsData = narrowApiResponse<CommentsPayload>(await io.amagi.douyin.fetchWorkComments({
         aweme_id: data.aweme_id ?? '',
         // 面板写的是新键 numcomment，helper 统一「新键优先、旧键 numcomments 兜底」
         number: commentLimit
       }, buildAmagiRequestConfig()), '评论数据')
+      if (signal.aborted) return
       const list = await ctx.getEmojiList()
       const commentsResult = await douyinComments(CommentsData, list)
       if (!commentsResult.CommentsData.length) {
-        await io.send('这个作品没有评论 ~')
-      } else {
-        const aweme = ctx.VideoData.data.aweme_detail
+        await io.sendMedia('comment', signal, '这个作品没有评论 ~')
+        return
+      }
+      if (signal.aborted) return
+      const aweme = ctx.VideoData.data.aweme_detail
+      const sendPoster = async (): Promise<void> => {
         // 「大家都在搜」：只取评论区顶部那一组，其余场景（搜索页等）不是这张图要的
         const suggest: string[] = []
         for (const item of aweme.suggest_words?.suggest_words ?? []) {
@@ -675,6 +785,8 @@ const buildCommentTask = (
           }
         }
 
+        const shareUrl = await workShortUrl(ctx)
+        if (signal.aborted) return
         const img = await Render('douyin/comment',
           {
             Type: ctx.isArticle ? '文章' : ctx.isVideo ? '视频' : io.flags.is_slides ? '合辑' : '图集',
@@ -684,7 +796,7 @@ const buildCommentTask = (
               ? aweme.statistics.comment_count ?? 0
               : commentsResult.CommentsData.length,
             // 判型不能用 is_mp4：`modal_id=` 链接在 getid 里被硬编码成 true，图集照它去读 video.play_addr 会抛
-            share_url: await workShortUrl(ctx),
+            share_url: shareUrl,
             VideoSize: ctx.mp4size,
             VideoFPS: ctx.FPS,
             ImageLength: ctx.imagenum,
@@ -705,8 +817,17 @@ const buildCommentTask = (
             CreateTime: aweme.create_time
           }
         )
+        await io.sendMedia('comment', signal, img)
+      }
 
-        if (Config.douyin.commentImageCollection && commentsResult.image_url.length > 0) {
+      const errors: unknown[] = []
+      const recordFailure = (action: string, error: unknown): void => {
+        errors.push(error)
+        kkkLogger.error(`[抖音] ${action}失败`, error)
+      }
+      const actions = [sendPoster().catch(error => recordFailure('评论海报', error))]
+      if (Config.douyin.commentImageCollection && commentsResult.image_url.length > 0) {
+        const sendCollection = async (): Promise<void> => {
           const imageMessages = await Promise.all(
             commentsResult.image_url.map(async (url, index) =>
               segment.image(await processImageUrl(url, aweme.desc || ctx.g_title || '抖音评论图片', index, {
@@ -715,10 +836,16 @@ const buildCommentTask = (
               }))
             )
           )
-          await io.send(await common.makeForwardMsg(io.e, imageMessages, '评论图片收集'))
+          if (signal.aborted) return
+          await sendWorkForward(io, 'comment', imageMessages, '评论图片收集', '评论图片收集', `查看${imageMessages.length}张图片`, '抖音评论解析结果', signal, deadlineAt)
         }
+        actions.push(sendCollection().catch(error => recordFailure('评论图片收集', error)))
+      }
 
-        await io.send(img)
+      await Promise.all(actions)
+      if (!io.confirmed.comment && errors.length) {
+        if (errors.length === 1) throw errors[0]
+        throw new AggregateError(errors, '评论海报与图片收集均失败')
       }
     }
     : undefined
@@ -745,23 +872,33 @@ export const runDouyinOneWork = async (
   const mediaResult = await runMediaTasks({
     poster: sendVideoInfo,
     video: sendVideo,
-    image: sendWorkImageBranch,
-    comment: sendComment
+    image: sendWorkImageBranch.image,
+    comment: sendComment,
+    audio: sendWorkImageBranch.audio
   }, {
+    context: io.context,
     // 图文支线按图数放宽（下载 + ffmpeg 逐张转码，线性于图数）；视频支线 180s：三次低速判定后末次尝试约剩 95s，低于地板速的线路只够下「线速 × 95s」以内的文件，超预算会中止下载
     taskTimeoutMs: {
       image: livePhotoBatchTimeoutMs(ctx.imagenum),
       video: PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS
     },
     onTaskFailure: ({ task, error }) => {
-      const taskLabel = MEDIA_TASK_LABELS[task]
-      kkkLogger.error(`[抖音] ${taskLabel}任务失败`, error)
+      kkkLogger.error(`[抖音] ${MEDIA_TASK_LABELS[task]}任务失败`, error)
     }
+  }).catch((error: unknown) => {
+    if (Object.values(io.confirmed).some(Boolean) && error instanceof AggregateError && error.message === 'All enabled media tasks failed') return undefined
+    throw error
   })
 
   // 视频支线不经 send()：downloadVideo / uploadFile 不抛只返回 false，fulfilled 不等于已发出
   if (ctx.videoSent) io.countOutput()
-  if (io.readOutputCount() === 0 && mediaResult.succeeded.includes('video')) {
+  // 图集与语音都没发出且其中一路抛错时，保留原组合支线的失败合同。
+  if (io.readOutputCount() === 0 &&
+    mediaResult?.failures.some(failure => failure.task === 'image' || failure.task === 'audio') &&
+    mediaResult.succeeded.every(task => task === 'image' || task === 'audio')) {
+    throw new AggregateError(mediaResult.failures.map(failure => failure.error), 'All enabled media tasks failed')
+  }
+  if (io.readOutputCount() === 0 && mediaResult?.succeeded.includes('video')) {
     return parseUnresolved(`抖音 one_work 视频支线返回 false，视频未发出（限制提示或上传错误已由 downloadVideo/uploadFile 自行回复或记日志），aweme_id=${data.aweme_id ?? ''}`)
   }
   return io.finish()

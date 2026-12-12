@@ -10,6 +10,7 @@ import { GlobalStatistics } from '../../ktr/template/statistics/global/component
 import { statisticsGlobalBasic, statisticsGlobalLongText } from '../../ktr/template/statistics/global/mock'
 import type { PosterContext } from '../../ktr/template/types/ctx'
 import { buildDitherAvatar } from '../../src/module/utils/render/dither-avatar'
+import { aggregateGlobal } from '../../src/module/utils/statistics/statistics-aggregate'
 
 /**
  * 统计海报的整树 SSR 冒烟护栏。
@@ -60,6 +61,7 @@ beforeEach(() => {
 afterEach(() => {
   consoleError.mockRestore()
   consoleWarn.mockRestore()
+  vi.useRealTimers()
 })
 
 /** ECharts 缺注册时的告警文案，命中即视为失败 */
@@ -111,6 +113,15 @@ describe('群统计海报', () => {
     expect(html).toContain(avatar)
   })
 
+  it('群页眉使用对应群的 dither 头像，而不是用成员图代替', async () => {
+    const avatar = buildDitherAvatar('guild-A')
+    const html = await render({ ...groupFull, groupId: 'guild-A', groupAvatar: avatar })
+    const headerAvatar = html.match(/<img\b[^>]*\balt="群头像"[^>]*>/)?.[0]
+
+    expect(headerAvatar).toBeDefined()
+    expect(headerAvatar).toContain(`src="${escapeAttribute(avatar)}"`)
+  })
+
   it('媒体统计区块按 mediaMetrics 在不在决定渲不渲染', async () => {
     // 上游没有这张卡，同步上游时最容易被整块抹掉，用两份 mock 的差异钉住
     expect(await render(groupFull)).toContain('媒体统计')
@@ -121,8 +132,7 @@ describe('群统计海报', () => {
 /**
  * 老库刚升级的全局形态：累计表在，按天 / 按形态 / 按耗时的维度一条都没攒到。
  *
- * 不做成 mock 的第四个导出：开发面板要的是「长得像真数据」的场景，
- * 而这里要的是把每一道空值闸门都关上，两者的取值方向相反。
+ * 只覆盖旧累计表仍有数据、其余维度为空的兼容场景，不能代替真实空聚合。
  */
 const globalFresh: GlobalStatisticsData = {
   ...statisticsGlobalBasic,
@@ -143,6 +153,69 @@ const globalFresh: GlobalStatisticsData = {
 }
 
 describe('全局统计海报', () => {
+  it.each([
+    ['常规体量', statisticsGlobalBasic],
+    ['大号数据 + 超长文本', statisticsGlobalLongText]
+  ])('%s：主趋势显示固定群口径说明，不显示旧回填说明', async (_name, data) => {
+    const html = await renderGlobal(data)
+
+    expect(data.trendCompleteFrom).toBeUndefined()
+    expect(html).toContain('仅统计已记录的群解析；无记录日期按 0 显示，不代表当天没有使用或记录完整。')
+    expect(html).not.toContain('旧版回填数据')
+    expect(echartsComplaints()).toEqual([])
+  })
+
+  it('真实空聚合仍显示趋势空态和固定群口径说明', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-15T12:00:00Z'))
+    const aggregated = aggregateGlobal({
+      allStats: [],
+      historyData: [],
+      firstSeen: [],
+      workTypeRows: [],
+      metricRows: []
+    })
+    const data: GlobalStatisticsData = {
+      ...aggregated,
+      generatedAt: '2026-03-15 12:00',
+      topGroups: []
+    }
+
+    expect(aggregated.topGroupRows).toEqual([])
+    expect(data).toMatchObject({
+      totalGroups: 0,
+      totalUsers: 0,
+      totalParses: 0,
+      activePlatforms: 0,
+      platformData: [],
+      dailyAverage: 0,
+      workTypes: [],
+      metrics: []
+    })
+    expect(data.trend).toHaveLength(30)
+    expect(data.trend[0]).toEqual({ date: '2026-02-14', count: 0 })
+    expect(data.trend[29]).toEqual({ date: '2026-03-15', count: 0 })
+    expect(data.trend.map((point) => point.count)).toEqual(Array(30).fill(0))
+    expect(data.trendCompleteFrom).toBeUndefined()
+    expect(data.mediaMetrics).toBeUndefined()
+
+    const html = await renderGlobal(data)
+
+    expect(html).toContain('暂无趋势数据')
+    expect(html).toContain('仅统计已记录的群解析；无记录日期按 0 显示，不代表当天没有使用或记录完整。')
+    expect(html).not.toContain('旧版回填数据')
+    expect(html).not.toContain('媒体统计')
+    expect(echartsComplaints()).toEqual([])
+  })
+
+  it('旧调用方传完整起点时仍保留回填分段说明', async () => {
+    const html = await renderGlobal({ ...statisticsGlobalBasic, trendCompleteFrom: '2026-09-07' })
+
+    expect(html).toContain('旧版回填数据')
+    expect(html).toContain('仅统计已记录的群解析；无记录日期按 0 显示，不代表当天没有使用或记录完整。')
+    expect(echartsComplaints()).toEqual([])
+  })
+
   it.each([
     // 十一张图：平台分布 / 解析趋势 / 平台趋势 / 内容形态 / 解析耗时 / 群规模 / 群组增长 / 用户活跃度 / 群组活跃度 / 周内分布 / 群沉默分布
     ['常规体量', statisticsGlobalBasic, 11],

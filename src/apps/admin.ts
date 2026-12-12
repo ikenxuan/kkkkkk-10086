@@ -1,46 +1,11 @@
-import { Config, Common, Render } from '@/module/utils/index'
+import { Config, Render } from '@/module/utils/index'
 import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX, SETTING_FALLBACK_REGEX } from '@/module/settings/command'
-import type { PluginTask } from 'trss-yunzai'
+import { validateCustomForwardAuthor } from '@/module/utils/config/app-config'
 import type { ConfigReader } from '@/module/settings/command'
 import type { CommandEvent } from '@/types/message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { sweepDirectory } from '@/module/utils/media/cache-sweep'
-import { resolveImageSendMode } from '@/module/utils/media/image-helper'
-import { sweepStaleRenderDirs } from '@/module/utils/react-template/registry'
-import { DEFAULT_DANMAKU_TEMP_DIR } from '@/module/platform/douyin/parse/danmaku-ass'
 
 const readConfig: ConfigReader = file => Config[file]
-
-const MINUTE = 60 * 1000
-
-/**
- * 清 video、danmaku（可选 images）里超龄的文件和 ktr 渲染残留，最后打一条汇总日志。
- *
- * 有失败时汇总打 warn：默认日志级别看不到 debug，手动命令回复里的「详见日志」要能在 warn 里找到东西。
- * @param olderThanMs video、danmaku、images 的保留窗口，mtime 落在窗口内的文件留着
- * @param includeImages 是否连 images 一起清；手动命令不清，`removeCache` 关闭时那里存着抖音图集归档
- * @returns 三类目录相加的删除数、跳过数、失败数（ktr 一个目录算 1 个）
- */
-const sweepCacheDirs = async (olderThanMs: number, includeImages: boolean): Promise<{ removed: number, skipped: number, failed: number }> => {
-  const dirs = [Common.tempDri.video, ...includeImages ? [Common.tempDri.images] : [], DEFAULT_DANMAKU_TEMP_DIR]
-  const results = []
-  for (const dir of dirs) results.push(await sweepDirectory(dir, { olderThanMs }))
-  results.push({ skipped: 0, ...await sweepStaleRenderDirs(60 * MINUTE) })
-
-  const total = { removed: 0, skipped: 0, failed: 0 }
-  for (const result of results) {
-    total.removed += result.removed
-    total.skipped += result.skipped
-    total.failed += result.failed
-  }
-  const firstFailure = results.find(result => result.firstFailure)?.firstFailure
-  if (firstFailure) {
-    kkkLogger.warn(`[缓存清理] 删除 ${total.removed} 项，${total.failed} 项删除失败，第一个失败：${firstFailure.code} ${firstFailure.path}`)
-  } else {
-    kkkLogger.debug(`[缓存清理] 删除 ${total.removed} 项，跳过 ${total.skipped} 个仍在保留期内的文件`)
-  }
-  return total
-}
 
 export class kkkAdmin extends plugin<'message'> {
   constructor () {
@@ -77,16 +42,7 @@ export class kkkAdmin extends plugin<'message'> {
       ]
     })
 
-    const task: PluginTask[] = []
-    this.task = task
-    if (Config.app.removeCache) {
-      task.push({
-        cron: '0 */30 * * * *',
-        name: '[kkkkkk-10086] 视频缓存自动删除',
-        fnc: async () => { await sweepCacheDirs(120 * MINUTE, resolveImageSendMode() !== 'url') },
-        log: false
-      })
-    }
+    this.task = []
   }
 
   /**
@@ -94,7 +50,7 @@ export class kkkAdmin extends plugin<'message'> {
    *
    * 撤过副作用后入口加载失败，旧服务不能回滚，需提示重启 Bot。
    * 命令表回滚会混用旧命令表和新版服务，必须单独说明，不能沿用重载成功的前缀。
-   * 命令表重建成功时不提示重启；未重建时说明新增或改名的命令仍需重启才生效。
+   * 命令表重建成功也提示重启释放累计模块；未重建时说明新增或改名的命令仍需重启才生效。
    * @param e 触发命令的事件
    * @returns 模块代次切换成功时为 true
    */
@@ -104,13 +60,13 @@ export class kkkAdmin extends plugin<'message'> {
 
     if (!result.ok) {
       await e.reply!(result.tornDown
-        ? `重载失败，部分服务已停止，请重启 Bot（${result.reason ?? '未知原因'}）`
+        ? `重载失败，部分服务已停止，请重启 Bot（${result.reason ?? '未知原因'}）（第 ${result.generation} 代）`
         : `重载失败：${result.reason ?? '未知原因'}`)
       return false
     }
 
     if (result.host?.status === 'rolledBack') {
-      await e.reply!(`重载失败，命令表回滚到旧版本，与新版服务混用，请重启 Bot（${result.host.reason ?? '未知原因'}）`)
+      await e.reply!(`重载失败，命令表回滚到旧版本，与新版服务混用，请重启 Bot（${result.host.reason ?? '未知原因'}）（第 ${result.generation} 代）`)
       return true
     }
 
@@ -120,7 +76,7 @@ export class kkkAdmin extends plugin<'message'> {
         case 'reloaded':
           return result.host.swapped
             ? `命令处理已换到新代（${result.host.registered} 个 app）；定时任务仍是旧代，改了推送相关的代码要重启 Bot`
-            : `命令表已重建（${result.host.registered} 个 app），新增或改名的命令已生效`
+            : `命令表已重建（${result.host.registered} 个 app），新增或改名的命令已生效；重载会累计加载模块，建议重启 Bot 释放内存`
         case 'failed':
           return result.host.hostUntouched
             ? `命令处理没换到新代（${result.host.reason ?? '未知原因'}），仍按旧命令表工作，与新版服务混用，请重启 Bot`
@@ -138,26 +94,28 @@ export class kkkAdmin extends plugin<'message'> {
   }
 
   /**
-   * `#kkk删除缓存`：清 video、danmaku 与 ktr 残留，跳过 10 分钟内改过的文件（可能正在下载或上传）。
+   * `#kkk删除缓存`：统一清扫受管缓存工作区与旧弹幕、旧 HTML 渲染残留（旧弹幕跳过 10 分钟内仍在使用的文件）。
    *
-   * 不清 images：`removeCache` 关闭时抖音图集与 BGM 长期存在那里。处理结果一律回复，返回 false 会交给后面的插件、用户什么都看不到。
+   * 处理结果一律回复，返回 false 会交给后面的插件、用户什么都看不到。
    * @param e 触发命令的事件
    * @returns 恒为 true
    */
   async deltemp (e: CommandEvent): Promise<boolean> {
     try {
-      const { removed, skipped, failed } = await sweepCacheDirs(10 * MINUTE, false)
-      kkkLogger.warn(Common.tempDri.video + '所有文件已删除')
-      if (removed + skipped + failed === 0) {
+      const { runProductionCacheSweep } = await import('@/module/utils/cache/runtime')
+      const { managed, legacy } = await runProductionCacheSweep('manual')
+      if (managed.deleted === 0 && managed.failed === 0 && !managed.more && legacy.removed === 0 && legacy.skipped === 0 && legacy.failed === 0) {
         await e.reply!('没有需要删除的缓存文件')
         return true
       }
-      const skippedNote = skipped > 0 ? `，跳过 ${skipped} 个 10 分钟内仍在使用的文件` : ''
-      const failedNote = failed > 0 ? `，${failed} 个删除失败（详见日志）` : ''
-      await e.reply!(`已删除 ${removed} 个缓存文件${skippedNote}${failedNote}`)
+      const totalFailed = managed.failed + legacy.failed
+      const moreNote = managed.more ? '（仍有待续扫受管项）' : ''
+      const skippedNote = legacy.skipped > 0 ? `，跳过 ${legacy.skipped} 个 10 分钟内仍在使用的文件` : ''
+      const failedNote = totalFailed > 0 ? `，${totalFailed} 项清理失败（详见日志）` : ''
+      await e.reply!(`已清理受管缓存工作区 ${managed.deleted} 个、旧缓存 ${legacy.removed} 项${moreNote}${skippedNote}${failedNote}`)
     } catch (err: unknown) {
       kkkLogger.error('删除文件时出错:', err)
-      await e.reply!('删除缓存时出错，详见日志')
+      await e.reply!('缓存清理失败，请查看后台日志')
     }
     return true
   }
@@ -181,6 +139,13 @@ export class kkkAdmin extends plugin<'message'> {
     }
 
     const { item, value, display } = command
+    if (item.file === 'app' && item.key === 'forwardAuthorMode' && value === 'custom') {
+      const author = validateCustomForwardAuthor(Config.app)
+      if ('error' in author) {
+        await e.reply!(`${author.error}。请在「锅巴 → 基础配置 → 转发节点署名」填写账号和昵称，或在 app.yaml 中填写 forwardAuthorAccount 和 forwardAuthorNickname。`)
+        return true
+      }
+    }
     // videoSendMode 走 ModifyPro('app')：那里会同步写 sendbase64（上传侧按两者取或），不在这边另写一份联动
     const written = item.file === 'upload' && item.key === 'videoSendMode'
       ? Config.ModifyPro('app', { videoSendMode: value })

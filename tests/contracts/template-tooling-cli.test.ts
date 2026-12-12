@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { syncTemplateRegistry } from '../../scripts/react-template/registry-generator'
 
 interface PackageJson {
   scripts?: Record<string, string>
@@ -11,8 +11,8 @@ interface PackageJson {
 }
 
 const repositoryRoot = resolve(import.meta.dirname, '..', '..')
-const registryCli = join(repositoryRoot, 'scripts', 'react-template', 'registry-cli.ts')
 const cleanerCli = join(repositoryRoot, 'scripts', 'react-template', 'build-cleaner-cli.ts')
+const tsxCli = createRequire(import.meta.url).resolve('tsx/cli')
 const packageJson = JSON.parse(
   readFileSync(join(repositoryRoot, 'package.json'), 'utf8')
 ) as PackageJson
@@ -32,7 +32,7 @@ const writeTemplateEntry = (root: string, route: string): void => {
 
 const runCli = (script: string, args: string[] = []) => spawnSync(
   process.execPath,
-  ['--experimental-strip-types', script, ...args],
+  [tsxCli, script, ...args],
   { cwd: repositoryRoot, encoding: 'utf8' }
 )
 
@@ -43,19 +43,16 @@ afterEach(() => {
 })
 
 describe('template tooling CLI contract', () => {
-  it('runs every TypeScript-backed template tool through Node 22 type stripping', () => {
-    expect(packageJson.scripts?.['template:sync']).toBe(
-      'node --experimental-strip-types scripts/react-template/registry-cli.ts'
+  it('通过 tsx 运行四个 TypeScript 脚本入口', () => {
+    expect(packageJson.scripts?.['template:clean']).toBe(
+      'pnpm exec tsx scripts/react-template/build-cleaner-cli.ts'
     )
-    expect(packageJson.scripts?.['template:check']).toBe(
-      'node --experimental-strip-types scripts/react-template/registry-cli.ts --check'
-    )
-    expect(packageJson.scripts?.['clean:template']).toBe(
-      'node --experimental-strip-types scripts/react-template/build-cleaner-cli.ts'
-    )
-    // scripts/ 必须留在 lint / fix 的路径列表里：本仓判门禁覆盖面只认这份列表，漏了就是静默脱靶。
-    expect(packageJson.scripts?.lint).toContain(' scripts ')
-    expect(packageJson.scripts?.fix).toContain(' scripts ')
+    expect(packageJson.scripts?.['template:build']).toBe('pnpm exec tsx scripts/template-build.ts')
+    expect(packageJson.scripts?.['audit:runtime-deps']).toBe('pnpm exec tsx scripts/audit-runtime-deps.ts')
+    expect(packageJson.scripts?.['gen:emoji']).toBe('pnpm exec tsx scripts/gen-emoji-assets.ts')
+    // scripts/ 必须留在 lint:es / lint:ox 的路径列表里：本仓判门禁覆盖面只认这份列表，漏了就是静默脱靶。
+    expect(packageJson.scripts?.['lint:es']).toContain(' scripts ')
+    expect(packageJson.scripts?.['lint:ox']).toContain(' scripts ')
     expect(existsSync(join(repositoryRoot, 'scripts', 'generate-template-registry.mjs'))).toBe(false)
     expect(existsSync(join(repositoryRoot, 'scripts', 'clean-template-build.mjs'))).toBe(false)
   })
@@ -65,30 +62,9 @@ describe('template tooling CLI contract', () => {
     expect(existsSync(join(repositoryRoot, 'resources', 'react-template', 'bridge.html'))).toBe(false)
   })
 
-  it('checks the explicitly selected root and reports its generated file', () => {
-    const root = createTemporaryRoot()
-    writeTemplateEntry(root, 'section/card')
-    const synced = syncTemplateRegistry(root)
-
-    const current = runCli(registryCli, ['--check', '--root', root])
-
-    expect(current.status).toBe(0)
-    expect(current.stdout).toContain(synced.outputFile)
-
-    writeFileSync(synced.outputFile, 'stale\n', 'utf8')
-    const stale = runCli(registryCli, ['--check', '--root', root])
-
-    expect(stale.status).toBe(1)
-    expect(stale.stderr).toContain(synced.outputFile)
-    expect(readFileSync(synced.outputFile, 'utf8')).toBe('stale\n')
-  })
-
   it('rejects a missing root argument instead of silently using the repository', () => {
-    const registry = runCli(registryCli, ['--check', '--root'])
     const cleaner = runCli(cleanerCli, ['--root'])
 
-    expect(registry.status).not.toBe(0)
-    expect(registry.stderr).toContain('--root 需要一个目录参数')
     expect(cleaner.status).not.toBe(0)
     expect(cleaner.stderr).toContain('--root 需要一个目录参数')
   })
@@ -97,9 +73,9 @@ describe('template tooling CLI contract', () => {
     const root = createTemporaryRoot()
     writeTemplateEntry(root, 'section/card')
 
-    const optionAsValue = runCli(registryCli, ['--root', '--check'])
+    const optionAsValue = runCli(cleanerCli, ['--root', '--check'])
     const unknown = runCli(cleanerCli, ['--root', root, '--unknown'])
-    const duplicate = runCli(registryCli, ['--root', root, '--root', root])
+    const duplicate = runCli(cleanerCli, ['--root', root, '--root', root])
 
     expect(optionAsValue.status).not.toBe(0)
     expect(optionAsValue.stderr).toContain('--root 需要一个目录参数')

@@ -243,7 +243,7 @@ const syncAmagiProxyDefaults = (): void => {
   if (amagiAxiosUnavailable) return
 
   try {
-    const amagiAxios = require('@ikenxuan/amagi/axios') as { defaults: Record<string, unknown> }
+    const amagiAxios = require('@ikenxuan/amagi/axios') as (typeof import('@ikenxuan/amagi/axios'))['default']
     amagiAxios.defaults.proxy = buildAmagiRequestConfig().proxy
   } catch (error) {
     amagiAxiosUnavailable = true
@@ -253,7 +253,7 @@ const syncAmagiProxyDefaults = (): void => {
 
 /** amagi 的 package exports 在 Vite 下解析失败，走 CommonJS 兜底 */
 const loadAmagiModule = (): AmagiModule => {
-  amagiModule ??= require('@ikenxuan/amagi') as AmagiModule
+  amagiModule ??= require('@ikenxuan/amagi') as typeof import('@ikenxuan/amagi')
   syncAmagiProxyDefaults()
   return amagiModule
 }
@@ -261,35 +261,9 @@ const loadAmagiModule = (): AmagiModule => {
 /**
  * 三个枚举都按成员名读，而 `require(...) as ...` 是断言不是校验：上游改名后运行时拿到 `undefined`，
  * 对应类型的动态从推送里静默消失，拦它的是 `tests/contracts/amagi-enums.test.ts`。
- * 成员逐个列出而不只写索引签名：`noUncheckedIndexedAccess` 下索引签名会让每个比较点都是 `string | undefined`。
+ * 成员从包的公开类型派生，编译期检查名字与签名；独立真包基线仍校验运行时导出。
  */
-export interface AmagiEnumRuntime {
-  bilibiliApiUrls: {
-    getBangumiStream: (params: { cid: number, ep_id: string }) => string
-  }
-  DynamicType: {
-    AV: string
-    DRAW: string
-    WORD: string
-    LIVE_RCMD: string
-    FORWARD: string
-    ARTICLE: string
-    [key: string]: string
-  }
-  MajorType: {
-    DRAW: string
-    OPUS: string
-    LIVE_RCMD: string
-    [key: string]: string
-  }
-  AdditionalType: {
-    COMMON: string
-    RESERVE: string
-    UGC: string
-    VOTE: string
-    [key: string]: string
-  }
-}
+export type AmagiEnumRuntime = Pick<typeof import('@ikenxuan/amagi'), 'bilibiliApiUrls' | 'DynamicType' | 'MajorType' | 'AdditionalType'>
 
 /**
  * Vite / vitest 下直接 require 会命中 `development` 条件抛错，于是从稳定导出的 `axios` 子路径反推 CJS 产物。
@@ -297,10 +271,10 @@ export interface AmagiEnumRuntime {
  */
 export const loadAmagiEnums = (): AmagiEnumRuntime => {
   try {
-    return require('@ikenxuan/amagi') as AmagiEnumRuntime
+    return require('@ikenxuan/amagi') as typeof import('@ikenxuan/amagi')
   } catch {
     const axiosEntry = require.resolve('@ikenxuan/amagi/axios')
-    return require(resolve(axiosEntry, '../../default/index.cjs')) as AmagiEnumRuntime
+    return require(resolve(axiosEntry, '../../default/index.cjs')) as typeof import('@ikenxuan/amagi')
   }
 }
 

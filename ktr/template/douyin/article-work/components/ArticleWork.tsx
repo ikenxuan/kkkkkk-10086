@@ -24,8 +24,61 @@ const getArticleImageUrl = (image?: DouyinArticleWorkData['images'][number]): st
 const preprocessMarkdown = (markdown: string): string =>
   markdown.replace(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+width=\d+)?(?:\s+height=\d+)?\)/g, '![$1]($2)')
 
+interface MarkdownTree {
+  type: string
+  value?: string
+  tagName?: string
+  properties?: Record<string, unknown>
+  children?: MarkdownTree[]
+}
+
+const rehypeArticleLineBreaks = () => (tree: MarkdownTree) => {
+  let isolatedTag: string | undefined
+
+  const visit = (node: MarkdownTree) => {
+    if (!node.children) return
+
+    node.children = node.children.flatMap((child): MarkdownTree[] => {
+      if (child.type !== 'raw' || !child.value) {
+        visit(child)
+        return [child]
+      }
+
+      const tags = /<!--[\s\S]*?(?:-->|$)|<(?:[^<>"']|"[^"]*"|'[^']*')*>/gi
+      const children: MarkdownTree[] = []
+      let offset = 0
+
+      for (const match of child.value.matchAll(tags)) {
+        const tag = match[0]
+        if (isolatedTag) {
+          if (new RegExp(`^</${isolatedTag}\\s*>$`, 'i').test(tag)) isolatedTag = undefined
+          continue
+        }
+
+        const openingTag = /^<(script|style|pre|textarea)\b/i.exec(tag)?.[1]
+        if (openingTag) {
+          isolatedTag = openingTag.toLowerCase()
+          continue
+        }
+
+        if (!/^<br\s*\/?>$/i.test(tag)) continue
+        const matchIndex = match.index
+        if (matchIndex > offset) children.push({ type: 'raw', value: child.value.slice(offset, matchIndex) })
+        children.push({ type: 'element', tagName: 'br', properties: {}, children: [] })
+        offset = matchIndex + tag.length
+      }
+
+      if (offset === 0) return [child]
+      if (offset < child.value.length) children.push({ type: 'raw', value: child.value.slice(offset) })
+      return children
+    })
+  }
+
+  visit(tree)
+}
+
 const DouyinDiffuseBackground: React.FC<PosterProps<DouyinArticleWorkData>> = ({ data }) => {
-  const coverUrl = getArticleImageUrl(data.images[0])
+  const coverUrl = data.cover_url || getArticleImageUrl(data.images[0])
 
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
@@ -131,6 +184,7 @@ const DouyinArticleContent: React.FC<PosterProps<DouyinArticleWorkData>> = ({ da
   return (
     <section className="mt-12 select-text">
       <ReactMarkdown
+        rehypePlugins={[rehypeArticleLineBreaks]}
         components={{
           h1: ({ children }) => <h2 className="mt-14 text-[56px] font-bold leading-tight text-foreground">{children}</h2>,
           h2: ({ children }) => <h2 className="mt-12 text-[50px] font-bold leading-tight text-foreground">{children}</h2>,

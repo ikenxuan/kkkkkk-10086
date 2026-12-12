@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { constants } from 'node:buffer'
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { basename, dirname, join } from 'node:path'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** 最小可解析 JPEG：SOI + SOF0(height=64, width=96) + EOI */
 const jpegFixture = Buffer.from([
@@ -25,6 +26,8 @@ const renderMock = vi.hoisted(() => vi.fn())
 const renderModuleLoads = vi.hoisted(() => ({ count: 0 }))
 const loopVideoWithTransitionMock = vi.hoisted(() => vi.fn())
 const ffmpegMock = vi.hoisted(() => vi.fn())
+const canEncodeBase64Mock = vi.hoisted(() => vi.fn<(byteLength: number) => boolean>().mockReturnValue(true))
+const removeFileMock = vi.hoisted(() => vi.fn(async () => true))
 
 vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
@@ -50,6 +53,8 @@ vi.mock('../../src/module/utils/Network/index', () => ({
 
 vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
+    canEncodeBase64: canEncodeBase64Mock,
+    removeFile: removeFileMock,
     mkdir: async (directory: string) => {
       mkdirSync(directory, { recursive: true })
       return true
@@ -109,6 +114,13 @@ beforeEach(() => {
   ffmpegMock.mockReset()
   loopVideoWithTransitionMock.mockReset()
   loopVideoWithTransitionMock.mockResolvedValue({ success: true })
+  canEncodeBase64Mock.mockReset().mockReturnValue(true)
+  removeFileMock.mockClear()
+  vi.mocked(logger.warn).mockClear()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 afterAll(() => {
@@ -289,6 +301,222 @@ describe('buildLivePhotoMessages generation modes', () => {
     expect(result.messages).toEqual([])
     expect(result.generatedLivePhoto).toBe(false)
     expect(ffmpegMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('L1/L2 实况图 base64 出口与临时文件归属', () => {
+  it.each([
+    { mode: 'video_only', type: 'video', encodable: false },
+    { mode: 'livephoto_only', type: 'image', encodable: false },
+    { mode: 'video_only', type: 'video', encodable: true },
+    { mode: 'livephoto_only', type: 'image', encodable: true }
+  ])('$type 可编码=$encodable 时只检查最终产物并保留消息类型', async ({ mode, type, encodable }) => {
+    configMock.app.livePhotoMode = mode
+    configMock.upload = { videoSendMode: 'base64', imageSendMode: 'base64' }
+    const context = { bgmPath: 'bgm.mp3', bgmDuration: 30, usedDuration: 2 }
+    const nextContext = { ...context, usedDuration: 5 }
+    loopVideoWithTransitionMock.mockImplementation(async ({ outputPath }: { outputPath: string }) => {
+      writeFileSync(outputPath, mp4Fixture)
+      return { success: true, context: nextContext }
+    })
+    canEncodeBase64Mock.mockReturnValue(encodable)
+    const bytes = Buffer.from('abc')
+    const fileSize = encodable ? bytes.length : Math.floor((constants.MAX_STRING_LENGTH - 9) / 4) * 3 + 1
+    const stats = Object.assign(fs.statSync(import.meta.filename), { size: fileSize })
+    const stat = vi.spyOn(fs, 'statSync').mockReturnValue(stats)
+    const asyncStat = vi.spyOn(fs.promises, 'stat').mockResolvedValue(stats)
+    const originalRead = fs.readFileSync
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementation(filepath => (
+      typeof filepath === 'string' && (filepath.includes('_live_loop_') || basename(filepath).startsWith('MVIMG_'))
+        ? bytes
+        : originalRead(filepath)
+    ))
+    const encode = vi.spyOn(bytes, 'toString')
+
+    const result = await buildLivePhotoMessages({ platform: 'test', staticUrl, liveVideoUrl, index: 0, context })
+    const paths = result.tempFiles.map(file => file.filepath)
+    const targetPath = paths[2]
+    expect(targetPath).toBeDefined()
+    expect(paths).toEqual([
+      expect.stringMatching(/test_static_.*_0\.jpg$/),
+      expect.stringMatching(/test_live_src_.*_0\.mp4$/),
+      expect.stringMatching(type === 'video' ? /test_live_loop_.*_0\.mp4$/ : /MVIMG_.*_0\.jpg$/)
+    ])
+    expect(result.messages).toEqual([{ type, file: encodable ? 'base64://YWJj' : `file://${targetPath}` }])
+    expect(result.generatedLivePhoto).toBe(type === 'image')
+    expect(result.context).toBe(type === 'video' ? nextContext : context)
+    expect([...stat.mock.calls, ...asyncStat.mock.calls].map(([filepath]) => filepath)).toEqual([targetPath])
+    expect(canEncodeBase64Mock).toHaveBeenCalledExactlyOnceWith(fileSize)
+    expect(read.mock.calls.filter(([filepath]) => filepath === targetPath)).toHaveLength(encodable ? 1 : 0)
+    expect(encode).toHaveBeenCalledTimes(encodable ? 1 : 0)
+    if (encodable) {
+      const readIndex = read.mock.calls.findIndex(([filepath]) => filepath === targetPath)
+      expect(canEncodeBase64Mock.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[readIndex])
+      expect(encode).toHaveBeenCalledWith('base64')
+    }
+    expect(logger.warn).toHaveBeenCalledTimes(encodable ? 0 : 1)
+    expect(removeFileMock).not.toHaveBeenCalled()
+  })
+
+  it('非 base64 不增加 stat，连续上下文和全部四条清理路径仍交回调用方', async () => {
+    const context = { bgmPath: 'bgm.mp3', bgmDuration: 30, usedDuration: 2 }
+    const nextContext = { ...context, usedDuration: 5 }
+    const controller = new AbortController()
+    loopVideoWithTransitionMock.mockImplementation(async ({ outputPath }: { outputPath: string }) => {
+      writeFileSync(outputPath, mp4Fixture)
+      return { success: true, context: nextContext }
+    })
+    const stat = vi.spyOn(fs, 'statSync')
+    const asyncStat = vi.spyOn(fs.promises, 'stat')
+    const read = vi.spyOn(fs, 'readFileSync')
+
+    const result = await buildLivePhotoMessages({
+      platform: 'test', staticUrl, liveVideoUrl, index: 0, context, mergeMode: 'continuous', signal: controller.signal
+    })
+    const paths = result.tempFiles.map(file => file.filepath)
+    expect(paths).toEqual([
+      expect.stringMatching(/test_static_.*_0\.jpg$/),
+      expect.stringMatching(/test_live_src_.*_0\.mp4$/),
+      expect.stringMatching(/test_live_loop_.*_0\.mp4$/),
+      expect.stringMatching(/MVIMG_.*_0\.jpg$/)
+    ])
+    expect(result.messages).toEqual([
+      { type: 'video', file: `file://${paths[2]}` },
+      { type: 'image', file: `file://${paths[3]}` }
+    ])
+    expect(result.context).toBe(nextContext)
+    expect(result.generatedLivePhoto).toBe(true)
+    expect(loopVideoWithTransitionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      context, mergeMode: 'continuous', signal: controller.signal
+    }))
+    expect(stat).not.toHaveBeenCalled()
+    expect(asyncStat).not.toHaveBeenCalled()
+    expect(canEncodeBase64Mock).not.toHaveBeenCalled()
+    expect(read.mock.calls.filter(([filepath]) => filepath === paths[2] || filepath === paths[3])).toEqual([])
+    expect(removeFileMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['video', 'image'])('%s 出口 stat 失败保留已登记清理路径，不误报本地回落成功', async type => {
+    configMock.upload = {
+      videoSendMode: type === 'video' ? 'base64' : 'file',
+      imageSendMode: type === 'image' ? 'base64' : 'file'
+    }
+    loopVideoWithTransitionMock.mockImplementation(async ({ outputPath }: { outputPath: string }) => {
+      writeFileSync(outputPath, mp4Fixture)
+      return { success: true }
+    })
+    const failure = new Error(`${type} stat rejected`)
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => { throw failure })
+    const asyncStat = vi.spyOn(fs.promises, 'stat').mockRejectedValue(failure)
+    const read = vi.spyOn(fs, 'readFileSync')
+
+    const result = await buildLivePhotoMessages({ platform: 'test', staticUrl, liveVideoUrl, index: 0 })
+    const paths = result.tempFiles.map(file => file.filepath)
+    expect(paths).toEqual([
+      expect.stringMatching(/test_static_.*_0\.jpg$/),
+      expect.stringMatching(/test_live_src_.*_0\.mp4$/),
+      expect.stringMatching(/test_live_loop_.*_0\.mp4$/),
+      ...(type === 'image' ? [expect.stringMatching(/MVIMG_.*_0\.jpg$/)] : [])
+    ])
+    const targetPath = paths[type === 'video' ? 2 : 3]
+    expect([...stat.mock.calls, ...asyncStat.mock.calls].map(([filepath]) => filepath)).toEqual([targetPath])
+    expect(result.messages).toEqual([])
+    expect(result.generatedLivePhoto).toBe(false)
+    expect(result.context).toBeUndefined()
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith('[test] 实况图处理失败，将回退普通图片', failure)
+    expect(read.mock.calls.filter(([filepath]) => filepath === targetPath)).toEqual([])
+    expect(canEncodeBase64Mock).not.toHaveBeenCalled()
+    expect(removeFileMock).not.toHaveBeenCalled()
+  })
+
+  it('循环生成失败不检查未生成视频，仍登记全部路径并保留实况图', async () => {
+    configMock.upload.videoSendMode = 'base64'
+    loopVideoWithTransitionMock.mockResolvedValue({ success: false })
+    const stat = vi.spyOn(fs, 'statSync')
+    const asyncStat = vi.spyOn(fs.promises, 'stat')
+
+    const result = await buildLivePhotoMessages({ platform: 'test', staticUrl, liveVideoUrl, index: 0 })
+    const paths = result.tempFiles.map(file => file.filepath)
+    expect(paths).toEqual([
+      expect.stringMatching(/test_static_.*_0\.jpg$/),
+      expect.stringMatching(/test_live_src_.*_0\.mp4$/),
+      expect.stringMatching(/test_live_loop_.*_0\.mp4$/),
+      expect.stringMatching(/MVIMG_.*_0\.jpg$/)
+    ])
+    expect(result.messages).toEqual([{ type: 'image', file: `file://${paths[3]}` }])
+    expect(result.generatedLivePhoto).toBe(true)
+    expect(stat).not.toHaveBeenCalled()
+    expect(asyncStat).not.toHaveBeenCalled()
+    expect(canEncodeBase64Mock).not.toHaveBeenCalled()
+    expect(removeFileMock).not.toHaveBeenCalled()
+  })
+
+  it('实况图生成失败保留 motion 路径，不尝试编码失败产物', async () => {
+    configMock.upload.imageSendMode = 'base64'
+    ffmpegMock.mockResolvedValue({ status: false })
+    const stat = vi.spyOn(fs, 'statSync')
+    const asyncStat = vi.spyOn(fs.promises, 'stat')
+
+    const result = await buildLivePhotoMessages({
+      platform: 'test', staticUrl: 'https://example.com/not-an-image.bin', liveVideoUrl, index: 0
+    })
+    expect(result.messages).toEqual([])
+    expect(result.generatedLivePhoto).toBe(false)
+    expect(result.tempFiles.map(file => file.filepath)).toEqual([
+      expect.stringMatching(/test_static_.*_0\.jpg$/),
+      expect.stringMatching(/test_live_src_.*_0\.mp4$/),
+      expect.stringMatching(/test_live_loop_.*_0\.mp4$/),
+      expect.stringMatching(/MVIMG_.*_0\.jpg$/)
+    ])
+    expect(stat).not.toHaveBeenCalled()
+    expect(asyncStat).not.toHaveBeenCalled()
+    expect(canEncodeBase64Mock).not.toHaveBeenCalled()
+    expect(removeFileMock).not.toHaveBeenCalled()
+  })
+
+  it('循环生成中取消只交回源和半写产物，不重试、不自行清理或补发', async () => {
+    configMock.upload = { videoSendMode: 'base64', imageSendMode: 'base64' }
+    const controller = new AbortController()
+    const started = Promise.withResolvers<void>()
+    const completion = Promise.withResolvers<{ success: boolean }>()
+    const failure = new Error('loop aborted')
+    loopVideoWithTransitionMock.mockImplementation(({ outputPath }: { outputPath: string }) => {
+      writeFileSync(outputPath, mp4Fixture.subarray(0, 2))
+      started.resolve()
+      return completion.promise
+    })
+    const stat = vi.spyOn(fs, 'statSync')
+    const asyncStat = vi.spyOn(fs.promises, 'stat')
+    const task = buildLivePhotoMessages({
+      platform: 'test', staticUrl, liveVideoUrl, index: 0, signal: controller.signal
+    })
+    try {
+      expect(await Promise.race([
+        started.promise.then(() => 'started'),
+        task.then(() => 'settled')
+      ])).toBe('started')
+      expect(removeFileMock).not.toHaveBeenCalled()
+      controller.abort(failure)
+      completion.reject(failure)
+      const result = await task
+
+      expect(result.messages).toEqual([])
+      expect(result.generatedLivePhoto).toBe(false)
+      expect(result.tempFiles.map(file => file.filepath)).toEqual([
+        expect.stringMatching(/test_static_.*_0\.jpg$/),
+        expect.stringMatching(/test_live_src_.*_0\.mp4$/),
+        expect.stringMatching(/test_live_loop_.*_0\.mp4$/)
+      ])
+      expect(loopVideoWithTransitionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ signal: controller.signal }))
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith('[test] 实况图处理失败，将回退普通图片', failure)
+      expect(stat).not.toHaveBeenCalled()
+      expect(asyncStat).not.toHaveBeenCalled()
+      expect(canEncodeBase64Mock).not.toHaveBeenCalled()
+      expect(removeFileMock).not.toHaveBeenCalled()
+    } finally {
+      completion.resolve({ success: false })
+      await task
+    }
   })
 })
 

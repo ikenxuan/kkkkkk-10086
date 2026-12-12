@@ -72,6 +72,7 @@ export interface LoopVideoOptions {
   mergeMode?: 'independent' | 'continuous'
   context?: LoopVideoContext
   signal?: AbortSignal
+  killSignal?: FFmpegExecOptions['killSignal']
 }
 
 export interface NormalizedLoopVideoOptions extends LoopVideoOptions {
@@ -353,8 +354,10 @@ export async function mergeFile (
  * @param filePath 媒体文件路径
  * @returns
  */
-export const getMediaDuration = async (filePath: string): Promise<number> => {
-  const result = await ffprobe(durationProbeArgs(filePath), { trim: true })
+export const getMediaDuration = async (filePath: string, options?: Pick<FFmpegExecOptions, 'signal' | 'killSignal'>): Promise<number> => {
+  options?.signal?.throwIfAborted()
+  const result = await ffprobe(durationProbeArgs(filePath), { ...options, trim: true })
+  options?.signal?.throwIfAborted()
   const stdout = typeof result === 'object' && result?.stdout ? result.stdout : ''
   const duration = Number.parseFloat(stdout)
   return Number.isFinite(duration) ? duration : 0
@@ -365,14 +368,16 @@ export const getMediaDuration = async (filePath: string): Promise<number> => {
  * @param filePath 媒体文件路径
  * @returns
  */
-export const getMediaFrameRate = async (filePath: string): Promise<number> => {
+export const getMediaFrameRate = async (filePath: string, options?: Pick<FFmpegExecOptions, 'signal' | 'killSignal'>): Promise<number> => {
+  options?.signal?.throwIfAborted()
   const result = await ffprobe([
     '-v', 'error',
     '-select_streams', 'v:0',
     '-show_entries', 'stream=avg_frame_rate',
     '-of', 'default=noprint_wrappers=1:nokey=1',
     filePath
-  ], { trim: true })
+  ], { ...options, trim: true })
+  options?.signal?.throwIfAborted()
   const rate = typeof result === 'object' && result?.stdout ? result.stdout : ''
   if (!rate) return 30
   if (rate.includes('/')) {
@@ -384,14 +389,16 @@ export const getMediaFrameRate = async (filePath: string): Promise<number> => {
   return parsed && !Number.isNaN(parsed) ? Math.round(parsed * 100) / 100 : 30
 }
 
-const hasAudioStream = async (filePath: string): Promise<boolean> => {
+const hasAudioStream = async (filePath: string, options?: Pick<FFmpegExecOptions, 'signal' | 'killSignal'>): Promise<boolean> => {
+  options?.signal?.throwIfAborted()
   const result = await ffprobe([
     '-v', 'error',
     '-select_streams', 'a:0',
     '-show_entries', 'stream=index',
     '-of', 'csv=p=0',
     filePath
-  ], { trim: true })
+  ], { ...options, trim: true })
+  options?.signal?.throwIfAborted()
   return Boolean(typeof result === 'object' && result?.stdout)
 }
 
@@ -430,15 +437,20 @@ export const loopVideoWithTransition = async (
     bgmPath,
     mergeMode,
     context,
-    signal
+    signal,
+    killSignal
   } = normalizeLoopVideoOptions(options)
   if (signal?.aborted) return { success: false }
   // 2880×2160 的 xfade 能编几十分钟，进度行会顶满默认 1MB 的 maxBuffer，Node 随之杀进程并报 ERR_CHILD_PROCESS_STDIO_MAXBUFFER
   const quietArgs = [...FFMPEG_QUIET_ARGS]
-  const execOptions = { signal, maxBuffer: LOOP_VIDEO_MAX_BUFFER }
+  const execOptions = { signal, killSignal, maxBuffer: LOOP_VIDEO_MAX_BUFFER }
+  const managedSignal = killSignal ? signal : undefined
+  const probeOptions = { signal: managedSignal, killSignal }
 
-  const duration = await getMediaDuration(inputPath)
-  const videoFps = await getMediaFrameRate(inputPath)
+  const duration = await getMediaDuration(inputPath, probeOptions)
+  managedSignal?.throwIfAborted()
+  const videoFps = await getMediaFrameRate(inputPath, probeOptions)
+  managedSignal?.throwIfAborted()
   const fadeDuration = transitionEnabled ? Math.min(0.5, Math.max(0.12, duration * 0.18)) : 0
   const staticDuration = transitionEnabled ? 2.5 : 0
   const videoFadeOffset = transitionEnabled ? Math.max(0, duration - fadeDuration) : 0
@@ -494,9 +506,10 @@ export const loopVideoWithTransition = async (
   if (bgmPath) {
     const baseContext = context ?? {
       bgmPath,
-      bgmDuration: await getMediaDuration(bgmPath),
+      bgmDuration: await getMediaDuration(bgmPath, probeOptions),
       usedDuration: 0
     }
+    managedSignal?.throwIfAborted()
     const bgmDuration = baseContext.bgmDuration || 1
     const totalDuration = transitionEnabled ? composedDuration : duration * safeLoopCount
     let bgmInputArgs: string[] = ['-i', bgmPath]
@@ -517,7 +530,8 @@ export const loopVideoWithTransition = async (
       bgmInputArgs = ['-stream_loop', String(bgmLoopCount), '-i', bgmPath]
     }
 
-    const hasSourceAudio = await hasAudioStream(inputPath)
+    const hasSourceAudio = await hasAudioStream(inputPath, probeOptions)
+    managedSignal?.throwIfAborted()
     const audioFilter = hasSourceAudio
       ? `${filterComplex};[0:a][${bgmInputIndex}:a]amix=inputs=2:duration=longest:dropout_transition=3[aout]`
       : `${filterComplex};[${bgmInputIndex}:a]asetpts=PTS-STARTPTS[aout]`
@@ -537,10 +551,12 @@ export const loopVideoWithTransition = async (
       '-shortest',
       outputPath
     ], execOptions)
+    managedSignal?.throwIfAborted()
 
     let mergeContext: LoopVideoContext | undefined
     if (mergeMode === 'continuous') {
-      const outputDuration = result.status ? await getMediaDuration(outputPath) : totalDuration
+      const outputDuration = result.status ? await getMediaDuration(outputPath, probeOptions) : totalDuration
+      managedSignal?.throwIfAborted()
       const validDuration = Number.isFinite(outputDuration) && outputDuration > 0 ? outputDuration : totalDuration
       mergeContext = {
         ...baseContext,
@@ -562,6 +578,7 @@ export const loopVideoWithTransition = async (
     '-pix_fmt', 'yuv420p',
     outputPath
   ], execOptions)
+  managedSignal?.throwIfAborted()
   result.status ? kkkLogger.debug(`Live Photo 效果视频生成成功: ${outputPath}`) : kkkLogger.error('Live Photo 效果视频生成失败', result)
   return { success: result.status }
 }

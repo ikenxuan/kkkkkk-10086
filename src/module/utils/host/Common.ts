@@ -1,8 +1,14 @@
+import { constants } from 'node:buffer'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
+import type { CacheManager } from '@/module/utils/cache/workspace'
+import { registerDisposer } from '@/module/hot-reload/index'
 import path, { join, sep } from 'node:path'
 import type { HostMessageSegments, MessageContent, MessageElement, MessageEvent, MessageMedia, MessageSegment } from '@/types/message'
 import { TempPath } from '@/dir'
+import { currentMediaDirectories, currentMediaCacheManager, resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
+import { getCurrentCacheManager } from '@/module/utils/cache/runtime'
 import { resolveUseDarkTheme } from '@/module/utils/render/theme-decision'
 import Config from '@/module/utils/config/Config'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
@@ -14,11 +20,66 @@ import { kkkLogger } from '@/module/utils/primitives/logger'
 import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
 import { QR_SCAN_MAX_EDGE, loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
 
-interface VideoPreview {
+type VideoFileIdentity = Pick<fs.BigIntStats, 'dev' | 'ino' | 'birthtimeNs' | 'ctimeNs' | 'mtimeNs' | 'size'>
+
+export type LegacyFileIdentity = Readonly<VideoFileIdentity>
+
+export const captureLegacyFileIdentity = (filePath: string): LegacyFileIdentity | undefined => {
+  const stat = fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false })
+  if (!stat?.isFile()) return undefined
+  const { dev, ino, birthtimeNs, ctimeNs, mtimeNs, size } = stat
+  return { dev, ino, birthtimeNs, ctimeNs, mtimeNs, size }
+}
+
+export const matchesLegacyFileIdentity = (filePath: string, expected: LegacyFileIdentity): boolean => {
+  const current = captureLegacyFileIdentity(filePath)
+  return current !== undefined && current.dev === expected.dev && current.ino === expected.ino &&
+    current.birthtimeNs === expected.birthtimeNs && current.ctimeNs === expected.ctimeNs &&
+    current.mtimeNs === expected.mtimeNs && current.size === expected.size
+}
+
+/** 离线识别磁盘上的受管媒体工作区文件，避免无存活 manager 窗口下被直接 unlink 或触发懒建 */
+export const isOrphanManagedMediaFile = (filePath: string): boolean => {
+  if (!filePath) return false
+  let current = path.dirname(path.resolve(filePath))
+  for (;;) {
+    if (/^media-[a-zA-Z0-9-]+$/.test(path.basename(current))) {
+      try {
+        const metaPath = join(current, '.kkk-cache.json')
+        const metaStat = fs.lstatSync(metaPath, { throwIfNoEntry: false })
+        if (metaStat?.isFile() && metaStat.size <= 4096) {
+          const parsed: unknown = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+          if (
+            isRecord(parsed) &&
+            parsed.version === 2 &&
+            parsed.kind === 'media' &&
+            typeof parsed.workspaceNonce === 'string' &&
+            /^[a-zA-Z0-9_-]+$/.test(parsed.workspaceNonce)
+          ) {
+            const ownerPath = join(path.dirname(current), '.kkkkkk-10086-control', parsed.workspaceNonce, 'owner.json')
+            if (fs.lstatSync(ownerPath, { throwIfNoEntry: false })?.isFile() === true) return true
+          }
+        }
+      } catch {
+        // 元数据不可读时继续向上检查外层祖先目录
+      }
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return false
+    current = parent
+  }
+}
+
+interface PreviewIdentity {
+  filePath: string
+  fileIdentity: VideoFileIdentity
+  workspaceIdentity?: { path: string, nonce: string }
+}
+
+interface VideoPreview extends PreviewIdentity {
   /** 对外寻址用的随机令牌：预览页、视频流、SSE 都只认它；磁盘文件名可被枚举或泄露（作品标题、日志），不作寻址句柄 */
   token: string
   filename: string
-  filePath: string
   removeCache: boolean
   createdAt: number
   expireAt?: number
@@ -72,16 +133,22 @@ const isSafePublicHttpUrl = (url: string): boolean => {
 }
 
 class Tools {
-  readonly tempDri: { default: string; video: string; images: string }
+  private readonly traditionalDirectories: { default: string; video: string; images: string }
   readonly videoPreviews = new Map<string, VideoPreview>()
 
   constructor () {
     const defaultPath = join(TempPath, Version.pluginName)
-    this.tempDri = {
+    this.traditionalDirectories = {
       default: defaultPath,
       video: join(defaultPath, 'kkkdownload', 'video') + sep,
       images: join(defaultPath, 'kkkdownload', 'images') + sep
     }
+    registerDisposer('videoPreviews', () => this.videoPreviews.clear())
+  }
+
+  get tempDri (): { default: string; video: string; images: string } {
+    const directories = currentMediaDirectories()
+    return directories ? { default: this.traditionalDirectories.default, ...directories } : this.traditionalDirectories
   }
 
   /**
@@ -89,17 +156,23 @@ class Tools {
    * @param filePath 视频文件绝对路径
    * @param removeCache 文件是否会在 TTL 到期后被删
    * @param ttlMs 预览状态的生存时间（毫秒）
-   * @returns 登记后的预览状态；`token` 是对外寻址句柄
+   * @param manager 受管文件所属代的缓存管理器
+   * @returns 登记后的预览状态；`token` 是对外寻址句柄，文件不合规时为 `undefined`
    */
-  registerVideoPreview (filePath: string, removeCache = Config.app.removeCache, ttlMs = 10 * 60 * 1000): VideoPreview {
-    const filename = path.basename(filePath)
+  registerVideoPreview (filePath: string, removeCache = resolveEffectiveRemoveCache(), ttlMs = 10 * 60 * 1000, manager?: CacheManager): VideoPreview | undefined {
+    const identity = this.readPreviewIdentity(filePath, manager)
+    if (!identity) return undefined
+    const filename = path.basename(identity.filePath)
     const createdAt = Date.now()
     // 同一文件重复登记复用原令牌、只刷新生存期，不然同一个文件会有好几个入口
-    const token = this.findPreviewByFilename(filename)?.token ?? randomBytes(8).toString('hex')
+    const token = this.findPreviewByIdentity(identity)?.token ?? randomBytes(8).toString('hex')
+    for (const entry of this.videoPreviews.values()) {
+      if (entry.filePath === identity.filePath && entry.token !== token) entry.removedAt = createdAt
+    }
     const info: VideoPreview = {
+      ...identity,
       token,
       filename,
-      filePath,
       removeCache: Boolean(removeCache),
       createdAt,
       expireAt: removeCache ? createdAt + ttlMs : undefined
@@ -126,12 +199,40 @@ class Tools {
     return this.videoPreviews.get(token)
   }
 
-  /** 按磁盘文件名反查，只供登记时复用令牌，不能拿来对外寻址 */
-  private findPreviewByFilename (filename: string): VideoPreview | undefined {
+  /** 按文件与工作区身份反查，只供登记时复用令牌，不能拿来对外寻址 */
+  private findPreviewByIdentity (identity: PreviewIdentity): VideoPreview | undefined {
     for (const info of this.videoPreviews.values()) {
-      if (info.filename === filename) return info
+      if (this.samePreviewIdentity(info, identity)) return info
     }
     return undefined
+  }
+
+  private previewLocation (filePath: string, manager?: CacheManager) {
+    const absolute = path.resolve(filePath)
+    const workspaceIdentity = manager?.getMediaWorkspaceIdentity(absolute)
+    const videoRoot = workspaceIdentity ? join(workspaceIdentity.path, 'video') : this.traditionalDirectories.video
+    const relative = path.relative(videoRoot, absolute)
+    if (!relative || relative === '..' || relative.startsWith(`..${sep}`) || path.isAbsolute(relative)) return undefined
+    return { filePath: absolute, workspaceIdentity }
+  }
+
+  private readPreviewIdentity (filePath: string, manager?: CacheManager): PreviewIdentity | undefined {
+    try {
+      const location = this.previewLocation(filePath, manager)
+      if (!location) return undefined
+      const stat = fs.statSync(location.filePath, { bigint: true })
+      if (!stat.isFile()) return undefined
+      const { dev, ino, birthtimeNs, ctimeNs, mtimeNs, size } = stat
+      return { ...location, fileIdentity: { dev, ino, birthtimeNs, ctimeNs, mtimeNs, size } }
+    } catch {
+      return undefined
+    }
+  }
+
+  private samePreviewIdentity (first: PreviewIdentity, second: PreviewIdentity): boolean {
+    return first.filePath === second.filePath && first.workspaceIdentity?.path === second.workspaceIdentity?.path &&
+      first.workspaceIdentity?.nonce === second.workspaceIdentity?.nonce &&
+      (['dev', 'ino', 'birthtimeNs', 'ctimeNs', 'mtimeNs', 'size'] as const).every(key => first.fileIdentity[key] === second.fileIdentity[key])
   }
 
   markVideoPreviewRemoved (token: string): void {
@@ -144,18 +245,43 @@ class Tools {
    *
    * 只认登记过的令牌：以前按文件名寻址且未登记时回落到临时目录，等于临时目录里谁的文件都能按名字拉走。
    * @param token 预览令牌
-   * @returns 校验通过的绝对路径；令牌没登记、路径逃出临时目录或文件已不在时为 `null`
+   * @param manager 受管文件所属代的缓存管理器
+   * @param fallback 已打开 SSE 在登记被淘汰后保留的原记录
+   * @returns 校验通过的绝对路径；令牌没登记、路径越界、文件缺失或身份变化时为 `null`
    */
-  validateVideoRequest (token: string): string | null {
+  validateVideoRequest (token: string, manager?: CacheManager, fallback?: VideoPreview): string | null {
     if (!token) return null
-    const previewInfo = this.getVideoPreview(token)
+    const previewInfo = this.getVideoPreview(token) ?? fallback
     if (!previewInfo) return null
-    const videoPath = previewInfo.filePath
-    const resolvedVideoDir = path.resolve(this.tempDri.video)
-    const resolvedPath = path.resolve(videoPath)
-    if (!resolvedPath.startsWith(resolvedVideoDir + path.sep) && resolvedPath !== resolvedVideoDir) return null
-    if (!fs.existsSync(resolvedPath)) return null
-    return resolvedPath
+    const identity = this.readPreviewIdentity(previewInfo.filePath, manager)
+    return identity && this.samePreviewIdentity(previewInfo, identity) ? identity.filePath : null
+  }
+
+  async openVideoPreview (token: string, manager?: CacheManager): Promise<{ handle: FileHandle, size: number, release: () => Promise<void> } | undefined> {
+    const info = this.getVideoPreview(token)
+    if (!info) return undefined
+    let handle: FileHandle | undefined
+    let release = (): Promise<void> => Promise.resolve()
+    let handedOff = false
+    try {
+      const location = this.previewLocation(info.filePath, manager)
+      if (!location) return undefined
+      if (info.workspaceIdentity) {
+        if (!manager) return undefined
+        release = await manager.retainFile(info.filePath, info.workspaceIdentity.nonce)
+      }
+      handle = await fs.promises.open(info.filePath, 'r')
+      const stat = await handle.stat({ bigint: true })
+      if (!stat.isFile() || !this.samePreviewIdentity(info, { ...location, fileIdentity: stat })) return undefined
+      handedOff = true
+      return { handle, size: Number(stat.size), release }
+    } catch {
+      return undefined
+    } finally {
+      if (!handedOff) {
+        try { await handle?.close() } finally { await release() }
+      }
+    }
   }
 
   async tryScanImageQrCode (image: MessageMedia, source = '消息图片'): Promise<string | null> {
@@ -346,6 +472,10 @@ class Tools {
     }
   }
 
+  canEncodeBase64 (byteLength: number): boolean {
+    return 4 * Math.ceil(byteLength / 3) + 'base64://'.length <= constants.MAX_STRING_LENGTH
+  }
+
   count (count: number | null | undefined): string {
     if (count && count > 10000) return (count / 10000).toFixed(1) + '万'
     return count?.toString() || '无法获取'
@@ -360,11 +490,27 @@ class Tools {
     }
   }
 
-  async removeFile (dirname: string, force = false): Promise<boolean> {
-    if (!Config.app.removeCache && !force) return true
+  captureLegacyFileIdentity (filePath: string): LegacyFileIdentity | undefined {
+    return captureLegacyFileIdentity(filePath)
+  }
+
+  matchesLegacyFileIdentity (filePath: string, expected: LegacyFileIdentity): boolean {
+    return matchesLegacyFileIdentity(filePath, expected)
+  }
+
+  isOrphanManagedMediaFile (filePath: string): boolean {
+    return isOrphanManagedMediaFile(filePath)
+  }
+
+  async removeFile (dirname: string, force = false, expectedIdentity?: LegacyFileIdentity): Promise<boolean> {
+    const scopeManager = currentMediaCacheManager()
+    const liveCurrentManager = getCurrentCacheManager()
+    if (scopeManager?.isManaged(dirname) || liveCurrentManager?.isManaged(dirname) || isOrphanManagedMediaFile(dirname)) return true
+    if (!resolveEffectiveRemoveCache() && !force) return true
     // 归一化只给日志看：Linux 上 `\` 是合法文件名字符，拿替换后的路径去 unlink 会删错或删不掉
     const normalizedPath = dirname.replace(/\\/g, '/')
     try {
+      if (expectedIdentity && !matchesLegacyFileIdentity(dirname, expectedIdentity)) return true
       await fs.promises.unlink(dirname)
       kkkLogger.mark(`缓存文件: ${normalizedPath} 删除成功！`)
       return true

@@ -1,65 +1,5 @@
-import { isRecord } from '@/module/utils/primitives/record'
-import { hasPngSignature, loadSharp } from '@/module/utils/media/sharp-loader'
-
 type ScreenshotRecord = Record<string, unknown>
 type ScreenshotValue = ScreenshotRecord | Uint8Array | string
-
-const toBuffer = (value: unknown): Buffer | null => {
-  if (Buffer.isBuffer(value)) return value
-  if (value instanceof Uint8Array) return Buffer.from(value)
-  if (typeof value !== 'string') return null
-
-  const base64 = value.replace(/^base64:\/\//, '').replace(/^data:image\/\w+;base64,/, '')
-  if (base64 === value && !value.startsWith('data:image/')) return null
-
-  try {
-    return Buffer.from(base64, 'base64')
-  } catch {
-    return null
-  }
-}
-
-const encodeLike = (source: string, payload: Buffer): string => {
-  if (source.startsWith('base64://')) {
-    return `base64://${payload.toString('base64')}`
-  }
-  if (source.startsWith('data:image/')) {
-    return `data:image/png;base64,${payload.toString('base64')}`
-  }
-  return source
-}
-
-const getPayload = (image: ScreenshotValue): unknown => {
-  if (!isRecord(image)) return image
-  if ('file' in image) return image.file
-  if (isRecord(image.data) && 'file' in image.data) return image.data.file
-  if (typeof image.data === 'string') return image.data
-  return image
-}
-
-const setPayload = <T extends ScreenshotValue>(image: T, payload: Buffer): T => {
-  if (typeof image === 'string') return encodeLike(image, payload) as T
-  if (!isRecord(image)) return payload as unknown as T
-  if ('file' in image) {
-    return {
-      ...image,
-      file: typeof image.file === 'string' ? encodeLike(image.file, payload) : payload
-    } as unknown as T
-  }
-  if (isRecord(image.data) && 'file' in image.data) {
-    return {
-      ...image,
-      data: {
-        ...image.data,
-        file: typeof image.data.file === 'string' ? encodeLike(image.data.file, payload) : payload
-      }
-    } as unknown as T
-  }
-  if (typeof image.data === 'string') {
-    return { ...image, data: encodeLike(image.data, payload) } as unknown as T
-  }
-  return { ...image, file: payload } as unknown as T
-}
 
 /** 让宿主给 KKK 产出的所有截图都编码成 PNG */
 export const withPngScreenshot = <T extends Record<string, unknown>> (
@@ -107,23 +47,4 @@ export const ensureImageSegment = <T extends ScreenshotValue> (image: T): T => {
     ? image
     : Buffer.from(image.buffer, image.byteOffset, image.byteLength)
   return toImageSegment(payload) as unknown as T
-}
-
-/**
- * 宿主的多页渲染器会把 imgType 强改成 JPEG，所以渲染完再转一次，
- * 不动宿主渲染器也能保证插件对外输出始终是 PNG。
- */
-export const convertScreenshotToPng = async <T extends ScreenshotValue> (image: T): Promise<T> => {
-  const input = toBuffer(getPayload(image))
-  if (!input || hasPngSignature(input)) return image
-  // 签名早返回之后才加载：宿主单页截图本来就给 PNG，这条常见路径不该触发 sharp 加载
-  const sharp = await loadSharp()
-  if (!sharp) return image
-  try {
-    const output = await sharp(input).png().toBuffer()
-    return setPayload(image, output)
-  } catch {
-    // 协议端可能在图片段旁边塞非图片载荷，兼容层不该让本来成功的渲染失败
-    return image
-  }
 }

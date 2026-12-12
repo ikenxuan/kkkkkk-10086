@@ -83,7 +83,7 @@ export const runDouyinMusicWork = async (
   )
   if (!musicInfoUrl) {
     // 原声本体拿到了、mp3 没拿到。卡片已经发出去了，只补一句说明
-    await io.send('该原声抖音未提供可下载的音频，已只发送原声信息', { reply: true })
+    await io.send('该原声抖音未提供可下载的音频，已只发送原声信息', true)
     return io.finish()
   }
   await io.send(await UploadRecord(getUploadRecordEvent(io.e), musicInfoUrl, 0, !Config.douyin.sendHDrecord))

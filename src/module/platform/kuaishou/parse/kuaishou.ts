@@ -206,7 +206,7 @@ export default class KuaiShou extends Base {
      * 能和视频下载并发的是「整条评论卡」，不是它内部的这几步。
      */
     const sendComment = wantComment
-      ? async (): Promise<void> => {
+      ? async (signal: AbortSignal): Promise<void> => {
         const [commentsPayload, emojiPayload] = await Promise.all([
           fetchKuaishouWorkComments(data.photoId),
           // 表情表拿不到就退成纯文字（抖音、小红书已经是这个行为），不该带走整张评论卡，也不值得发码等 110 秒、占验证单飞位
@@ -215,6 +215,7 @@ export default class KuaiShou extends Base {
             return undefined
           })
         ])
+        if (signal.aborted) return
         const emojiData = (emojiPayload as KuaishouEmojiPayload | undefined)?.data
         const emojiList = emojiData?.data?.visionBaseEmoticons?.iconUrls || emojiData?.visionBaseEmoticons?.iconUrls || {}
         const transformedData: KuaishouEmoji[] = Object.entries(emojiList).map(([name, path]) => {
@@ -228,6 +229,7 @@ export default class KuaiShou extends Base {
             kkkLogger.warn('[快手] 探测视频体积失败，评论卡按未知体积渲染', error)
             return undefined
           })
+        if (signal.aborted) return
         const Size = videoheaders?.['content-length'] ? parseInt(videoheaders['content-length'], 10) : 0
         const videoSizeInMB = (Size / (1024 * 1024)).toFixed(2)
         const img = await Render(
@@ -244,9 +246,10 @@ export default class KuaiShou extends Base {
             AuthorAvatar: photo.headUrl
           }
         )
+        if (signal.aborted) return
         // 宿主 loader 把发送异常吞成 `{ error: [err] }`（TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），空消息直接返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
         const replyResult = await this.e!.reply!(img)
-        if (wasMessageSent(replyResult)) producedOutput = true
+        if (!signal.aborted && wasMessageSent(replyResult)) producedOutput = true
       }
       : undefined
 

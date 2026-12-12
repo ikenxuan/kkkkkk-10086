@@ -5,7 +5,8 @@
  * 所以一律不写配置，回一句说明合法范围或可选项的提示。
  */
 import { SETTING_GROUPS, findSettingItem, SETTING_ITEMS } from '@/module/settings/catalog'
-import { readPath } from '@/module/utils/primitives/record'
+import { resolveForwardAuthorMode, validateCustomForwardAuthor } from '@/module/utils/config/app-config'
+import { isRecord, readPath } from '@/module/utils/primitives/record'
 
 import type { SettingItem } from '@/module/settings/catalog'
 import type { SettingRowData } from '@/module/utils/template-contracts'
@@ -68,16 +69,21 @@ export const SETTING_FALLBACK_REGEX = new RegExp(
 const SWITCH_WORDS: ReadonlyMap<string, boolean> = new Map([['开启', true], ['关闭', false]])
 
 /**
- * 数值项：允许带单位后缀（`50MB`、`30秒`），后缀只能是这一项自己的单位（大小写不敏感）。
+ * 整数项允许带单位后缀（`50MB`、`30秒`），后缀只能是这一项自己的单位（大小写不敏感）。
  *
  * 后缀不参与换算，所以别的单位一律拒收：`2GB` 按 MB 存成 2、`3分钟` 按秒存成 3，都是另一个值。
- * 只收整数 —— 清单里的数值项全都是整数语义（条数、端口、MB、毫秒），
- * 而小数落到抖音 / B站的评论端点上是 `PARAM_INVALID`。
+ * 条数、端口、MB、毫秒只收整数，小数落到抖音 / B站的评论端点上是 `PARAM_INVALID`。
  */
 const NUMBER_VALUE_REGEX = /^(-?\d+)\s*([^\s\d]*)$/
+const DECIMAL_VALUE_REGEX = /^(-?\d+(?:\.\d+)?)$/
 
 /** 比 {@link NUMBER_VALUE_REGEX} 多收小数，只用来认出 `1.5G` 这种「数字 + 别的单位」，不参与取值 */
 const UNIT_SUFFIX_REGEX = /^-?\d+(?:\.\d+)?\s*([^\s\d.]+)$/
+
+const numberText = (item: SettingItem, value: number): string =>
+  item.valueFormat === 'decimal' && value > 0 && value < 1e-6
+    ? value.toLocaleString('en-US', { maximumSignificantDigits: 21 })
+    : String(value)
 
 /**
  * 候选项的归一化比较键：去掉空白并转小写。
@@ -153,11 +159,14 @@ export const parseSettingCommand = (message: string): SettingCommand | undefined
   if (item.kind === 'number') {
     // 中文输入法常给出全角 `％` 与全角数字，NFKC 把它们折回半角；只动数值项，开关与单选照旧逐字比
     const normalized = raw.normalize('NFKC')
-    const parsed = NUMBER_VALUE_REGEX.exec(normalized)
+    const parsed = (item.valueFormat === 'decimal' ? DECIMAL_VALUE_REGEX : NUMBER_VALUE_REGEX).exec(normalized)
     const suffix = parsed?.[2] ?? ''
     const unitOk = suffix === '' || suffix.toLowerCase() === item.unit?.toLowerCase()
     const value = parsed && unitOk ? Number(parsed[1]) : Number.NaN
-    if (!Number.isInteger(value)) {
+    if (!Number.isFinite(value)) {
+      if (item.valueFormat === 'decimal') {
+        return { status: 'invalid', item, hint: `「${item.name}」要填 ${item.min}–${item.max} 的数字，不带单位` }
+      }
       // 大小类常有人按 GB 填：`2GB` 的 2 本身就是整数，回「要填整数」答非所问，所以单独点明单位
       const foreignUnit = UNIT_SUFFIX_REGEX.exec(normalized)?.[1]
       if (item.unit === 'MB' && foreignUnit !== undefined && foreignUnit.toLowerCase() !== 'mb') {
@@ -165,10 +174,15 @@ export const parseSettingCommand = (message: string): SettingCommand | undefined
       }
       return { status: 'invalid', item, hint: `「${item.name}」要填整数，范围 ${rangeText(item)}` }
     }
-    if ((item.min !== undefined && value < item.min) || (item.max !== undefined && value > item.max)) {
+    // 边界附近的十进制文本可能被 Number 舍入为 1 或 -0，仍要按用户输入的范围判定。
+    const roundedOutside = item.valueFormat === 'decimal' && (
+      (value === 1 && /^0*1\.\d*[1-9]/.test(normalized)) ||
+      (value === 0 && normalized.startsWith('-') && /[1-9]/.test(normalized))
+    )
+    if (roundedOutside || (item.min !== undefined && value < item.min) || (item.max !== undefined && value > item.max)) {
       return { status: 'invalid', item, hint: `「${item.name}」超出范围，可填 ${rangeText(item)}` }
     }
-    return { status: 'ok', item, value, display: `${value}${item.unit ?? ''}` }
+    return { status: 'ok', item, value, display: `${numberText(item, value)}${item.unit ?? ''}` }
   }
 
   const options = item.options ?? []
@@ -207,7 +221,10 @@ const currentValue = (item: SettingItem, read: ConfigReader): unknown => {
  * @returns 这一行的展示数据
  */
 const buildRow = (item: SettingItem, read: ConfigReader, changed: boolean): SettingRowData => {
-  const value = currentValue(item, read)
+  const isAuthorMode = item.file === 'app' && item.key === 'forwardAuthorMode'
+  const source = isAuthorMode ? read('app') : undefined
+  const app = isRecord(source) ? source : undefined
+  const value = isAuthorMode ? resolveForwardAuthorMode(app) : currentValue(item, read)
   const base = {
     name: item.name,
     kind: item.kind,
@@ -221,19 +238,24 @@ const buildRow = (item: SettingItem, read: ConfigReader, changed: boolean): Sett
   if (item.kind === 'switch') return { ...base, command: `#kkk设置${item.name} ${value === true ? '关闭' : '开启'}`, on: value === true }
   if (item.kind === 'number') {
     // 当前值在范围内就拿它当示例，否则退到下界：示例必须照着发就能过 parseSettingCommand 的范围校验
-    const inRange = typeof value === 'number' && Number.isInteger(value) &&
+    const inRange = typeof value === 'number' && (item.valueFormat === 'decimal' ? Number.isFinite(value) : Number.isInteger(value)) &&
       (item.min === undefined || value >= item.min) && (item.max === undefined || value <= item.max)
+    const currentText = typeof value === 'number' ? numberText(item, value) : undefined
     return {
       ...base,
-      command: `#kkk设置${item.name} ${inRange ? value : item.min ?? 0}`,
-      value: typeof value === 'number' ? `${value}${item.unit ?? ''}` : '未设置',
+      command: `#kkk设置${item.name} ${inRange ? currentText : item.min ?? 0}`,
+      value: currentText === undefined ? '未设置' : `${currentText}${item.unit ?? ''}`,
       range: rangeText(item)
     }
   }
 
   const options = item.options ?? []
-  const active = options.find(option => option.value === value)
-  const sample = options.find(option => option !== active) ?? options[0]
+  const selected = item.valueFormat === 'permission' && value === 'owner' ? 'group.owner' : value
+  const active = options.find(option => option.value === selected)
+  const sample = options.find(option => option !== active && (!isAuthorMode || option.value !== 'custom')) ?? options[0]
+  if (isAuthorMode && value === 'custom' && 'error' in validateCustomForwardAuthor(app)) {
+    base.description = `设置为自定义，本次发送用 Q群管家。${item.description}`
+  }
   return {
     ...base,
     command: `#kkk设置${item.name} ${sample?.label ?? ''}`.trimEnd(),

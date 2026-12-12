@@ -1,3 +1,4 @@
+import type { CachePolicy } from '@/module/utils/cache/workspace'
 import type { AppConfig, ConfigName, PluginConfigMap, UpdateNotifyChannel } from '@/types/config'
 
 /**
@@ -16,6 +17,45 @@ export const getConfigValue = <T>(value: T | undefined, fallback: T | undefined)
 /** 视频解析总开关，`videoTool`（新）优先于 `videotool`（旧），只有显式 false 才算关 */
 export const isVideoToolEnabled = (app: AppConfig | undefined): boolean =>
   getConfigValue(app?.videoTool, app?.videotool) !== false
+
+type ForwardAuthorConfig = { [Key in 'fakeForward' | 'forwardAuthorMode' | 'forwardAuthorAccount' | 'forwardAuthorNickname']?: unknown }
+type ForwardAuthor = { user_id: number; nickname: string }
+type ForwardAuthorEvent = { user_id?: unknown; sender?: { user_id?: unknown; nickname?: unknown } }
+
+export const isAccountId = (id: unknown): id is number | string =>
+  (typeof id === 'number' || (typeof id === 'string' && /^\d+$/.test(id))) && Number.isSafeInteger(Number(id)) && Number(id) > 0
+
+export const resolveForwardAuthorMode = (app: ForwardAuthorConfig | undefined): Exclude<AppConfig['forwardAuthorMode'], '' | undefined> => {
+  const mode = app?.forwardAuthorMode
+  if (mode === 'trigger' || mode === 'custom' || mode === 'manager') return mode
+  return app?.fakeForward === true ? 'trigger' : 'manager'
+}
+
+export const validateCustomForwardAuthor = (app: ForwardAuthorConfig | undefined): ForwardAuthor | { error: string } => {
+  const account = app?.forwardAuthorAccount
+  if (!isAccountId(account)) return { error: '自定义账号必须是安全范围内的正整数' }
+  const nickname = app?.forwardAuthorNickname
+  if (typeof nickname !== 'string' || !nickname.trim()) return { error: '自定义昵称不能为空或全为空白' }
+  return { user_id: Number(account), nickname }
+}
+
+export function resolveForwardAuthor (app: ForwardAuthorConfig | undefined): ForwardAuthor
+export function resolveForwardAuthor (app: ForwardAuthorConfig | undefined, event: ForwardAuthorEvent | undefined): ForwardAuthor | undefined
+export function resolveForwardAuthor (app: ForwardAuthorConfig | undefined, event?: ForwardAuthorEvent): ForwardAuthor | undefined {
+  const mode = resolveForwardAuthorMode(app)
+  if (mode === 'custom') {
+    const author = validateCustomForwardAuthor(app)
+    if (!('error' in author)) return author
+  }
+  if (mode === 'trigger' && event !== undefined) {
+    const fallback = event.sender?.user_id
+    const account = isAccountId(event.user_id) ? event.user_id : isAccountId(fallback) ? fallback : undefined
+    if (account === undefined) return undefined
+    const nickname = event.sender?.nickname
+    return { user_id: Number(account), nickname: typeof nickname === 'string' && nickname.trim() ? nickname : String(account) }
+  }
+  return { user_id: 2854196310, nickname: 'Q群管家' }
+}
 
 /**
  * 是否抢最高优先级（`-Infinity`）。
@@ -74,4 +114,29 @@ export const getUpdateNotifyChannels = (app: AppConfig | undefined): UpdateNotif
   const raw: unknown = app?.UpdateNotifyChannels
   if (!Array.isArray(raw)) return []
   return UPDATE_NOTIFY_CHANNELS.filter(channel => raw.includes(channel))
+}
+
+const cacheNumber = (value: unknown, fallback: number, min: number, max: number): number => {
+  const numeric = Number(value)
+  return !Number.isFinite(numeric) || numeric < min ? fallback : Math.min(numeric, max)
+}
+
+export const resolveCacheConfig = (app: AppConfig | undefined): {
+  policy: Pick<CachePolicy, 'orphanTtlMs' | 'legacyTtlMs' | 'mediaTtlMs' | 'maxFiles' | 'maxBytes' | 'debugTtlMs' | 'debugMaxFiles' | 'debugMaxBytes'>
+  sweepMinutes: number
+} => {
+  const cache = app?.cache
+  return {
+    policy: {
+      orphanTtlMs: cacheNumber(cache?.orphanHours, 24, 1, 720) * 3600000,
+      legacyTtlMs: cacheNumber(cache?.legacyHours, 168, 1, 2160) * 3600000,
+      mediaTtlMs: cacheNumber(cache?.mediaMinutes, 10, 1, 1440) * 60000,
+      maxFiles: Math.floor(cacheNumber(cache?.maxFiles, 1000, 10, 100000)),
+      maxBytes: cacheNumber(cache?.maxSizeMB, 256, 16, 10240) * 1048576,
+      debugTtlMs: cacheNumber(cache?.debugHours, 24, 1, 168) * 3600000,
+      debugMaxFiles: Math.floor(cacheNumber(cache?.debugMaxFiles, 50, 1, 1000)),
+      debugMaxBytes: cacheNumber(cache?.debugMaxSizeMB, 64, 1, 1024) * 1048576
+    },
+    sweepMinutes: cacheNumber(cache?.sweepMinutes, 30, 1, 1440)
+  }
 }

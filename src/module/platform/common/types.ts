@@ -13,6 +13,7 @@ export interface LivePhotoBatchItemResult {
   /** 该图生成的消息段。空数组表示调用方要回退成普通图片 */
   messages: unknown[]
   generatedLivePhoto: boolean
+  timedOut?: true
 }
 
 export interface BuildLivePhotoBatchResult {

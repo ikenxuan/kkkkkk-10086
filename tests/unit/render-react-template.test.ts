@@ -1,4 +1,10 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { PluginPath, TempPath } from '../../src/dir'
 
 const screenshotFileMock = vi.hoisted(() => vi.fn())
 const screenshotsFileMock = vi.hoisted(() => vi.fn())
@@ -6,6 +12,8 @@ const sliceTallImageMock = vi.hoisted(() => vi.fn())
 const renderReactTemplateMock = vi.hoisted(() => vi.fn())
 const resolveReactTemplateRouteMock = vi.hoisted(() => vi.fn())
 const cleanupMock = vi.hoisted(() => vi.fn())
+const getCacheManagerMock = vi.hoisted(() => vi.fn())
+const cacheManagerMock = vi.hoisted(() => ({ createWorkspace: vi.fn() }))
 
 const configMock = vi.hoisted(() => ({
   app: {
@@ -17,7 +25,8 @@ const configMock = vi.hoisted(() => ({
       coverOpacity: 0.7,
       edge: 0.9,
       middle: 0.2
-    }
+    },
+    cache: { debugHours: 13 }
   }
 }))
 
@@ -39,6 +48,7 @@ vi.mock('../../src/module/utils/diagnostics/Version', () => ({
     pluginName: 'kkkkkk-10086',
     version: '2.36.0',
     BotName: 'TRSS-Yunzai',
+    hostDisplayName: 'JiuLi',
     BotVersion: '3.1.0'
   }
 }))
@@ -57,6 +67,11 @@ vi.mock('../../src/module/utils/react-template/index', () => ({
   renderReactTemplate: renderReactTemplateMock,
   resolveReactTemplateRoute: resolveReactTemplateRouteMock
 }))
+
+vi.mock('../../src/module/utils/cache/runtime', async () => {
+  const actual = await vi.importActual<typeof import('../../src/module/utils/cache/runtime')>('../../src/module/utils/cache/runtime')
+  return { ...actual, getCacheManager: getCacheManagerMock }
+})
 
 globalThis.logger = {
   error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), mark: vi.fn()
@@ -80,6 +95,8 @@ beforeEach(() => {
   screenshotFileMock.mockReset()
   screenshotsFileMock.mockReset()
   renderReactTemplateMock.mockReset()
+  getCacheManagerMock.mockReset().mockReturnValue(cacheManagerMock)
+  cacheManagerMock.createWorkspace.mockReset()
   resolveReactTemplateRouteMock.mockReset()
   cleanupMock.mockReset()
   configMock.app.multiPageRender = true
@@ -108,8 +125,16 @@ describe('Render React template routing', () => {
         // pluginName 是写死的显示名 `kkk`，与下面截图路由里的目录名 `kkkkkk-10086` 故意不同：
         // 一个是印在图上的品牌，一个是真实安装目录，用户改了目录名不该改掉每张图的页脚。
         version: expect.objectContaining({ pluginName: 'kkk' })
-      })
+      }),
+      cacheManagerMock
     )
+    expect(renderReactTemplateMock.mock.calls[0]?.[3]).toBe(cacheManagerMock)
+    expect(getCacheManagerMock).toHaveBeenCalledOnce()
+    expect(getCacheManagerMock).toHaveBeenCalledWith(expect.objectContaining({
+      htmlRoot: join(TempPath, basename(PluginPath), 'cache-workspace', 'html'),
+      mediaRoot: join(TempPath, basename(PluginPath), 'cache-workspace', 'media'),
+      policy: expect.objectContaining({ debugTtlMs: 13 * 60 * 60 * 1000 })
+    }))
     const rendererData = renderReactTemplateMock.mock.calls[0]?.[1]
     expect(rendererData).toBe(params)
     expect(rendererData).toEqual({ title: 'Help' })
@@ -142,7 +167,8 @@ describe('Render React template routing', () => {
     expect(renderReactTemplateMock).toHaveBeenCalledWith(
       'other/help',
       expect.any(Object),
-      expect.objectContaining({ ambientCover: configMock.app.ambientCover })
+      expect.objectContaining({ ambientCover: configMock.app.ambientCover }),
+      cacheManagerMock
     )
   })
 
@@ -219,16 +245,18 @@ describe('Render React template routing', () => {
     expect(screenshotsFileMock).not.toHaveBeenCalled()
   })
 
-  it('removes the standalone temp directory even when the screenshot throws', async () => {
+  it('preserves the screenshot error when workspace cleanup also fails', async () => {
     resolveReactTemplateRouteMock.mockReturnValue('other/help')
     renderReactTemplateMock.mockResolvedValue(renderedTemplate())
-    screenshotFileMock.mockRejectedValue(new Error('puppeteer crashed'))
+    const screenshotError = new Error('puppeteer crashed')
+    cleanupMock.mockRejectedValue(new Error('workspace removal failed'))
+    screenshotFileMock.mockRejectedValue(screenshotError)
+    vi.mocked(logger.warn).mockClear()
 
-    await expect(Render('other/help')).rejects.toThrow('puppeteer crashed')
+    await expect(Render('other/help')).rejects.toBe(screenshotError)
 
-    // 没有这个 finally，每次截图失败都会在 temp/html 下留一个孤儿目录，
-    // 长期运行的 Bot 会把磁盘慢慢填满。
     expect(cleanupMock).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(logger.warn).mock.calls.some(args => args.join(' ').includes('workspace removal failed'))).toBe(true)
   })
 
   it('still returns the capture and only warns when removing the temp directory fails', async () => {
@@ -248,6 +276,8 @@ describe('Render React template routing', () => {
     resolveReactTemplateRouteMock.mockReturnValue('other/help')
     renderReactTemplateMock.mockResolvedValue(renderedTemplate())
     screenshotFileMock.mockResolvedValue(false)
+    cleanupMock.mockRejectedValue(new Error('workspace removal failed'))
+    vi.mocked(logger.warn).mockClear()
 
     const result = await Render('other/help')
 
@@ -255,6 +285,7 @@ describe('Render React template routing', () => {
     expect(screenshotFileMock).toHaveBeenCalledTimes(1)
     expect(screenshotFileMock.mock.calls[0]?.[0]).toBe('kkkkkk-10086/react/other/help')
     expect(cleanupMock).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(logger.warn).mock.calls.some(args => args.join(' ').includes('workspace removal failed'))).toBe(true)
   })
 
   // 上游 ac96199 把页脚版本信息改成强制常显，本仓跟进后 `RemoveWatermark` 这个开关
@@ -272,12 +303,135 @@ describe('Render React template routing', () => {
       expect.objectContaining({
         version: expect.objectContaining({
           pluginName: 'kkk',
-          poweredBy: 'TRSS-Yunzai',
+          poweredBy: 'JiuLi',
           frameworkVersion: '3.1.0'
         })
-      })
+      }),
+      cacheManagerMock
     )
     // 成图原样返回：中间再没有会重编码的环节，圆角外那圈透明像素才留得住
     expect(result).toEqual([{ type: 'image', file: 'single-rendered' }])
+  })
+
+  it('keeps concurrent same-route workspaces isolated while one screenshot is pending and cleaned up first', async () => {
+    const { renderReactTemplate } = await vi.importActual<typeof import('../../src/module/utils/react-template/registry')>('../../src/module/utils/react-template/registry')
+    const { CacheManager, createCacheLifecycle } = await import('../../src/module/utils/cache/workspace')
+    const root = await mkdtemp(join(tmpdir(), 'kkk-render-concurrent-'))
+    const realManager = new CacheManager({
+      htmlRoot: join(root, 'html'),
+      mediaRoot: join(root, 'media'),
+      lifecycle: createCacheLifecycle(),
+      generation: 1,
+      policy: { minAgeMs: 0 }
+    })
+    const makeDeferred = () => {
+      let resolveDeferred!: () => void
+      const promise = new Promise<void>(resolve => { resolveDeferred = resolve })
+      return { promise, resolve: resolveDeferred }
+    }
+    const bothCapturing = makeDeferred()
+    const gates = [makeDeferred(), makeDeferred()]
+    const htmlPaths: string[] = []
+
+    resolveReactTemplateRouteMock.mockReturnValue('other/help')
+    getCacheManagerMock.mockReturnValue(realManager)
+    renderReactTemplateMock.mockImplementation(renderReactTemplate)
+    screenshotFileMock.mockImplementation(async (_name: string, htmlPath: string) => {
+      const index = htmlPaths.push(htmlPath) - 1
+      if (htmlPaths.length === 2) bothCapturing.resolve()
+      await gates[index]!.promise
+      const html = readFileSync(htmlPath, 'utf8')
+      return { type: 'image', file: html.includes('Concurrent-Help-A') ? 'rendered-A' : 'rendered-B' }
+    })
+
+    try {
+      const pendingFirst = Render('other/help', { title: 'Concurrent-Help-A', list: [], menu: [] })
+      const pendingSecond = Render('other/help', { title: 'Concurrent-Help-B', list: [], menu: [] })
+
+      await bothCapturing.promise
+      expect(dirname(htmlPaths[0]!)).not.toBe(dirname(htmlPaths[1]!))
+
+      await realManager.sweep()
+      expect(existsSync(htmlPaths[0]!)).toBe(true)
+      expect(existsSync(htmlPaths[1]!)).toBe(true)
+
+      gates[0]!.resolve()
+      const firstResult = await pendingFirst
+      expect(firstResult).toEqual([{ type: 'image', file: 'rendered-A' }])
+      expect(existsSync(dirname(htmlPaths[0]!))).toBe(false)
+      expect(existsSync(htmlPaths[1]!)).toBe(true)
+      expect(readFileSync(htmlPaths[1]!, 'utf8')).toContain('Concurrent-Help-B')
+
+      await realManager.sweep()
+      expect(existsSync(htmlPaths[1]!)).toBe(true)
+
+      gates[1]!.resolve()
+      const secondResult = await pendingSecond
+      expect(secondResult).toEqual([{ type: 'image', file: 'rendered-B' }])
+      expect(existsSync(dirname(htmlPaths[1]!))).toBe(false)
+    } finally {
+      gates[0]!.resolve()
+      gates[1]!.resolve()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('retains explicit capture snapshots until debugTtlMs expires even when Puppeteer capture throws or returns false', async () => {
+    const { renderReactTemplate } = await vi.importActual<typeof import('../../src/module/utils/react-template/registry')>('../../src/module/utils/react-template/registry')
+    const { CacheManager, createCacheLifecycle } = await import('../../src/module/utils/cache/workspace')
+    const root = await mkdtemp(join(tmpdir(), 'kkk-render-capture-retain-'))
+    const previousCapture = process.env.KKK_TEMPLATE_CAPTURE
+    process.env.KKK_TEMPLATE_CAPTURE = '1'
+    let now = Date.now()
+    const debugTtlMs = 13 * 60 * 60 * 1000
+    const realManager = new CacheManager({
+      htmlRoot: join(root, 'html'),
+      mediaRoot: join(root, 'media'),
+      lifecycle: createCacheLifecycle(),
+      generation: 1,
+      now: () => now,
+      policy: { debugTtlMs, minAgeMs: 0 }
+    })
+    const htmlPaths: string[] = []
+
+    resolveReactTemplateRouteMock.mockReturnValue('other/help')
+    getCacheManagerMock.mockReturnValue(realManager)
+    renderReactTemplateMock.mockImplementation(renderReactTemplate)
+    screenshotFileMock.mockImplementation(async (_name: string, htmlPath: string) => {
+      const index = htmlPaths.push(htmlPath) - 1
+      if (index === 0) throw new Error('puppeteer crashed')
+      return false
+    })
+
+    try {
+      await expect(Render('other/help', { title: 'Capture-Throw', list: [], menu: [] })).rejects.toThrow('puppeteer crashed')
+      await expect(Render('other/help', { title: 'Capture-False', list: [], menu: [] })).resolves.toBe(false)
+
+      expect(htmlPaths).toHaveLength(2)
+      const [throwHtml, falseHtml] = htmlPaths
+      if (!throwHtml || !falseHtml) throw new Error('expected two captured html paths')
+      const throwJson = join(dirname(throwHtml), 'capture', 'other', 'help', 'data', 'captured.json')
+      const falseJson = join(dirname(falseHtml), 'capture', 'other', 'help', 'data', 'captured.json')
+      expect(existsSync(throwHtml)).toBe(true)
+      expect(existsSync(throwJson)).toBe(true)
+      expect(existsSync(falseHtml)).toBe(true)
+      expect(existsSync(falseJson)).toBe(true)
+
+      now += debugTtlMs - 1
+      await realManager.sweep()
+      expect(existsSync(throwHtml)).toBe(true)
+      expect(existsSync(throwJson)).toBe(true)
+      expect(existsSync(falseHtml)).toBe(true)
+      expect(existsSync(falseJson)).toBe(true)
+
+      now += 2
+      await realManager.sweep()
+      expect(existsSync(dirname(throwHtml))).toBe(false)
+      expect(existsSync(dirname(falseHtml))).toBe(false)
+    } finally {
+      if (previousCapture === undefined) delete process.env.KKK_TEMPLATE_CAPTURE
+      else process.env.KKK_TEMPLATE_CAPTURE = previousCapture
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

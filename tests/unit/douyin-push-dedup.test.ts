@@ -7,10 +7,14 @@
  *    作品之前一次取好，否则第一条跳过的标记会把后面的作品全变成「老订阅」而被推出去。
  * 2. 已推标记的时机 —— 发送失败时不能记成已推，否则这条作品永久丢失。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
-import { parseSucceeded } from '../../src/module/utils/parse/parse-outcome'
+import type { PushTarget } from '../../src/module/platform/douyin/types'
+import type { DouyinPushItem as PushSubscription } from '../../src/types/config'
+import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
+import { PluginContextDouble } from '../helpers/plugin-context'
 
 const douyinDataMock = vi.hoisted(() => vi.fn())
 const guardedDouyinDataMock = vi.hoisted(() => vi.fn())
@@ -41,8 +45,11 @@ const isDouyinVideoMock = vi.hoisted(() => vi.fn())
 const configMock = vi.hoisted(() => ({
   app: {},
   cookies: { douyin: '' },
-  douyin: { push: { shareType: 'download', parsedynamic: false } },
-  pushlist: { douyin: [] },
+  douyin: { push: { switch: true, cron: '*/10 * * * *', shareType: 'download', parsedynamic: false } },
+  bilibili: { push: { switch: false } },
+  pushlist: { douyin: [] as PushSubscription[] },
+  pushlistParseFailed: () => false,
+  update: vi.fn(),
   upload: { filelimit: 100 }
 }))
 
@@ -56,6 +63,38 @@ const cacheStore = vi.hoisted(() => new Set<string>())
 const addAwemeCacheMock = vi.hoisted(() => vi.fn())
 const hasHistoryMock = vi.hoisted(() => vi.fn())
 const isAwemePushedMock = vi.hoisted(() => vi.fn())
+
+const targetKey = ({ groupId, botId }: PushTarget) => `${groupId}:${botId}`
+const createLiveDb = () => {
+  const state = { living: false, marker: false, pending: [] as string[] }
+  return {
+    state,
+    getLiveStatus: vi.fn(async () => ({ living: state.living })),
+    updateLiveStatus: vi.fn(async (_secUid: string, living: boolean) => { state.living = living }),
+    prepareLivePushTargets: vi.fn(async (secUid: string, targets: PushTarget[]) => {
+      if (secUid !== 'sec-1') return []
+      if (!state.marker && !state.living && targets.length) {
+        state.marker = true
+        state.pending = targets.map(targetKey)
+      }
+      return targets.filter(target => state.pending.includes(targetKey(target)))
+    }),
+    completeLivePushTarget: vi.fn(async (secUid: string, target: PushTarget) => {
+      if (secUid !== 'sec-1' || !state.pending.includes(targetKey(target))) return
+      state.living = true
+      state.pending = state.pending.filter(key => key !== targetKey(target))
+    }),
+    clearLivePushCycle: vi.fn(async (secUid: string) => {
+      if (secUid === 'sec-1') Object.assign(state, { living: false, marker: false, pending: [] })
+    }),
+    syncConfigSubscriptions: vi.fn(async (items: PushSubscription[]) => {
+      const subscribed = items.filter(item => item.sec_uid === 'sec-1').flatMap(item => item.group_id)
+      state.pending = state.pending.filter(key => subscribed.includes(key))
+      if (!subscribed.length) Object.assign(state, { living: false, marker: false })
+    })
+  }
+}
+let liveDb: ReturnType<typeof createLiveDb>
 
 vi.mock('../../src/module/utils/index', () => ({
   Base: class {
@@ -71,6 +110,7 @@ vi.mock('../../src/module/utils/index', () => ({
   Networks: class { getLocation = getLocationMock },
   Render: renderMock,
   Config: configMock,
+  wrapWithErrorHandler: (handler: unknown) => handler,
   Common: {
     count: (value: unknown) => String(value ?? 0),
     convertTimestampToDateTime: () => 'now',
@@ -90,9 +130,7 @@ vi.mock('../../src/module/db/index', () => ({
     addAwemeCache: addAwemeCacheMock,
     hasHistory: hasHistoryMock,
     isAwemePushed: isAwemePushedMock,
-    getLiveStatus: vi.fn(),
-    updateLiveStatus: vi.fn(),
-    syncConfigSubscriptions: vi.fn()
+    ...liveDb
   })
 }))
 
@@ -100,12 +138,20 @@ vi.mock('../../src/module/platform/douyin/getid', () => ({
   getDouyinID: getDouyinIdMock
 }))
 
+vi.mock('../../src/module/platform/douyin/index', () => ({ DouYinpush, getDouyinID: getDouyinIdMock }))
+vi.mock('../../src/module/platform/bilibili/index', () => ({ Bilibilipush: vi.fn(), getBilibiliID: vi.fn() }))
+
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   douyinFetcher: douyinFetcherStub,
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
 
+vi.mock('../../src/module/utils/Network/DownloadBudget', () => ({
+  withDownloadBucket: (_bucket: string, run: () => Promise<unknown>) => run()
+}))
+
 vi.mock('../../src/module/platform/douyin/work-type', () => ({
+  getDouyinArticleCoverUrl: vi.fn(() => ''),
   getDouyinWorkCoverUrl: vi.fn(() => ''),
   isDouyinArticle: isDouyinArticleMock,
   isDouyinImage: isDouyinImageMock,
@@ -181,9 +227,23 @@ const subscription = (pushTypes: string[]) => ({
   pushTypes
 })
 
+let restoreRuntime: () => void
+
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   // 顶层只重置 config 的话，「有没有调过某个 mock」的断言会读到上一个用例的调用记录
   vi.clearAllMocks()
+  liveDb = createLiveDb()
   cacheStore.clear()
   configMock.douyin.push.parsedynamic = false
   configMock.douyin.push.shareType = 'download'
@@ -215,6 +275,10 @@ beforeEach(() => {
     return userProfile
   })
   guardedDouyinDataMock.mockResolvedValue({ data: { aweme_list: [] } })
+})
+
+afterEach(() => {
+  restoreRuntime()
 })
 
 describe('抖音喜欢/推荐列表的新订阅冷启动', () => {
@@ -339,6 +403,311 @@ describe('抖音推送的已推标记时机', () => {
     expect(getDouyinIdMock).not.toHaveBeenCalled()
     expect(renderMock).not.toHaveBeenCalled()
     expect(addAwemeCacheMock).toHaveBeenCalledExactlyOnceWith('work-1', 'sec-1', '999', 'post')
+  })
+})
+
+describe('抖音开播按群和 Bot 续发', () => {
+  const groupA = { groupId: 'A', botId: 'bot-1' }
+  const groupB = { groupId: 'B', botId: 'bot-1' }
+  const keys = ['A:bot-1', 'B:bot-1']
+  const openUser = { ...userProfile.data.user, live_status: 1, room_data: '{"owner":{"web_rid":"web-1"}}', room_id_str: 'room-1' }
+  const send = vi.fn<(target: string) => Promise<unknown>>()
+  const account = (botId: string) => ({
+    pickGroup: (groupId: string) => ({ sendMsg: () => send(`${groupId}:${botId}`) })
+  })
+  let item: PushSubscription
+
+  beforeEach(() => {
+    item = { ...subscription(['live']), pushTypes: ['live'], group_id: [...keys] }
+    configMock.pushlist.douyin = [item]
+    configMock.douyin.push.switch = true
+    isDouyinVideoMock.mockReturnValue(false)
+    getDouyinIdMock.mockResolvedValue(parseSucceeded({ type: 'user_dynamic', sec_uid: 'sec-1' }))
+    douyinDataMock.mockReset().mockImplementation(async (method: string) => {
+      if (method === 'fetchUserProfile') return { data: { user: openUser } }
+      if (method === 'fetchLiveRoomInfo') return { data: { data: [{ title: '正在直播' }] } }
+      throw new Error(`意外的平台请求：${method}`)
+    })
+    send.mockReset().mockResolvedValue({ message_id: '已送达' })
+    vi.stubGlobal('Bot', { 'bot-1': account('bot-1'), 'bot-2': account('bot-2') })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    configMock.pushlist.douyin = []
+    configMock.douyin.push.switch = true
+  })
+
+  const poll = async () => {
+    const push = new DouYinpush()
+    const list = await push.getDynamicList([item])
+    expect(await push.getdata(list)).toBe(true)
+    return list
+  }
+
+  const scheduledRound = async () => {
+    vi.stubGlobal('plugin', PluginContextDouble)
+    const { kkkPush: KkkPush } = await import('../../src/apps/push')
+    const tasks = [new KkkPush().task ?? []].flat()
+    for (const task of tasks) await (task.fnc as () => Promise<void>)()
+    return tasks.map(task => task.name)
+  }
+
+  it.each([
+    { order: 'A→B', failure: 'reject' }, { order: 'B→A', failure: 'reject' },
+    { order: 'A→B', failure: '无 ID' }, { order: 'B→A', failure: '无 ID' }
+  ])('F01 $order，B $failure：第二轮只剩 B，第三轮无条目', async ({ order, failure }) => {
+    if (order === 'B→A') item.group_id.reverse()
+    let firstRound = true
+    send.mockImplementation(async target => {
+      if (target === 'B:bot-1' && firstRound) {
+        if (failure === 'reject') throw new Error('发送失败')
+        return {}
+      }
+      return { message_id: '已送达' }
+    })
+
+    expect((await poll())['live_sec-1']?.targets).toEqual(order === 'A→B' ? [groupA, groupB] : [groupB, groupA])
+    expect(send.mock.calls.flat()).toEqual(item.group_id)
+    firstRound = false
+    expect((await poll())['live_sec-1']?.targets ?? []).toEqual([groupB])
+    expect(await poll()).toEqual({})
+    expect(send.mock.calls.flat()).toEqual([...item.group_id, 'B:bot-1'])
+    expect(renderMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('F02 持续失败只在每次正常轮询尝试一次，不扩名单或另设定时器', async () => {
+    send.mockImplementation(async target => target === 'A:bot-1' ? { message_id: '已送达' } : {})
+    vi.useFakeTimers()
+    try {
+      for (let round = 1; round <= 5; round++) {
+        const list = await poll()
+        expect(list['live_sec-1']?.targets).toEqual(round === 1 ? [groupA, groupB] : [groupB])
+        expect(send.mock.calls.flat()).toEqual(['A:bot-1', ...Array<string>(round).fill('B:bot-1')])
+        expect(renderMock).toHaveBeenCalledTimes(round)
+        expect(liveDb.state).toEqual({ living: true, marker: true, pending: ['B:bot-1'] })
+        expect(vi.getTimerCount()).toBe(0)
+      }
+      send.mockResolvedValue({ message_id: '已恢复' })
+      expect((await poll())['live_sec-1']?.targets).toEqual([groupB])
+      expect(await poll()).toEqual({})
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['全部发送失败', '截图失败'])('F03 %s 不消耗待发，两群下一轮都能重试', async failure => {
+    if (failure === '截图失败') renderMock.mockResolvedValueOnce(false)
+    else send.mockRejectedValueOnce(new Error('发送失败')).mockResolvedValueOnce({})
+
+    expect((await poll())['live_sec-1']?.targets).toEqual([groupA, groupB])
+    expect(send.mock.calls.flat()).toEqual(failure === '截图失败' ? [] : keys)
+    expect(renderMock).toHaveBeenCalledOnce()
+    expect(liveDb.completeLivePushTarget).not.toHaveBeenCalled()
+    expect(liveDb.state).toEqual({ living: false, marker: true, pending: keys })
+    send.mockClear()
+    expect((await poll())['live_sec-1']?.targets).toEqual([groupA, groupB])
+    expect(send.mock.calls.flat()).toEqual(keys)
+    expect(await poll()).toEqual({})
+  })
+
+  it('F04 首次名单未提交时不返回条目、不出图、不发送', async () => {
+    liveDb.prepareLivePushTargets.mockRejectedValueOnce(new Error('名单未能提交'))
+    expect(await poll()).toEqual({})
+    expect(liveDb.prepareLivePushTargets).toHaveBeenCalledExactlyOnceWith('sec-1', [groupA, groupB])
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(liveDb.state).toEqual({ living: false, marker: false, pending: [] })
+    expect((await poll())['live_sec-1']?.targets).toEqual([groupA, groupB])
+  })
+
+  it.each([
+    { name: '主页请求异常', user: null },
+    { name: '缺 live_status', user: { nickname: '主播' } },
+    { name: '非数值状态', user: { live_status: '0' } },
+    { name: '缺 room_data', user: { live_status: 1 } },
+    { name: 'room JSON 异常', user: { live_status: 1, room_data: '{' } },
+    { name: '查流失败', user: openUser }
+  ])('F05 $name 不把未知状态当关播', async ({ name, user }) => {
+    Object.assign(liveDb.state, { living: true, marker: true, pending: ['B:bot-1'] })
+    if (user === null) douyinDataMock.mockRejectedValueOnce(new Error('主页不可用'))
+    else douyinDataMock.mockResolvedValueOnce({ data: { user } })
+    if (name === '查流失败') douyinDataMock.mockRejectedValueOnce(new Error('查流失败'))
+
+    expect(await poll()).toEqual({})
+    expect(douyinDataMock.mock.calls.map(([method]) => method)).toEqual(
+      name === '查流失败' ? ['fetchUserProfile', 'fetchLiveRoomInfo'] : ['fetchUserProfile']
+    )
+    expect(liveDb.clearLivePushCycle).not.toHaveBeenCalled()
+    expect(liveDb.updateLiveStatus).not.toHaveBeenCalled()
+    expect(liveDb.prepareLivePushTargets).not.toHaveBeenCalled()
+    expect(liveDb.state).toEqual({ living: true, marker: true, pending: ['B:bot-1'] })
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each(['明确关播', '查流失败'])('F06 恢复时 living=false：%s', async outcome => {
+    Object.assign(liveDb.state, { marker: true, pending: [...keys] })
+    item.switch = false
+    expect(await poll()).toEqual({})
+    expect(douyinDataMock).not.toHaveBeenCalled()
+    expect(liveDb.clearLivePushCycle).not.toHaveBeenCalled()
+    item.switch = true
+    if (outcome === '明确关播') douyinDataMock.mockResolvedValueOnce(userProfile)
+    else douyinDataMock.mockResolvedValueOnce({ data: { user: openUser } }).mockRejectedValueOnce(new Error('查流失败'))
+
+    expect(await poll()).toEqual({})
+    if (outcome === '明确关播') {
+      expect(douyinDataMock.mock.calls.map(([method]) => method)).toEqual(['fetchUserProfile'])
+      expect(liveDb.clearLivePushCycle).toHaveBeenCalledExactlyOnceWith('sec-1')
+      expect(liveDb.state).toEqual({ living: false, marker: false, pending: [] })
+      expect(logger.info).not.toHaveBeenCalledWith('用户 博主 已关播，更新直播状态')
+    } else {
+      expect(douyinDataMock.mock.calls.map(([method]) => method)).toEqual(['fetchUserProfile', 'fetchLiveRoomInfo'])
+      expect(liveDb.clearLivePushCycle).not.toHaveBeenCalled()
+      expect(liveDb.state).toEqual({ living: false, marker: true, pending: keys })
+    }
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('F07 旧 living=true 不追补，只有关播后再开播才发新名单', async () => {
+    liveDb.state.living = true
+    expect(await poll()).toEqual({})
+    expect(await poll()).toEqual({})
+    expect(liveDb.state).toEqual({ living: true, marker: false, pending: [] })
+    expect(send).not.toHaveBeenCalled()
+    douyinDataMock.mockResolvedValueOnce(userProfile)
+    expect(await poll()).toEqual({})
+    expect(liveDb.state).toEqual({ living: false, marker: false, pending: [] })
+    expect(logger.info).toHaveBeenCalledWith('用户 博主 已关播，更新直播状态')
+    expect((await poll())['live_sec-1']?.targets).toEqual([groupA, groupB])
+    expect(send.mock.calls.flat()).toEqual(keys)
+    expect(liveDb.state).toEqual({ living: true, marker: true, pending: [] })
+  })
+
+  it.each(['Bot', '群'])('S02 %s 不存在按已处理，恢复后只向另一失败群发卡', async missing => {
+    item.group_id = ['A:bot-2', 'B:bot-1']
+    vi.stubGlobal('Bot', missing === 'Bot'
+      ? { 'bot-1': account('bot-1') }
+      : { 'bot-1': account('bot-1'), 'bot-2': { pickGroup: () => undefined } })
+    send.mockResolvedValueOnce({})
+    await poll()
+    expect(send.mock.calls.flat()).toEqual(['B:bot-1'])
+    expect(liveDb.completeLivePushTarget).toHaveBeenCalledExactlyOnceWith('sec-1', { groupId: 'A', botId: 'bot-2' })
+    vi.stubGlobal('Bot', { 'bot-1': account('bot-1'), 'bot-2': account('bot-2') })
+    expect((await poll())['live_sec-1']?.targets).toEqual([groupB])
+    expect(send.mock.calls.flat()).toEqual(['B:bot-1', 'B:bot-1'])
+    expect(await poll()).toEqual({})
+  })
+
+  it('S03 直播链接未解析仍发卡，完成的目标不回队、不写作品缓存', async () => {
+    configMock.douyin.push.parsedynamic = true
+    getDouyinIdMock.mockResolvedValue(parseUnresolved('无可解析媒体'))
+    await poll()
+    expect(send.mock.calls.flat()).toEqual(keys)
+    expect(liveDb.state).toEqual({ living: true, marker: true, pending: [] })
+    expect(await poll()).toEqual({})
+    expect(addAwemeCacheMock).not.toHaveBeenCalled()
+  })
+
+  it('S04 B 已送达但完成未提交，重建推送实例后只允许 B 再发', async () => {
+    item.group_id = ['B:bot-1']
+    liveDb.completeLivePushTarget.mockRejectedValueOnce(new Error('完成未提交'))
+    expect((await poll())['live_sec-1']?.targets).toEqual([groupB])
+    expect(send.mock.calls.flat()).toEqual(['B:bot-1'])
+    expect(liveDb.state).toEqual({ living: false, marker: true, pending: ['B:bot-1'] })
+    expect((await poll())['live_sec-1']?.targets).toEqual([groupB])
+    expect(send.mock.calls.flat()).toEqual(['B:bot-1', 'B:bot-1'])
+    expect(await poll()).toEqual({})
+  })
+
+  it.each(['总开关', '直播类型'])('P01 禁用%s不查流、不动待发；恢复只发 B', async mode => {
+    Object.assign(liveDb.state, { living: true, marker: true, pending: ['B:bot-1'] })
+    if (mode === '总开关') configMock.douyin.push.switch = false
+    else item.pushTypes = ['post']
+    expect(await scheduledRound()).toEqual(mode === '总开关' ? [] : ['抖音更新推送'])
+    expect(douyinDataMock.mock.calls.map(([method]) => method)).toEqual(mode === '总开关' ? [] : ['fetchUserProfile'])
+    expect(liveDb.prepareLivePushTargets).not.toHaveBeenCalled()
+    expect(liveDb.clearLivePushCycle).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(liveDb.state).toEqual({ living: true, marker: true, pending: ['B:bot-1'] })
+    configMock.douyin.push.switch = true
+    item.pushTypes = ['live']
+    await scheduledRound()
+    expect(send.mock.calls.flat()).toEqual(['B:bot-1'])
+  })
+
+  it.each([true, false])('P02 暂停期间有同步机会=%s：移除旧身份，恢复先同步再只发 C', async syncDuringPause => {
+    Object.assign(liveDb.state, { living: true, marker: true, pending: ['B:bot-1', 'C:bot-1', 'D:bot-1'] })
+    item.group_id = ['A:bot-1', 'B:bot-2', 'C:bot-1']
+    configMock.douyin.push.switch = syncDuringPause
+    item.switch = false
+    await scheduledRound()
+    expect(liveDb.syncConfigSubscriptions).toHaveBeenCalledTimes(syncDuringPause ? 1 : 0)
+    expect(liveDb.state.pending).toEqual(syncDuringPause ? ['C:bot-1'] : ['B:bot-1', 'C:bot-1', 'D:bot-1'])
+    expect(liveDb.state.marker).toBe(true)
+    expect(douyinDataMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    item.switch = true
+    configMock.douyin.push.switch = true
+    await scheduledRound()
+    expect(liveDb.syncConfigSubscriptions).toHaveBeenCalledTimes(syncDuringPause ? 2 : 1)
+    expect(liveDb.syncConfigSubscriptions.mock.invocationCallOrder.at(-1)).toBeLessThan(douyinDataMock.mock.invocationCallOrder[0] ?? -Infinity)
+    expect(send.mock.calls.flat()).toEqual(['C:bot-1'])
+    expect(liveDb.state).toEqual({ living: true, marker: true, pending: [] })
+  })
+
+  it('P03 暂停且全退订不立即清理，恢复轮询先收尾，重新订阅可开新周期', async () => {
+    Object.assign(liveDb.state, { marker: true, pending: [...keys] })
+    configMock.douyin.push.switch = false
+    configMock.pushlist.douyin = []
+    expect(await scheduledRound()).toEqual([])
+    expect(liveDb.syncConfigSubscriptions).not.toHaveBeenCalled()
+    expect(liveDb.state).toEqual({ living: false, marker: true, pending: keys })
+    configMock.douyin.push.switch = true
+    await scheduledRound()
+    expect(liveDb.syncConfigSubscriptions).toHaveBeenCalledExactlyOnceWith([])
+    expect(liveDb.state).toEqual({ living: false, marker: false, pending: [] })
+    expect(douyinDataMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    item.group_id = ['B:bot-2']
+    configMock.pushlist.douyin = [item]
+    await scheduledRound()
+    expect(send.mock.calls.flat()).toEqual(['B:bot-2'])
+  })
+
+  it('P04 换 Bot 并新增订阅：即使 pending 清空且 living=false，重建实例也不重建名单', async () => {
+    Object.assign(liveDb.state, { marker: true, pending: [...keys] })
+    item.group_id = ['A:bot-2', 'C:bot-1']
+    await scheduledRound()
+    await scheduledRound()
+    expect(liveDb.state).toEqual({ living: false, marker: true, pending: [] })
+    expect(douyinDataMock.mock.calls.map(([method]) => method)).toEqual([
+      'fetchUserProfile', 'fetchLiveRoomInfo', 'fetchUserProfile', 'fetchLiveRoomInfo'
+    ])
+    expect(send).not.toHaveBeenCalled()
+    douyinDataMock.mockResolvedValueOnce(userProfile)
+    await scheduledRound()
+    expect(liveDb.state.marker).toBe(false)
+    await scheduledRound()
+    expect(send.mock.calls.flat()).toEqual(['A:bot-2', 'C:bot-1'])
+  })
+
+  it('V01 独立预览能出直播卡，但不碰正式周期和待发名单', async () => {
+    Object.assign(liveDb.state, { living: true, marker: true, pending: ['B:bot-1'] })
+    const { DouyinPushPreview } = await import('../../src/module/platform/douyin/push/push-preview')
+    expect(await new DouyinPushPreview({} as never).renderLive('https://www.douyin.com/user/sec-1')).toEqual({
+      ok: true, image: [{ type: 'image' }]
+    })
+    expect(renderMock).toHaveBeenCalledExactlyOnceWith('douyin/live', expect.objectContaining({ dynamicTYPE: '直播状态测试推送' }))
+    expect(liveDb.prepareLivePushTargets).not.toHaveBeenCalled()
+    expect(liveDb.completeLivePushTarget).not.toHaveBeenCalled()
+    expect(liveDb.clearLivePushCycle).not.toHaveBeenCalled()
+    expect(liveDb.updateLiveStatus).not.toHaveBeenCalled()
+    expect(liveDb.state).toEqual({ living: true, marker: true, pending: ['B:bot-1'] })
+    expect(send).not.toHaveBeenCalled()
   })
 })
 

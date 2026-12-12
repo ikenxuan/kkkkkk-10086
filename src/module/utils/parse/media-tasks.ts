@@ -1,4 +1,7 @@
-import { DEFAULT_REQUEST_TIMEOUT_MS, runWithRequestGuard } from '@/module/utils/Network/request-guard'
+import { DEFAULT_REQUEST_TIMEOUT_MS, RequestTimeoutError, runWithRequestGuard } from '@/module/utils/Network/request-guard'
+import { beginMediaUse } from '@/module/utils/cache/media-scope'
+
+import { PARSE_DISPATCH_HEADROOM_MS, beginTaskResponsibility, runWithProcessingBudget, withVideoWait, type ParseExecutionContext } from './ParseScheduler'
 
 /**
  * 解析一个作品时各自独立跑的分支，谁先好谁先发，一条失败不影响其它。
@@ -6,10 +9,20 @@ import { DEFAULT_REQUEST_TIMEOUT_MS, runWithRequestGuard } from '@/module/utils/
  * 既不同数据源也不同清理责任，共用名字会让 onTaskFailure 的日志分不清。
  * union 保持封闭，任务名拼错要报错。
  */
-export type MediaTaskName = 'poster' | 'video' | 'image' | 'comment'
+export type MediaTaskName = 'poster' | 'video' | 'image' | 'comment' | 'audio'
 
 // 超时时守卫会 abort 这个 signal；不往下传，ffmpeg 这类子进程就会在超时后继续跑完，与后续任务抢 CPU
-type MediaTask = (signal: AbortSignal) => Promise<void>
+export type MediaTask = ((signal: AbortSignal, deadlineAt: number) => Promise<void>) | StagedMediaTask
+
+export interface PreparedMediaTask {
+  send: (signal: AbortSignal, deadlineAt: number) => Promise<void>
+  dispose?: () => void | Promise<void>
+}
+
+export interface StagedMediaTask {
+  prepareTimeoutMs: number
+  prepare: (signal: AbortSignal) => Promise<PreparedMediaTask>
+}
 
 export interface MediaTaskFailure {
   task: MediaTaskName
@@ -25,9 +38,8 @@ export interface MediaTaskResult {
 export const MIN_MEDIA_TASK_TIMEOUT_MS = DEFAULT_REQUEST_TIMEOUT_MS
 
 /**
- * 视频字节流给 axios 的是 `timeout: 0`（`Network/download-pipeline.ts`），
- * 且 `filelimit` 默认 1536MB，60s 装不下慢线路上的下载 + 上传；
- * 10 分钟只为拦「socket 还活着但一个字节都不再来」的卡死。
+ * 网络层负责下载断流与低速看守，实际视频下载和发送的等待不消耗处理预算。
+ * 10 分钟留给体积探测、取数、合成、转码等应计处理。
  */
 export const MAX_MEDIA_TASK_TIMEOUT_MS = 600_000
 
@@ -38,18 +50,8 @@ export const MAX_MEDIA_TASK_TIMEOUT_MS = 600_000
 export const VIDEO_DOWNLOAD_TIMEOUT_MS = MAX_MEDIA_TASK_TIMEOUT_MS
 
 /**
- * douyin / bilibili 解析路径视频支线的预算。
- *
- * 卡死已经有两道专门的闸：断流看守（`Network/download-pipeline.ts` 的 30 秒零字节）
- * 和低速看守（`Network/DownloadWatchdog.ts`，单次判定 26s、三次 26/52/78s，单地址还要
- * 叠上退避约 82.5s）。支线预算这把钝刀原来同时砍掉了合法的慢下载 —— 60s 落在最后一次
- * 判定之前，于是「重试预算用尽的那一次不再判低速、让它慢慢下完」那条让步在解析路径上
- * 压根跑不到，两处文案都成了空话。
- *
- * 留 180s 而不是跟快手/小红书一样给 10 分钟，是因为 `uploadFile` 卡死**不在**那两道闸的
- * 覆盖范围内（它们只盯下载的字节流）。预算到点时守卫 abort 支线的 signal：还在下载的就中止，
- * 下完还没交出去的不再上传；已经交给适配器的上传取消不了（`uploadFile` 不收 signal），
- * 这时预算只是上传侧的等待上限 —— 解析不再等它，卡住的那次上传照旧挂着。
+ * douyin / bilibili 的取数、合流、烧录只给 180s，避免这些处理卡死后长期占额。
+ * 实际视频下载与发送经 `withVideoWait` 排除等待，仍保留网络看守和原失败收口。
  */
 export const PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS = 180_000
 
@@ -57,23 +59,21 @@ export const PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS = 180_000
 const LIVE_PHOTO_BUDGET_PER_IMAGE_MS = 30_000
 
 /**
- * `每张 30s × 图数`，clamp 到 [60s, 10min]。工作量线性于图数，固定魔数对一张图形同虚设、
+ * `每张 30s × 图数`，至少 60s。工作量线性于图数，固定魔数对一张图形同虚设、
  * 对三十张又不够。非有限值和负数按 0 算，脏数字只拿到下限、不会让守卫消失。
  */
 export const livePhotoBatchTimeoutMs = (imageCount: number): number => {
   const count = Number.isFinite(imageCount) && imageCount > 0 ? Math.trunc(imageCount) : 0
-  return Math.min(
-    MAX_MEDIA_TASK_TIMEOUT_MS,
-    Math.max(MIN_MEDIA_TASK_TIMEOUT_MS, count * LIVE_PHOTO_BUDGET_PER_IMAGE_MS)
-  )
+  return Math.max(MIN_MEDIA_TASK_TIMEOUT_MS, count * LIVE_PHOTO_BUDGET_PER_IMAGE_MS)
 }
 
 export interface MediaTaskOptions {
-  /** 不传则 `runWithRequestGuard` 退到 60s 默认值，各平台的卡片与评论支线靠的就是这个 */
+  /** 函数任务不传则退到 60s 默认值；阶段任务使用自己的准备与发送预算。 */
   timeoutMs?: number
-  /** 按支线覆盖 `timeoutMs`，实现「评论卡 60s、视频下载 10 分钟」的混搭 */
+  /** 按函数支线覆盖 `timeoutMs`，实现「评论卡 60s、视频下载 10 分钟」的混搭。 */
   taskTimeoutMs?: Partial<Record<MediaTaskName, number>>
   onTaskFailure?: (failure: MediaTaskFailure) => void
+  context?: ParseExecutionContext
 }
 
 // 单独导出是为了让「不传超时的调用点仍拿默认值」能被直接钉住，而不是靠假定时器侧面观察
@@ -87,6 +87,91 @@ export interface MediaTasks {
   video?: MediaTask
   image?: MediaTask
   comment?: MediaTask
+  audio?: MediaTask
+}
+
+const runMediaStage = async <T> (
+  task: (signal: AbortSignal, deadlineAt: number) => Promise<T>,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+  video = false
+): Promise<T> => {
+  if (video) return await runWithProcessingBudget(task, timeoutMs, parentSignal, 'video')
+  const deadlineAt = Date.now() + timeoutMs
+  return await runWithRequestGuard(signal => Promise.resolve()
+    .then(() => {
+      signal.throwIfAborted()
+      if (Date.now() >= deadlineAt) throw new RequestTimeoutError(timeoutMs)
+      return task(signal, deadlineAt)
+    })
+    .finally(() => {
+      signal.throwIfAborted()
+      if (Date.now() >= deadlineAt) throw new RequestTimeoutError(timeoutMs)
+    }), { timeoutMs, maxRetries: 0, signal: parentSignal })
+}
+
+const runStagedMediaTask = async (
+  name: MediaTaskName,
+  task: StagedMediaTask,
+  options: MediaTaskOptions
+): Promise<void> => {
+  const endMediaUse = beginMediaUse()
+  const release = beginTaskResponsibility()
+  const endUse = (): void => {
+    endMediaUse()
+    release()
+  }
+  let prepared: PreparedMediaTask | undefined
+  let preparePromise: Promise<PreparedMediaTask> | undefined
+  let abandoned = false
+  let disposed = false
+  let sendPromise: Promise<void> | undefined
+  let prepareDeadlineAt = 0
+  const dispose = (): void => {
+    if (!prepared || disposed) return
+    disposed = true
+    const resource = prepared
+    Promise.resolve().then(() => resource.dispose?.()).catch(error => {
+      try {
+        options.onTaskFailure?.({ task: name, error })
+      } catch {
+        // 清理日志失败不能制造无人接收的拒绝。
+      }
+    }).then(endUse)
+  }
+
+  try {
+    const resource = await runMediaStage((signal, deadlineAt) => {
+      prepareDeadlineAt = deadlineAt
+      preparePromise = task.prepare(signal)
+      preparePromise.then(value => {
+        prepared = value
+        if (abandoned || signal.aborted || (name !== 'video' && Date.now() >= deadlineAt)) dispose()
+      }, endUse)
+      return preparePromise
+    }, task.prepareTimeoutMs, options.context?.signal, name === 'video')
+    options.context?.signal.throwIfAborted()
+    if (name !== 'video' && Date.now() >= prepareDeadlineAt) throw new RequestTimeoutError(task.prepareTimeoutMs)
+    if (name === 'video') {
+      await withVideoWait(() => {
+        sendPromise = resource.send(options.context?.signal ?? new AbortController().signal, Infinity)
+        sendPromise.then(dispose, dispose)
+        return sendPromise
+      })
+    } else {
+      await runMediaStage((signal, deadlineAt) => {
+        sendPromise = resource.send(signal, deadlineAt)
+        sendPromise.then(dispose, dispose)
+        return sendPromise
+      }, DEFAULT_REQUEST_TIMEOUT_MS, options.context?.signal)
+    }
+  } finally {
+    abandoned = true
+    if (!sendPromise) {
+      if (prepared) dispose()
+      else if (!preparePromise) endUse()
+    }
+  }
 }
 
 export const runMediaTasks = async (
@@ -99,13 +184,27 @@ export const runMediaTasks = async (
   if (tasks.video) entries.push(['video', tasks.video])
   if (tasks.image) entries.push(['image', tasks.image])
   if (tasks.comment) entries.push(['comment', tasks.comment])
+  if (tasks.audio) entries.push(['audio', tasks.audio])
 
-  const settled = await Promise.allSettled(
-    entries.map(([name, task]) => runWithRequestGuard(
-      signal => Promise.resolve().then(() => task(signal)),
-      { timeoutMs: resolveMediaTaskTimeoutMs(name, options), maxRetries: 0 }
-    ))
-  )
+  if (entries.length > 0 && options.context?.registerDeadline) {
+    const budget = Math.max(...entries.map(([name, task]) => typeof task === 'function'
+      ? resolveMediaTaskTimeoutMs(name, options) ?? DEFAULT_REQUEST_TIMEOUT_MS
+      : task.prepareTimeoutMs + DEFAULT_REQUEST_TIMEOUT_MS))
+    options.context.registerDeadline(Date.now() + budget + PARSE_DISPATCH_HEADROOM_MS)
+  }
+
+  const settled = await Promise.allSettled(entries.map(([name, task]) => typeof task === 'function'
+    ? runMediaStage(async (signal, deadlineAt) => {
+      const endUse = beginMediaUse()
+      const release = beginTaskResponsibility()
+      try {
+        await task(signal, deadlineAt)
+      } finally {
+        endUse()
+        release()
+      }
+    }, resolveMediaTaskTimeoutMs(name, options) ?? DEFAULT_REQUEST_TIMEOUT_MS, options.context?.signal, name === 'video')
+    : runStagedMediaTask(name, task, options)))
   const result: MediaTaskResult = {
     succeeded: [],
     failures: []

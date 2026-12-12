@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { PUSH_HANDLED_WITHOUT_SEND, type PushBatchHooks, type PushBatchTarget, runPushBatch, sendToGroup } from '../../src/module/platform/common/push-send'
 
 // pushSend 顶层引的这两个模块会连到宿主 lib/，批处理骨架本身用不到它们
@@ -50,13 +51,61 @@ const createHooks = (order: string[]) => ({
 describe('runPushBatch', () => {
   let order: string[]
   let hooks: ReturnType<typeof createHooks>
+  let restoreRuntime: () => void
 
   beforeEach(() => {
+    const runtime = getHotReloadRuntime()
+    const previous = {
+      admittingNewTasks: runtime.admittingNewTasks,
+      deactivated: runtime.deactivated,
+      switchPhase: runtime.switchPhase,
+      generation: runtime.generation
+    }
+    restoreRuntime = () => {
+      Object.assign(runtime, previous)
+    }
+    Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
     vi.clearAllMocks()
     // 没有 Bot.makeLog 时 kkkLogger 原样转给全局 logger，error 能按原对象断言
     vi.stubGlobal('logger', hostLogger)
     order = []
     hooks = createHooks(order)
+  })
+
+  afterEach(() => {
+    restoreRuntime()
+  })
+
+  it('二次处理 pending 时后续群与作品不启动，容量拒绝仍给已发卡片记账并继续', async () => {
+    const { ParseQueueCapacityError } = await import('../../src/module/utils/parse/ParseScheduler')
+    const pending = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const capacityError = new ParseQueueCapacityError('owner', 3)
+    hooks.afterDeliver.mockImplementationOnce(async ({ key, target }) => {
+      order.push(`afterDeliver ${key}@${target.groupId}`)
+      entered.resolve()
+      await pending.promise
+    })
+    const execution = runPushBatch({ a: { name: 'A', targets: [g1, g2] }, b: { name: 'B', targets: [g1] } }, hooks)
+    try {
+      await entered.promise
+      expect(order).toEqual(['render a', 'deliver a@g1', 'afterDeliver a@g1'])
+      expect(hooks.render).toHaveBeenCalledTimes(1)
+      expect(hooks.deliver).toHaveBeenCalledTimes(1)
+      expect(hooks.markPushed).not.toHaveBeenCalled()
+      pending.reject(capacityError)
+      await execution
+      expect(hostLogger.error).toHaveBeenCalledExactlyOnceWith(capacityError)
+      expect(order).toEqual([
+        'render a', 'deliver a@g1', 'afterDeliver a@g1', 'markPushed a@g1',
+        'deliver a@g2', 'afterDeliver a@g2', 'markPushed a@g2',
+        'render b', 'deliver b@g1', 'afterDeliver b@g1', 'markPushed b@g1'
+      ])
+      expect(hooks.markPushed).toHaveBeenCalledTimes(3)
+    } finally {
+      pending.resolve()
+      await execution
+    }
   })
 
   it('每条只渲染一次，每个目标群按 投递 → 二次解析 → 写已推 的顺序走完', async () => {
@@ -209,6 +258,125 @@ describe('runPushBatch', () => {
       { delivered: true, status: PUSH_HANDLED_WITHOUT_SEND }
     )
     expect(hooks.markPushed).toHaveBeenCalledOnce()
+  })
+
+  it('CE05-T03 入口准入关闭时不启动任何作品渲染或目标群投递', async () => {
+    getHotReloadRuntime().admittingNewTasks = false
+
+    await runPushBatch({ a: { name: 'A', targets: [g1, g2] }, b: { name: 'B', targets: [g1] } }, hooks)
+
+    expect(order).toEqual([])
+    expect(hooks.render).not.toHaveBeenCalled()
+    expect(hooks.deliver).not.toHaveBeenCalled()
+    expect(hooks.markPushed).not.toHaveBeenCalled()
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('CE05-T03 二次解析抛 HOT_RELOAD_ADMISSION_CLOSED 时首张已送达卡片照常写已推且零 error，剩余群与后续作品停止', async () => {
+    const closedError = Object.assign(new Error('HOT_RELOAD_ADMISSION_CLOSED'), { code: 'HOT_RELOAD_ADMISSION_CLOSED' })
+    hooks.afterDeliver.mockImplementationOnce(async ({ key, target }) => {
+      order.push(`afterDeliver ${key}@${target.groupId}`)
+      getHotReloadRuntime().admittingNewTasks = false
+      throw closedError
+    })
+
+    await runPushBatch({ a: { name: 'A', targets: [g1, g2] }, b: { name: 'B', targets: [g1] } }, hooks)
+
+    expect(order).toEqual(['render a', 'deliver a@g1', 'afterDeliver a@g1', 'markPushed a@g1'])
+    expect(hooks.render).toHaveBeenCalledTimes(1)
+    expect(hooks.deliver).toHaveBeenCalledTimes(1)
+    expect(hooks.markPushed).toHaveBeenCalledTimes(1)
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('CE05-T03 准入关闭后连 card.skip=true 的剩余目标群与后续作品也不再写已推', async () => {
+    hooks.render.mockImplementation(async (key, item) => {
+      order.push(`render ${key}`)
+      return { skip: true, id: `skip-${item.name}` }
+    })
+    hooks.markPushed.mockImplementationOnce(async ({ key, target }) => {
+      order.push(`markPushed ${key}@${target.groupId}`)
+      getHotReloadRuntime().admittingNewTasks = false
+    })
+
+    await runPushBatch({ a: { name: 'A', targets: [g1, g2] }, b: { name: 'B', targets: [g1] } }, hooks)
+
+    expect(order).toEqual(['render a', 'markPushed a@g1'])
+    expect(hooks.markPushed).toHaveBeenCalledTimes(1)
+    expect(hooks.render).toHaveBeenCalledTimes(1)
+  })
+
+  it('CE05-T03 HOT_RELOAD_ADMISSION_CLOSED 退出前若 markPushed 自身抛错仍向外 reject', async () => {
+    const closedError = Object.assign(new Error('HOT_RELOAD_ADMISSION_CLOSED'), { code: 'HOT_RELOAD_ADMISSION_CLOSED' })
+    const dbError = new Error('database is locked')
+    hooks.afterDeliver.mockRejectedValueOnce(closedError)
+    hooks.markPushed.mockRejectedValueOnce(dbError)
+
+    await expect(runPushBatch({ a: { name: 'A', targets: [g1, g2] } }, hooks)).rejects.toBe(dbError)
+
+    expect(hooks.deliver).toHaveBeenCalledTimes(1)
+    expect(hostLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('CE05-T04 HV10 首项二次解析期间关闭准入、换代并重开准入，已送达卡片照写已推但旧批次不复活', async () => {
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    hooks.afterDeliver.mockImplementationOnce(async ({ key, target }) => {
+      order.push(`afterDeliver ${key}@${target.groupId}`)
+      entered.resolve()
+      await gate.promise
+    })
+
+    const execution = runPushBatch({ a: { name: 'A', targets: [g1, g2] }, b: { name: 'B', targets: [g1] } }, hooks)
+    try {
+      await entered.promise
+      const runtime = getHotReloadRuntime()
+      runtime.admittingNewTasks = false
+      runtime.generation += 1
+      runtime.admittingNewTasks = true
+      gate.resolve()
+      await execution
+
+      expect(order).toEqual(['render a', 'deliver a@g1', 'afterDeliver a@g1', 'markPushed a@g1'])
+      expect(hooks.render).toHaveBeenCalledTimes(1)
+      expect(hooks.deliver).toHaveBeenCalledTimes(1)
+      expect(hooks.markPushed).toHaveBeenCalledTimes(1)
+      expect(hostLogger.error).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      await execution
+    }
+  })
+
+  it.each([false, true])('CE05-T04 HV10 首作品 render 期间关闭准入、换代并重开准入（skip=%s），渲染完成后不启动后续投递或记账', async skip => {
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    hooks.render.mockImplementationOnce(async (key, item) => {
+      order.push(`render ${key}`)
+      entered.resolve()
+      await gate.promise
+      return { skip, id: `card-${item.name}` }
+    })
+
+    const execution = runPushBatch({ a: { name: 'A', targets: [g1, g2] }, b: { name: 'B', targets: [g1] } }, hooks)
+    try {
+      await entered.promise
+      const runtime = getHotReloadRuntime()
+      runtime.admittingNewTasks = false
+      runtime.generation += 1
+      runtime.admittingNewTasks = true
+      gate.resolve()
+      await execution
+
+      expect(order).toEqual(['render a'])
+      expect(hooks.render).toHaveBeenCalledTimes(1)
+      expect(hooks.deliver).not.toHaveBeenCalled()
+      expect(hooks.afterDeliver).not.toHaveBeenCalled()
+      expect(hooks.markPushed).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      await execution
+    }
   })
 })
 

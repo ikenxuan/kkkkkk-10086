@@ -98,7 +98,7 @@ export interface ApiErrorRecord extends Record<string, unknown> {
 /**
  * `Base` 暴露的 amagi fetcher。
  *
- * 两个平台的 fetcher 是**包过错误卡片的**那一层（见 `Base.ts` 的 `wrapFetcherWithErrorCard`）。
+ * 两个平台的 fetcher 是**包过错误卡片的**那一层（见 `ErrorHandler/amagi-push-card.ts` 的 `wrapFetcherWithErrorCard`）。
  * 只有这两个平台在这里出现，因为只有它们的失败要出卡片
  * —— 快手/小红书的调用点直接 import `utils/amagi/amagi-client` 的裸 fetcher。
  */

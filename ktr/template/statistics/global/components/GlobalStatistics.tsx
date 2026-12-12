@@ -372,7 +372,12 @@ export const GlobalStatistics: React.FC<PosterProps<GlobalStatisticsData>> = (pr
         )}
 
         {/* 全局趋势 */}
-        <ChartCard title="解析趋势" subtitle="TREND" accentClassName="bg-violet-500">
+        <ChartCard
+          title="解析趋势"
+          subtitle="TREND"
+          accentClassName="bg-violet-500"
+          caption="仅统计已记录的群解析；无记录日期按 0 显示，不代表当天没有使用或记录完整。"
+        >
           {hasTrend ? (
             <>
               <SSRChart

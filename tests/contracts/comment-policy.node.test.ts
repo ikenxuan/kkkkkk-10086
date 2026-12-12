@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { extname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { extname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -14,21 +14,42 @@ const codeExtensions = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.
 const isCodeFile = (file: string): boolean => !isExcluded(file) && codeExtensions.has(extname(file)) &&
   (!file.includes('/') || codeDirectories.has(file.split('/')[0]))
 
-const readHistorySources = (requestedBase: string): { sources: Map<string, string>, history: HistorySource } => {
+const readHeadFiles = (execute = execFileSync): string[] => {
+  try {
+    return execute('git', ['-C', repositoryRoot, 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], { encoding: 'utf8' })
+      .split('\0').filter(isCodeFile)
+  } catch (cause) {
+    throw new Error('HEAD 文件清单读取失败，无法检查漏扫覆盖', { cause })
+  }
+}
+
+const readHistorySources = (requestedBase: string, execute = execFileSync): { sources: Map<string, string>, history: HistorySource } => {
   let baseCommit: string
   try {
-    baseCommit = execFileSync('git', ['-C', repositoryRoot, 'rev-parse', '--verify', '--end-of-options', `${requestedBase}^{commit}`], {
+    baseCommit = execute('git', ['-C', repositoryRoot, 'rev-parse', '--verify', '--end-of-options', `${requestedBase}^{commit}`], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
     }).trim()
   } catch {
     return { sources: new Map<string, string>(), history: { requestedBase, unavailableReason: '指定比较提交在本地不可读；不会 fetch/pull' } }
   }
-  const paths = execFileSync('git', ['-C', repositoryRoot, 'ls-tree', '-r', '-z', '--name-only', baseCommit], { encoding: 'utf8' })
+  const paths = execute('git', ['-C', repositoryRoot, 'ls-tree', '-r', '-z', '--name-only', baseCommit], { encoding: 'utf8' })
     .split('\0').filter(isCodeFile)
-  const sources = new Map(paths.map(file => [file, execFileSync('git', ['-C', repositoryRoot, 'show', `${baseCommit}:${file}`], {
+  const sources = new Map(paths.map(file => [file, execute('git', ['-C', repositoryRoot, 'show', `${baseCommit}:${file}`], {
     encoding: 'utf8', maxBuffer: 8 * 1024 * 1024
   })]))
   return { sources, history: { requestedBase, baseCommit } }
+}
+
+const auditRepositorySources = (
+  headFiles: string[], before: Map<string, string>, after: Map<string, string>, options: AuditOptions,
+  diagnostic: (message: string) => void, exists = existsSync
+): AuditResult => {
+  const missed = headFiles.filter(file => exists(join(repositoryRoot, file)) && !after.has(file))
+  diagnostic(`HEAD 中有、磁盘上仍在、却没被扫到的文件：${JSON.stringify(missed)}`)
+  assert.deepStrictEqual(missed, [])
+  assert.ok(after.size > 0, '不能在没有代码文件时空通过')
+  assert.ok([...after.keys()].some(file => file.startsWith('src/')), 'src 不得漏扫')
+  return auditCommentPolicy(before, after, options)
 }
 
 const auditFixture = (before: Record<string, string>, after: Record<string, string>, options?: AuditOptions): AuditResult => auditCommentPolicy(
@@ -431,12 +452,379 @@ test('注释自测：源码集合排除任何层级的产物、依赖与运行�
   }
 })
 
+test('注释自测：改名并删单行 JSDoc 必须失败', () => {
+  const result = auditFixture(
+    { 'a.ts': '/** 取用户名 */ export const getName = (u: { name: string }) => u.name' },
+    { 'a.ts': 'export const readName = (u: { name: string }) => u.name' }
+  )
+  assert.deepEqual(result.losses.map(loss => loss.rule), ['single-line-jsdoc'])
+  assert.ok(result.pairs.some(pair => pair.reason === '同体改名'))
+})
+
+test('注释自测：改名但保留注释不报，也不算删除', () => {
+  const result = auditFixture(
+    { 'a.ts': '/** 取用户名 */ export const getName = (u: { name: string }) => u.name' },
+    { 'a.ts': '/** 取用户名 */ export const readName = (u: { name: string }) => u.name' }
+  )
+  assertCommentPolicy(result)
+  assert.deepEqual(result.removedDeclarations, [])
+})
+
+test('注释自测：两个遮名同形声明同时改名不配对', () => {
+  const result = auditFixture({ 'a.ts': '/** x */ const a = 1; /** y */ const b = 1' }, { 'a.ts': 'const c = 1; const d = 1' })
+  assert.deepEqual(result.pairs, [])
+  assert.deepEqual(result.removedDeclarations.map(owner => owner.key), ['VariableDeclaration:a#1', 'VariableDeclaration:b#1'])
+  assert.deepEqual(result.mappingErrors, [])
+})
+
+test('注释自测：两个旧同形、一个新同形不配对', () => {
+  const result = auditFixture({ 'a.ts': '/** x */ const a = 1; /** y */ const b = 1' }, { 'a.ts': 'const c = 1' })
+  assert.deepEqual(result.pairs, [])
+  assert.deepEqual(result.removedDeclarations.map(owner => owner.key), ['VariableDeclaration:a#1', 'VariableDeclaration:b#1'])
+  assert.deepEqual(result.mappingErrors, [])
+  assert.deepEqual(result.losses, [])
+})
+
+test('注释自测：一个旧同形、两个新同形不配对（B4-R2）', () => {
+  const result = auditFixture({ 'a.ts': '/** x */ const a = 1' }, { 'a.ts': 'const c = 1; const d = 1' })
+  assert.deepEqual(result.pairs, [])
+  assert.deepEqual(result.removedDeclarations.map(owner => owner.key), ['VariableDeclaration:a#1'])
+  assert.deepEqual(result.losses, [])
+  assert.deepEqual(result.mappingErrors, [])
+})
+
+test('注释自测：删一个声明、另加一个形状不同的不配对', () => {
+  const result = auditFixture({ 'a.ts': '/** @returns why */ function f() { return 1 }' }, { 'a.ts': 'function g(v: string) { return v }' })
+  assert.deepEqual(result.pairs, [])
+  assert.deepEqual(result.losses, [])
+})
+
+test('注释自测：改名同时改了函数体仍放行（已知边界）', () => {
+  const result = auditFixture({ 'a.ts': '/** why */ function f() { return 1 }' }, { 'a.ts': 'function g() { return 2 }' })
+  assert.deepEqual(result.losses, [])
+  assert.deepEqual(result.removedDeclarations.map(owner => owner.key), ['FunctionDeclaration:f#1'])
+})
+
+test('注释自测：父声明改名时子声明上的 JSDoc 不能随之丢失', () => {
+  const result = auditFixture({ 'a.ts': 'class A {\n/** why */\nf() { return 1 }\n}' }, { 'a.ts': 'class B {\nf() { return 1 }\n}' })
+  assert.deepEqual(result.losses.map(loss => [loss.key, loss.afterKey, loss.rule]), [
+    ['ClassDeclaration:A#1/MethodDeclaration:f#1', 'ClassDeclaration:B#1/MethodDeclaration:f#1', 'single-line-jsdoc']
+  ])
+})
+
+test('注释自测：父改名后的同形 f/g 必须各自报注释丢失（B4-R3）', () => {
+  const result = auditFixture(
+    { 'a.ts': 'class A {\n/** f */\nf() { return 1 }\n/** g */\ng() { return 1 }\n}' },
+    { 'a.ts': 'class B {\nf() { return 1 }\ng() { return 1 }\n}' }
+  )
+  assert.deepEqual(result.losses.sort((a, b) => a.key.localeCompare(b.key)).map(loss => [loss.key, loss.afterKey, loss.rule]), [
+    ['ClassDeclaration:A#1/MethodDeclaration:f#1', 'ClassDeclaration:B#1/MethodDeclaration:f#1', 'single-line-jsdoc'],
+    ['ClassDeclaration:A#1/MethodDeclaration:g#1', 'ClassDeclaration:B#1/MethodDeclaration:g#1', 'single-line-jsdoc']
+  ])
+})
+
+test('注释自测：改名并删 @param 必须失败', () => {
+  const result = auditFixture(
+    { 'a.ts': '/**\n * @param v why\n */\nfunction f(v: number) { return v }' },
+    { 'a.ts': 'function g(v: number) { return v }' }
+  )
+  assert.deepEqual(result.losses.map(loss => loss.rule), ['tag:param'])
+})
+
+test('注释自测：跨文件的遮名同形声明不按改名配对', () => {
+  const result = auditFixture({ 'a.ts': '/** why */\nfunction f() { return 1 }' }, { 'b.ts': 'function g() { return 1 }' })
+  assert.deepEqual(result.pairs, [])
+  assert.deepEqual(result.removedDeclarations.map(owner => owner.key), ['FunctionDeclaration:f#1'])
+})
+
+test('注释自测：父子同时改名算改了父的体，仍放行（已知边界）', () => {
+  const result = auditFixture({ 'a.ts': 'class A {\n/** why */\nf() { return 1 }\n}' }, { 'a.ts': 'class B {\ng() { return 1 }\n}' })
+  assert.deepEqual(result.losses, [])
+})
+
+test('注释自测：历史基准早于 HEAD 时只漏 HEAD 新文件也要报错（B4-R1）', () => {
+  const before = new Map([['src/existing.ts', 'const existing = 1']])
+  const after = new Map(before)
+  const headFiles = ['src/existing.ts', 'src/new-area/a.ts']
+  const disk = new Set([join(repositoryRoot, 'src/existing.ts'), join(repositoryRoot, 'src/new-area/a.ts')])
+  const diagnostics: string[] = []
+  assert.throws(() => auditRepositorySources(headFiles, before, after, {}, message => diagnostics.push(message), file => disk.has(String(file))), error => {
+    assert.ok(error instanceof assert.AssertionError)
+    assert.deepStrictEqual(error.actual, ['src/new-area/a.ts'])
+    assert.deepStrictEqual(error.expected, [])
+    return true
+  })
+  assert.deepEqual(diagnostics, ['HEAD 中有、磁盘上仍在、却没被扫到的文件：["src/new-area/a.ts"]'])
+})
+
+test('注释自测：历史基准不可读但 HEAD 可读时仍检查漏扫（B4-R1）', () => {
+  const { sources: before, history } = readHistorySources('B4_UNREADABLE_BASE', () => { throw new Error('B4_BASE_UNREADABLE') })
+  assert.equal(before.size, 0)
+  assert.deepEqual(history, { requestedBase: 'B4_UNREADABLE_BASE', unavailableReason: '指定比较提交在本地不可读；不会 fetch/pull' })
+  const after = new Map([['src/existing.ts', 'const existing = 1']])
+  const headFiles = ['src/existing.ts', 'src/new-area/a.ts']
+  const disk = new Set([join(repositoryRoot, 'src/existing.ts'), join(repositoryRoot, 'src/new-area/a.ts')])
+  const diagnostics: string[] = []
+  assert.throws(() => auditRepositorySources(headFiles, before, after, { comparisonAvailable: false }, message => diagnostics.push(message), file => disk.has(String(file))), error => {
+    assert.ok(error instanceof assert.AssertionError)
+    assert.deepStrictEqual(error.actual, ['src/new-area/a.ts'])
+    assert.deepStrictEqual(error.expected, [])
+    return true
+  })
+  assert.deepEqual(diagnostics, ['HEAD 中有、磁盘上仍在、却没被扫到的文件：["src/new-area/a.ts"]'])
+})
+
+test('B9 全零历史基准只尝试本地解析，完整工作树继续审计并明确未覆盖', t => {
+  const requestedBase = '0000000000000000000000000000000000000000'
+  const execute = t.mock.fn<typeof execFileSync>(() => { throw new Error('B9_BASE_UNREADABLE') })
+  const { sources: before, history } = readHistorySources(requestedBase, execute)
+  assert.equal(execute.mock.callCount(), 1)
+  assert.deepEqual(execute.mock.calls.map(call => call.arguments.slice(0, 2)), [
+    ['git', ['-C', repositoryRoot, 'rev-parse', '--verify', '--end-of-options', '0000000000000000000000000000000000000000^{commit}']]
+  ])
+  assert.equal(before.size, 0)
+  assert.equal(history.baseCommit, undefined)
+
+  const after = new Map([
+    ['src/existing.ts', '// 保留上游字段\n// 兼容现有调用方\nexport const existing = 1\n'],
+    ['scripts/existing.ts', 'export const value = 1\n']
+  ])
+  const headFiles = ['src/existing.ts', 'scripts/existing.ts']
+  const disk = new Set(headFiles.map(file => join(repositoryRoot, file)))
+  const diagnostics: string[] = []
+  const result = auditRepositorySources(
+    headFiles, before, after, { comparisonAvailable: Boolean(history.baseCommit) },
+    message => diagnostics.push(message), file => disk.has(String(file))
+  )
+  assert.doesNotThrow(() => assertCommentPolicy(result))
+  assert.deepEqual(diagnostics, ['HEAD 中有、磁盘上仍在、却没被扫到的文件：[]'])
+  assert.deepEqual(result.uncoveredStyleViolations.map(({ file, key, line }) => ({ file, key, line })), [
+    { file: 'src/existing.ts', key: 'VariableDeclaration:existing#1', line: 3 }
+  ])
+  assert.deepEqual(result.existingStyleViolations, [])
+  const coverage = historyCoverage(result, history)
+  assert.equal(coverage.status, 'unavailable')
+  assert.equal(coverage.requestedBase, requestedBase)
+  assert.equal(coverage.baseCommit, undefined)
+  assert.equal(coverage.beforeFiles, 0)
+  assert.equal(coverage.afterFiles, 2)
+  assert.equal(coverage.message, '历史注释丢失检查未覆盖：指定比较提交在本地不可读；不会 fetch/pull；合成自测仍运行。')
+  assert.deepEqual(history, {
+    requestedBase,
+    unavailableReason: '指定比较提交在本地不可读；不会 fetch/pull'
+  })
+  t.diagnostic(JSON.stringify(coverage))
+})
+
+test('注释自测：HEAD 文件清单读取失败必须报错并阻断', t => {
+  const readError = new Error('B4_HEAD_LIST_UNREADABLE')
+  const execute = t.mock.fn<typeof execFileSync>(() => { throw readError })
+  const before = new Map([['src/existing.ts', 'const existing = 1']])
+  const after = new Map(before)
+  assertCommentPolicy(auditCommentPolicy(before, after))
+  assert.throws(() => readHeadFiles(execute), error => {
+    assert.ok(error instanceof Error)
+    assert.equal(error.message, 'HEAD 文件清单读取失败，无法检查漏扫覆盖')
+    assert.strictEqual(error.cause, readError)
+    return true
+  })
+  assert.equal(execute.mock.callCount(), 1)
+  assert.deepEqual(execute.mock.calls.map(call => call.arguments.slice(0, 2)), [
+    ['git', ['-C', repositoryRoot, 'ls-tree', '-r', '-z', '--name-only', 'HEAD']]
+  ])
+})
+
+test('注释自测：具名导入来源改变不按改名配对（T13）', () => {
+  const result = auditFixture(
+    { 'a.ts': "import {\n/** why */\nvalue as oldLocal\n} from 'left';" },
+    { 'a.ts': "import {\nvalue as newLocal\n} from 'right';" }
+  )
+  assert.deepEqual(result.parseErrors, [])
+  assert.deepEqual(result.mappingErrors, [])
+  assert.deepEqual(result.pairs, [])
+  assert.deepEqual(result.losses, [])
+  assert.deepEqual(result.removedDeclarations.map(owner => owner.key), ['ImportSpecifier:oldLocal#1'])
+})
+
+test('注释自测：直接导入的实际导出名改变不按改名配对（T14）', () => {
+  const result = auditFixture(
+    { 'a.ts': "import {\n/** why */\noldValue\n} from 'm';" },
+    { 'a.ts': "import {\nnewValue\n} from 'm';" }
+  )
+  assert.deepEqual(result.parseErrors, [])
+  assert.deepEqual(result.mappingErrors, [])
+  assert.deepEqual(result.pairs, [])
+  assert.deepEqual(result.losses, [])
+  assert.deepEqual(result.removedDeclarations.map(owner => owner.key), ['ImportSpecifier:oldValue#1'])
+})
+
+test('注释自测：有效 type-only 改变不按改名配对（T15）', () => {
+  const results = [
+    "import type {\n/** why */\nvalue as oldLocal\n} from 'm';",
+    "import {\n/** why */\ntype value as oldLocal\n} from 'm';"
+  ].map(before => auditFixture({ 'a.ts': before }, { 'a.ts': "import {\nvalue as newLocal\n} from 'm';" }))
+  for (const result of results) {
+    assert.deepEqual(result.parseErrors, [])
+    assert.deepEqual(result.mappingErrors, [])
+  }
+  assert.deepEqual(results.map(result => result.pairs), [[], []])
+  assert.deepEqual(results.map(result => result.losses), [[], []])
+  assert.deepEqual(results.map(result => result.removedDeclarations.map(owner => owner.key)), [
+    ['ImportSpecifier:oldLocal#1'], ['ImportSpecifier:oldLocal#1']
+  ])
+})
+
+test('注释自测：普通声明与三种循环绑定角色不同不按改名配对（T16）', () => {
+  const cases: [string, string][] = [
+    ['let oldLocal;', 'for (let newLocal; ; ) {}'],
+    ['let oldLocal;', 'for (let newLocal in values) {}'],
+    ['let oldLocal;', 'for (let newLocal of values) {}'],
+    ['for (let oldLocal; ; ) {}', 'for (let newLocal in values) {}'],
+    ['for (let oldLocal; ; ) {}', 'for (let newLocal of values) {}'],
+    ['for (let oldLocal in values) {}', 'for (let newLocal of values) {}']
+  ]
+  const results = cases.map(([before, after]) => auditFixture(
+    { 'a.ts': `function run() { ${before} }` }, { 'a.ts': `function run() { ${after} }` }
+  ))
+  for (const result of results) {
+    assert.deepEqual(result.parseErrors, [])
+    assert.deepEqual(result.mappingErrors, [])
+  }
+  assert.deepEqual(results.map(result => result.pairs.map(pair => [pair.before.key, pair.after.key])), [
+    [['FunctionDeclaration:run#1', 'FunctionDeclaration:run#1']],
+    [['FunctionDeclaration:run#1', 'FunctionDeclaration:run#1']],
+    [['FunctionDeclaration:run#1', 'FunctionDeclaration:run#1']],
+    [['FunctionDeclaration:run#1', 'FunctionDeclaration:run#1']],
+    [['FunctionDeclaration:run#1', 'FunctionDeclaration:run#1']],
+    [['FunctionDeclaration:run#1', 'FunctionDeclaration:run#1']]
+  ])
+  assert.deepEqual(results.map(result => result.removedDeclarations.map(owner => owner.key)), [
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1'],
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1'],
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1'],
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1'],
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1'],
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1']
+  ])
+  assert.deepEqual(results.map(result => result.losses), [[], [], [], [], [], []])
+})
+
+test('注释自测：var、let、const 种类不同不按改名配对（T17）', () => {
+  const cases: [string, string][] = [
+    ['var oldLocal = 1;', 'let newLocal = 1;'],
+    ['var oldLocal = 1;', 'const newLocal = 1;'],
+    ['let oldLocal = 1;', 'const newLocal = 1;']
+  ]
+  const results = cases.map(([before, after]) => auditFixture({ 'a.ts': `/** why */\n${before}` }, { 'a.ts': after }))
+  for (const result of results) {
+    assert.deepEqual(result.parseErrors, [])
+    assert.deepEqual(result.mappingErrors, [])
+  }
+  assert.deepEqual(results.map(result => result.pairs), [[], [], []])
+  assert.deepEqual(results.map(result => result.losses), [[], [], []])
+  assert.deepEqual(results.map(result => result.removedDeclarations.map(owner => owner.key)), [
+    ['VariableDeclaration:oldLocal#1'], ['VariableDeclaration:oldLocal#1'], ['VariableDeclaration:oldLocal#1']
+  ])
+})
+
+test('注释自测：具名导入只改本地 alias 仍检查注释丢失（T18）', () => {
+  const result = auditFixture(
+    { 'a.ts': "import {\n/** why */\nvalue as oldLocal\n} from 'm';" },
+    { 'a.ts': "import {\nvalue as newLocal\n} from 'm';" }
+  )
+  assert.deepEqual(result.parseErrors, [])
+  assert.deepEqual(result.mappingErrors, [])
+  assert.deepEqual(result.pairs.map(pair => [pair.before.key, pair.after.key]), [['ImportSpecifier:oldLocal#1', 'ImportSpecifier:newLocal#1']])
+  assert.deepEqual(result.losses.map(loss => [loss.key, loss.afterKey, loss.rule]), [
+    ['ImportSpecifier:oldLocal#1', 'ImportSpecifier:newLocal#1', 'single-line-jsdoc']
+  ])
+  assert.deepEqual(result.removedDeclarations, [])
+})
+
+test('注释自测：直接导入与显式 alias 双向改名等价（T19）', () => {
+  const cases: [string, string][] = [
+    ["import {\n/** why */\nvalue\n} from 'm';", "import { value as local } from 'm';"],
+    ["import {\n/** why */\nvalue as local\n} from 'm';", "import { value } from 'm';"]
+  ]
+  const results = cases.map(([before, after]) => auditFixture({ 'a.ts': before }, { 'a.ts': after }))
+  for (const result of results) {
+    assert.deepEqual(result.parseErrors, [])
+    assert.deepEqual(result.mappingErrors, [])
+  }
+  assert.deepEqual(results.map(result => result.pairs.map(pair => [pair.before.key, pair.after.key])), [
+    [['ImportSpecifier:value#1', 'ImportSpecifier:local#1']],
+    [['ImportSpecifier:local#1', 'ImportSpecifier:value#1']]
+  ])
+  assert.deepEqual(results.map(result => result.losses.map(loss => [loss.key, loss.afterKey, loss.rule])), [
+    [['ImportSpecifier:value#1', 'ImportSpecifier:local#1', 'single-line-jsdoc']],
+    [['ImportSpecifier:local#1', 'ImportSpecifier:value#1', 'single-line-jsdoc']]
+  ])
+  assert.deepEqual(results.map(result => result.removedDeclarations), [[], []])
+})
+
+test('注释自测：无初始值变量改名不比较父函数体（T20）', () => {
+  const result = auditFixture(
+    { 'a.ts': 'function run() {\n/** why */\nlet oldLocal;\nuse(1);\n}' },
+    { 'a.ts': 'function run() {\nlet newLocal;\nuse(2);\n}' }
+  )
+  assert.deepEqual(result.parseErrors, [])
+  assert.deepEqual(result.mappingErrors, [])
+  assert.deepEqual(result.pairs.map(pair => [pair.before.key, pair.after.key]), [
+    ['FunctionDeclaration:run#1', 'FunctionDeclaration:run#1'],
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1', 'FunctionDeclaration:run#1/VariableDeclaration:newLocal#1']
+  ])
+  assert.deepEqual(result.losses.map(loss => [loss.key, loss.afterKey, loss.rule]), [
+    ['FunctionDeclaration:run#1/VariableDeclaration:oldLocal#1', 'FunctionDeclaration:run#1/VariableDeclaration:newLocal#1', 'single-line-jsdoc']
+  ])
+  assert.deepEqual(result.removedDeclarations, [])
+})
+
+test('注释自测：type-only 标记换层不改变导入身份（T21）', () => {
+  const cases: [string, string][] = [
+    ["import type {\n/** why */\nvalue as oldLocal\n} from 'm';", "import { type value as newLocal } from 'm';"],
+    ["import {\n/** why */\ntype value as oldLocal\n} from 'm';", "import type { value as newLocal } from 'm';"]
+  ]
+  const results = cases.map(([before, after]) => auditFixture({ 'a.ts': before }, { 'a.ts': after }))
+  for (const result of results) {
+    assert.deepEqual(result.parseErrors, [])
+    assert.deepEqual(result.mappingErrors, [])
+  }
+  assert.deepEqual(results.map(result => result.pairs.map(pair => [pair.before.key, pair.after.key])), [
+    [['ImportSpecifier:oldLocal#1', 'ImportSpecifier:newLocal#1']],
+    [['ImportSpecifier:oldLocal#1', 'ImportSpecifier:newLocal#1']]
+  ])
+  assert.deepEqual(results.map(result => result.losses.map(loss => [loss.key, loss.afterKey, loss.rule])), [
+    [['ImportSpecifier:oldLocal#1', 'ImportSpecifier:newLocal#1', 'single-line-jsdoc']],
+    [['ImportSpecifier:oldLocal#1', 'ImportSpecifier:newLocal#1', 'single-line-jsdoc']]
+  ])
+  assert.deepEqual(results.map(result => result.removedDeclarations), [[], []])
+})
+
+test('注释自测：对象解构增字段保留父声明与原子绑定配对（T22）', () => {
+  const result = auditFixture(
+    { 'a.ts': '/** why */\nconst { url, retry } = options;' },
+    { 'a.ts': 'const { url, signal, retry } = options;' }
+  )
+  assert.deepEqual(result.parseErrors, [])
+  assert.deepEqual(result.mappingErrors, [])
+  assert.deepEqual(result.pairs.map(pair => [pair.before.key, pair.after.key]), [
+    ['VariableDeclaration:{ url, retry }#1', 'VariableDeclaration:{ url, signal, retry }#1'],
+    ['VariableDeclaration:{ url, retry }#1/BindingElement:url#1', 'VariableDeclaration:{ url, signal, retry }#1/BindingElement:url#1'],
+    ['VariableDeclaration:{ url, retry }#1/BindingElement:retry#1', 'VariableDeclaration:{ url, signal, retry }#1/BindingElement:retry#1']
+  ])
+  assert.deepEqual(result.losses.map(loss => [loss.key, loss.afterKey, loss.rule]), [
+    ['VariableDeclaration:{ url, retry }#1', 'VariableDeclaration:{ url, signal, retry }#1', 'single-line-jsdoc']
+  ])
+  assert.deepEqual(result.removedDeclarations, [])
+})
+
 test('注释仓库：真实代码集合的注释保持、风格差分与历史覆盖', t => {
   const { sources: unsorted, skipped } = readWorkingSources('', isCodeFile, directory => codeDirectories.has(directory.split('/')[0]))
   const after = new Map([...unsorted].sort(([a], [b]) => a.localeCompare(b)))
+  const headFiles = readHeadFiles()
   const { sources: before, history } = readHistorySources(process.env.COMMENT_POLICY_BASE || 'HEAD')
   const moves = JSON.parse(readFileSync(new URL('../fixtures/baseline/comment-policy-moves.json', import.meta.url), 'utf8'))
-  const result = auditCommentPolicy(before, after, { ...moves, comparisonAvailable: Boolean(history.baseCommit) })
+  const result = auditRepositorySources(headFiles, before, after, { ...moves, comparisonAvailable: Boolean(history.baseCommit) }, message => t.diagnostic(message))
   const coverage = historyCoverage(result, history)
   t.diagnostic('代码范围：根目录代码文件，以及 src/scripts/contracts/tests/ktr 下全部 TS/JS 家族文件；不加载业务模块，不读 lib、node_modules、真实用户配置或运行数据。')
   t.diagnostic(`按产物/依赖/运行数据跳过的路径：${JSON.stringify(skipped)}`)
@@ -450,7 +838,5 @@ test('注释仓库：真实代码集合的注释保持、风格差分与历史�
   t.diagnostic(`映射错误：${JSON.stringify(result.mappingErrors)}`)
   t.diagnostic(`保持性失败：${JSON.stringify(result.losses)}`)
   t.diagnostic(`风格失败：${JSON.stringify(result.styleViolations)}`)
-  assert.ok(after.size > 0, '不能在没有代码文件时空通过')
-  assert.ok([...after.keys()].some(file => file.startsWith('src/')), 'src 不得漏扫')
   assertCommentPolicy(result)
 })

@@ -12,8 +12,14 @@ export { mergeFile, getMediaDuration, getMediaFrameRate, loopVideoWithTransition
 export { default as UploadRecord } from '@/module/utils/media/UploadRecord'
 export { sanitizeFilename, sanitizeFilenameSegment } from '@/module/utils/media/filename'
 export { processImageUrl, processImageUrls } from '@/module/utils/media/image-helper'
+export { withMediaScope, currentMediaDirectories, beginMediaUse } from '@/module/utils/cache/media-scope'
+export type { ImageProcessingContext } from '@/module/utils/media/image-helper'
+export type { ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
+export { beginTaskResponsibility, withVideoWait, getVideoBudgetRemainingMs } from '@/module/utils/parse/ParseScheduler'
+export { getSharedParseCoordinator } from '@/module/utils/parse/ParseCoordinator'
 export { EmojiReactionManager, getEmojiId, setEmojiReaction } from '@/module/utils/host/emoji-reaction'
 export type { EmojiType } from '@/module/utils/host/emoji-reaction'
+export { sendEventForward } from '@/module/utils/host/event-forward'
 export {
   buildErrorMessage,
   createLogContext,
@@ -54,7 +60,8 @@ export type {
   VideoDownloadOptions
 } from '@/module/utils/primitives/types'
 export { Base } from '@/module/utils/host/Base'
-export { downloadFile, downloadVideo, formatVideoLimitMessage, isRemoteVideoTooLargeForUrlSend, readMessageId, uploadFile } from '@/module/utils/host/upload'
+export { downloadFile, downloadVideo, formatVideoLimitMessage, isRemoteVideoTooLargeForUrlSend, readMessageId, uploadFile, withVideoSend } from '@/module/utils/host/upload'
 export { wasMessageSent } from '@/module/utils/primitives/send-result'
+export { toSegments } from '@/module/utils/statistics/statistics-aggregate'
 // statBotId 住在 host/master-message.ts，这里显式转口是为了保持 `utils/index.js` 的导出面不变（约 20 个测试的 mock 工厂逐项列举导出，少一项就在 import 期直接炸）
 export { statBotId } from '@/module/utils/host/master-message'

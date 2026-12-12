@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import zlib from 'node:zlib'
 import sharp from 'sharp'
 
-import { hasPngSignature, readImageSize } from '../../src/module/utils/media/sharp-loader'
+import { hasPngSignature, pngChunk, readImageSize, readPngSize } from '../../src/module/utils/media/sharp-loader'
 
 globalThis.logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() } as unknown as typeof logger
 
@@ -22,6 +22,19 @@ const sharpError = async (bytes: Buffer): Promise<string> => await sharp(bytes).
 )
 
 const rgbaPng = await canvas(4).png().toBuffer()
+
+it('S2-A：IHDR 写入大端长度、原数据及类型和数据的 CRC', () => {
+  const payload = Buffer.from('000000020000000c0806000000', 'hex')
+  const type = Buffer.from('IHDR')
+  const chunk = pngChunk('IHDR', payload)
+
+  expect(chunk.length).toBe(25)
+  expect(chunk.readUInt32BE(0)).toBe(13)
+  expect(chunk.subarray(4, 8)).toEqual(type)
+  expect(chunk.subarray(8, 21)).toEqual(payload)
+  expect(chunk.readUInt32BE(21)).toBe(zlib.crc32(Buffer.concat([type, payload])))
+  expect(readPngSize(Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk]))).toEqual({ width: 2, height: 12 })
+})
 
 /**
  * 从 37×1234 RGBA PNG 拷一份再改字节。

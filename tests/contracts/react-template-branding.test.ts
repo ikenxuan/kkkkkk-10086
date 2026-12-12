@@ -101,10 +101,12 @@ describe('React template branding contract', () => {
     expect(defaultLayout).not.toContain(INLINE_PLUGIN_LOGO_PATH_DATA)
     expect(defaultLayout).toContain("from './KkkLogo'")
     expect(countOf(defaultLayout, KKK_LOGO_TAG)).toBe(1)
+    expect(defaultLayout).toContain('<KkkLogo className="w-auto h-18" viewBox="0 0 230 221" />')
     expect(defaultLayout).not.toContain(PLUGIN_LOGO)
 
-    expect(defaultLayout).toContain(`src="${FRAMEWORK_LOGO}"`)
+    expect(defaultLayout).toContain('src={frameworkLogo(version.poweredBy)}')
     expect(countOf(defaultLayout, FRAMEWORK_LOGO)).toBe(1)
+    expect(countOf(defaultLayout, '/image/jiuli-logo.gif')).toBe(1)
     // 框架名走 version.poweredBy（本仓库填 TRSS-Yunzai / Miao-Yunzai，显示层再拆成标识与主名），不写死在模板里，
     // 所以照搬上游也不会把 Karin 的字样带进来。
     // 剥注释再扫：讲「这里为什么偏离上游」的注释绕不开指名框架，而注释不进渲染产物；
@@ -115,7 +117,10 @@ describe('React template branding contract', () => {
     expect(stripComments(defaultLayout).match(/Yunzai/gi)).toEqual(['yunzai'])
 
     // 框架图的第二处在 handlerError 正文的版本网格：那份是出错环境信息，与页脚的品牌带用途不同
-    expect(filesReferencing(FRAMEWORK_LOGO)).toEqual([DEFAULT_LAYOUT, HANDLER_ERROR])
+    expect(filesReferencing(FRAMEWORK_LOGO)).toEqual([DEFAULT_LAYOUT])
+    expect(filesReferencing('/image/jiuli-logo.gif')).toEqual([DEFAULT_LAYOUT])
+    expect(templateSources.filter(({ source }) => /src=\{frameworkLogo\(/.test(source)).map(({ file }) => file).sort())
+      .toEqual([DEFAULT_LAYOUT, HANDLER_ERROR])
   })
 
   it('renders the branded footer only when ctx.version is truthy', () => {
@@ -130,12 +135,13 @@ describe('React template branding contract', () => {
 
     const footer = defaultLayout.slice(footerStart, footerEnd)
     expect(footer).toContain(KKK_LOGO_TAG)
-    expect(footer).toContain(FRAMEWORK_LOGO)
+    expect(footer).toContain('src={frameworkLogo(version.poweredBy)}')
 
     // ctx.version 为空时走的分支只放水印 ID，任何品牌图形出现在这里都说明页脚没被真正关掉
     const fallback = defaultLayout.slice(footerEnd)
     expect(fallback).not.toContain('/image/')
     expect(fallback).not.toContain(KKK_LOGO_TAG)
+    expect(fallback).not.toContain('frameworkLogo(')
   })
 
   it('keeps one framework mark and one vector plugin mark in the error poster version grid', () => {
@@ -147,13 +153,16 @@ describe('React template branding contract', () => {
     expect(handlerError).not.toContain(PLUGIN_LOGO)
     expect(handlerError).not.toContain(INLINE_PLUGIN_LOGO_PATH_DATA)
     expect(countOf(handlerError, KKK_LOGO_TAG)).toBe(1)
-    expect(countOf(handlerError, FRAMEWORK_LOGO)).toBe(1)
+    expect(handlerError).toContain('<KkkLogo className="h-16 w-auto" color={accentColor} viewBox="0 0 230 221" />')
+    expect(handlerError).toContain("import { DefaultLayout, frameworkLogo } from '../../../components/DefaultLayout'")
+    expect(countOf(handlerError, 'src={frameworkLogo(props.ctx.version?.poweredBy)}')).toBe(1)
+    expect(handlerError).not.toContain(FRAMEWORK_LOGO)
+    expect(handlerError).not.toContain('/image/jiuli-logo.gif')
 
     // 除了版本网格那张框架图，其余资源都必须是这张海报自己目录下的（适配器角标等）
     const errorAssets = assetReferences.filter(reference => reference.file === HANDLER_ERROR)
     expect(errorAssets.length).toBeGreaterThan(0)
     for (const reference of errorAssets) {
-      if (reference.path === FRAMEWORK_LOGO) continue
       expect(reference.path).toMatch(/^\/image\/other\/handlerError\//)
     }
   })

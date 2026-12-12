@@ -42,11 +42,11 @@ export const DEFAULT_BACKPRESSURE_SKIP_RATIO = 0.6
 export const MIN_REMAINING_BYTES = 2 * 1024 * 1024
 
 /**
- * 地板速默认 1MB/s。
+ * 地板速默认 0.9MiB/s。
  *
  * 原来是 256KB/s，实测挡不住真实的限速：用户遇到的那次是先跑到 1.4MB/s、再被掐到
  * 0.07MB/s，均速要熬很久才跌破 256KB/s，而连接往往先被对端 ECONNRESET 掐断 ——
- * 于是这道判定一次都没响过。1MB/s 才是「还值得等下去」的下限。
+ * 于是这道判定一次都没响过。0.9MiB/s 是「还值得等下去」的下限。
  *
  * 抬高的代价有两道闸兜着：主动限速开着时地板速会被压到限速值的一半（见 `normalizeSlowGuard`）；
  * 重试预算用尽的那一次不再建看守（`download-pipeline.ts` 里的 `retryCount < maxRetries`）。
@@ -59,7 +59,7 @@ export const MIN_REMAINING_BYTES = 2 * 1024 * 1024
  * 卡死时限，所以末次尝试不撤成 0，而是留 1 B/s 持续 30 秒，与内建流的断流看守同一个窗口；
  * wget 末次给 0，断流交给它自己的 `--read-timeout`。
  */
-export const DEFAULT_SLOW_FLOOR_BYTES = MB
+export const DEFAULT_SLOW_FLOOR_BYTES = 0.9 * MB
 
 export interface SlowSpeedGuardOptions {
   /** 地板速，字节/秒。低于它才开始累计 */
@@ -246,7 +246,7 @@ export const createSlowDownloadError = (
   bytesPerSecond: number,
   floorBytesPerSecond: number
 ): Error & { code: string, kkkSlowAbort: true } => {
-  // 走 formatSpeed 而不是自己换算成 KB：地板速现在默认 1MB/s，钉死 KB 会打出「1024KB/s」这种要用户自己换算的文案
+  // 按速率选择单位，避免达到 MB/s 的速率仍显示成「1024KB/s」。
   return Object.assign(
     new Error(`下载速度持续低于下限（${formatSpeed(bytesPerSecond)} < ${formatSpeed(floorBytesPerSecond)}）`),
     { code: SLOW_DOWNLOAD_ABORT_CODE, kkkSlowAbort: true as const }

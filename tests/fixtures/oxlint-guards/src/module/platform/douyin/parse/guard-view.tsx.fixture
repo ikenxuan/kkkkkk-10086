@@ -1,0 +1,5 @@
+import '@/module/platform/douyin/push/push'
+import './sibling'
+import '@/module/platform/douyin/shared/live'
+export const GuardView = () => <div />
+const lintControl = 0

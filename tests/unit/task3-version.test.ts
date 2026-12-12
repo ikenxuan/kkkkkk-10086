@@ -8,6 +8,8 @@ const originalCwd = process.cwd()
 
 afterEach(() => {
   process.chdir(originalCwd)
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   vi.resetModules()
 })
 
@@ -16,6 +18,26 @@ const pluginVersion = (): string =>
   JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version
 
 describe('Version package metadata path', () => {
+  it.each([
+    ['jiuli', undefined, [], 'JiuLi', 'TRSS-Yunzai'],
+    ['trss-yunzai', String(process.pid), [], 'JiuLi', 'TRSS-Yunzai'],
+    ['trss-yunzai', String(process.pid + 1), [], 'TRSS-Yunzai', 'TRSS-Yunzai'],
+    ['miao-yunzai', undefined, 123, 'Miao-Yunzai', 'Miao-Yunzai']
+  ] as const)('宿主 %s、进程标识 %s：显示名与兼容分支分别识别', async (name, pid, uin, display, family) => {
+    const root = await mkdtemp(join(tmpdir(), 'kkkkkk-version-host-'))
+    try {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name, version: '4.3.16' }))
+      process.chdir(root)
+      vi.stubEnv('JIULI_PID', pid)
+      vi.stubGlobal('Bot', { uin })
+      const { default: Version } = await import('../../src/module/utils/diagnostics/Version')
+      expect([Version.hostDisplayName, Version.BotVersion, Version.BotName]).toEqual([display, '4.3.16', family])
+    } finally {
+      process.chdir(originalCwd)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('reads BotVersion from the host package when plugin package has another version', async () => {
     const hostRoot = await mkdtemp(join(tmpdir(), 'kkkkkk-version-host-'))
     await writeFile(join(hostRoot, 'package.json'), '{"name":"host","version":"0.0.1"}\n')

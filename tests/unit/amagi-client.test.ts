@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolve } from 'node:path'
 
 import type { ProxyConfig, ResolvedProxy } from '../../src/types/config'
 
 /**
- * Config 是唯一的替身。amagi 本体不 mock —— 那四个 fetcher 走 `createRequire`，
- * `vi.mock` 拦不到 CommonJS 加载，写了只会给出「已隔离」的假象。
+ * amagi 本体走 `createRequire`，`vi.mock` 包名拦不到 CommonJS 加载。
+ * B8E 加载契约只替换 amagi-client 自己的 createRequire，其他测试不解引用惰性 fetcher。
  *
  * `resolveProxy` 手抄一份而不走 `importOriginal`：加载真 Config 会触发 `initCfg`，
  * 静默改写用户真实的 `config/config/*.yaml`（含 `cookies.yaml` 里的凭据）。
  */
 const configMock = vi.hoisted(() => ({
-  request: {} as Record<string, unknown> | undefined
+  request: {} as Record<string, unknown> | undefined,
+  cookies: { bilibili: '', douyin: '', kuaishou: '', xiaohongshu: '' }
 }))
 
 vi.mock('../../src/module/utils/config/Config', () => ({
@@ -769,5 +771,173 @@ describe('风控挑战钩子接线', () => {
 
     expect(seen?.envelope.meta?.platform).toBe('douyin')
     expect(seen?.rawError.challenge?.url).toBe(CHALLENGE_URL)
+  })
+})
+
+describe('B8E require、缓存、代理和枚举失败路径保持', () => {
+  const operations: string[] = []
+  const writes: ResolvedProxy[] = []
+  const fakeRequire = Object.assign(vi.fn<(id: string) => unknown>(), {
+    resolve: vi.fn<(id: string) => string>()
+  })
+  const createClient = vi.fn(() => {
+    operations.push('createClient')
+    return {
+      events: { on: vi.fn(), off: vi.fn() },
+      bilibili: { fetcher: {} },
+      douyin: { fetcher: {} },
+      kuaishou: { fetcher: {} },
+      xiaohongshu: { fetcher: {} }
+    }
+  })
+  const rootModule = { createClient }
+  const axiosModule = { defaults: { get proxy () { return writes.at(-1) ?? false }, set proxy (value: ResolvedProxy) { writes.push(value); operations.push('proxy') } } }
+  const axiosEntry = resolve('node_modules/@ikenxuan/amagi/dist/exports/axios.cjs')
+  const fallbackEntry = resolve(axiosEntry, '../../default/index.cjs')
+  let subject: typeof import('../../src/module/utils/amagi/amagi-client')
+  let dispose: typeof runDisposers
+
+  beforeEach(async () => {
+    vi.resetModules()
+    operations.length = 0
+    writes.length = 0
+    fakeRequire.mockReset().mockImplementation(id => {
+      operations.push(`require:${id}`)
+      return id === '@ikenxuan/amagi/axios' ? axiosModule : rootModule
+    })
+    fakeRequire.resolve.mockReset().mockImplementation(id => {
+      operations.push(`resolve:${id}`)
+      return axiosEntry
+    })
+    createClient.mockClear()
+    vi.stubGlobal('Bot', undefined)
+    vi.stubGlobal('logger', { warn: vi.fn() })
+    vi.doMock('node:module', async importOriginal => {
+      const actual = await importOriginal<typeof import('node:module')>()
+      return {
+        ...actual,
+        createRequire: (filename: string | URL) =>
+          String(filename).replaceAll('\\', '/').endsWith('/src/module/utils/amagi/amagi-client.ts')
+            ? fakeRequire
+            : actual.createRequire(filename)
+      }
+    })
+    subject = await import('../../src/module/utils/amagi/amagi-client')
+    dispose = (await import('../../src/module/hot-reload/index')).runDisposers
+  })
+
+  afterEach(async () => {
+    try {
+      await dispose()
+    } finally {
+      vi.doUnmock('node:module')
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
+
+  it('根模块和实例成功后缓存，相同配置仍先写 proxy', () => {
+    const first = subject.getAmagiClient()
+    expect(subject.getAmagiClient()).toBe(first)
+    expect(createClient).toHaveBeenCalledTimes(1)
+    expect(fakeRequire.mock.calls).toEqual([
+      ['@ikenxuan/amagi'], ['@ikenxuan/amagi/axios'], ['@ikenxuan/amagi/axios']
+    ])
+    expect(writes).toEqual([false, false])
+    expect(operations).toEqual([
+      'require:@ikenxuan/amagi', 'require:@ikenxuan/amagi/axios', 'proxy', 'createClient',
+      'require:@ikenxuan/amagi/axios', 'proxy'
+    ])
+  })
+
+  it('代理关闭、开启、关闭都现算现写，配置相同不重建实例', () => {
+    const first = subject.getAmagiClient()
+    configMock.request = { timeout: 4321, proxy: { switch: true, host: '127.0.0.1', port: '7890', protocol: 'http', auth: null } }
+    const second = subject.getAmagiClient()
+    expect(second).not.toBe(first)
+    expect(subject.getAmagiClient()).toBe(second)
+    configMock.request = { timeout: 4321 }
+    expect(subject.getAmagiClient()).not.toBe(second)
+    expect(writes).toEqual([
+      false,
+      { host: '127.0.0.1', port: 7890, protocol: 'http', auth: null },
+      { host: '127.0.0.1', port: 7890, protocol: 'http', auth: null },
+      false
+    ])
+    expect(createClient).toHaveBeenCalledTimes(3)
+    expect(fakeRequire.mock.calls.filter(([id]) => id === '@ikenxuan/amagi')).toHaveLength(1)
+    expect(fakeRequire.mock.calls.filter(([id]) => id === '@ikenxuan/amagi/axios')).toHaveLength(4)
+  })
+
+  it('axios 加载失败只告警一次，后续调用不重试', () => {
+    const failure = new Error('B8E axios 加载失败')
+    fakeRequire.mockImplementation(id => {
+      if (id === '@ikenxuan/amagi/axios') throw failure
+      return rootModule
+    })
+    const first = subject.getAmagiClient()
+    expect(subject.getAmagiClient()).toBe(first)
+    configMock.request = { timeout: 9000 }
+    subject.getAmagiClient()
+    expect(fakeRequire.mock.calls).toEqual([['@ikenxuan/amagi'], ['@ikenxuan/amagi/axios']])
+    expect(globalThis.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      `[amagi] 钉 amagi 的 axios 代理默认值失败，B站接口可能被代理环境变量劫持：${String(failure)}`
+    )
+    expect(writes).toEqual([])
+    expect(createClient).toHaveBeenCalledTimes(2)
+  })
+
+  it('根模块加载失败原样抛出，下次重试且此前不写代理', () => {
+    const failure = new Error('B8E 根模块加载失败')
+    fakeRequire.mockImplementationOnce(() => { throw failure })
+    let caught: unknown
+    try {
+      subject.getAmagiClient()
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBe(failure)
+    expect(writes).toEqual([])
+    expect(createClient).not.toHaveBeenCalled()
+    subject.getAmagiClient()
+    expect(fakeRequire.mock.calls).toEqual([
+      ['@ikenxuan/amagi'], ['@ikenxuan/amagi'], ['@ikenxuan/amagi/axios']
+    ])
+  })
+
+  it('枚举根入口成功时直接返回且不加缓存或 fallback', () => {
+    expect(subject.loadAmagiEnums()).toBe(rootModule)
+    expect(subject.loadAmagiEnums()).toBe(rootModule)
+    expect(fakeRequire.mock.calls).toEqual([['@ikenxuan/amagi'], ['@ikenxuan/amagi']])
+    expect(fakeRequire.resolve).not.toHaveBeenCalled()
+  })
+
+  it('枚举首级失败后按 axios 路径加载 fallback', () => {
+    fakeRequire.mockImplementation(id => {
+      operations.push(`require:${id}`)
+      if (id === '@ikenxuan/amagi') throw new Error('B8E 首级失败')
+      return rootModule
+    })
+    expect(subject.loadAmagiEnums()).toBe(rootModule)
+    expect(operations).toEqual([
+      'require:@ikenxuan/amagi', 'resolve:@ikenxuan/amagi/axios', `require:${fallbackEntry}`
+    ])
+  })
+
+  it('枚举两级失败时抛出的仍是第二级原异常', () => {
+    const failure = new Error('B8E 次级失败')
+    fakeRequire.mockImplementation(id => {
+      if (id === '@ikenxuan/amagi') throw new Error('B8E 首级失败')
+      throw failure
+    })
+    let caught: unknown
+    try {
+      subject.loadAmagiEnums()
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBe(failure)
+    expect(fakeRequire.mock.calls).toEqual([['@ikenxuan/amagi'], [fallbackEntry]])
+    expect(fakeRequire.resolve).toHaveBeenCalledExactlyOnceWith('@ikenxuan/amagi/axios')
   })
 })

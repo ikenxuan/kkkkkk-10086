@@ -93,7 +93,7 @@ export default defineConfig({
     minify: false,
     sourcemap: false,
     assets: 'copy',
-    external: [],
+    external: ['@ikenxuan/qrcode'],
     singleChunk: true
   },
   // 测试 tsconfig 把本包映射到恒等替身 defineConfig，回调拿不到上下文类型，只能显式标注

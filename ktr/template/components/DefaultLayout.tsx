@@ -31,6 +31,8 @@ export const RELEASE_TYPE_LABEL: Record<NonNullable<NonNullable<PosterContext['v
   Local: '本地版'
 }
 
+export const frameworkLogo = (poweredBy: string | undefined) => poweredBy === 'JiuLi' ? '/image/jiuli-logo.gif' : '/image/frame-logo.png'
+
 // HarmonyOS Sans SC Bold 的 hmtx 推进宽度（em）向上取整到 0.001，只估不量：生产 SSR 不跑 effect，三条渲染路径只有查表能一致
 const FOOTER_CHAR_EM: Partial<Record<string, number>> = {
   ' ': 0.27, '!': 0.266, '"': 0.445, '#': 0.692, '$': 0.601, '%': 0.855, '&': 0.746, '\'': 0.229, '(': 0.383, ')': 0.383,
@@ -48,8 +50,8 @@ const FOOTER_CHAR_EM: Partial<Record<string, number>> = {
 const FOOTER_FALLBACK_EM = 1.006
 /** 提交哈希的 Geist Mono 等宽推进宽度（em） */
 const FOOTER_MONO_EM = 0.6
-/** 页脚里不随 payload 变的宽度（px）：logo 与间距、署名块取面板实测，slack 兜字偶距；pluginLogo 是插件块实测 192.13 减去表算的文字宽；hash 是提交哈希的字号，与 `text-[15px]` 同步 */
-const FOOTER_PX = { pluginLogo: 95.46, frameLogo: 103.99, credits: 320.21, slack: 4, hash: 15 }
+/** 页脚固定宽度（px）：插件按 72 × 230 / 221 + 32、JiuLi 按 76 × 320 / 293 + 32 向上取整到 0.001；云崽 72 + 32，署名沿用实测，slack 兜字偶距，hash 与 `text-[15px]` 同步 */
+const FOOTER_PX = { pluginLogo: 106.933, frameLogo: 104, jiuliLogo: 115.004, credits: 320.21, slack: 4, hash: 15 }
 
 /**
  * 按 payload 估页脚整行宽，换算成缩放档 k（实际比例 k / 20）。
@@ -76,7 +78,8 @@ const footerScaleTier = (footer: {
   const versionLine = width(`v${version.pluginVersion}`, 48, 1.2) + (version.commitId ? 8 + version.commitId.length * FOOTER_MONO_EM * FOOTER_PX.hash : 0)
   const poweredByRow = 16 + 8 + label('Power By') + (hostMark !== '' ? 8 + label('·') + 8 + label(hostMark) : 0)
   const mainRow = width(hostName, hostMark !== '' ? 48 : 36) + 8 + width(`v${version.frameworkVersion}`, 24)
-  const total = plugin + Math.max(status, versionLine) + FOOTER_PX.frameLogo + Math.max(poweredByRow, mainRow) + 3 * 32 + 4 +
+  const frameLogo = version.poweredBy === 'JiuLi' ? FOOTER_PX.jiuliLogo : FOOTER_PX.frameLogo
+  const total = plugin + Math.max(status, versionLine) + frameLogo + Math.max(poweredByRow, mainRow) + 3 * 32 + 4 +
     (showCredits ? 4 + 2 * 32 + FOOTER_PX.credits : 0) + FOOTER_PX.slack
   return Math.min(20, Math.max(17, Math.floor(1344 * 20 / total)))
 }
@@ -102,7 +105,7 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
   return (
     <div
       className={cn(
-        // 圆角/裁剪/relative 都落在模板根元素：根元素当绝对定位包含块，模板里 inset-0 的氛围层才锚在卡片矩形上并被圆角裁掉，而不是锚到视口逃逸出去；圆角外那圈透明像素只有 png 留得住，宿主一见 multiPage 为真就强制转 jpeg（renderers/puppeteer/lib/puppeteer.js:212-215）把它合成成纯白，所以本仓一律单张元素截图、超高再自己用 sharp 切
+        // 圆角/裁剪/relative 都落在模板根元素：根元素当绝对定位包含块，模板里 inset-0 的氛围层才锚在卡片矩形上并被圆角裁掉，而不是锚到视口逃逸出去；圆角外那圈透明像素只有 png 留得住，宿主一见 multiPage 为真就强制转 jpeg（renderers/puppeteer/lib/puppeteer.js:212-215）把它合成成纯白，所以本仓一律单张元素截图、超高再自己用 zlib 切
         'relative w-360 shrink-0 overflow-hidden rounded-[5rem] bg-background bg-clip-padding text-foreground',
         className
       )}
@@ -125,9 +128,8 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
           >
             {/* 插件信息 */}
             <div className="flex items-end space-x-8">
-              <GlowImage glowStrength={useDarkTheme ? 1 : 0} blurRadius={20}>
-                {/* h-16 而不是跟右边 frame-logo 一样的 h-18：KkkLogo 的 viewBox 收窄后 h-N 就是 N px 实墨，而 frame-logo 那张图主体只占 98% 高，两边同写 h-18 反倒是插件这枚更大；64 对 70.6 小 9.3%，是用户要的「略小一点」那一档 */}
-                <KkkLogo className="w-auto h-16" />
+              <GlowImage className="top-0.5" glowStrength={useDarkTheme ? 1 : 0} blurRadius={20}>
+                <KkkLogo className="w-auto h-18" viewBox="0 0 230 221" />
               </GlowImage>
 
               <div className="flex flex-col items-start opacity-90">
@@ -183,11 +185,11 @@ export const DefaultLayout: React.FC<DefaultLayoutProps> = ({ children, ctx, cla
             <div className="w-1 h-14 opacity-90 bg-foreground/70" />
 
             {/* 框架信息 */}
-            <div className="flex items-end space-x-8">
+            <div className="flex items-end h-18 space-x-8">
               <GlowImage
-                src="/image/frame-logo.png"
+                src={frameworkLogo(version.poweredBy)}
                 alt="logo"
-                imgClassName="w-auto h-18"
+                imgClassName={version.poweredBy === 'JiuLi' ? 'w-auto h-19' : 'w-auto h-18 rounded-[16px]'}
                 glowStrength={useDarkTheme ? 1 : 0}
                 blurRadius={40}
               />

@@ -5,7 +5,8 @@
  * 永久吞掉，群里永远收不到；写晚了（成功也不记）会在下一轮重复推送。
  * 另外锁住 parseDynamicTypes —— 它在 config 和锅巴面板里都暴露着，但一度没人读。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const getBilibiliDataMock = vi.hoisted(() => vi.fn())
@@ -175,7 +176,20 @@ const installBot = (): void => {
   } as unknown as typeof Bot
 }
 
+let restoreRuntime: () => void
+
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   // 顶层 beforeEach 只重置 config 的话，「有没有调过某个 mock」的断言会读到上一个用例的
   // 调用记录，所以这里显式清一次
   vi.clearAllMocks()
@@ -186,6 +200,10 @@ beforeEach(() => {
   getBilibiliDataMock.mockResolvedValue(userProfile)
   processImageUrlMock.mockResolvedValue('https://example.com/img.jpg')
   sendMsgMock = vi.fn().mockResolvedValue({ message_id: 'msg-1' })
+})
+
+afterEach(() => {
+  restoreRuntime()
 })
 
 /** 造一个 amagi 被打桩过的推送实例 */

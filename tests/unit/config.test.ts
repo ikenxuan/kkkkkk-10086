@@ -1,4 +1,7 @@
+import fs from 'node:fs'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import https from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
@@ -200,6 +203,506 @@ describe('Cfg', () => {
 
       expect(Object.keys(cfg.cookies).sort()).toEqual(['bilibili', 'douyin', 'kuaishou', 'xiaohongshu'].sort())
       expect(cfg.bilibiliRefreshToken).toBe('rt-placeholder')
+    })
+
+    describe('手动保存 B站凭据', () => {
+      const initialYaml = [
+        '# 本地合成凭据',
+        'bilibili: SESSDATA=local-old # 保留 B站注释',
+        'bilibiliRefreshToken: local-old-refresh',
+        'douyin: local-douyin # 保留其他平台注释',
+        'kuaishou: local-kuaishou',
+        'xiaohongshu: local-xiaohongshu',
+        ''
+      ].join('\n')
+
+      it.each(['单键', '组写'] as const)('%s 更换 cookie 时一次落盘并清旧令牌，保留其他平台与注释', async (mode) => {
+        const cfg = await cfgWithCookies(initialYaml)
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const write = vi.spyOn(fs, 'writeFileSync')
+
+        const saved = mode === '单键'
+          ? cfg.modify('cookies', 'bilibili', 'SESSDATA=local-new')
+          : cfg.ModifyPro('cookies', { bilibili: 'SESSDATA=local-new' })
+
+        expect(saved).toBe(true)
+        expect(write).toHaveBeenCalledExactlyOnceWith(file, expect.any(String), 'utf8')
+        expect(cfg.config['config.cookies']).toBeUndefined()
+        const raw = await readFile(file, 'utf8')
+        expect(raw).toContain('# 本地合成凭据')
+        expect(raw).toContain('# 保留 B站注释')
+        expect(raw).toContain('# 保留其他平台注释')
+        expect(YAML.parse(raw)).toEqual({
+          bilibili: 'SESSDATA=local-new',
+          bilibiliRefreshToken: '',
+          douyin: 'local-douyin',
+          kuaishou: 'local-kuaishou',
+          xiaohongshu: 'local-xiaohongshu'
+        })
+        expect(cfg.getConfig('cookies')).not.toBe(cached)
+        expect(cfg.bilibiliRefreshToken).toBe('')
+      })
+
+      it.each(['SESSDATA=local-old', '  SESSDATA=local-old  '])('cookie 有效值未变（%j）时保留旧令牌', async (cookie) => {
+        const cfg = await cfgWithCookies(initialYaml)
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const write = vi.spyOn(fs, 'writeFileSync')
+
+        expect(cfg.ModifyPro('cookies', { bilibili: cookie })).toBe(true)
+
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toMatchObject({
+          bilibili: cookie,
+          bilibiliRefreshToken: 'local-old-refresh'
+        })
+        expect(cfg.bilibiliRefreshToken).toBe('local-old-refresh')
+      })
+
+      it.each([
+        { token: 'local-new-refresh', normalized: 'local-new-refresh' },
+        { token: '', normalized: '' },
+        { token: 0, normalized: '0' }
+      ])('显式令牌 $token 原样落盘，保存不联网且读取仍隔离令牌', async ({ token, normalized }) => {
+        const cfg = await cfgWithCookies(initialYaml)
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('测试禁止联网'))
+        const httpRequest = vi.spyOn(http, 'request').mockImplementation(() => { throw new Error('测试禁止联网') })
+        const httpsRequest = vi.spyOn(https, 'request').mockImplementation(() => { throw new Error('测试禁止联网') })
+        const write = vi.spyOn(fs, 'writeFileSync')
+
+        expect(cfg.ModifyPro('cookies', { bilibili: 'SESSDATA=local-new', bilibiliRefreshToken: token })).toBe(true)
+
+        expect(fetch).not.toHaveBeenCalled()
+        expect(httpRequest).not.toHaveBeenCalled()
+        expect(httpsRequest).not.toHaveBeenCalled()
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toMatchObject({
+          bilibili: 'SESSDATA=local-new',
+          bilibiliRefreshToken: token
+        })
+        expect(cfg.bilibiliRefreshToken).toBe(normalized)
+        expect(cfg.cookies).toEqual({
+          bilibili: 'SESSDATA=local-new',
+          douyin: 'local-douyin',
+          kuaishou: 'local-kuaishou',
+          xiaohongshu: 'local-xiaohongshu'
+        })
+      })
+
+      it.each([
+        { mode: '单键', key: 'bilibiliRefreshToken', value: 'local-new-refresh' },
+        { mode: '组写', key: 'bilibiliRefreshToken', value: 'local-new-refresh' },
+        { mode: '单键', key: 'douyin', value: 'local-douyin-new' },
+        { mode: '组写', key: 'douyin', value: 'local-douyin-new' }
+      ])('$mode 仅更新 $key 时保持其他值', async ({ mode, key, value }) => {
+        const cfg = await cfgWithCookies(initialYaml)
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const write = vi.spyOn(fs, 'writeFileSync')
+
+        expect(mode === '单键' ? cfg.modify('cookies', key, value) : cfg.ModifyPro('cookies', { [key]: value })).toBe(true)
+
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toEqual({ ...YAML.parse(initialYaml), [key]: value })
+      })
+
+      it.each([
+        { label: '单键清空', oldCookie: 'SESSDATA=local-old', mode: '单键', patch: { bilibili: '' } },
+        { label: '组写缺令牌', oldCookie: 'SESSDATA=local-old', mode: '组写', patch: { bilibili: '' } },
+        { label: '组写显式空令牌', oldCookie: 'SESSDATA=local-old', mode: '组写', patch: { bilibili: '', bilibiliRefreshToken: '' } },
+        { label: '旧 cookie 已空', oldCookie: '', mode: '组写', patch: { bilibili: '' } },
+        { label: '纯空白 cookie', oldCookie: 'SESSDATA=local-old', mode: '组写', patch: { bilibili: '   ' } }
+      ])('$label 时一次清空配对凭据', async ({ oldCookie, mode, patch }) => {
+        const cfg = await cfgWithCookies(YAML.stringify({ bilibili: oldCookie, bilibiliRefreshToken: 'local-old-refresh' }))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const write = vi.spyOn(fs, 'writeFileSync')
+
+        expect(mode === '单键' ? cfg.modify('cookies', 'bilibili', patch.bilibili) : cfg.ModifyPro('cookies', patch)).toBe(true)
+
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toEqual({ bilibili: '', bilibiliRefreshToken: '' })
+        expect(cfg.cookies.bilibili).toBe('')
+        expect(cfg.bilibiliRefreshToken).toBe('')
+      })
+
+      it.each(['单键', '组写'] as const)('%s 仅提交令牌时不因旧 cookie 为空而拒写', async (mode) => {
+        const cfg = await cfgWithCookies('bilibili: ""\nbilibiliRefreshToken: ""\n')
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const write = vi.spyOn(fs, 'writeFileSync')
+
+        expect(mode === '单键'
+          ? cfg.modify('cookies', 'bilibiliRefreshToken', 'local-new-refresh')
+          : cfg.ModifyPro('cookies', { bilibiliRefreshToken: 'local-new-refresh' })).toBe(true)
+
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toEqual({ bilibili: '', bilibiliRefreshToken: 'local-new-refresh' })
+      })
+
+      it.each(['', '   '])('空 cookie（%j）配非空令牌拒写，缓存及调用方立即保持原状', async (cookie) => {
+        const cfg = await cfgWithCookies(initialYaml)
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const original = structuredClone(cached)
+        const patch = Object.freeze({
+          bilibili: cookie,
+          bilibiliRefreshToken: 'local-new-refresh',
+          extra: Object.freeze({ labels: Object.freeze(['local-only']) })
+        })
+        const before = structuredClone(patch)
+        const write = vi.spyOn(fs, 'writeFileSync')
+
+        const saved = cfg.ModifyPro('cookies', patch)
+
+        expect.soft(saved).toBe(false)
+        expect.soft(write).not.toHaveBeenCalled()
+        expect.soft(cfg.config['config.cookies']).toBe(cached)
+        expect.soft(cfg.config['config.cookies']).toEqual(original)
+        expect(patch).toEqual(before)
+        expect(patch.extra.labels).toEqual(['local-only'])
+        expect(await readFile(file, 'utf8')).toBe(initialYaml)
+      })
+
+      it('成功补齐缺省令牌时不改调用方及嵌套值', async () => {
+        const cfg = await cfgWithCookies(initialYaml)
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const extra = Object.freeze({ labels: Object.freeze(['local-only']) })
+        const patch = Object.freeze({ bilibili: 'SESSDATA=local-new', extra })
+        const before = structuredClone(patch)
+
+        expect(cfg.ModifyPro('cookies', patch)).toBe(true)
+
+        expect(patch).toEqual(before)
+        expect(patch.extra).toBe(extra)
+        expect(Object.hasOwn(patch, 'bilibiliRefreshToken')).toBe(false)
+        expect(YAML.parse(await readFile(file, 'utf8')).extra).toEqual({ labels: ['local-only'] })
+      })
+
+      it.each(['继承', '不可枚举'])('%s令牌不算显式提交且不改调用方属性', async (kind) => {
+        const cfg = await cfgWithCookies(initialYaml)
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const patch = { bilibili: 'SESSDATA=local-new' }
+        if (kind === '继承') Object.setPrototypeOf(patch, { bilibiliRefreshToken: 'rt-local-inherited' })
+        else Object.defineProperty(patch, 'bilibiliRefreshToken', { value: 'rt-local-hidden', enumerable: false })
+        const descriptors = Object.getOwnPropertyDescriptors(patch)
+        const prototype = Object.getPrototypeOf(patch)
+
+        expect(cfg.ModifyPro('cookies', patch)).toBe(true)
+
+        expect(Object.getOwnPropertyDescriptors(patch)).toEqual(descriptors)
+        expect(Object.getPrototypeOf(patch)).toBe(prototype)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toMatchObject({
+          bilibili: 'SESSDATA=local-new',
+          bilibiliRefreshToken: ''
+        })
+      })
+
+      describe.each(['单键', '组写'] as const)('%s 失败与缓存', (mode) => {
+        it.each([
+          { label: '坏 YAML', content: 'bilibili: [broken\n' },
+          { label: '非对象根', content: '- local-only\n' },
+          { label: '缺文件', content: undefined }
+        ])('$label 拒写，不覆盖或新建文件，也不主动失效缓存', async ({ content }) => {
+          const cfg = await cfgWithCookies(initialYaml)
+          const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+          const cached = cfg.getConfig('cookies')
+          const original = structuredClone(cached)
+          await cfg.closeWatchers()
+          if (content === undefined) await rm(file)
+          else await writeFile(file, content)
+          const write = vi.spyOn(fs, 'writeFileSync')
+
+          const saved = mode === '单键'
+            ? cfg.modify('cookies', 'bilibili', 'SESSDATA=local-new')
+            : cfg.ModifyPro('cookies', { bilibili: 'SESSDATA=local-new' })
+
+          expect(saved).toBe(false)
+          expect(write).not.toHaveBeenCalled()
+          expect(cfg.config['config.cookies']).toBe(cached)
+          expect(cfg.config['config.cookies']).toEqual(original)
+          if (content === undefined) await expect(readFile(file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+          else expect(await readFile(file, 'utf8')).toBe(content)
+        })
+
+        it('普通写入失败返回 false，不主动失效已加载缓存', async () => {
+          const cfg = await cfgWithCookies(initialYaml)
+          const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+          const cached = cfg.getConfig('cookies')
+          const original = structuredClone(cached)
+          const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => { throw new Error('本地测试写入失败') })
+
+          const saved = mode === '单键'
+            ? cfg.modify('cookies', 'bilibili', 'SESSDATA=local-new')
+            : cfg.ModifyPro('cookies', { bilibili: 'SESSDATA=local-new' })
+
+          expect(saved).toBe(false)
+          expect(write).toHaveBeenCalledExactlyOnceWith(file, expect.any(String), 'utf8')
+          expect(cfg.config['config.cookies']).toBe(cached)
+          expect(cfg.config['config.cookies']).toEqual(original)
+          expect(await readFile(file, 'utf8')).toBe(initialYaml)
+        })
+      })
+    })
+
+    describe('#4 条件保存 B站凭据', () => {
+      const expected = Object.freeze({ bilibili: 'SESSDATA=local-original', bilibiliRefreshToken: 'local-original-refresh' })
+      const next = Object.freeze({ bilibili: 'SESSDATA=local-next', bilibiliRefreshToken: 'local-next-refresh' })
+
+      it('A8 同一 reader 比较及组写，一次落盘后失效缓存且输入不变', async () => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const expectedBefore = structuredClone(expected)
+        const nextBefore = structuredClone(next)
+        const parse = vi.spyOn(YamlReader.prototype, 'parseDocument')
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+        const diskWrite = vi.spyOn(fs, 'writeFileSync')
+        const modifyPro = vi.spyOn(cfg, 'ModifyPro')
+
+        const result = cfg.saveBilibiliCredentialsIfCurrent(expected, next)
+
+        expectTypeOf(result).toEqualTypeOf<'written' | 'conflict' | 'failed'>()
+        expect(result).toBe('written')
+        expect(parse).toHaveBeenCalledTimes(1)
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(write.mock.contexts[0]).toBe(parse.mock.contexts[0])
+        expect(parse.mock.contexts[0]).toBeInstanceOf(YamlReader)
+        expect(diskWrite).toHaveBeenCalledExactlyOnceWith(file, expect.any(String), 'utf8')
+        expect(modifyPro).not.toHaveBeenCalled()
+        expect(cfg.config['config.cookies']).toBeUndefined()
+        expect(expected).toEqual(expectedBefore)
+        expect(next).toEqual(nextBefore)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toMatchObject(next)
+        expect(cfg.getConfig('cookies')).not.toBe(cached)
+        expect(cfg.cookies.bilibili).toBe(next.bilibili)
+        expect(cfg.bilibiliRefreshToken).toBe(next.bilibiliRefreshToken)
+      })
+
+      it.each([
+        { label: '只换 cookie', cookie: 'SESSDATA=local-later', refreshToken: 'local-original-refresh' },
+        { label: '只换令牌', cookie: 'SESSDATA=local-original', refreshToken: 'local-later-refresh' },
+        { label: '两键都换', cookie: 'SESSDATA=local-later', refreshToken: 'local-later-refresh' },
+        { label: '清 cookie', cookie: '', refreshToken: 'local-original-refresh' },
+        { label: '清令牌', cookie: 'SESSDATA=local-original', refreshToken: '' },
+        { label: '两键清空', cookie: '', refreshToken: '' }
+      ])('A9/M1 $label 后拒写，实际回读仍是后来凭据且字节不变', async ({ cookie, refreshToken }) => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const cachedBefore = structuredClone(cached)
+        await cfg.closeWatchers()
+        const laterCredentials = { cookie, refreshToken }
+        await writeFile(file, YAML.stringify({ bilibili: cookie, bilibiliRefreshToken: refreshToken }))
+        const before = await readFile(file)
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+        const diskWrite = vi.spyOn(fs, 'writeFileSync')
+
+        const result = cfg.saveBilibiliCredentialsIfCurrent(expected, next)
+        const after = await readFile(file)
+        const document = YAML.parse(after.toString('utf8'))
+        const stored = { cookie: document.bilibili, refreshToken: document.bilibiliRefreshToken }
+
+        expect(stored).toMatchObject(laterCredentials)
+        expect(result).toBe('conflict')
+        expect(write).not.toHaveBeenCalled()
+        expect(diskWrite).not.toHaveBeenCalled()
+        expect(after).toEqual(before)
+        expect(cfg.config['config.cookies']).toBe(cached)
+        expect(cfg.config['config.cookies']).toEqual(cachedBefore)
+        expect(expected).toEqual({ bilibili: 'SESSDATA=local-original', bilibiliRefreshToken: 'local-original-refresh' })
+        expect(next).toEqual({ bilibili: 'SESSDATA=local-next', bilibiliRefreshToken: 'local-next-refresh' })
+      })
+
+      it.each([
+        { label: '同值保存', current: expected, snapshot: expected, aba: false },
+        {
+          label: '两侧首尾空白不同',
+          current: { bilibili: '  SESSDATA=local-original ', bilibiliRefreshToken: ' local-original-refresh  ' },
+          snapshot: { bilibili: ' SESSDATA=local-original  ', bilibiliRefreshToken: '  local-original-refresh ' },
+          aba: false
+        },
+        { label: '两键更换后恢复原值 ABA', current: expected, snapshot: expected, aba: true },
+        {
+          label: '磁盘数字与字符串快照同值',
+          current: { bilibili: 12345, bilibiliRefreshToken: 67890 },
+          snapshot: { bilibili: '12345', bilibiliRefreshToken: '67890' },
+          aba: false
+        }
+      ])('A10 接受的按值边界：$label，不识别重新登录事件', async ({ current, snapshot, aba }) => {
+        const cfg = await cfgWithCookies(YAML.stringify(current))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        if (aba) {
+          await writeFile(file, YAML.stringify({ bilibili: 'SESSDATA=local-between', bilibiliRefreshToken: 'local-between-refresh' }))
+          await writeFile(file, YAML.stringify(current))
+        }
+        const replacement = Object.freeze({ bilibili: '  SESSDATA=local-next  ', bilibiliRefreshToken: '  local-next-refresh  ' })
+        const snapshotBefore = structuredClone(snapshot)
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+
+        expect(cfg.saveBilibiliCredentialsIfCurrent(snapshot, replacement)).toBe('written')
+
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toMatchObject(replacement)
+        expect(snapshot).toEqual(snapshotBefore)
+        expect(replacement).toEqual({ bilibili: '  SESSDATA=local-next  ', bilibiliRefreshToken: '  local-next-refresh  ' })
+      })
+
+      it.each([
+        { label: '缺文件', content: undefined },
+        { label: '坏 YAML', content: 'bilibili: [broken\n' },
+        { label: '数组根', content: '- local-only\n' },
+        { label: '标量根', content: 'local-only\n' },
+        { label: '空文档', content: '' }
+      ])('A13 $label 返回 failed，零写入且不创建替代文件', async ({ content }) => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const cachedBefore = structuredClone(cached)
+        await cfg.closeWatchers()
+        if (content === undefined) await rm(file)
+        else await writeFile(file, content)
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+        const diskWrite = vi.spyOn(fs, 'writeFileSync')
+
+        expect(cfg.saveBilibiliCredentialsIfCurrent(expected, next)).toBe('failed')
+
+        expect(write).not.toHaveBeenCalled()
+        expect(diskWrite).not.toHaveBeenCalled()
+        expect(cfg.config['config.cookies']).toBe(cached)
+        expect(cfg.config['config.cookies']).toEqual(cachedBefore)
+        if (content === undefined) {
+          expect(fs.existsSync(file)).toBe(false)
+          await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+        } else {
+          expect(await readFile(file)).toEqual(Buffer.from(content))
+        }
+      })
+
+      it('A13 同步读盘失败由真实 reader 收口为 failed，不按空文档判断 conflict', async () => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const before = await readFile(file)
+        const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => { throw new Error('本地测试读取失败') })
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+        const diskWrite = vi.spyOn(fs, 'writeFileSync')
+
+        expect(cfg.saveBilibiliCredentialsIfCurrent(expected, next)).toBe('failed')
+
+        expect(read).toHaveBeenCalledExactlyOnceWith(file, 'utf8')
+        expect(write).not.toHaveBeenCalled()
+        expect(diskWrite).not.toHaveBeenCalled()
+        expect(cfg.config['config.cookies']).toBe(cached)
+        expect(await readFile(file)).toEqual(before)
+      })
+
+      it.each(['reader 返回 false', '同步写盘抛错'] as const)('A14 %s 返回 failed，不主动失效缓存', async (failure) => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const cachedBefore = structuredClone(cached)
+        const before = await readFile(file)
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+        const diskWrite = vi.spyOn(fs, 'writeFileSync')
+        if (failure === 'reader 返回 false') write.mockReturnValueOnce(false)
+        else diskWrite.mockImplementationOnce(() => { throw new Error('本地测试写入失败') })
+
+        expect(cfg.saveBilibiliCredentialsIfCurrent(expected, next)).toBe('failed')
+
+        expect(write).toHaveBeenCalledTimes(1)
+        if (failure === 'reader 返回 false') expect(diskWrite).not.toHaveBeenCalled()
+        else expect(diskWrite).toHaveBeenCalledExactlyOnceWith(file, expect.any(String), 'utf8')
+        expect(cfg.config['config.cookies']).toBe(cached)
+        expect(cfg.config['config.cookies']).toEqual(cachedBefore)
+        expect(await readFile(file)).toEqual(before)
+      })
+
+      it.each([
+        { label: '完整配对', replacement: next, saved: next },
+        {
+          label: '显式空令牌',
+          replacement: { bilibili: 'SESSDATA=local-next', bilibiliRefreshToken: '' },
+          saved: { bilibili: 'SESSDATA=local-next', bilibiliRefreshToken: '' }
+        },
+        {
+          label: '显式清空两键',
+          replacement: { bilibili: '', bilibiliRefreshToken: '' },
+          saved: { bilibili: '', bilibiliRefreshToken: '' }
+        },
+        {
+          label: '空白 cookie 配空令牌',
+          replacement: { bilibili: '   ', bilibiliRefreshToken: '' },
+          saved: { bilibili: '', bilibiliRefreshToken: '' }
+        }
+      ])('A19 条件路径复用 #3 配对：$label，默认文件和输入不变', async ({ replacement, saved }) => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const defaultFile = join(cfg.pluginRoot, 'config', 'default_config', 'cookies.yaml')
+        const defaultBefore = await readFile(defaultFile)
+        const input = Object.freeze({ ...replacement })
+        const before = structuredClone(input)
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+
+        expect(cfg.saveBilibiliCredentialsIfCurrent(expected, input)).toBe('written')
+
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toEqual(saved)
+        expect(await readFile(defaultFile)).toEqual(defaultBefore)
+        expect(input).toEqual(before)
+        expect(Object.keys(cfg.cookies).sort()).toEqual(['bilibili', 'douyin', 'kuaishou', 'xiaohongshu'])
+      })
+
+      it.each(['', '   '])('A19 条件组写拒绝空 cookie（%j）配非空令牌，输入及缓存不变', async (cookie) => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const cached = cfg.getConfig('cookies')
+        const cachedBefore = structuredClone(cached)
+        const before = await readFile(file)
+        const input = Object.freeze({ bilibili: cookie, bilibiliRefreshToken: 'local-next-refresh' })
+        const inputBefore = structuredClone(input)
+        const write = vi.spyOn(YamlReader.prototype, 'write')
+        const diskWrite = vi.spyOn(fs, 'writeFileSync')
+
+        expect(cfg.saveBilibiliCredentialsIfCurrent(expected, input)).toBe('failed')
+
+        expect(write).not.toHaveBeenCalled()
+        expect(diskWrite).not.toHaveBeenCalled()
+        expect(cfg.config['config.cookies']).toBe(cached)
+        expect(cfg.config['config.cookies']).toEqual(cachedBefore)
+        expect(input).toEqual(inputBefore)
+        expect(await readFile(file)).toEqual(before)
+      })
+
+      it('A19 条件保存不改变普通 modify/ModifyPro 的 boolean、配对和 amagi 分派', async () => {
+        const cfg = await cfgWithCookies(YAML.stringify(expected))
+        const file = join(cfg.pluginRoot, 'config', 'config', 'cookies.yaml')
+        const requestFile = join(cfg.pluginRoot, 'config', 'config', 'request.yaml')
+        await writeFile(requestFile, 'timeout: 10\n')
+
+        expect(cfg.saveBilibiliCredentialsIfCurrent(expected, next)).toBe('written')
+        const single = cfg.modify('cookies', 'bilibili', 'SESSDATA=local-manual')
+        expectTypeOf(single).toEqualTypeOf<boolean>()
+        expect(single).toBe(true)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toEqual({ bilibili: 'SESSDATA=local-manual', bilibiliRefreshToken: '' })
+
+        const patch = Object.freeze({ bilibili: 'SESSDATA=local-pair', bilibiliRefreshToken: 'local-pair-refresh' })
+        const group = cfg.ModifyPro('cookies', patch)
+        expectTypeOf(group).toEqualTypeOf<boolean>()
+        expect(group).toBe(true)
+        expect(YAML.parse(await readFile(file, 'utf8'))).toEqual(patch)
+
+        const modify = vi.spyOn(cfg, 'modify')
+        const modifyPro = vi.spyOn(cfg, 'ModifyPro')
+        const amagi = cfg.ModifyPro('amagi', { timeout: 20, cookies: { douyin: 'local-douyin' }, APIServerPort: 45678 })
+        expectTypeOf(amagi).toEqualTypeOf<boolean>()
+        expect(amagi).toBe(true)
+        expect(modify).toHaveBeenCalledWith('request', 'timeout', 20, 'config')
+        expect(modify).toHaveBeenCalledWith('app', 'APIServerPort', 45678, 'config')
+        expect(modifyPro).toHaveBeenCalledWith('cookies', { douyin: 'local-douyin' }, 'config')
+        expect(YAML.parse(await readFile(requestFile, 'utf8'))).toMatchObject({ timeout: 20 })
+        expect(YAML.parse(await readFile(file, 'utf8'))).toMatchObject({ ...patch, douyin: 'local-douyin' })
+        expect(YAML.parse(await readFile(join(cfg.pluginRoot, 'config', 'config', 'app.yaml'), 'utf8'))).toMatchObject({ APIServerPort: 45678 })
+        expect(patch).toEqual({ bilibili: 'SESSDATA=local-pair', bilibiliRefreshToken: 'local-pair-refresh' })
+      })
     })
   })
 

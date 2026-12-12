@@ -1,6 +1,7 @@
 import { constants as cryptoConstants } from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
+import path from 'node:path'
 import axios, {
   type AxiosInstance,
   type AxiosProxyConfig,
@@ -10,15 +11,22 @@ import axios, {
   type ResponseType
 } from 'axios'
 import type { DownloadOptions, FileInfo } from '@/types/platform'
+import { registerDisposer } from '@/module/hot-reload/index'
 import Config, { resolveProxy } from '@/module/utils/config/Config'
 import { runWithDownloadSlot } from './DownloadBudget'
 import {
   attemptDownloadStream,
+  type DownloadPipelineContext,
   type DownloadProgressCallback
 } from './download-pipeline'
 import { delay, isSslError, toAxiosError } from './errors'
 import { getRandomUserAgent } from './user-agent'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+
+const ACTIVE_DOWNLOAD_PATHS_KEY = Symbol.for('kkk.network.active-download-paths')
+const globalStore = globalThis as typeof globalThis & {
+  [ACTIVE_DOWNLOAD_PATHS_KEY]?: Map<string, symbol>
+}
 
 /** 不进 `index.ts` 的公开面：没有调用点显式标注它，都是把对象字面量交给 `new Networks({...})` 由构造函数形参约束 */
 export interface NetworkRequestOptions {
@@ -207,25 +215,45 @@ export class Networks {
 
   /**
    * 下载到 `filepath`，整个过程占一格所属平台桶的连接额度。
-   * 额度只在最外层申请：重试是本方法递归，每层都申请会让重试在持有额度时再抢一格，桶满时整批互相等死。
+   * 额度只在公开入口申请：私有重试复用任务，每层都申请会让重试在持有额度时再抢一格，桶满时整批互相等死。
    */
   async downloadStream (
     progressCallback: DownloadProgressCallback,
     retryCount = 0,
     options: DownloadOptions = {}
   ): Promise<FileInfo> {
-    if (retryCount > 0) return await this.attemptDownloadStream(progressCallback, retryCount, options)
-    return await runWithDownloadSlot(
-      async () => await this.attemptDownloadStream(progressCallback, 0, options),
-      { bucket: this.downloadBucket }
-    )
+    if (!this.filepath) throw new TypeError('下载文件路径不能为空')
+    this.signal?.throwIfAborted()
+    const resolvedPath = path.resolve(this.filepath)
+    const key = process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath
+    const activePaths = globalStore[ACTIVE_DOWNLOAD_PATHS_KEY] ??= new Map<string, symbol>()
+    if (activePaths.has(key)) {
+      throw Object.assign(new Error('下载目标正被其他任务占用'), { code: 'KKK_DOWNLOAD_PATH_BUSY' })
+    }
+    const owner = Symbol('download-path-owner')
+    activePaths.set(key, owner)
+    const task: DownloadPipelineContext['task'] = { ownedUrl: undefined }
+    try {
+      registerDisposer('network.active-download-paths', () => {
+        if (activePaths.size === 0 && globalStore[ACTIVE_DOWNLOAD_PATHS_KEY] === activePaths) {
+          delete globalStore[ACTIVE_DOWNLOAD_PATHS_KEY]
+        }
+      })
+      return await runWithDownloadSlot(
+        async () => await this.attemptDownloadStream(progressCallback, retryCount, options, task),
+        { bucket: this.downloadBucket, signal: this.signal }
+      )
+    } finally {
+      if (activePaths.get(key) === owner) activePaths.delete(key)
+    }
   }
 
-  /** `retry` 打回 `downloadStream` 而不是 pipeline，让重试继续走「retryCount > 0 就不再申请额度」的分支。 */
+  /** `retry` 只回私有入口，复用同一任务，避免重复申请路径与额度。 */
   private async attemptDownloadStream (
     progressCallback: DownloadProgressCallback,
     retryCount: number,
-    options: DownloadOptions
+    options: DownloadOptions,
+    task: DownloadPipelineContext['task']
   ): Promise<FileInfo> {
     return await attemptDownloadStream(
       {
@@ -241,8 +269,9 @@ export class Networks {
         filepath: this.filepath,
         downloadBucket: this.downloadBucket,
         signal: this.signal,
+        task,
         retry: async (nextRetryCount, nextOptions) =>
-          await this.downloadStream(progressCallback, nextRetryCount, nextOptions)
+          await this.attemptDownloadStream(progressCallback, nextRetryCount, nextOptions, task)
       },
       progressCallback,
       retryCount,

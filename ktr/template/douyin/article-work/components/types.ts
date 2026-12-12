@@ -24,6 +24,7 @@ export interface DouyinArticleWorkData {
   markdown: string
   /** 文章图片列表 */
   images: ArticleImage[]
+  cover_url?: string
   /** 阅读时间(分钟) */
   read_time: number
   /** 点赞数 */

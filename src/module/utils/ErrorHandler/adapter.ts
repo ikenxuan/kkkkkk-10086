@@ -162,7 +162,7 @@ const isWebSocketLike = (value: AdapterRecord): boolean =>
  * Yunzai 的适配器对象里没有这个字段 —— 只探适配器上那几个键必然一个都探不到，
  * 这一格在 Yunzai 上就永远是 unknown。
  *
- * 所以 Yunzai 侧认 socket 实例。三个探测位置对应三种挂法：
+ * ICQQ-Plugin 直接调用 `bot.sdk`，其中的 socket 属于 SDK 内部连接。其余适配器从三个位置探测 WebSocket：
  * - `bot.ws`：宿主自己的约定（lib/bot.js 的 cleanupBotConnection 就是按它反查 bot 的）。
  *   TRSS 起 `WebSocketServer`、协议端反连进来的那批都在这里（OneBotv11 / ComWeChat /
  *   GSUIDCore / OPQBot），Milky 的 ws 模式是主动外连、socket 也放这儿。
@@ -179,15 +179,27 @@ const getCommunication = (event: MessageEvent, adapterRecord: AdapterRecord): st
   const explicit = firstText(adapterRecord.communication, adapterRecord.transport, adapterRecord.mode)
   if (explicit) return explicit
 
+  if (adapterRecord.id === 'stdin') return 'stdin'
+
+  const sdk = event.bot?.sdk
+  if (adapterRecord.name === 'ICQQ' && typeof sdk === 'object' && sdk !== null) return 'sdk'
+
   const socket = [
     asRecord(event.bot?.ws),
     asRecord(adapterRecord.ws),
-    asRecord(asRecord(event.bot?.sdk).ws)
+    asRecord(asRecord(sdk).ws)
   ].find(isWebSocketLike)
   if (socket) {
     if (typeof socket._isServer === 'boolean') return socket._isServer ? 'webSocketServer' : 'webSocketClient'
     return asText(socket.url) ? 'webSocketClient' : 'webSocketServer'
   }
+
+  if (adapterRecord.id === 'Milky' && adapterRecord.name === 'Milky' && event.bot?.ws === null) return 'webhook'
+  if (
+    adapterRecord.id === 'QQBot' &&
+    adapterRecord.name === 'QQBot' &&
+    asRecord(adapterRecord.appid)[asText(asRecord(asRecord(event.bot).info).appid)] === event.bot
+  ) return 'webhook'
 
   return firstText(adapterRecord.type) || 'unknown'
 }

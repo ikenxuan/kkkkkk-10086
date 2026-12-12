@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { PluginPath, TempPath } from '@/dir'
+import { currentMediaDirectories } from '@/module/utils/cache/media-scope'
 import { readPngSize } from '@/module/utils/media/sharp-loader'
 import { isRecord } from '@/module/utils/primitives/record'
 import { escapeHtml } from '@/module/utils/primitives/html'
@@ -303,7 +304,7 @@ const prepareDanmakuStrips = async (
 
   const cache = new Map<string, Promise<DanmakuStrip | null>>()
   const renderer = options.renderStrip ?? defaultRenderStrip
-  const tempDir = options.tempDir ?? DEFAULT_DANMAKU_TEMP_DIR
+  const tempDir = options.tempDir ?? currentMediaDirectories()?.video ?? DEFAULT_DANMAKU_TEMP_DIR
   const namespace = randomUUID().replace(/-/g, '').slice(0, 10)
 
   for (const danmaku of sortedDanmaku) {

@@ -3,6 +3,7 @@ import { bilibiliCdnHeaders } from './cdn'
 import { buildBilibiliArticleCategories, buildBilibiliArticleRichText, buildBilibiliRichTextForwardNodes } from './dynamic-text'
 import type { buildDynamicAuthorFields } from './dynamic-info'
 import type { ArticleData } from '@/module/platform/bilibili/types'
+import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 
 /**
  * 专栏正文响应体。取 `buildBilibiliArticleRichText` 的入参类型而不是复用 `ArticleContent`：
@@ -22,7 +23,7 @@ type ArticleContentInput = {
  * 单独成文件而不是并进 `article.ts`：六个单测用 `vi.mock('.../bilibili/article')` 覆盖了整个模块，
  * 加在那里会被替身吞掉。
  *
- * 不碰正文配图列表：只有解析侧要它（拿来算 `imageCount`），推送侧从来不取。放进来等于给推送侧
+ * 不碰正文配图列表：只有解析侧要它（显示评论卡图数），推送侧从来不取。放进来等于给推送侧
  * 加一次 `extractBilibiliArticleImages` 调用，而四个推送单测的 `./article` 替身根本没导出它。
  *
  * @param articleData - `fetchArticleInfo` 的 `data.data`
@@ -32,6 +33,17 @@ type ArticleContentInput = {
  * @returns 渲染信息卡与发送正文各自需要的字段
  */
 export const loadBilibiliArticle = async (
+  articleData: ArticleData,
+  articleContent: ArticleContentInput,
+  articleId: string,
+  fallbackTitle: string | undefined
+) => {
+  const article = buildBilibiliArticleData(articleData, articleContent, articleId, fallbackTitle)
+  return { ...article, forwardNodes: await prepareBilibiliArticleForwardNodes(article) }
+}
+
+/** 同步整理正文与海报共用的数据，配图准备由各调用方安排。 */
+export const buildBilibiliArticleData = (
   articleData: ArticleData,
   articleContent: ArticleContentInput,
   articleId: string,
@@ -47,35 +59,39 @@ export const loadBilibiliArticle = async (
     articleContent.content,
     Common.useDarkTheme()
   )
-  const forwardNodes = await buildBilibiliRichTextForwardNodes(body, {
-    title,
-    summary,
-    shareUrl,
-    imageResolver: (url, index) => processImageUrl(url, `${title}图片`, index, bilibiliCdnHeaders('https://www.bilibili.com/'))
-  })
-
   return {
     articleData,
     title,
     summary,
     shareUrl,
     body,
-    forwardNodes,
     categories: buildBilibiliArticleCategories(articleData.categories),
     stats: articleData.stats || {}
   }
 }
+
+/** 推送可直接组合完整结果，解析则让配图拥有独立的准备期限。 */
+export const prepareBilibiliArticleForwardNodes = (
+  article: ReturnType<typeof buildBilibiliArticleData>,
+  context?: ImageProcessingContext
+) => buildBilibiliRichTextForwardNodes(article.body, {
+  title: article.title,
+  summary: article.summary,
+  shareUrl: article.shareUrl,
+  signal: context?.signal,
+  imageResolver: (url, index) => processImageUrl(url, `${article.title}图片`, index, bilibiliCdnHeaders('https://www.bilibili.com/'), context)
+})
 
 /**
  * 专栏信息卡的模板载荷。
  *
  * 不写返回类型：两个 `Render('bilibili/dynamic/DYNAMIC_TYPE_ARTICLE')` 调用点靠推断拿模板契约校验。
  *
- * @param loaded - `loadBilibiliArticle` 的结果
+ * @param loaded - `buildBilibiliArticleData` 的结果
  * @param author - `buildDynamicAuthorFields` 的结果，含 `dynamicTYPE` 这类两条链路各异的文案
  */
 export const buildArticleCardPayload = (
-  loaded: Awaited<ReturnType<typeof loadBilibiliArticle>>,
+  loaded: ReturnType<typeof buildBilibiliArticleData>,
   author: ReturnType<typeof buildDynamicAuthorFields>
 ) => ({
   title: loaded.title,

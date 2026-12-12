@@ -19,7 +19,7 @@ const FIXTURE_PREFIX = 'tests/fixtures/oxlint-guards/'
  * no-new-func 那条只因 legacy 降级区块才是 warning，indent 那 8 条来自主区块的 `indent: ['warn', ...]`。
  */
 const ESLINT_WARNINGS: Record<string, number> = {
-  'tests/contracts/workflow-alignment.test.mjs no-new-func': 1,
+  'tests/fixtures/legacy-no-new-func.mjs no-new-func': 1,
   'tests/unit/douyin-regressions.test.ts indent': 8
 }
 
@@ -93,7 +93,7 @@ test('isInside 按 win32 语义判包含：盘符大小写不同仍在内，同�
 
 test('eslint 跑生产受检路径：零 error，warning 恰好是基线的文件 × 规则 × 条数', t => {
   assert.ok(scripts.lint?.split('&&').map(step => step.trim()).includes('pnpm lint:ox'), 'pnpm lint 必须同时跑 lint:ox，否则 oxlint 侧不算生产门禁')
-  const { report, status, version } = runCli<ESLintApi.LintResult[]>('eslint', [...productionArgs('lint', 'pnpm exec eslint'), '--format', 'json'])
+  const { report, status, version } = runCli<ESLintApi.LintResult[]>('eslint', [...productionArgs('lint:es', 'pnpm exec eslint'), '--format', 'json'])
   const tally: Record<string, number> = {}
   let errors = 0
   for (const result of report) {
@@ -163,9 +163,117 @@ test('legacy 降级区块：命名块逐块非空、并集不低于 LEGACY_RULE_
     const levels: Record<string, number> = { off: 0, warn: 1, error: 2 }
     return typeof value === 'number' ? value : levels[value ?? ''] ?? 0
   }
-  const mjs = (await eslint.calculateConfigForFile(join(repositoryRoot, 'tests/contracts/workflow-alignment.test.mjs'))).rules
+  const mjs = (await eslint.calculateConfigForFile(join(repositoryRoot, 'tests/fixtures/legacy-no-new-func.mjs'))).rules
   const drifted = Object.entries(legacy).filter(([rule, setting]) => level(mjs[rule]) !== (isOn(setting) ? 1 : 0)).map(([rule]) => rule)
   assert.deepEqual(drifted, [], 'tests/ 的 mjs 上这些 legacy 规则没被降成 warn（或没关掉），降级区块不是最后生效的那块')
   const ts = (await eslint.calculateConfigForFile(join(repositoryRoot, 'tests/unit/douyin-regressions.test.ts'))).rules
   assert.equal(level(ts['no-new-func']), 2, '.ts 上 no-new-func 必须仍是 error：降级区块漏进 .ts 就是自废门禁')
+})
+
+test('B9 TS、TSX、MTS 禁止无说明的类型抑制，保留合法指令', async t => {
+  const { ESLint }: typeof import('eslint') = await import(pathToFileURL(localPackage('eslint').entry).href)
+  const eslint = new ESLint({ cwd: repositoryRoot, flags: ['unstable_native_nodejs_ts_config'] })
+  const cases = [
+    { directive: '@ts-expect-error', forbidden: true },
+    { directive: '@ts-ignore', forbidden: true },
+    { directive: '@ts-nocheck', forbidden: true },
+    { directive: '@ts-expect-error: 上游类型尚未覆盖此输入', forbidden: false },
+    { directive: '@ts-check', forbidden: false }
+  ]
+  for (const extension of ['ts', 'tsx', 'mts']) {
+    for (const { directive, forbidden } of cases) {
+      await t.test(`${extension} ${directive}`, async () => {
+        const results = await eslint.lintText(`// ${directive}\nexport const value: number = 1\n`, {
+          filePath: join(repositoryRoot, `tests/unit/b9-directive.${extension}`)
+        })
+        assert.equal(results.length, 1)
+        const [result] = results
+        assert.equal(result.fatalErrorCount, 0, '解析失败不算目标诊断')
+        assert.deepEqual(result.messages.filter(message => message.ruleId === null), [], '样本不能被忽略或缺少配置')
+        assert.deepEqual(
+          result.messages.map(({ ruleId, severity }) => ({ ruleId, severity })),
+          forbidden ? [{ ruleId: '@typescript-eslint/ban-ts-comment', severity: 2 }] : []
+        )
+      })
+    }
+  }
+})
+
+test('B9 ESLint 各扩展名的多余 disable 都是 error，有效 disable 保持合法', async t => {
+  const { ESLint }: typeof import('eslint') = await import(pathToFileURL(localPackage('eslint').entry).href)
+  const eslint = new ESLint({ cwd: repositoryRoot, flags: ['unstable_native_nodejs_ts_config'] })
+  for (const extension of ['ts', 'tsx', 'mts', 'js', 'mjs', 'cjs']) {
+    await t.test(extension, async () => {
+      const filePath = join(repositoryRoot, `tests/unit/b9-disable.${extension}`)
+      const config: Linter.Config | undefined = await eslint.calculateConfigForFile(filePath)
+      assert.ok(config, '样本必须有有效配置')
+      const valid = await eslint.lintText("// eslint-disable-next-line no-new-func\nglobalThis.b9Factory = new Function('return 1')\n", { filePath })
+      assert.equal(valid.length, 1)
+      assert.equal(valid[0].fatalErrorCount, 0)
+      assert.deepEqual(valid[0].messages, [], '有实际作用的 disable 必须合法')
+
+      const unused = await eslint.lintText('// eslint-disable-next-line no-new-func\nglobalThis.b9Value = 1\n', { filePath })
+      assert.equal(unused.length, 1)
+      assert.equal(unused[0].fatalErrorCount, 0)
+      assert.equal(unused[0].messages.length, 1)
+      const [message] = unused[0].messages
+      assert.match(message.message, /^Unused eslint-disable directive/)
+      assert.equal(message.severity, 2, '多余 disable 必须是 error')
+      assert.equal(config.linterOptions?.reportUnusedDisableDirectives, 2, '配置必须把 unused 设为 error')
+    })
+  }
+})
+
+test('B9 ESLint 真实 CLI 让多余 disable 退出 1、合法控制退出 0', async t => {
+  const { root, manifest } = localPackage('eslint')
+  const bin = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.eslint
+  assert.ok(bin)
+  const cases = [
+    { name: '多余 disable', source: '// eslint-disable-next-line no-new-func\nglobalThis.b9Value = 1\n', status: 1 },
+    { name: '有效 disable', source: "// eslint-disable-next-line no-new-func\nglobalThis.b9Factory = new Function('return 1')\n", status: 0 }
+  ]
+  for (const { name, source, status } of cases) {
+    await t.test(name, subtest => {
+      const result = spawnSync(process.execPath, [
+        join(root, bin), '--flag', 'unstable_native_nodejs_ts_config',
+        '--stdin', '--stdin-filename', 'tests/unit/b9-cli.ts', '--format', 'json'
+      ], { cwd: repositoryRoot, input: source, encoding: 'utf8', timeout: 120_000 })
+      assert.equal(result.error, undefined, result.stderr)
+      assert.equal(result.signal, null, result.stderr)
+      const report: ESLintApi.LintResult[] = JSON.parse(result.stdout)
+      assert.equal(report.length, 1)
+      assert.equal(report[0].fatalErrorCount, 0, result.stderr)
+      subtest.diagnostic(`eslint ${manifest.version} EXIT=${result.status} ${JSON.stringify(report[0].messages)}`)
+      if (status === 1) {
+        assert.equal(report[0].messages.length, 1)
+        assert.match(report[0].messages[0].message, /^Unused eslint-disable directive/)
+        assert.equal(report[0].messages[0].severity, 2)
+      } else {
+        assert.deepEqual(report[0].messages, [])
+      }
+      assert.equal(result.status, status)
+    })
+  }
+})
+
+test('mts 使用 TypeScript parser 和插件，合法类型零诊断，通用与 TS 违规均为 error', async () => {
+  const { ESLint }: typeof import('eslint') = await import(pathToFileURL(localPackage('eslint').entry).href)
+  const eslint = new ESLint({ cwd: repositoryRoot, flags: ['unstable_native_nodejs_ts_config'] })
+  const filePath = join(repositoryRoot, 'tests/contracts/workflow-alignment.node.test.mts')
+  const config: Linter.Config | undefined = await eslint.calculateConfigForFile(filePath)
+  assert.ok(config, '.mts 必须有有效配置，不能被忽略')
+  assert.partialDeepStrictEqual(config.languageOptions?.parser, { meta: { name: 'typescript-eslint/parser' } })
+  assert.equal(typeof config.plugins?.['@typescript-eslint']?.rules?.['no-unused-vars'], 'object')
+
+  const cases = [
+    { source: 'export const value: number = 1\n', expected: [] },
+    { source: 'export const dynamic = new Function(\'return 1\')\n', expected: [{ ruleId: 'no-new-func', severity: 2 }] },
+    { source: 'const unused: number = 1\n', expected: [{ ruleId: '@typescript-eslint/no-unused-vars', severity: 2 }] }
+  ]
+  for (const { source, expected } of cases) {
+    const results = await eslint.lintText(source, { filePath })
+    assert.equal(results.length, 1)
+    assert.equal(results[0].fatalErrorCount, 0, source)
+    assert.deepEqual(results[0].messages.map(({ ruleId, severity }) => ({ ruleId, severity })), expected, source)
+  }
 })

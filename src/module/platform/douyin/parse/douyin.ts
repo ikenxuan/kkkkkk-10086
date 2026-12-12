@@ -14,6 +14,7 @@ import type { EpisodeSession } from '@/module/platform/common/episode-selection'
 import type { ParseWorkType } from '@/types/database'
 import type { DouyinConstructorData, DouyinEvent, DouyinResourceType, DouyinRuntimeEvent, UserInfoResponse, UserVideoListResponse } from '@/module/platform/douyin/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import type { ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
 
 const isDouyinDataType = (value: string): value is DouyinDataType => [
   'one_work',
@@ -62,7 +63,7 @@ export class DouYin extends Base {
     this.hasProcessedLiveImage = false
   }
 
-  async parse (data: DouyinConstructorData): Promise<ParseAttempt<{
+  async parse (data: DouyinConstructorData, context?: ParseExecutionContext): Promise<ParseAttempt<{
     type: 'douyin_user_selection'
     timeoutSeconds: number
     videos: Array<{ aweme_id: string, title: string, index: number }>
@@ -70,14 +71,22 @@ export class DouYin extends Base {
     try {
       if (this.type === 'undefined') return parseUnresolved('无法识别的抖音链接，getid 判为 type: undefined（原始链接见 [抖音链接] 那条 warn）')
       let outputCount = 0
+      const confirmed = { poster: false, image: false, comment: false, audio: false }
+      const countOutput = (task?: keyof typeof confirmed): void => {
+        outputCount += 1
+        if (task) confirmed[task] = true
+      }
       const reply = this.e.reply.bind(this.e)
       // 宿主 loader 把发送异常吞成 `{ error: [err] }`（TRSS-Yunzai fa0a404，lib/plugins/loader.js:492-496），空消息直接返回 false，所以「reply 有返回值」不等于发出去了，判据交给 wasMessageSent
-      const send = async (...args: Parameters<DouyinRuntimeEvent['reply']>): Promise<unknown> => {
-        if (!hasReplyPayload(args[0])) return undefined
+      const sendWithSignal = async (task: keyof typeof confirmed | undefined, signal: AbortSignal | undefined, deadlineAt: number | undefined, ...args: Parameters<DouyinRuntimeEvent['reply']>): Promise<unknown> => {
+        if (signal?.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt) || !hasReplyPayload(args[0])) return undefined
         const result = await reply(...args)
-        if (wasMessageSent(result)) outputCount += 1
+        if (!signal?.aborted && (deadlineAt === undefined || Date.now() < deadlineAt) && wasMessageSent(result)) {
+          countOutput(task)
+        }
         return result
       }
+      const send = sendWithSignal.bind(null, undefined, undefined, undefined)
       const finish = <T> (value?: T): ParseAttempt<T | undefined> => outputCount > 0
         ? parseSucceeded(value)
         : parseUnresolved(`抖音 ${this.type} 解析未产生任何业务回复或媒体，aweme_id=${data.aweme_id ?? ''}, music_id=${data.music_id ?? ''}, sec_uid=${data.sec_uid ?? ''}, room_id=${data.room_id ?? ''}`)
@@ -92,8 +101,11 @@ export class DouYin extends Base {
             headers: this.headers,
             // 判型标记直接给实例本身：解析结束后调用方仍能从实例上读到它们
             flags: this,
+            context,
             send,
-            countOutput: () => { outputCount += 1 },
+            sendMedia: (task, signal, message, deadlineAt) => sendWithSignal(task, signal, deadlineAt, message),
+            confirmed,
+            countOutput,
             readOutputCount: () => outputCount,
             finish
           })

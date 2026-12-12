@@ -1,0 +1,10 @@
+import './sibling.ts'
+import './sibling-js.js'
+import './sibling.css'
+import '@/module/utils/index'
+import './sibling'
+import '../template-build'
+import 'node:path'
+import './data.json'
+export const dynamicRelative = await import('./dyn.ts')
+const lintControl = 0

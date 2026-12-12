@@ -6,9 +6,11 @@
  * 就永远活着，而代次状态挂在 globalThis 上，泄漏是累积的：重载 N 次之后改一次配置
  * 文件会打 N+1 条 `[修改配置文件]`，改的是 pushlist 还会并发同步 N+1 次库。
  */
-import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import fs from 'node:fs'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import YAML from 'yaml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 globalThis.logger = {
@@ -110,6 +112,7 @@ beforeEach(async () => {
 afterEach(async () => {
   // 先撤 disposer 再删代次状态：漏挂的去抖定时器留到 2 秒后会去 import 真实宿主 loader
   await runDisposers()
+  vi.restoreAllMocks()
   resetConfigHealth()
   vi.useRealTimers()
   vi.doUnmock('../../src/module/hot-reload/host-reload')
@@ -203,6 +206,147 @@ describe('Config 监听的撤销路径', () => {
 
     expect(result.failed).toBe(0)
     expect(chokidarMock.watch).not.toHaveBeenCalled()
+  })
+})
+
+describe('#4 条件保存不依赖 watcher 通知', () => {
+  const expected = Object.freeze({ bilibili: 'SESSDATA=local-original', bilibiliRefreshToken: 'local-original-refresh' })
+  const next = Object.freeze({ bilibili: 'SESSDATA=local-next', bilibiliRefreshToken: 'local-next-refresh' })
+  const initialYaml = YAML.stringify({ ...expected, douyin: 'local-original-douyin' })
+
+  it.each([
+    { label: '只换 cookie', current: { bilibili: 'SESSDATA=local-later', bilibiliRefreshToken: 'local-original-refresh' } },
+    { label: '只换令牌', current: { bilibili: 'SESSDATA=local-original', bilibiliRefreshToken: 'local-later-refresh' } },
+    { label: '两键都换', current: { bilibili: 'SESSDATA=local-later', bilibiliRefreshToken: 'local-later-refresh' } },
+    { label: '清 cookie', current: { bilibili: '', bilibiliRefreshToken: 'local-original-refresh' } },
+    { label: '清令牌', current: { bilibili: 'SESSDATA=local-original', bilibiliRefreshToken: '' } }
+  ])('A11 $label 未发事件时 getter 真陈旧，条件保存仍读盘拒写', async ({ current }) => {
+    const root = versionMock.pluginPath
+    const file = yamlFile(root, 'config', 'cookies')
+    await writeFile(file, initialYaml)
+    await writeFile(yamlFile(root, 'default_config', 'cookies'), initialYaml)
+    const cfg = (await reloadConfigModule()).default
+    const { default: YamlReader } = await import('@/module/utils/config/YamlReader')
+    expect(cfg.cookies.bilibili).toBe(expected.bilibili)
+    expect(cfg.bilibiliRefreshToken).toBe(expected.bilibiliRefreshToken)
+    const cached = cfg.getConfig('cookies')
+    const watched = [...chokidarMock.created]
+    expect(chokidarMock.watch).toHaveBeenCalledWith(file, expect.anything())
+    const latestYaml = YAML.stringify({ ...current, douyin: 'local-latest-douyin' })
+
+    await writeFile(file, latestYaml)
+
+    expect(cfg.cookies.bilibili).toBe(expected.bilibili)
+    expect(cfg.bilibiliRefreshToken).toBe(expected.bilibiliRefreshToken)
+    expect(cfg.getConfig('cookies')).toBe(cached)
+    for (const watcher of watched) expect(watcher.close).not.toHaveBeenCalled()
+    const parse = vi.spyOn(YamlReader.prototype, 'parseDocument')
+    const write = vi.spyOn(YamlReader.prototype, 'write')
+    const diskWrite = vi.spyOn(fs, 'writeFileSync')
+
+    expect(cfg.saveBilibiliCredentialsIfCurrent(expected, next)).toBe('conflict')
+
+    expect(parse).toHaveBeenCalledTimes(1)
+    expect(write).not.toHaveBeenCalled()
+    expect(diskWrite).not.toHaveBeenCalled()
+    expect(cfg.getConfig('cookies')).toBe(cached)
+    expect(cfg.cookies.bilibili).toBe(expected.bilibili)
+    expect(cfg.bilibiliRefreshToken).toBe(expected.bilibiliRefreshToken)
+    expect(await readFile(file)).toEqual(Buffer.from(latestYaml))
+  })
+
+  it('A12 不发事件只改其他平台、顶层键及注释，单次装载和写盘保留最新内容', async () => {
+    const root = versionMock.pluginPath
+    const file = yamlFile(root, 'config', 'cookies')
+    await writeFile(file, initialYaml)
+    await writeFile(yamlFile(root, 'default_config', 'cookies'), initialYaml)
+    const cfg = (await reloadConfigModule()).default
+    const { default: YamlReader } = await import('@/module/utils/config/YamlReader')
+    expect(cfg.cookies.douyin).toBe('local-original-douyin')
+    expect(cfg.bilibiliRefreshToken).toBe(expected.bilibiliRefreshToken)
+    const cached = cfg.getConfig('cookies')
+    const latestYaml = [
+      '# 最新文件说明',
+      'bilibili: SESSDATA=local-original # 最新 B站注释',
+      'bilibiliRefreshToken: local-original-refresh',
+      'douyin: local-latest-douyin # 最新其他平台注释',
+      'localSetting:',
+      '  labels: [local-latest]',
+      '# 最新文件尾注释',
+      ''
+    ].join('\n')
+
+    await writeFile(file, latestYaml)
+
+    expect(cfg.cookies.douyin).toBe('local-original-douyin')
+    expect(cfg.getConfig('cookies')).toBe(cached)
+    const parse = vi.spyOn(YamlReader.prototype, 'parseDocument')
+    const read = vi.spyOn(fs, 'readFileSync')
+    const write = vi.spyOn(YamlReader.prototype, 'write')
+    const diskWrite = vi.spyOn(fs, 'writeFileSync')
+
+    expect(cfg.saveBilibiliCredentialsIfCurrent(expected, next)).toBe('written')
+
+    expect(parse).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledExactlyOnceWith(file, 'utf8')
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.contexts[0]).toBe(parse.mock.contexts[0])
+    expect(diskWrite).toHaveBeenCalledExactlyOnceWith(file, expect.any(String), 'utf8')
+    expect(cfg.getConfig('cookies')).not.toBe(cached)
+    const saved = await readFile(file, 'utf8')
+    expect(YAML.parse(saved)).toEqual({
+      ...next,
+      douyin: 'local-latest-douyin',
+      localSetting: { labels: ['local-latest'] }
+    })
+    for (const comment of ['# 最新文件说明', '# 最新 B站注释', '# 最新其他平台注释', '# 最新文件尾注释']) {
+      expect(saved).toContain(comment)
+    }
+    expect(cfg.cookies.bilibili).toBe(next.bilibili)
+    expect(cfg.bilibiliRefreshToken).toBe(next.bilibiliRefreshToken)
+    expect(cfg.cookies.douyin).toBe('local-latest-douyin')
+  })
+
+  it.each([
+    { label: '新实例更换两键', current: { bilibili: 'SESSDATA=local-later', bilibiliRefreshToken: 'local-later-refresh' }, result: 'conflict' },
+    { label: '新实例保持两键有效值', current: expected, result: 'written' }
+  ] as const)('A15 旧实例监听已撤，$label 后条件保存仍按磁盘判断且不重挂', async ({ current, result }) => {
+    const root = versionMock.pluginPath
+    const file = yamlFile(root, 'config', 'cookies')
+    await writeFile(file, initialYaml)
+    await writeFile(yamlFile(root, 'default_config', 'cookies'), initialYaml)
+    const oldConfig = (await reloadConfigModule()).default
+    expect(oldConfig.cookies.bilibili).toBe(expected.bilibili)
+    expect(oldConfig.bilibiliRefreshToken).toBe(expected.bilibiliRefreshToken)
+    const oldWatchers = [...chokidarMock.created]
+
+    await runDisposers()
+
+    for (const watcher of oldWatchers) expect(watcher.close).toHaveBeenCalledTimes(1)
+    const newConfig = (await reloadConfigModule()).default
+    expect(newConfig).not.toBe(oldConfig)
+    expect(newConfig.ModifyPro('cookies', { ...current, douyin: 'local-new-instance' })).toBe(true)
+    expect(newConfig.cookies.bilibili).toBe(current.bilibili)
+    const before = await readFile(file)
+    const newWatchers = chokidarMock.created.slice(oldWatchers.length)
+    expect(newWatchers.length).toBeGreaterThan(0)
+    const watchCount = chokidarMock.watch.mock.calls.length
+    const write = vi.spyOn(fs, 'writeFileSync')
+
+    expect(oldConfig.saveBilibiliCredentialsIfCurrent(expected, next)).toBe(result)
+
+    expect(write).toHaveBeenCalledTimes(result === 'written' ? 1 : 0)
+    const saved = await readFile(file)
+    expect(YAML.parse(saved.toString('utf8'))).toEqual({
+      ...(result === 'written' ? next : current),
+      douyin: 'local-new-instance'
+    })
+    if (result === 'conflict') expect(saved).toEqual(before)
+    expect(oldConfig.cookies.bilibili).toBe(result === 'written' ? next.bilibili : current.bilibili)
+    expect(oldConfig.bilibiliRefreshToken).toBe(result === 'written' ? next.bilibiliRefreshToken : current.bilibiliRefreshToken)
+    expect(chokidarMock.watch).toHaveBeenCalledTimes(watchCount)
+    for (const watcher of oldWatchers) expect(watcher.close).toHaveBeenCalledTimes(1)
+    for (const watcher of newWatchers) expect(watcher.close).not.toHaveBeenCalled()
   })
 })
 

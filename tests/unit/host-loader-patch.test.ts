@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { basename } from 'node:path'
+import { PluginPath } from '../../src/dir'
+import { getRuntime } from '../../src/module/hot-reload/runtime'
 
 const linkMocks = vi.hoisted(() => ({
   hasSupportedLinkInEvent: vi.fn((event: { supported?: boolean, explode?: boolean }) => {
@@ -105,11 +108,27 @@ describe('host loader patch', () => {
       debug: vi.fn(),
       mark: vi.fn()
     } as unknown as typeof logger
+    vi.doMock('../../src/runtime/onebot-video', () => ({
+      installOneBotVideoBridge: () => () => {}
+    }))
     vi.doMock('../../src/module/db/index', () => ({ initAllDatabases: vi.fn() }))
     vi.doMock('../../src/module/utils/host/Common', () => ({
       default: { tempDri: { images: 'images', video: 'video' }, mkdir: vi.fn() }
     }))
     vi.doMock('../../src/module/utils/config/Config', () => ({ default: { app: { APIServer: false } } }))
+    vi.doMock('../../src/module/utils/cache/runtime', () => ({
+      getCacheManager: vi.fn(() => ({ id: 'patch-test-manager' })),
+      resolveProductionCacheOptions: vi.fn(() => ({})),
+      startProductionCacheSweepScheduler: vi.fn(),
+      runProductionCacheSweep: vi.fn(async () => {})
+    }))
+    vi.doMock('../../src/module/utils/config/app-config', () => ({
+      resolveCacheConfig: vi.fn(() => ({ sweepMinutes: 5 }))
+    }))
+    vi.doMock('../../src/module/hot-reload/host-reload', () => ({
+      recordCommandShapeBaseline: vi.fn(),
+      reloadHostPlugin: vi.fn()
+    }))
     vi.doMock('../../src/module/platform/live/preview', () => ({
       restoreLivePreviewQueue: vi.fn(async () => 0)
     }))
@@ -131,6 +150,14 @@ describe('host loader patch', () => {
 
     expect(calls).toEqual(['patch', 'apps'])
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('未安装'))
+    const runtime = getRuntime()
+    runtime.switchPhase = 'idle'
+    runtime.admittingNewTasks = false
+    runtime.deactivated = false
+    runtime.deactivationReason = undefined
+    runtime.nativeUnloadPending = false
+    runtime.stagedActivation = undefined
+    runtime.disposers.clear()
   })
 
   it('rejects an unsupported loader shape without partial mutation', () => {
@@ -522,6 +549,225 @@ describe('host loader patch', () => {
     expect(result.restore()).toBe('noop')
     expect(loader.checkLimit).toBe(thirdParty)
     expect(Object.hasOwn(loader, 'setLimit')).toBe(false)
+  })
+})
+
+describe('JiuLi changePlugin trampoline', () => {
+  const runtime = getRuntime()
+
+  afterEach(() => {
+    runtime.switchPhase = 'idle'
+    runtime.admittingNewTasks = false
+    runtime.deactivated = false
+    runtime.deactivationReason = undefined
+    runtime.generation = 0
+    runtime.lastUnloadedGeneration = -1
+    runtime.nativeUnloadPending = false
+    runtime.stagedActivation = undefined
+    runtime.disposers.clear()
+  })
+
+  it('activates only after the matching native changePlugin resolves true', async () => {
+    let finishChange!: (success: boolean) => void
+    let forwarded: unknown[] = []
+    const pendingChange = new Promise<boolean>(resolve => { finishChange = resolve })
+    const activate = vi.fn(async () => {})
+    runtime.generation = 1
+    runtime.lastUnloadedGeneration = 0
+
+    const originalChangePlugin = vi.fn((...args: unknown[]) => {
+      forwarded = args
+      runtime.stagedActivation = { generation: runtime.generation, activate }
+      patch.restore()
+      return pendingChange
+    })
+    const loader = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn(),
+      changePlugin: originalChangePlugin
+    }
+    const patch = installHostLoaderPatch({ loader })
+
+    expect(patch).toMatchObject({ installed: true, isJiuLi: true, changePluginInstalled: true })
+    const key = basename(PluginPath)
+    const result = loader.changePlugin(key, 'next', { force: true })
+    await vi.waitFor(() => expect(originalChangePlugin).toHaveBeenCalledOnce())
+
+    expect(originalChangePlugin.mock.instances[0]).toBe(loader)
+    expect(forwarded).toEqual([key, 'next', { force: true }])
+    expect(activate).not.toHaveBeenCalled()
+
+    finishChange(true)
+    await expect(result).resolves.toBe(true)
+    expect(activate).toHaveBeenCalledOnce()
+  })
+
+  it('passes other plugin keys through without changing generation or activation state', async () => {
+    const activate = vi.fn(async () => {})
+    const originalChangePlugin = vi.fn(async function (this: unknown, ..._args: unknown[]) { return true })
+    const loader = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn(),
+      changePlugin: originalChangePlugin
+    }
+    runtime.generation = 4
+    runtime.lastUnloadedGeneration = 2
+    runtime.stagedActivation = { generation: 4, activate }
+    const patch = installHostLoaderPatch({ loader, pluginKey: 'owned-plugin' })
+
+    await expect(loader.changePlugin('other-plugin', 'arg')).resolves.toBe(true)
+
+    expect(originalChangePlugin).toHaveBeenCalledWith('other-plugin', 'arg')
+    expect(runtime.generation).toBe(4)
+    expect(runtime.switchPhase).toBe('idle')
+    expect(activate).not.toHaveBeenCalled()
+    expect(patch.restore()).toBe('restored')
+  })
+
+  it('leaves the generation stopped when the native changePlugin returns false', async () => {
+    const activate = vi.fn(async () => {})
+    const originalChangePlugin = vi.fn(async (_key: string) => {
+      runtime.stagedActivation = { generation: runtime.generation, activate }
+      return false
+    })
+    const loader = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn(),
+      changePlugin: originalChangePlugin
+    }
+    runtime.generation = 1
+    runtime.lastUnloadedGeneration = 0
+    const patch = installHostLoaderPatch({ loader, pluginKey: 'owned-plugin' })
+
+    await expect(loader.changePlugin('owned-plugin')).resolves.toBe(false)
+
+    expect(runtime.switchPhase).toBe('partial_stopped')
+    expect(runtime.deactivated).toBe(true)
+    expect(runtime.admittingNewTasks).toBe(false)
+    expect(runtime.nativeUnloadPending).toBe(false)
+    expect(activate).not.toHaveBeenCalled()
+    expect(patch.restore()).toBe('restored')
+  })
+
+  it('waits for async activate completion before changePlugin resolves true', async () => {
+    let finishActivate!: () => void
+    let activationDone = false
+    const activate = vi.fn(() => new Promise<void>(resolve => {
+      finishActivate = () => {
+        activationDone = true
+        resolve()
+      }
+    }))
+    const originalChangePlugin = vi.fn(async (_key: string) => {
+      runtime.stagedActivation = { generation: runtime.generation, activate }
+      return true
+    })
+    const loader = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn(),
+      changePlugin: originalChangePlugin
+    }
+    runtime.generation = 1
+    runtime.lastUnloadedGeneration = 0
+    installHostLoaderPatch({ loader, pluginKey: 'owned-plugin' })
+
+    let resolved = false
+    const pending = Promise.resolve(loader.changePlugin('owned-plugin')).then(value => {
+      resolved = true
+      return value
+    })
+    await vi.waitFor(() => expect(activate).toHaveBeenCalledOnce())
+    expect(resolved).toBe(false)
+
+    finishActivate()
+    await expect(pending).resolves.toBe(true)
+    expect(activationDone).toBe(true)
+    expect(runtime.nativeUnloadPending).toBe(false)
+  })
+
+  it('enters partial_stopped without activating when originalChangePlugin rejects or sibling app fails', async () => {
+    const activate = vi.fn(async () => {})
+    const boom = new Error('import crashed')
+    const throwingLoader = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn(),
+      changePlugin: vi.fn(async (_key: string) => {
+        runtime.stagedActivation = { generation: runtime.generation, activate }
+        throw boom
+      })
+    }
+    runtime.generation = 1
+    runtime.lastUnloadedGeneration = 0
+    installHostLoaderPatch({ loader: throwingLoader, pluginKey: 'owned-plugin' })
+
+    await expect(throwingLoader.changePlugin('owned-plugin')).rejects.toThrow('import crashed')
+    expect(runtime.switchPhase).toBe('partial_stopped')
+    expect(runtime.deactivated).toBe(true)
+    expect(runtime.admittingNewTasks).toBe(false)
+    expect(runtime.nativeUnloadPending).toBe(false)
+    expect(activate).not.toHaveBeenCalled()
+
+    runtime.switchPhase = 'idle'
+    runtime.deactivated = false
+    runtime.generation = 2
+    runtime.lastUnloadedGeneration = 1
+    const siblingFailLoader = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn(),
+      changePlugin: vi.fn(async (_key: string) => {
+        runtime.stagedActivation = { generation: runtime.generation, activate }
+        runtime.switchPhase = 'partial_stopped'
+        return true
+      })
+    }
+    installHostLoaderPatch({ loader: siblingFailLoader, pluginKey: 'owned-plugin' })
+
+    await expect(siblingFailLoader.changePlugin('owned-plugin')).resolves.toBe(false)
+    expect(runtime.switchPhase).toBe('partial_stopped')
+    expect(runtime.deactivated).toBe(true)
+    expect(activate).not.toHaveBeenCalled()
+  })
+
+  it('reports isJiuLi true and changePluginInstalled false when changePlugin cannot be patched', () => {
+    const loader: Record<string, unknown> = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn()
+    }
+    Object.defineProperty(loader, 'changePlugin', {
+      configurable: false,
+      writable: false,
+      value: vi.fn()
+    })
+
+    const patch = installHostLoaderPatch({ loader, pluginKey: 'owned-plugin' })
+
+    expect(patch).toMatchObject({
+      installed: false,
+      isJiuLi: true,
+      changePluginInstalled: false
+    })
+    expect(patch.restore()).toBe('noop')
   })
 })
 

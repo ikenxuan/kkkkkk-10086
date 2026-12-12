@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Alias } from 'vite'
 import { describe, expect, it, vi } from 'vitest'
-import { createTemplateRegistrySource } from '../../scripts/react-template/registry-generator'
 
 interface PackageJson {
   files?: string[]
@@ -14,6 +14,7 @@ interface PackageJson {
 }
 
 const root = resolve(import.meta.dirname, '..', '..')
+const tsxCli = createRequire(import.meta.url).resolve('tsx/cli')
 const packageJson = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as PackageJson
 const karinTemplateConfig = readFileSync(resolve(root, 'karin.template.ts'), 'utf8')
 const templateBuildSource = readFileSync(
@@ -54,20 +55,29 @@ describe('React template distribution contract', () => {
     expect(isIgnoredByGit('src/.ktr/__gitignore_contract__.ts')).toBe(false)
   })
 
-  it('has deterministic sync, typecheck and production build commands', () => {
-    expect(packageJson.scripts?.['template:sync']).toBeTruthy()
+  it('has deterministic typecheck and production build commands', () => {
     expect(packageJson.scripts?.['typecheck:template']).toBeTruthy()
-    expect(packageJson.scripts?.build).toContain('build:template')
+    expect(packageJson.scripts?.build).toContain('pnpm template:build')
 
     // 模板构建早已从「两份 Vite 配置」换成 ktr standalone，这两个文件必须不存在，
     // 否则说明有人把旧管线又拖回来了。
     expect(existsSync(resolve(root, 'vite.template.config.ts'))).toBe(false)
     expect(existsSync(resolve(root, 'vite.template-style.config.ts'))).toBe(false)
-    expect(packageJson.scripts?.['build:template'] ?? '').not.toContain('vite.template')
+    expect(packageJson.scripts?.['template:build'] ?? '').not.toContain('vite.template')
+  })
+
+  it('按固定五步先生成元数据再构建模板', () => {
+    expect(stepsOf(packageJson.scripts?.build ?? '')).toEqual([
+      'pnpm exec rimraf lib',
+      'node ./node_modules/typescript7/bin/tsc -p tsconfig.json',
+      'pnpm exec tsc-alias -p tsconfig.json',
+      'node lib/module/tooling/build-metadata.js',
+      'pnpm template:build'
+    ])
   })
 
   it('drives the standalone template build through the tsconfig-shimming wrapper', () => {
-    expect(packageJson.scripts?.['build:template']).toBe('pnpm template:build')
+    expect(packageJson.scripts?.['build:template']).toBeUndefined()
     expect(packageJson.scripts?.['template:build']).toContain('scripts/template-build.ts')
 
     // 真正的构建器是 ktr。包一层脚本只为在构建期间临时摘掉两个只描述 src/ 产出边界的
@@ -98,6 +108,9 @@ describe('React template distribution contract', () => {
     expect(karinTemplateConfig).toContain('singleChunk: true')
     expect(karinTemplateConfig).not.toContain('manualChunks')
     expect(karinTemplateConfig).toContain('sourcemap: false')
+    expect(karinTemplateConfig).toContain("external: ['@ikenxuan/qrcode']")
+    expect(packageJson.dependencies?.['@ikenxuan/qrcode']).toBeTruthy()
+    expect(packageJson.devDependencies?.['@ikenxuan/qrcode']).toBeUndefined()
   })
 
   it('restores and watches all template artifacts in build:watch', () => {
@@ -105,8 +118,8 @@ describe('React template distribution contract', () => {
     const steps = stepsOf(buildWatch)
 
     expect(steps.findIndex(isRimrafLib)).toBe(0)
-    expect(steps.indexOf('pnpm build:template')).toBeGreaterThan(steps.findIndex(isRimrafLib))
-    expect(steps.indexOf('pnpm build:template'))
+    expect(steps.indexOf('pnpm template:build')).toBeGreaterThan(steps.findIndex(isRimrafLib))
+    expect(steps.indexOf('pnpm template:build'))
       .toBeLessThan(steps.findIndex((step) => step.includes('concurrently')))
     expect(buildWatch).not.toContain('vite build --watch')
   })
@@ -114,10 +127,10 @@ describe('React template distribution contract', () => {
   it('cleans stale template-owned outputs without touching unrelated lib output', () => {
     const cleanerCli = resolve(root, 'scripts', 'react-template', 'build-cleaner-cli.ts')
     expect(existsSync(cleanerCli)).toBe(true)
-    expect(packageJson.scripts?.['clean:template']).toContain('build-cleaner-cli.ts')
+    expect(packageJson.scripts?.['template:clean']).toContain('build-cleaner-cli.ts')
 
-    // 完整 build 由开头的 rimraf lib 负责清场，所以 build:template 不再自己调
-    // clean:template；后者留给「只重建模板」和从旧 checkout 升级的场景。
+    // 完整 build 由开头的 rimraf lib 负责清场，所以 template:build 不再自己调
+    // template:clean；后者留给「只重建模板」和从旧 checkout 升级的场景。
     expect(isRimrafLib(stepsOf(packageJson.scripts?.build ?? '')[0] ?? '')).toBe(true)
 
     const temporaryRoot = mkdtempSync(join(tmpdir(), 'kkkkkk-template-clean-'))
@@ -145,7 +158,7 @@ describe('React template distribution contract', () => {
       writeFileSync(unrelatedFile, 'keep')
 
       execFileSync(process.execPath, [
-        '--experimental-strip-types',
+        tsxCli,
         cleanerCli,
         '--root',
         temporaryRoot
@@ -221,14 +234,7 @@ describe('React template distribution contract', () => {
     }
   })
 
-  it('keeps CSS and Tailwind out of the SSR registry entry', () => {
-    const registrySource = createTemplateRegistrySource([{
-      route: 'section/card',
-      file: resolve(root, 'ktr', 'template', 'section', 'card', 'index.tsx')
-    }], resolve(root, '.generated'))
-
-    expect(registrySource).not.toContain('style.css')
-    expect(registrySource).not.toContain('tailwind')
+  it('keeps Tailwind registration out of karin.template.ts', () => {
     // ktr 自己注册 Tailwind 与样式入口；在 karin.template.ts 里再注册一遍会重复处理。
     expect(karinTemplateConfig).not.toContain('@tailwindcss/vite')
     expect(karinTemplateConfig).not.toContain('tailwindcss()')
@@ -253,7 +259,7 @@ describe('React template distribution contract', () => {
     ]))
     expect(existsSync(resolve(root, 'karin.template.ts'))).toBe(true)
     expect(existsSync(resolve(root, 'tsconfig.template.json'))).toBe(true)
-    expect(existsSync(resolve(root, 'scripts', 'react-template', 'registry-cli.ts'))).toBe(true)
+    expect(existsSync(resolve(root, 'scripts', 'react-template', 'registry-cli.ts'))).toBe(false)
     expect(existsSync(resolve(root, 'ktr', 'template', 'other', 'help', 'index.tsx'))).toBe(true)
   })
 

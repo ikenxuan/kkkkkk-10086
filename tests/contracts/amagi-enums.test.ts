@@ -2,14 +2,16 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
+import ts from 'typescript'
 
 /**
  * amagi 枚举的契约基线。
  *
  * 本仓库按名字读 amagi 的枚举常量（`DynamicType` / `MajorType` / `AdditionalType`），
- * 走的是 `require(...) as AmagiEnumRuntime`（见 `utils/amagi/amagi-client.ts` 的
- * `loadAmagiEnums`）。那个 `as` 是断言、不是校验：上游把 `LIVE_RCMD` 改个名，
+ * 走的是 `require(...) as typeof import('@ikenxuan/amagi')`（见 `utils/amagi/amagi-client.ts` 的
+ * `loadAmagiEnums`）。那个 `as` 是断言、不是校验：上游运行时导出与声明脱节时，
  * `require` 照样成功、类型检查照样全绿，运行时拿到的是 `undefined`，
  * 而 `undefined === item.type` 永远为假 —— 于是对应的那类动态从推送里静默消失，
  * 日志上一个字都没有。这个测试是唯一能拦住它的东西。
@@ -112,5 +114,151 @@ describe('全仓库读到的 amagi 枚举成员都真实存在', () => {
       ).toBeTypeOf('string')
       expect(upstream[member]).not.toBe('')
     }
+  })
+})
+
+describe('B8E 真实包类型与 CommonJS 加载', () => {
+  it('包派生类型相等，错误成员、参数和返回值必须产生类型诊断', () => {
+    const filename = join(repoRoot, 'tests/contracts/b8e-type-probe.ts')
+    const lines = [
+      "import type { getWbiSign, genParams } from '../../src/module/platform/bilibili/gen-params'",
+      "import type { AmagiClient, AmagiEnumRuntime } from '../../src/module/utils/amagi/amagi-client'",
+      "import type { ResolvedProxy } from '../../src/types/config'",
+      "type Package = typeof import('@ikenxuan/amagi')",
+      'type Equal<Left, Right> = (<Value>() => Value extends Left ? 1 : 2) extends (<Value>() => Value extends Right ? 1 : 2) ? true : false',
+      'type Assert<Value extends true> = Value',
+      "type Enums = Assert<Equal<AmagiEnumRuntime, Pick<Package, 'bilibiliApiUrls' | 'DynamicType' | 'MajorType' | 'AdditionalType'>>>",
+      "type Sign = Assert<Equal<ReturnType<typeof getWbiSign>, Package['wbi_sign']>>",
+      'type PublicParams = Assert<Equal<Parameters<typeof genParams>, [apiURL: string]>>',
+      'type PublicResult = Assert<Equal<ReturnType<typeof genParams>, Promise<string>>>',
+      "type Client = Assert<Equal<AmagiClient, ReturnType<Package['createClient']>>>",
+      'declare const enums: AmagiEnumRuntime',
+      'declare const sign: ReturnType<typeof getWbiSign>',
+      'declare const params: typeof genParams',
+      'declare const proxy: ResolvedProxy',
+      "declare const axios: (typeof import('@ikenxuan/amagi/axios'))['default']",
+      'axios.defaults.proxy = proxy',
+      "const signed: Promise<string> = sign(new URL('https://example.invalid/'), '')",
+      "const stream: string = enums.bilibiliApiUrls.getBangumiStream({ cid: 1, ep_id: '2' })",
+      "type LegacyReturn = Assert<Equal<ReturnType<AmagiEnumRuntime['bilibiliApiUrls']['getBangumiStream']>, string>>",
+      "type LegacyParams = Assert<Equal<Parameters<AmagiEnumRuntime['bilibiliApiUrls']['getBangumiStream']>[0], Parameters<Package['bilibiliApiUrls']['getBangumiStream']>[0]>>",
+      'declare const client: AmagiClient',
+      "type CommandTransReturn = Assert<Equal<ReturnType<AmagiClient['douyin']['apiUrls']['getCommandTrans']>, string>>",
+      "const commandTrans: string = client.douyin.apiUrls.getCommandTrans({ command: 'SampleShareCode123', clipboard_timestamp: 1234567890000 })"
+    ]
+    const invalid = [
+      { source: 'enums.DynamicType.B8E_MISSING', code: 2339 },
+      { source: 'enums.MajorType.B8E_MISSING', code: 2339 },
+      { source: 'enums.AdditionalType.B8E_MISSING', code: 2339 },
+      { source: "sign(123, '')", code: 2345 },
+      { source: "const badSign: Promise<number> = sign('https://example.invalid/', '')", code: 2322 },
+      { source: "params(new URL('https://example.invalid/'))", code: 2345 },
+      { source: "enums.bilibiliApiUrls.getBangumiStream({ cid: '1', ep_id: '2' })", code: 2322 },
+      { source: 'enums.bilibiliApiUrls.getBangumiStream({ cid: 1, ep_id: 2 })', code: 2322 },
+      { source: "const badStream: number = enums.bilibiliApiUrls.getBangumiStream({ cid: 1, ep_id: '2' })", code: 2322 },
+      { source: 'axios.defaults.proxy = 1', code: 2322 },
+      { source: 'client.bilibili.fetcher.B8E_MISSING', code: 2339 },
+      { source: "const badCommandTrans: Promise<string> = client.douyin.apiUrls.getCommandTrans({ command: 'SampleShareCode123', clipboard_timestamp: 1234567890000 })", code: 2322 }
+    ]
+    const source = [...lines, ...invalid.map(sample => sample.source)].join('\n')
+    const config = ts.readConfigFile(join(repoRoot, 'tsconfig.test.json'), ts.sys.readFile)
+    expect(config.error).toBeUndefined()
+    const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, repoRoot)
+    expect(parsed.errors).toEqual([])
+    const options = { ...parsed.options, noEmit: true, incremental: false, noUnusedLocals: false, noUnusedParameters: false }
+    const host = ts.createCompilerHost(options)
+    const readSource = host.getSourceFile.bind(host)
+    host.getSourceFile = (path, languageVersion, onError, shouldCreateNewSourceFile) =>
+      resolve(path) === filename
+        ? ts.createSourceFile(filename, source, languageVersion, true)
+        : readSource(path, languageVersion, onError, shouldCreateNewSourceFile)
+    const program = ts.createProgram([filename], options, host)
+    const diagnostics = ts.getPreEmitDiagnostics(program)
+    const actual = diagnostics.map(diagnostic => ({
+      file: diagnostic.file ? relative(repoRoot, diagnostic.file.fileName).replaceAll('\\', '/') : '',
+      line: diagnostic.file && diagnostic.start !== undefined ? diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1 : 0,
+      code: diagnostic.code
+    }))
+    expect(actual, ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+      getCanonicalFileName: path => path,
+      getCurrentDirectory: () => repoRoot,
+      getNewLine: () => '\n'
+    })).toEqual(invalid.map((sample, index) => ({
+      file: 'tests/contracts/b8e-type-probe.ts', line: lines.length + index + 1, code: sample.code
+    })))
+  }, 60_000)
+
+  it.each(['root', 'fallback', 'axios'])('%s 的真实 require 形状保持', entry => {
+    const source = `
+      const assert = require('node:assert/strict')
+      const { resolve } = require('node:path')
+      if (${JSON.stringify(entry)} === 'axios') {
+        const axios = require('@ikenxuan/amagi/axios')
+        assert.ok(axios.defaults)
+        const previous = axios.defaults.proxy
+        try {
+          axios.defaults.proxy = false
+          assert.equal(axios.defaults.proxy, false)
+          const proxy = { host: '127.0.0.1', port: 7890, protocol: 'http' }
+          axios.defaults.proxy = proxy
+          assert.equal(axios.defaults.proxy, proxy)
+        } finally {
+          axios.defaults.proxy = previous
+        }
+      } else {
+        const amagi = ${entry === 'fallback' ? "require(resolve(require.resolve('@ikenxuan/amagi/axios'), '../../default/index.cjs'))" : "require('@ikenxuan/amagi')"}
+        for (const key of ['createClient', 'wbi_sign', 'createBilibiliRoutes', 'createDouyinRoutes', 'createKuaishouRoutes', 'createXiaohongshuRoutes']) {
+          assert.equal(typeof amagi[key], 'function', key)
+        }
+        for (const key of ['DynamicType', 'MajorType', 'AdditionalType']) assert.equal(typeof amagi[key], 'object', key)
+        assert.equal(typeof amagi.bilibiliApiUrls.getBangumiStream, 'function')
+        if (${JSON.stringify(entry)} === 'root') {
+          const client = amagi.createClient({
+            cookies: { bilibili: '', douyin: '', kuaishou: '', xiaohongshu: '' }
+          })
+          for (const platform of ['bilibili', 'douyin', 'kuaishou', 'xiaohongshu']) {
+            assert.ok(client[platform].fetcher, platform)
+          }
+          for (const method of ['parseWork', 'fetchWorkComments', 'fetchCommentReplies', 'fetchShortUrl']) {
+            assert.equal(typeof client.douyin.fetcher[method], 'function', method)
+          }
+          for (const factory of ['createBilibiliRoutes', 'createDouyinRoutes', 'createKuaishouRoutes', 'createXiaohongshuRoutes']) {
+            const router = amagi[factory]('')
+            assert.equal(typeof router, 'function', factory)
+            assert.equal(typeof router.handle, 'function', factory)
+          }
+          assert.equal(typeof client.douyin.apiUrls.getCommandTrans, 'function')
+          const commandTrans = client.douyin.apiUrls.getCommandTrans({
+            command: 'SampleShareCode123',
+            clipboard_timestamp: 1234567890000
+          })
+          assert.equal(typeof commandTrans, 'string')
+          const url = new URL(commandTrans)
+          assert.equal(url.protocol, 'https:')
+          assert.equal(url.host, 'aweme.snssdk.com')
+          assert.equal(url.pathname, '/aweme/v2/platform/share/command/trans/')
+          assert.equal(url.searchParams.get('command'), 'SampleShareCode123')
+          assert.equal(url.searchParams.get('clipboard_timestamp'), '1234567890000')
+          assert.equal(url.searchParams.get('support_type'), '16')
+          assert.equal(url.searchParams.get('patterns'), '["email","datetime"]')
+          assert.equal(url.searchParams.has('start_from'), true)
+          assert.equal(url.searchParams.get('start_from'), '')
+          assert.equal(url.searchParams.has('a_bogus'), false)
+          assert.equal(url.searchParams.has('msToken'), false)
+          assert.equal(url.searchParams.has('verifyFp'), false)
+        }
+      }
+      process.stdout.write('B8E ${entry} OK')
+    `
+    const child = spawnSync(process.execPath, ['--input-type=commonjs', '-e', source], {
+      cwd: repoRoot,
+      env: { ...process.env, NODE_OPTIONS: '' },
+      encoding: 'utf8',
+      timeout: 15_000
+    })
+    expect(child.error).toBeUndefined()
+    expect(child.signal).toBeNull()
+    expect(child.status, child.stderr).toBe(0)
+    expect(child.stdout).toContain(`B8E ${entry} OK`)
   })
 })

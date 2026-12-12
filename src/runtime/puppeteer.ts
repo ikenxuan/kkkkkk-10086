@@ -3,7 +3,7 @@ import { isAbsolute, relative, sep } from 'node:path'
 import { ClientPath } from '@/dir'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { importHost } from './import-host'
-import { convertScreenshotToPng, ensureImageSegment, withPngScreenshot } from './screenshot-options'
+import { ensureImageSegment, withPngScreenshot } from './screenshot-options'
 
 const STATIC_HTML_FILE_KEY = '__kkkStaticHtmlFile'
 
@@ -126,25 +126,14 @@ const withStaticHtml = (
   [STATIC_HTML_FILE_KEY]: htmlPath
 })
 
-/**
- * 转 png 之后再补 segment 包裹。
- *
- * 顺序不能反：`convertScreenshotToPng` 认得裸 Buffer，也认得消息段，两种都能处理；
- * 但先包裹的话 `setPayload` 会把结果写回 `file` 字段，多绕一圈没有好处。
- * 反过来说包裹必须发生在返回给调用方之前 —— 宿主给的是裸 Buffer，
- * 适配器不认（详见 `ensureImageSegment` 的注释）。
- */
-const toSendableImage = async (image: ScreenshotResult): Promise<ScreenshotResult> =>
-  ensureImageSegment(await convertScreenshotToPng(image))
-
 const puppeteer: HostPuppeteer = {
   screenshot: async (name, data) => {
     const image = await hostPuppeteer.screenshot(name, withPngScreenshot(data))
-    return image ? await toSendableImage(image) : image
+    return image ? ensureImageSegment(image) : image
   },
   screenshots: async (name, data) => {
     const images = await hostPuppeteer.screenshots(name, withPngScreenshot(data))
-    return images ? await Promise.all(images.map(toSendableImage)) : images
+    return images ? images.map(ensureImageSegment) : images
   },
   screenshotFile: async (name, htmlPath, data) => {
     let image: ScreenshotResult | false
@@ -153,7 +142,7 @@ const puppeteer: HostPuppeteer = {
     } finally {
       releaseHostTemplateCache(htmlPath)
     }
-    return image ? await toSendableImage(image) : image
+    return image ? ensureImageSegment(image) : image
   },
   screenshotsFile: async (name, htmlPath, data) => {
     let images: ScreenshotResult[] | false
@@ -162,7 +151,7 @@ const puppeteer: HostPuppeteer = {
     } finally {
       releaseHostTemplateCache(htmlPath)
     }
-    return images ? await Promise.all(images.map(toSendableImage)) : images
+    return images ? images.map(ensureImageSegment) : images
   }
 }
 

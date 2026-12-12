@@ -50,7 +50,7 @@ const snapshotRepoData = async (): Promise<string> => {
 }
 
 /** 关闭连接，Windows 下未关闭的 SQLite 句柄会阻止删除临时目录 */
-const closeDatabase = async (instance: PushDatabase): Promise<void> => {
+const closeDatabase = async (instance: Pick<PushDatabase, 'db'>): Promise<void> => {
   const connection = instance.db
   if (!connection) return
   await new Promise<void>((resolve, reject) => {
@@ -64,8 +64,8 @@ const createDataDir = async (): Promise<string> => {
   return dataPath
 }
 
-const createDouyinDB = async () => {
-  const dataPath = await createDataDir()
+const createDouyinDB = async (existingDataPath?: string) => {
+  const dataPath = existingDataPath ?? await createDataDir()
   const db = await new DouyinDBBase(dataPath).init()
   openDatabases.push(db)
   return { db, dataPath }
@@ -76,6 +76,13 @@ const createBilibiliDB = async () => {
   const db = await new BilibiliDBBase(dataPath).init()
   openDatabases.push(db)
   return { db, dataPath }
+}
+
+/** 关掉旧连接模拟进程退出，之后在同一目录上重新 init，让启动对账真跑一遍 */
+const closeForRestart = async (db: PushDatabase): Promise<void> => {
+  const index = openDatabases.indexOf(db)
+  if (index !== -1) openDatabases.splice(index, 1)
+  await closeDatabase(db)
 }
 
 beforeAll(async () => {
@@ -294,6 +301,338 @@ describe('DouyinDBBase', () => {
   })
 })
 
+describe('抖音直播待发周期（隔离 SQLite）', () => {
+  type DouyinDB = InstanceType<typeof DouyinDBBase>
+  type Subscription = Parameters<DouyinDB['syncConfigSubscriptions']>[0][number]
+  const first = { groupId: 'group-a', botId: 'bot-1' }
+  const second = { groupId: 'group-b', botId: 'bot-1' }
+  const third = { groupId: 'group-c', botId: 'bot-2' }
+  const otherBot = { ...first, botId: 'bot-2' }
+
+  const subscription = (sec_uid: string, ...targets: (typeof first)[]): Subscription => ({
+    switch: true, sec_uid, group_id: targets.map(({ groupId, botId }) => `${groupId}:${botId}`)
+  })
+
+  const sync = async (db: DouyinDB, ...items: Subscription[]) => {
+    config.pushlist.douyin = items
+    await db.syncConfigSubscriptions(items)
+  }
+
+  const restart = async (db: DouyinDB, dataPath: string) => {
+    await closeForRestart(db)
+    return (await createDouyinDB(dataPath)).db
+  }
+
+  const state = async (db: DouyinDB, sec_uid = 'sec-1') => ({
+    living: (await db.getQuery<{ living: number }>('SELECT living FROM DouyinUsers WHERE sec_uid = ?', [sec_uid]))?.living ?? null,
+    cycles: (await db.allQuery('SELECT sec_uid FROM DouyinLivePushCycles WHERE sec_uid = ?', [sec_uid])).length,
+    targets: await db.allQuery<typeof first>(
+      'SELECT groupId, botId FROM DouyinLivePushTargets WHERE sec_uid = ? ORDER BY groupId, botId', [sec_uid]
+    )
+  })
+
+  const faultRows = {
+    prepare: "BEFORE INSERT ON DouyinLivePushTargets WHEN NEW.sec_uid = 'sec-1' AND NEW.groupId = 'group-b' AND NEW.botId = 'bot-1'",
+    complete: "BEFORE DELETE ON DouyinLivePushTargets WHEN OLD.sec_uid = 'sec-1' AND OLD.groupId = 'group-a' AND OLD.botId = 'bot-1'",
+    clear: "BEFORE DELETE ON DouyinLivePushCycles WHEN OLD.sec_uid = 'sec-1'",
+    unsubscribe: "BEFORE DELETE ON DouyinUsers WHEN OLD.sec_uid = 'sec-1'"
+  }
+
+  const withFault = async (db: DouyinDB, operation: keyof typeof faultRows, check: () => Promise<void>) => {
+    await db.runQuery(`CREATE TRIGGER fail_live_row ${faultRows[operation]} BEGIN SELECT RAISE(ABORT, 'fail_live_${operation}'); END`)
+    try {
+      await check()
+    } finally {
+      await db.runQuery('DROP TRIGGER fail_live_row')
+    }
+  }
+
+  afterEach(() => {
+    config.pushlist.douyin = []
+  })
+
+  it('D01 从无直播表的旧库迁移，重复建表不改旧记录或已初始化名单', async () => {
+    const { db } = await createDouyinDB()
+    await sync(db, subscription('legacy-on', first), subscription('legacy-off', second))
+    await db.updateLiveStatus('legacy-on', true)
+    await db.addAwemeCache('existing-post', 'legacy-on', first.groupId)
+    await db.runQuery('DROP TABLE IF EXISTS DouyinLivePushTargets')
+    await db.runQuery('DROP TABLE IF EXISTS DouyinLivePushCycles')
+    const legacyRows = async () => ({
+      users: await db.allQuery('SELECT * FROM DouyinUsers ORDER BY sec_uid'),
+      subscriptions: await db.allQuery('SELECT * FROM GroupUserSubscriptions ORDER BY sec_uid'),
+      caches: await db.allQuery('SELECT * FROM AwemeCaches ORDER BY id')
+    })
+    const before = await legacyRows()
+
+    await db.createTables()
+    expect(await db.allQuery('PRAGMA table_info(DouyinLivePushCycles)')).toMatchObject([
+      { name: 'sec_uid', type: 'TEXT', notnull: 1, pk: 1 }
+    ])
+    expect(await db.allQuery('PRAGMA table_info(DouyinLivePushTargets)')).toMatchObject([
+      { name: 'sec_uid', type: 'TEXT', notnull: 1, pk: 1 },
+      { name: 'groupId', type: 'TEXT', notnull: 1, pk: 2 },
+      { name: 'botId', type: 'TEXT', notnull: 1, pk: 3 }
+    ])
+    expect(await state(db, 'legacy-on')).toEqual({ living: 1, cycles: 0, targets: [] })
+    expect(await state(db, 'legacy-off')).toEqual({ living: 0, cycles: 0, targets: [] })
+    expect(await db.prepareLivePushTargets('legacy-on', [first])).toEqual([])
+    expect(await db.prepareLivePushTargets('legacy-off', [second])).toEqual([second])
+    await db.createTables()
+    expect(await state(db, 'legacy-on')).toEqual({ living: 1, cycles: 0, targets: [] })
+    expect(await state(db, 'legacy-off')).toEqual({ living: 0, cycles: 1, targets: [second] })
+    expect(await legacyRows()).toEqual(before)
+
+    await db.runQuery('DROP TABLE DouyinLivePushTargets')
+    await db.createTables()
+    expect(await state(db, 'legacy-off')).toEqual({ living: 0, cycles: 1, targets: [] })
+    expect(await legacyRows()).toEqual(before)
+  })
+
+  it('D02 第二个目标插入失败，重开仍没有标记或半份名单', async () => {
+    const { db, dataPath } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first, second))
+    await withFault(db, 'prepare', async () => {
+      await expect(db.prepareLivePushTargets('sec-1', [first, second])).rejects.toThrow('fail_live_prepare')
+    })
+    const empty = { living: 0, cycles: 0, targets: [] }
+    expect(await state(db)).toEqual(empty)
+    const reopened = await restart(db, dataPath)
+    expect(await state(reopened)).toEqual(empty)
+    expect(await reopened.prepareLivePushTargets('sec-1', [first, second])).toEqual([first, second])
+  })
+
+  it('D03 只初始化有效订阅一次，去重后按本轮输入顺序返回交集', async () => {
+    const { db } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first, second, third))
+    expect(await db.prepareLivePushTargets('missing', [first])).toEqual([])
+    expect(await state(db, 'missing')).toEqual({ living: null, cycles: 0, targets: [] })
+    expect(await db.prepareLivePushTargets('sec-1', [otherBot, { ...first, groupId: '' }])).toEqual([])
+    expect(await state(db)).toEqual({ living: 0, cycles: 0, targets: [] })
+
+    expect(await db.prepareLivePushTargets('sec-1', [second, first, otherBot, first])).toEqual([second, first])
+    const initial = { living: 0, cycles: 1, targets: [first, second] }
+    expect(await state(db)).toEqual(initial)
+    expect(await db.prepareLivePushTargets('sec-1', [first, second, third])).toEqual([first, second])
+    expect(await db.prepareLivePushTargets('sec-1', [third, second])).toEqual([second])
+    expect(await state(db)).toEqual(initial)
+  })
+
+  it.each([
+    { id: 'D04', fails: false, living: 1, remaining: [otherBot, second] },
+    { id: 'D05', fails: true, living: 0, remaining: [first, otherBot, second] }
+  ])('$id 精确完成三元组（删除失败：$fails），重开核对相邻三元组', async ({ fails, living, remaining }) => {
+    const { db, dataPath } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first, second), subscription('sec-2', first))
+    await db.prepareLivePushTargets('sec-1', [first, second])
+    await db.prepareLivePushTargets('sec-2', [first])
+    await db.runQuery('INSERT INTO DouyinLivePushTargets (sec_uid, groupId, botId) VALUES (?, ?, ?)',
+      ['sec-1', otherBot.groupId, otherBot.botId])
+
+    if (fails) {
+      await withFault(db, 'complete', async () => {
+        await expect(db.completeLivePushTarget('sec-1', first)).rejects.toThrow('fail_live_complete')
+      })
+    } else {
+      await db.completeLivePushTarget('sec-1', first)
+      await db.completeLivePushTarget('sec-1', first)
+    }
+    const checkControls = async (reader: DouyinDB) => {
+      expect(await state(reader)).toEqual({ living, cycles: 1, targets: remaining })
+      expect(await state(reader, 'sec-2')).toEqual({ living: 0, cycles: 1, targets: [first] })
+    }
+    const valid = fails ? [first, second] : [second]
+    expect(await db.prepareLivePushTargets('sec-1', [otherBot, first, second])).toEqual(valid)
+    await checkControls(db)
+    await closeForRestart(db)
+    const reader = new DouyinDBBase(dataPath)
+    reader.db = new sqlite3.Database(reader.dbPath, sqlite3.OPEN_READONLY)
+    openDatabases.push(reader)
+    await checkControls(reader)
+
+    const reopened = await restart(reader, dataPath)
+    expect(await reopened.prepareLivePushTargets('sec-1', [first, second, otherBot])).toEqual(valid)
+    expect(await state(reopened)).toEqual({ living, cycles: 1, targets: valid })
+    expect(await state(reopened, 'sec-2')).toEqual({ living: 0, cycles: 1, targets: [first] })
+  })
+
+  it('D05 有标记和精确待发但无用户时，完成必须拒绝，不删待发也不补造用户', async () => {
+    const { db } = await createDouyinDB()
+    await db.runQuery('INSERT INTO DouyinLivePushCycles (sec_uid) VALUES (?)', ['sec-1'])
+    await db.runQuery('INSERT INTO DouyinLivePushTargets (sec_uid, groupId, botId) VALUES (?, ?, ?)',
+      ['sec-1', first.groupId, first.botId])
+    const orphan = { living: null, cycles: 1, targets: [first] }
+    expect(await state(db)).toEqual(orphan)
+    await expect(db.completeLivePushTarget('sec-1', first)).rejects.toThrow(/无法更新抖音用户 sec-1 的直播状态/)
+    expect(await state(db)).toEqual(orphan)
+    expect(await db.getDouyinUser('sec-1')).toBeNull()
+  })
+
+  it('D06 全部未送达，旧待发删空后停用的剩余订阅仍保留周期', async () => {
+    const { db, dataPath } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first))
+    await db.prepareLivePushTargets('sec-1', [first])
+    expect(await state(db)).toEqual({ living: 0, cycles: 1, targets: [first] })
+    await sync(db, { ...subscription('sec-1', second), switch: false, pushTypes: ['post'] })
+    expect(await db.isSubscribed('sec-1', second.groupId)).toBe(true)
+    const drained = { living: 0, cycles: 1, targets: [] }
+    expect(await state(db)).toEqual(drained)
+    const reopened = await restart(db, dataPath)
+    for (let poll = 0; poll < 3; poll++) {
+      expect(await reopened.prepareLivePushTargets('sec-1', [second])).toEqual([])
+      expect(await state(reopened)).toEqual(drained)
+    }
+  })
+
+  it('D07 完整配置同轮更换唯一 Bot，不让新 Bot 接手旧周期', async () => {
+    const { db } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first))
+    await db.prepareLivePushTargets('sec-1', [first])
+    await sync(db, subscription('sec-1', otherBot))
+    expect(await db.getUserSubscribedGroups('sec-1')).toMatchObject([{ id: first.groupId, botId: otherBot.botId }])
+    expect(await state(db)).toEqual({ living: 0, cycles: 1, targets: [] })
+    expect(await db.prepareLivePushTargets('sec-1', [otherBot])).toEqual([])
+  })
+
+  it.each([
+    { living: false, pending: false }, { living: false, pending: true },
+    { living: true, pending: false }, { living: true, pending: true }
+  ])('D08 全退订删除用户、过滤项和周期（living=$living，pending=$pending）', async ({ living, pending }) => {
+    const { db, dataPath } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first))
+    await db.prepareLivePushTargets('sec-1', [first])
+    if (!pending) await db.completeLivePushTarget('sec-1', first)
+    await db.updateLiveStatus('sec-1', living)
+    await db.addFilterWord('sec-1', '测试词')
+    await db.addFilterTag('sec-1', '测试标签')
+    expect(await state(db)).toEqual({ living: Number(living), cycles: 1, targets: pending ? [first] : [] })
+    expect(await db.getFilterWords('sec-1')).toEqual(['测试词'])
+    expect(await db.getFilterTags('sec-1')).toEqual(['测试标签'])
+
+    await sync(db)
+    const checkRemoved = async (reader: DouyinDB) => {
+      expect(await state(reader)).toEqual({ living: null, cycles: 0, targets: [] })
+      expect(await reader.isSubscribed('sec-1', first.groupId)).toBe(false)
+      expect(await reader.getFilterWords('sec-1')).toEqual([])
+      expect(await reader.getFilterTags('sec-1')).toEqual([])
+    }
+    await checkRemoved(db)
+    await checkRemoved(await restart(db, dataPath))
+  })
+
+  it('D08 重开时删除退订用户失败，收尾事务回滚且初始化释放主连接', async () => {
+    const { db, dataPath } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first))
+    await db.prepareLivePushTargets('sec-1', [first])
+    await db.updateLiveStatus('sec-1', true)
+    await db.addFilterWord('sec-1', '测试词')
+    await db.addFilterTag('sec-1', '测试标签')
+    const user = await db.getDouyinUser('sec-1')
+    config.pushlist.douyin = []
+
+    await withFault(db, 'unsubscribe', async () => {
+      const reopening = new DouyinDBBase(dataPath)
+      const main = { db: reopening.db }
+      const closed = vi.fn()
+      const configRead = vi.spyOn(config, 'pushlistParseFailed').mockImplementationOnce(() => {
+        main.db = reopening.db
+        main.db?.once('close', closed)
+        return false
+      })
+      try {
+        await expect(reopening.init()).rejects.toThrow('fail_live_unsubscribe')
+        expect(await db.isSubscribed('sec-1', first.groupId)).toBe(false)
+        expect(await state(db)).toEqual({ living: 1, cycles: 1, targets: [first] })
+        expect(await db.getDouyinUser('sec-1')).toEqual(user)
+        expect(await db.getFilterWords('sec-1')).toEqual(['测试词'])
+        expect(await db.getFilterTags('sec-1')).toEqual(['测试标签'])
+        expect(closed).toHaveBeenCalledOnce()
+      } finally {
+        configRead.mockRestore()
+        if (!closed.mock.calls.length) await closeDatabase(main.db ? main : reopening)
+      }
+    })
+  })
+
+  it('D09 全退订后同场重新订阅，只用当前目标初始化新周期', async () => {
+    const { db } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first, second))
+    await db.prepareLivePushTargets('sec-1', [first, second])
+    await db.completeLivePushTarget('sec-1', first)
+    await sync(db)
+    expect(await state(db)).toEqual({ living: null, cycles: 0, targets: [] })
+    await sync(db, subscription('sec-1', third))
+    expect(await state(db)).toEqual({ living: 0, cycles: 0, targets: [] })
+    expect(await db.prepareLivePushTargets('sec-1', [first, second, third])).toEqual([third])
+    expect(await state(db)).toEqual({ living: 0, cycles: 1, targets: [third] })
+  })
+
+  it('D10 所有投递未完成也能明确关播，重复关播后可按新名单开播', async () => {
+    const { db } = await createDouyinDB()
+    await sync(db, subscription('sec-1', first, second, third), subscription('sec-2', first, second))
+    await db.prepareLivePushTargets('sec-1', [first, second])
+    await db.prepareLivePushTargets('sec-2', [first, second])
+    await db.completeLivePushTarget('sec-2', second)
+    const otherStreamer = { living: 1, cycles: 1, targets: [first] }
+    expect(await state(db)).toEqual({ living: 0, cycles: 1, targets: [first, second] })
+    await db.clearLivePushCycle('sec-1')
+    expect(await state(db)).toEqual({ living: 0, cycles: 0, targets: [] })
+    expect(await state(db, 'sec-2')).toEqual(otherStreamer)
+    await db.clearLivePushCycle('sec-1')
+    expect(await state(db, 'sec-2')).toEqual(otherStreamer)
+    await db.completeLivePushTarget('sec-1', first)
+    expect(await state(db)).toEqual({ living: 0, cycles: 0, targets: [] })
+    expect(await db.prepareLivePushTargets('sec-1', [third])).toEqual([third])
+    expect(await state(db)).toEqual({ living: 0, cycles: 1, targets: [third] })
+  })
+
+  it.each([
+    { operation: 'prepare', fails: false }, { operation: 'prepare', fails: true },
+    { operation: 'complete', fails: false }, { operation: 'complete', fails: true },
+    { operation: 'clear', fails: false }, { operation: 'clear', fails: true }
+  ] as const)('D11 $operation（触发故障：$fails）不初始化临时实例，不占用共享事务或遗留 WAL 连接', async ({ operation, fails }) => {
+    const { db } = await createDouyinDB()
+    expect(await db.getQuery('PRAGMA journal_mode=WAL')).toEqual({ journal_mode: 'wal' })
+    await sync(db, subscription('sec-1', first, second))
+    if (operation !== 'prepare') await db.prepareLivePushTargets('sec-1', [first, second])
+    if (operation === 'clear') await db.updateLiveStatus('sec-1', true)
+    const before = await state(db)
+    const configRead = vi.spyOn(config, 'pushlistParseFailed')
+    const operations = {
+      prepare: () => db.prepareLivePushTargets('sec-1', [first, second]),
+      complete: () => db.completeLivePushTarget('sec-1', first),
+      clear: () => db.clearLivePushCycle('sec-1')
+    }
+    const exercise = async () => {
+      await db.runQuery('BEGIN DEFERRED')
+      try {
+        const result = operations[operation]()
+        if (fails) await expect(result).rejects.toThrow(`fail_live_${operation}`)
+        else await result
+      } finally {
+        await db.runQuery('ROLLBACK')
+      }
+    }
+    try {
+      if (fails) await withFault(db, operation, exercise)
+      else await exercise()
+      expect(configRead).not.toHaveBeenCalled()
+    } finally {
+      configRead.mockRestore()
+    }
+    const committed = {
+      prepare: { living: 0, cycles: 1, targets: [first, second] },
+      complete: { living: 1, cycles: 1, targets: [second] },
+      clear: { living: 0, cycles: 0, targets: [] }
+    }
+    expect(await state(db)).toEqual(fails ? before : committed[operation])
+    expect(existsSync(`${db.dbPath}-wal`)).toBe(true)
+    await closeForRestart(db)
+    expect(existsSync(`${db.dbPath}-wal`)).toBe(false)
+    expect(existsSync(`${db.dbPath}-shm`)).toBe(false)
+  })
+})
+
 describe('BilibiliDBBase', () => {
   it('creates the database inside the injected data directory', async () => {
     const { db, dataPath } = await createBilibiliDB()
@@ -478,13 +817,6 @@ describe('init 遇解析失败的 pushlist 保留订阅', () => {
     config.pushlist = { douyin: [], bilibili: [] }
     config.pushlistParseFailed = () => false
   })
-
-  /** 关掉旧连接模拟进程退出，之后在同一目录上重新 init，让启动对账真跑一遍 */
-  const closeForRestart = async (db: PushDatabase): Promise<void> => {
-    const index = openDatabases.indexOf(db)
-    if (index !== -1) openDatabases.splice(index, 1)
-    await closeDatabase(db)
-  }
 
   // 与真实 Config 读到坏文件时一致：整份退回默认值 null，登记报解析失败
   const breakPushlist = (): void => {

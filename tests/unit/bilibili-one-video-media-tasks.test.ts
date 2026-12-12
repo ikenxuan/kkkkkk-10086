@@ -1,3 +1,6 @@
+import { promises as fs } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
@@ -50,10 +53,13 @@ const mocks = vi.hoisted(() => ({
 // 真实清洗行为漂移（那套清洗是安全边界，见 utils/media/filename.ts 的说明）。
 vi.mock('../../src/module/utils/index', async () => {
   const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
+  const { getVideoBudgetRemainingMs, withVideoWait } = await import('../../src/module/utils/parse/ParseScheduler')
 
   class Base {}
 
   return {
+    getVideoBudgetRemainingMs,
+    withVideoWait,
     sanitizeFilename,
     sanitizeFilenameSegment,
     Base,
@@ -96,6 +102,8 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   bilibiliFetcher: new Proxy({}, { get: () => vi.fn() }),
   buildAmagiRequestConfig: vi.fn(() => ({}))
 }))
+
+vi.mock('../../src/module/utils/config/Config', () => ({ default: mocks.config, resolveProxy: () => false }))
 
 vi.mock('../../src/module/platform/bilibili/gen-params', () => ({
   checkCk: mocks.checkCk,
@@ -295,6 +303,105 @@ describe('Bilibili one_video media tasks', () => {
     })
   })
 
+  it('Q8 普通视频实际 reply pending 时只发送一次，保留作业槽并在结算后清理', async () => {
+    const actual = await import('../../src/module/utils/host/upload')
+    const { default: uploadCommon } = await import('../../src/module/utils/host/Common')
+    const { Networks } = await import('../../src/module/utils/Network/index')
+    const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
+    const root = await fs.mkdtemp(join(tmpdir(), 'kkk-q8-bilibili-send-'))
+    const source = join(root, 'video.mp4')
+    await fs.writeFile(source, 'video fixture')
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
+    const pending = Promise.withResolvers<{ message_id: string }>()
+    const entered = Promise.withResolvers<void>()
+    const originalDownload = vi.mocked(downloadVideo).getMockImplementation()
+    const originalApp = { ...mocks.config.app }
+    const originalUpload = { ...mocks.config.upload }
+    const originalContent = mocks.config.bilibili.sendContent
+    const originalConfig = mocks.config.getConfig()
+    const headers = vi.spyOn(Networks.prototype, 'getHeaders').mockResolvedValue({})
+    const stream = vi.spyOn(Networks.prototype, 'downloadStream').mockResolvedValue({ filepath: source, totalBytes: 1048576 })
+    const preview = vi.spyOn(uploadCommon, 'registerVideoPreview').mockReturnValue(undefined)
+    const cleanup = vi.spyOn(uploadCommon, 'removeFile').mockImplementation(async filepath => {
+      await fs.rm(filepath, { force: true })
+      return true
+    })
+    let videos = 0
+    const reply = vi.fn((message: unknown) => {
+      if ((message as { type?: string }).type !== 'video') return Promise.resolve({ message_id: 'other' })
+      videos++
+      entered.resolve()
+      return pending.promise
+    })
+    vi.stubGlobal('segment', { video: (file: string) => ({ type: 'video', file }) })
+    mocks.config.bilibili.sendContent = ['video']
+    mocks.config.getConfig.mockReturnValue({ sendContent: ['video'] })
+    Object.assign(mocks.config.app, { removeCache: true })
+    Object.assign(mocks.config.upload, { videoSendMode: 'local' })
+    vi.mocked(downloadVideo).mockImplementation(actual.downloadVideo)
+    const { subject, getvideo } = createSubject()
+    Object.assign(subject, { getvideo: Bilibili.prototype.getvideo })
+    Object.assign(subject.e, { reply, bot: { adapter: { id: 'QQ', name: 'ICQQ' } } })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const execution = scheduler.submit('q8-t10-bilibili-BV1test', () => subject.parse({ type: 'one_video', bvid: 'BV1test' }), 'owner-1')
+    let settled = false
+    const observed = execution.finally(() => { settled = true }).catch(() => undefined)
+    const next = vi.fn()
+    let queued: Promise<unknown> | undefined
+    try {
+      await Promise.race([entered.promise, observed])
+      expect(videos).toBe(1)
+      queued = scheduler.submit('q8-t10-bilibili-next', next, 'owner-2')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(videos).toBe(1)
+      expect(settled).toBe(false)
+      expect(next).not.toHaveBeenCalled()
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, queued: 1 })
+      expect(getvideo).not.toHaveBeenCalled()
+      expect(stream).toHaveBeenCalledOnce()
+      expect(reply).toHaveBeenCalledExactlyOnceWith({ type: 'video', file: `file://${source}` })
+      expect(cleanup).not.toHaveBeenCalled()
+      expect(await fs.readFile(source, 'utf8')).toBe('video fixture')
+      pending.resolve({ message_id: 'video' })
+      await expect(execution).resolves.toMatchObject({ outcome: 'succeeded' })
+      await queued
+      expect(videos).toBe(1)
+      expect(next).toHaveBeenCalledOnce()
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, queued: 0 })
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(cleanup).toHaveBeenCalledExactlyOnceWith(source, false, expect.objectContaining({
+        dev: expect.any(BigInt),
+        ino: expect.any(BigInt),
+        birthtimeNs: expect.any(BigInt),
+        ctimeNs: expect.any(BigInt),
+        mtimeNs: expect.any(BigInt),
+        size: expect.any(BigInt)
+      }))
+      await Promise.all(cleanup.mock.results.map(result => result.value))
+      expect(await fs.readdir(root)).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      pending.resolve({ message_id: 'video' })
+      await observed
+      await queued
+      await vi.advanceTimersByTimeAsync(600_000)
+      await Promise.all(cleanup.mock.results.map(result => result.value))
+      vi.useRealTimers()
+      headers.mockRestore()
+      stream.mockRestore()
+      preview.mockRestore()
+      cleanup.mockRestore()
+      vi.mocked(downloadVideo).mockReset()
+      if (originalDownload) vi.mocked(downloadVideo).mockImplementation(originalDownload)
+      mocks.config.app = originalApp
+      mocks.config.upload = originalUpload
+      mocks.config.bilibili.sendContent = originalContent
+      mocks.config.getConfig.mockReturnValue(originalConfig)
+      vi.unstubAllGlobals()
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
   // 三条分支各自取数、渲染、发送，互不等待：谁先好谁先发，顺序不作保证。
   // 这条用例原来断言的是「评论图必须排在 video:end 之后」，那是评论块还串在
   // runMediaTasks 之后时的行为 —— 视频上传多久评论图就得等多久。现在评论图是
@@ -473,18 +580,19 @@ describe('Bilibili one_video media tasks', () => {
     })
   })
 
-  // 走真实 getvideo（durl 单文件 + 烧弹幕）：替身下载等超时之后才回，摆出「刚下完就超时」那段窗口
-  it('视频支线超时：下载收到已 abort 的 signal，晚到的原片不再上传，也不回落去下原视频', async () => {
+  // 下载等待不扣预算，烧录晚到仍必须遵守处理超时与清理责任。
+  it('视频支线处理超时：长下载不 abort，烧录晚到不上传也不回落原视频', async () => {
     mocks.config.bilibili.sendContent = ['info', 'video']
     const { subject } = createSubject()
     Reflect.deleteProperty(subject, 'getvideo')
     Object.assign(subject, { fetchVideoDanmakuList: vi.fn(async () => [{ text: '占位弹幕' }]) })
-    vi.mocked(burnDanmaku).mockResolvedValueOnce(true)
-    let finishDownload: () => void = () => {}
-    let downloadSignal: unknown
+    const burn = Promise.withResolvers<boolean>()
+    vi.mocked(burnDanmaku).mockImplementationOnce(async () => await burn.promise)
+    const download = Promise.withResolvers<void>()
+    let downloadSignal: AbortSignal | undefined
     vi.mocked(downloadFile).mockImplementationOnce(async (_url, options) => {
       downloadSignal = options.signal
-      await new Promise<void>(resolve => { finishDownload = resolve })
+      await download.promise
       return { filepath: 'tmp/input.mp4', totalBytes: 1 }
     })
 
@@ -493,15 +601,20 @@ describe('Bilibili one_video media tasks', () => {
       const execution = subject.parse({ type: 'one_video', bvid: 'BV1test', p: 1 })
       await vi.waitFor(() => expect(downloadFile).toHaveBeenCalledOnce())
       await vi.advanceTimersByTimeAsync(PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS)
+      expect(downloadSignal).toBeInstanceOf(AbortSignal)
+      expect(downloadSignal?.aborted).toBe(false)
+      expect(uploadFile).not.toHaveBeenCalled()
+      download.resolve()
+      await vi.waitFor(() => expect(burnDanmaku).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS)
       await execution
+      expect(downloadSignal?.aborted).toBe(true)
     } finally {
+      download.resolve()
+      burn.resolve(true)
       vi.useRealTimers()
     }
 
-    expect(downloadSignal).toBeInstanceOf(AbortSignal)
-    expect((downloadSignal as AbortSignal).aborted).toBe(true)
-
-    finishDownload()
     await vi.waitFor(() => expect(vi.mocked(Common.removeFile)).toHaveBeenCalledWith(expect.stringMatching(/Bil_Danmaku_/), true))
     await new Promise(resolve => setImmediate(resolve))
 

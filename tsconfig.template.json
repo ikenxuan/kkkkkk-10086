@@ -15,7 +15,6 @@
     }
   },
   "include": [
-    ".generated/**/*.ts",
     "src/template-sdk/**/*.ts",
     "src/richtext/**/*.ts",
     "src/module/utils/template-contracts/**/*.ts",

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { beginMediaUse, currentMediaDirectories } from '@/module/utils/cache/media-scope'
 import { runBudgetedBurn, shouldStartBurn, type BurnStopReason } from '@/module/utils/media/ffmpeg-budget'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import type { DouyinDanmakuElem } from '@/module/platform/douyin/types'
@@ -80,7 +81,7 @@ export interface DouyinDanmakuOptions {
   removeSource?: boolean
   videoCodec?: DouyinVideoCodec
   danmakuFontSize?: DouyinDanmakuFontSize
-  /** ASS / HTML / PNG 中间产物的目录，缺省为 `DEFAULT_DANMAKU_TEMP_DIR`；自定义时也要在宿主根（ClientPath）之下，否则 runtime/puppeteer.ts 的 dealTpl 替身判越界返回 false，弹幕条截图随之被放弃 */
+  /** ASS / HTML / PNG 中间产物的目录，缺省优先取当前受管媒体目录、无受管作用域时回退 `DEFAULT_DANMAKU_TEMP_DIR`；自定义时也要在宿主根（ClientPath）之下，否则 runtime/puppeteer.ts 的 dealTpl 替身判越界返回 false，弹幕条截图随之被放弃 */
   tempDir?: string
   /** 调用方持有的列表，同一轮解析里的其它工作共用 */
   emojiList?: readonly DouyinEmojiInfo[]
@@ -269,10 +270,11 @@ export async function burnDouyinDanmaku (
 ): Promise<boolean> {
   if (!existsSync(videoPath) || resolve(videoPath) === resolve(outputPath)) return false
 
+  const releaseMediaUse = beginMediaUse()
   const temporaryFiles: string[] = []
   let succeeded = false
   try {
-    const tempDir = options.tempDir ?? DEFAULT_DANMAKU_TEMP_DIR
+    const tempDir = options.tempDir ?? currentMediaDirectories()?.video ?? DEFAULT_DANMAKU_TEMP_DIR
     await mkdir(tempDir, { recursive: true })
     await mkdir(dirname(outputPath), { recursive: true })
 
@@ -343,5 +345,6 @@ export async function burnDouyinDanmaku (
   } finally {
     // 失败、跳过、被 kill 都不留半截产物；输出与输入同路径已在 try 外拦掉，这里删不到源视频
     await Promise.all([...temporaryFiles, ...(succeeded ? [] : [outputPath])].map(removeTemporaryFile))
+    releaseMediaUse()
   }
 }

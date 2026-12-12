@@ -477,6 +477,22 @@ export class StatisticsDBBase {
     return await this.allQuery<ParseHistoryRow>('SELECT * FROM ParseHistory ORDER BY date DESC LIMIT ?', [days])
   }
 
+  async getGlobalGroupRecentHistory (): Promise<Pick<ParseHistoryRow, 'date' | 'totalParses' | StatisticsPlatform>[]> {
+    return await this.allQuery<Pick<ParseHistoryRow, 'date' | 'totalParses' | StatisticsPlatform>>(
+      `SELECT date, SUM(parseCount) AS totalParses,
+         SUM(CASE WHEN platform = 'douyin' THEN parseCount ELSE 0 END) AS douyin,
+         SUM(CASE WHEN platform = 'bilibili' THEN parseCount ELSE 0 END) AS bilibili,
+         SUM(CASE WHEN platform = 'kuaishou' THEN parseCount ELSE 0 END) AS kuaishou,
+         SUM(CASE WHEN platform = 'xiaohongshu' THEN parseCount ELSE 0 END) AS xiaohongshu
+       FROM GroupParseHistory
+       WHERE groupId != ?
+         AND date >= date('now', '-29 days') AND date <= date('now')
+       GROUP BY date
+       ORDER BY date`,
+      [PRIVATE_GROUP_ID]
+    )
+  }
+
   /**
    * 某个群最近 N 天的日粒度记录，按日期升序，可以直接喂折线图。
    *
@@ -525,7 +541,7 @@ export class StatisticsDBBase {
   }
 
   /**
-   * 全局内容形态分布，按平台 × 形态聚合。
+   * 全局群内容形态分布，按平台 × 形态聚合。
    *
    * 刻意不投影 groupId：它被 GROUP BY 折叠掉了，投影出来只是 SQLite 的 bare column
    * （组内任意一行），拿它当群号会得出错的结论。
@@ -534,8 +550,10 @@ export class StatisticsDBBase {
     return await this.allQuery<GlobalWorkTypeStatsRow>(
       `SELECT platform, workType, SUM(parseCount) as parseCount
        FROM ParseWorkTypeStats
+       WHERE groupId != ?
        GROUP BY platform, workType
-       ORDER BY platform, parseCount DESC`
+       ORDER BY platform, parseCount DESC`,
+      [PRIVATE_GROUP_ID]
     )
   }
 
@@ -550,10 +568,11 @@ export class StatisticsDBBase {
     )
   }
 
-  /** 全局指标分桶分布 */
+  /** 全局群指标分桶分布 */
   async getGlobalMetricStats (): Promise<ParseMetricBucketRow[]> {
     return await this.allQuery<ParseMetricBucketRow>(
-      'SELECT metric, bucket, SUM(parseCount) as count FROM ParseMetricStats GROUP BY metric, bucket'
+      'SELECT metric, bucket, SUM(parseCount) as count FROM ParseMetricStats WHERE groupId != ? GROUP BY metric, bucket',
+      [PRIVATE_GROUP_ID]
     )
   }
 
@@ -749,7 +768,7 @@ export class StatisticsDBBase {
 
   /**
    * 不在这里排除 `PRIVATE_GROUP_ID`：私聊解析出去的媒体，时长是真实发生的，
-   * 计入总时长有意义。按「群」聚合的读取端（如果以后有）才需要排除，
+   * 计入总时长有意义。按「群」聚合的 getGlobalMediaSummary 才排除，
    * 和 getTotalGroups 的口径一致。
    */
   async getAllMediaMetrics (): Promise<MediaMetricsRow[]> {
@@ -761,7 +780,10 @@ export class StatisticsDBBase {
   }
 
   async getGlobalMediaSummary (): Promise<MediaMetricsSummary> {
-    return summarizeMediaMetrics(await this.getAllMediaMetrics())
+    return summarizeMediaMetrics(await this.allQuery<MediaMetricsRow>(
+      'SELECT * FROM MediaMetrics WHERE groupId != ? ORDER BY groupId, platform',
+      [PRIVATE_GROUP_ID]
+    ))
   }
 }
 

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 import type { DynamicAdditional } from '../../src/module/platform/bilibili/types'
 
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
       bilibiliTip: ['动态'] as string[],
       sendContent: [] as string[],
       bilibilinumcomments: 0,
+      imageLayout: 'auto',
       push: { parsedynamic: false }
     },
     cookies: { bilibili: 'SESSDATA=test' },
@@ -104,6 +106,26 @@ vi.mock('../../src/runtime/common', () => ({
 import { Bilibili } from '../../src/module/platform/bilibili/parse/bilibili'
 import { Bilibilipush } from '../../src/module/platform/bilibili/push/push'
 import { buildBilibiliAdditionalCard } from '../../src/module/platform/bilibili/shared/dynamic-card'
+
+let restoreRuntime: () => void
+
+beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
+})
+
+afterEach(() => {
+  restoreRuntime()
+})
 
 /** 四份原始卡片逐字段照 bilibili-API-collect 的 `module_dynamic.additional` 抄，用 satisfies 钉在 src 侧类型上。 */
 const reserveAdditional = {
@@ -341,10 +363,23 @@ describe('动态渲染载荷带上 additional', () => {
     })
 
     mocks.config.getConfig.mockReturnValue({})
+    mocks.config.bilibili.imageLayout = 'auto'
     mocks.processImageUrl.mockImplementation(async (url: string) => `processed:${url}`)
     mocks.makeForwardMsg.mockResolvedValue({ type: 'forward' })
     mocks.render.mockResolvedValue({ type: 'poster' })
     mocks.bilibiliApi.fetchUserCard.mockResolvedValue(userProfile)
+  })
+
+  it.each(['vertical', 'waterfall', 'grid', 'auto'])('图文动态图片排版采用配置 %s', async layout => {
+    mocks.config.bilibili.imageLayout = layout
+    const payload = await renderDynamic('DYNAMIC_TYPE_DRAW', voteAdditional)
+    expect(payload.imageLayout).toBe(layout)
+  })
+
+  it('图文动态缺少图片排版配置时使用自动布局', async () => {
+    Reflect.deleteProperty(mocks.config.bilibili, 'imageLayout')
+    const payload = await renderDynamic('DYNAMIC_TYPE_DRAW', voteAdditional)
+    expect(payload.imageLayout).toBe('auto')
   })
 
   it('纯文动态把预约卡片传进 Render', async () => {
@@ -453,6 +488,7 @@ describe('推送载荷带上 additional', () => {
     })
 
     mocks.config.getConfig.mockReturnValue({})
+    mocks.config.bilibili.imageLayout = 'auto'
     mocks.config.bilibili.push.parsedynamic = false
     mocks.shouldFilter.mockResolvedValue(false)
     mocks.processImageUrl.mockImplementation(async (url: string) => `processed:${url}`)
@@ -460,6 +496,18 @@ describe('推送载荷带上 additional', () => {
     mocks.render.mockResolvedValue([{ type: 'image' }])
     mocks.bilibiliApi.fetchUserCard.mockResolvedValue(userProfile)
     mocks.bilibiliApi.fetchEmojiList.mockResolvedValue({ data: { data: { packages: [] } } })
+  })
+
+  it.each(['vertical', 'waterfall', 'grid', 'auto'])('图文动态推送图片排版采用配置 %s', async layout => {
+    mocks.config.bilibili.imageLayout = layout
+    const payload = await pushDynamic('DYNAMIC_TYPE_DRAW', voteAdditional)
+    expect(payload.imageLayout).toBe(layout)
+  })
+
+  it('图文动态推送缺少图片排版配置时使用自动布局', async () => {
+    Reflect.deleteProperty(mocks.config.bilibili, 'imageLayout')
+    const payload = await pushDynamic('DYNAMIC_TYPE_DRAW', voteAdditional)
+    expect(payload.imageLayout).toBe('auto')
   })
 
   it('图文动态推送把视频跳转卡片传进 Render', async () => {

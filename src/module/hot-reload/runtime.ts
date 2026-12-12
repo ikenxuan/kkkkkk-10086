@@ -1,6 +1,7 @@
 import type { ResolveHookSync } from 'node:module'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { CodePath } from '@/dir'
+import { CodePath, PluginPath } from '@/dir'
 
 /**
  * 代次查询参数名。挂在插件自己的模块 URL 上，换一个值就等于换一张模块缓存表。
@@ -32,8 +33,25 @@ export interface DisposerEntry {
   generation: number
 }
 
-interface HotReloadRuntime {
+export type SwitchPhase = 'idle' | 'preflight' | 'closing_admission' | 'revoking_old' | 'staging_new' | 'registering_host' | 'activating' | 'cleaning_bootstrap' | 'partial_stopped'
+
+export interface StagedActivation {
   generation: number
+  activate: () => Promise<void>
+}
+
+interface HotReloadRuntime {
+  switchPhase: SwitchPhase
+  failedPhase?: SwitchPhase
+  admittingNewTasks: boolean
+  deactivated: boolean
+  deactivationReason?: string
+  generation: number
+  lastUnloadedGeneration: number
+  nativeUnloadPending: boolean
+  currentMiaoTasks: Set<object>
+  stagedActivation?: StagedActivation
+  inFlightOwner?: symbol
   disposers: Map<string, DisposerEntry>
   hooksInstalled: boolean
   /** 当前代的 resolve 规则；跳板每次 resolve 都现取，换代就换规则 */
@@ -51,15 +69,59 @@ const globalStore = globalThis as typeof globalThis & {
 
 export const getRuntime = (): HotReloadRuntime => {
   const existing = globalStore[RUNTIME_KEY]
-  if (existing) return existing
+  if (existing) {
+    existing.switchPhase ??= 'idle'
+    existing.admittingNewTasks ??= false
+    existing.deactivated ??= false
+    existing.lastUnloadedGeneration ??= -1
+    existing.nativeUnloadPending ??= false
+    existing.currentMiaoTasks ??= new Set()
+    return existing
+  }
   const created: HotReloadRuntime = {
+    switchPhase: 'idle',
+    admittingNewTasks: false,
+    deactivated: false,
     generation: 0,
+    lastUnloadedGeneration: -1,
+    nativeUnloadPending: false,
+    currentMiaoTasks: new Set(),
     disposers: new Map(),
     hooksInstalled: false,
     reloading: false
   }
   globalStore[RUNTIME_KEY] = created
   return created
+}
+
+export const registerStagedActivation = (stagedActivation?: StagedActivation): void => {
+  getRuntime().stagedActivation = stagedActivation
+}
+
+export const activateStagedGeneration = async (): Promise<boolean> => {
+  const runtime = getRuntime()
+  const staged = runtime.stagedActivation
+  if (!staged || staged.generation !== runtime.generation || runtime.switchPhase === 'partial_stopped') return false
+  await staged.activate()
+  return true
+}
+
+export const isNewTaskAdmitted = (): boolean => {
+  const runtime = getRuntime()
+  return runtime.admittingNewTasks === true && !runtime.deactivated && runtime.switchPhase !== 'partial_stopped'
+}
+
+export const tryAcquireInFlight = (): symbol | undefined => {
+  const runtime = getRuntime()
+  if (runtime.inFlightOwner !== undefined) return undefined
+  const owner = Symbol('bilibili credential refresh')
+  runtime.inFlightOwner = owner
+  return owner
+}
+
+export const releaseInFlight = (owner: symbol): void => {
+  const runtime = getRuntime()
+  if (runtime.inFlightOwner === owner) delete runtime.inFlightOwner
 }
 
 /** 当前代次。0 表示进程启动后的第一代，横幅据此只在首次加载时打 */
@@ -93,6 +155,9 @@ const codeRootUrl = (): string => {
   return href.endsWith('/') ? href : `${href}/`
 }
 
+export const isTemplateBundleUrl = (url: string): boolean =>
+  url.split(/[?#]/, 1)[0] === pathToFileURL(join(PluginPath, 'lib', 'react-template', 'index.mjs')).href
+
 /**
  * 判断一个已解析的 URL 该不该跟着换代。
  *
@@ -106,6 +171,7 @@ const codeRootUrl = (): string => {
 export const shouldTagUrl = (url: string): boolean => {
   if (!url.startsWith('file:')) return false
   if (url.includes('/node_modules/')) return false
+  if (isTemplateBundleUrl(url)) return false
   return url.startsWith(codeRootUrl())
 }
 

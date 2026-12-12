@@ -17,7 +17,9 @@
 1. 检查关键 workflow 的 runner、Node、pnpm、安装命令、验证命令和最小权限；
 2. 在包含当前未提交改动的临时副本中，执行与 CI 相同的 pnpm 命令层。
 
-`tests/**` 只保留在本地并由 `.gitignore` 排除，不上传源码分支。因此远端 `pnpm check` 只执行 lint、源码类型检查、模板类型检查和完整 TypeScript/Vite 构建；本地仍可按需执行 Vitest。首次干净安装还发现本地测试曾从云崽父级目录隐式解析 `art-template`；现在已将其声明为插件开发依赖并锁定，本地测试不再依赖父目录环境。
+`tests/**` 已纳入源码分支。`pnpm check` 依次执行 lint、四套类型检查、构建、运行时依赖审计、Vitest 和 Node 契约测试。两套测试在构建后运行，渲染类测试读取本次生成的 `lib/`。
+
+测试分两个入口：`pnpm test` 运行 Vitest；`pnpm test:dist` 通过 `node --test` 运行 `tests/contracts/*.test.mjs`、`tests/contracts/*.node.test.ts` 和 `tests/contracts/*.node.test.mts`。这三类契约由 Vitest 明确排除，单跑 `pnpm test` 不会覆盖它们。
 
 本地命令层通过不代表整个 GitHub Actions workflow 已通过；第三方 `uses:` Action、GitHub 事件上下文、令牌权限、Issue API、Release API 和分支推送仍需在 GitHub 测试仓库或真实 workflow 中验证。
 
@@ -35,12 +37,12 @@
 
 ## 安全的本地验证命令
 
-### 1. Workflow 静态检查
+### 1. Workflow 契约检查
 
-若本机保留了被忽略的 `tests/**`，可在仓库根目录执行：
+在已安装依赖的隔离副本根目录执行：
 
 ```powershell
-node --test tests/contracts/workflow-alignment.test.mjs
+node --test tests/contracts/workflow-alignment.node.test.mts
 ```
 
 该本地测试会通过 `yaml` 解析关键 workflow，并验证：
@@ -49,38 +51,27 @@ node --test tests/contracts/workflow-alignment.test.mjs
 - CI 使用 Node `lts/*`、pnpm 9.15.9、冻结锁文件安装和 `pnpm check`；
 - Preview/Release 使用 Node `lts/*`、pnpm 9.15.9、冻结锁文件安装和 `pnpm verify`；
 - Issue 自动化仅请求 `issues: write`；
+- 直接执行 YAML 中的版本算号与相似度脚本，用有限固定样本检查结果；GitHub API 使用替身，不发网络请求；
 - 发布推送目标分支（`release-and-push-build.yml` 推 `master`、`build-push-preview.yml` 推 `preview`）、release-please、stale 权限和项目发布契约保持一致。
 
 ### 2. 在临时副本复现 CI 命令层
 
 `pnpm check` 会通过 `pnpm build` 删除并重建 `lib/**`。**不要在含有待保留 `lib/**` 改动的原工作树直接执行 `pnpm check` 或 `pnpm verify`。**
 
-下面的 PowerShell 示例会复制当前工作状态，因此也包含尚未提交的文件；它明确排除 `.git` 与 `node_modules`。临时工作目录保留 `kkkkkk-10086` 这个末级名称，并执行一次 `git init`，以模拟 GitHub Checkout：服务测试会读取目录名，`.gitignore` 契约也需要 Git 仓库上下文。
+先按本批批准的文件清单准备新的隔离目录，不递归复制原工作树。清单包含当前未提交源码、测试及构建所需文件，并逐项核对副本与原树一致。
+
+- 保留`<隔离根>/candidate/plugins/kkkkkk-10086`的宿主／插件布局；只准备测试所需的最小宿主文件，不复制整个宿主。
+- 不复制或链接真实配置、凭据、数据库、日志、renderers、原运行`lib`或`node_modules`。清单中的`config/default_config`可复制，`config/config`不复制；测试数据和`TEMP`／`TMP`限定在隔离根。
+- Git上下文只准备验证所需的历史对象及元数据。`COMMENT_POLICY_BASE`固定为本批比较基准，并确认该提交可读；空仓库的`git init`不能代替历史基准，“历史注释丢失检查未覆盖”也不算通过。
+- 安装单独按本批授权执行，在明确的隔离宿主／插件目录使用原锁文件。获准离线安装时用`pnpm install --frozen-lockfile --offline`，缺包即停，不自行改成联网安装，不在原运行树安装。
+
+准备完成后，在隔离插件根目录执行，并保留命令的真实退出码；不要接`tee`、`tail`等管道：
 
 ```powershell
-$source = (Resolve-Path .).Path
-$tempRoot = (Resolve-Path $env:TEMP).Path
-$container = Join-Path $tempRoot ("kkkkkk-actions-" + [guid]::NewGuid().ToString('N'))
-$work = Join-Path $container 'kkkkkk-10086'
-
-New-Item -ItemType Directory -Path $work | Out-Null
-Get-ChildItem -LiteralPath $source -Force |
-  Where-Object { $_.Name -notin @('.git', 'node_modules') } |
-  ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination $work -Recurse -Force
-  }
-
-Push-Location $work
-try {
-  git init --quiet
-  pnpm install --frozen-lockfile
-  pnpm check
-} finally {
-  Pop-Location
-}
+pnpm check
 ```
 
-完成后，先验证清理目标确实位于系统临时目录，再删除：
+只有明确要求删除时才清理隔离目录。下例的`$container`必须是本批准备步骤记录的独立隔离根；先确认目标位于系统临时目录，检查不通过就保留目录：
 
 ```powershell
 $resolvedContainer = (Resolve-Path -LiteralPath $container).Path

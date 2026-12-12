@@ -160,7 +160,7 @@ const buildUpdateNotice = async (result: UpdateCheckResult): Promise<unknown[]> 
  * 「其他分支有新版本」的文字提醒，与 {@link buildUpdateNotice} 分开发。
  *
  * 不出卡片：卡片文案写死了「发送 #kkk更新」，而 `#kkk更新` 只拉当前安装的分支，跨渠道的版本靠它拿不到。
- * 切换命令与 README「切换已安装的分支」逐字相同，只换分支名 —— 聊天里点不开 README 的锚点。
+ * 聊天里点不开 README 的锚点，因此直接列出手工切换的条件与命令。
  *
  * @param localVersion 当前安装的版本
  * @param updates 要列出的跨渠道版本，由调用方按场景过滤好，至少一条
@@ -173,11 +173,24 @@ const buildCrossChannelNotice = (localVersion: string, updates: CrossChannelUpda
     ...updates.map(({ channel, version }) => channel === 'beta'
       ? `· ${CHANNEL_TEXT.beta.label}（dev 源码分支，需自行构建）：${version}`
       : `· ${CHANNEL_TEXT[channel].label}（${CHANNEL_TEXT[channel].branch}）：${version}`),
-    '#kkk更新 只会更新当前安装的分支。要换分支，在插件目录执行：',
+    '#kkk更新 只会更新当前安装的分支。要换分支，在插件目录按以下顺序手工执行，任何一步失败都停止：',
+    'git status --short',
+    '有修改、未跟踪文件或命令失败就停止；自行处理后重新检查，只有检查成功且无输出才能继续。',
+    '检查通过后执行：',
     `git remote set-branches --add origin ${target}`,
+    '上一步成功后才执行：',
     `git fetch --depth=1 origin ${target}`,
-    `git checkout -B ${target} origin/${target}`,
-    ...(updates.length > 1 ? ['换成其他分支同理，把三处分支名替换掉即可。'] : []),
+    '上一步成功后才检查本地目标分支：',
+    `git branch --list ${target}`,
+    '检查失败就停止；只有成功且无输出才代表本地目标不存在。',
+    '以下两种情况只执行符合条件的一条，失败就停止，不能再试另一条：',
+    `本地已有 ${target} 时，只切换已有分支：`,
+    `git checkout ${target}`,
+    '',
+    `本地没有 ${target} 时，才新建跟踪分支：`,
+    `git checkout --track -b ${target} origin/${target}`,
+    '切换已有分支不等于更新到远端最新。已有分支的 upstream 保持原样，未配置或指向其他分支时不自动设置或修正，需自行检查处理。',
+    ...(updates.length > 1 ? ['换成其他分支同理，把每一处目标分支名替换为要切换的分支。'] : []),
     '然后在 Yunzai 根目录执行 pnpm install 并重启。详见 README「切换已安装的分支」'
   ].join('\n')
 }

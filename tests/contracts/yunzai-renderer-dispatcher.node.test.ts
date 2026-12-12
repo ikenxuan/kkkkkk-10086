@@ -23,7 +23,7 @@ async function verifyRendererCompatibility (): Promise<void> {
       '@/dir': { ClientPath: clientRoot },
       './import-host': { importHost: async () => ({ default: host }) },
       '@/module/utils/primitives/logger': { kkkLogger: { error: (...args: unknown[]) => { errors.push(args.map(String).join(' ')) } } },
-      './screenshot-options': { convertScreenshotToPng: async (value: unknown) => value, ensureImageSegment: (value: unknown) => value, withPngScreenshot: (value: unknown) => value }
+      './screenshot-options': { ensureImageSegment: (value: unknown) => value, withPngScreenshot: (value: unknown) => value }
     }
     const context = vm.createContext({ process })
     const module = new vm.SourceTextModule(code, { context })

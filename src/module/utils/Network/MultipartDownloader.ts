@@ -236,11 +236,25 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
     }, 5000)
   }
 
+  const stopWatching = (): void => {
+    if (slowCheckInterval) clearInterval(slowCheckInterval)
+    if (stallCheckInterval) clearInterval(stallCheckInterval)
+    backpressure?.stop()
+  }
+  controller.signal.addEventListener('abort', stopWatching, { once: true })
+  const parts: Promise<void>[] = []
+  let terminalFailure: { error: unknown } | undefined
   const downloadPart = async (range: ByteRange, index: number): Promise<void> => {
     for (let attempt = 0; attempt <= options.maxRetries; attempt++) {
       progress[index] = 0
+      let response: StreamResponse | undefined
+      let responseClosed: Promise<void> | undefined
+      let writer: fs.WriteStream | undefined
+      let writerClosed: Promise<void> | undefined
       try {
-        const response = await options.request({
+        options.signal?.throwIfAborted()
+        controller.signal.throwIfAborted()
+        response = await options.request({
           headers: {
             ...options.headers,
             'Accept-Encoding': 'identity',
@@ -249,26 +263,34 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
           responseType: 'stream',
           signal: controller.signal
         })
+        const source = response.data
+        const onResponseError = (): void => {}
+        source.on('error', onResponseError)
+        source.once('close', () => source.off('error', onResponseError))
+        responseClosed = source.closed
+          ? Promise.resolve()
+          : new Promise<void>(resolve => source.once('close', resolve))
+        options.signal?.throwIfAborted()
+        controller.signal.throwIfAborted()
         const actual = parseContentRange(response.headers['content-range'])
         if (
           response.status !== 206 || !actual || actual.start !== range.start ||
           actual.end !== range.end || actual.total !== options.total
         ) {
-          response.data.destroy?.()
           throw createMultipartError('分片 Content-Range 校验失败', 'MULTIPART_INVALID_RANGE')
         }
         if (options.validator && String(response.headers[options.validator.name] || '') !== options.validator.value) {
-          response.data.destroy?.()
           throw createMultipartError('下载资源在分片期间发生变化', 'MULTIPART_RESOURCE_CHANGED')
         }
 
-        const writer = fs.createWriteStream(stagingPath, {
+        writer = fs.createWriteStream(stagingPath, {
           flags: 'r+',
           start: range.start,
           autoClose: true,
           // 看守按写盘背压的时长占比判盘慢，缓冲形状要与单流一致（两侧各 1MB），16KB 时慢盘占比落在阈值附近
           highWaterMark: MB
         })
+        writerClosed = new Promise<void>(resolve => writer?.once('close', resolve))
         writers[index] = writer
         let received = 0
         const counter = new Transform({
@@ -294,9 +316,18 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
         if (options.signal?.aborted) throw options.signal.reason
         if (controller.signal.aborted) throw error
         const structural = (getErrorCode(error) ?? '').startsWith('MULTIPART_')
-        if (structural || !isRetryable(error) || attempt >= options.maxRetries) throw error
-        await new Promise<void>(resolve => setTimeout(resolve, Math.min(3000, 500 * 2 ** attempt)))
+        if (structural || !isRetryable(error) || attempt >= options.maxRetries) {
+          terminalFailure = { error }
+          controller.abort()
+          throw error
+        }
+      } finally {
+        response?.data.destroy()
+        writer?.destroy()
+        await Promise.all([responseClosed, writerClosed])
+        writers[index] = undefined
       }
+      await new Promise<void>(resolve => setTimeout(resolve, Math.min(3000, 500 * 2 ** attempt)))
     }
   }
 
@@ -314,23 +345,26 @@ export const downloadMultipart = async (options: MultipartDownloadOptions): Prom
     await staging.close()
     // listener 这时已经挂上，但建临时文件那几步不看 controller，期间取消了也照样走完，所以发分片请求前仍要显式判一次
     options.signal?.throwIfAborted()
-    await Promise.all(ranges.map(downloadPart))
+    parts.push(...ranges.map(downloadPart))
+    await Promise.all(parts)
+    options.signal?.throwIfAborted()
+    controller.signal.throwIfAborted()
     const stats = await fs.promises.stat(stagingPath)
     if (stats.size !== options.total) throw new Error('多线程下载临时文件大小不匹配')
     await publishFile(stagingPath, options.filepath)
     options.onProgress(options.total, options.total, false)
     return { filepath: options.filepath, totalBytes: options.total }
   } catch (error: unknown) {
+    const failure = terminalFailure ? terminalFailure.error : slowAbort ?? error
     controller.abort()
+    await Promise.allSettled(parts)
     await fs.promises.rm(stagingPath, { force: true }).catch(() => {})
     // 我们自己掐的要抛自己那份错误：`abort()` 之后每个分片抛的都是 axios 的 ERR_CANCELED，直接往上扔上层就分不出是低速掐的还是别的取消，于是 Networks 那边既不记地址簿也不换地址
-    if (slowAbort) throw slowAbort
-    throw error
+    throw failure
   } finally {
     options.signal?.removeEventListener('abort', onCallerAbort)
-    if (slowCheckInterval) clearInterval(slowCheckInterval)
-    if (stallCheckInterval) clearInterval(stallCheckInterval)
-    backpressure?.stop()
+    controller.signal.removeEventListener('abort', stopWatching)
+    stopWatching()
     for (const slot of shardSlots) slot.release()
   }
 }

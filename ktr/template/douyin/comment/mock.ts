@@ -87,7 +87,7 @@ export const douyinCommentBasic: DouyinCommentData = {
       nickname: 'momo',
       text: createRichTextDocument([createTextNode('我家这位洗完是这个表情')], { platform: 'douyin' }),
       // 评论配图是竖图，用来看 object-contain 下的高度撑开
-      commentimage: mockImage('评论配图', 720, 960, 180),
+      commentimage: [mockImage('评论配图', 720, 960, 180)],
       create_time: 1789700000,
       ip_label: '北京',
       digg_count: 57
@@ -171,4 +171,165 @@ export const douyinCommentLongText: DouyinCommentData = {
     ip_label: '云南',
     digg_count: 123456789
   })
+}
+
+export const douyinCommentMultiImages: DouyinCommentData = {
+  ...douyinCommentBasic,
+  CommentLength: 2,
+  suggestWrod: [],
+  CommentsData: [
+    {
+      id: 2,
+      cid: '7412400000000000102',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('第二楼', 210),
+      nickname: '路过的阿青',
+      text: createRichTextDocument([createTextNode('第二楼，补一张从远处拍的照片。')], { platform: 'douyin' }),
+      commentimage: [mockImage('E', 720, 540, 210)],
+      create_time: 1789730000,
+      ip_label: '上海',
+      digg_count: 200
+    },
+    {
+      id: 1,
+      cid: '7412400000000000101',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('第一楼', 30),
+      nickname: '拍照的小周',
+      text: createRichTextDocument([createTextNode('第一楼，横图和竖图都放在这里了。')], { platform: 'douyin' }),
+      commentimage: [mockImage('A', 960, 540, 30), mockImage('B', 540, 960, 140)],
+      sticker: mockImage('S', 320, 320, 300),
+      create_time: 1789700000,
+      ip_label: '浙江',
+      digg_count: 100,
+      replyComment: [
+        {
+          cid: '7412400000000000111',
+          reply_to_reply_id: '7412400000000000101',
+          reply_to_username: '',
+          nickname: '小林',
+          label_text: '',
+          userimageurl: mockAvatar('回复1', 60),
+          text: createRichTextDocument([createTextNode('同一个地方还有这两个角度。')], { platform: 'douyin' }),
+          text_extra: [],
+          image_list: [mockImage('C', 800, 450, 60), mockImage('D', 450, 650, 260)],
+          create_time: 1789703600,
+          ip_label: '江苏',
+          digg_count: 20
+        },
+        {
+          cid: '7412400000000000112',
+          reply_to_reply_id: '7412400000000000101',
+          reply_to_username: '',
+          nickname: '山茶',
+          label_text: '',
+          userimageurl: mockAvatar('回复2', 330),
+          text: createRichTextDocument([createTextNode('这张贴纸送给你。')], { platform: 'douyin' }),
+          text_extra: [],
+          image_list: [mockImage('U', 320, 320, 330)],
+          create_time: 1789707200,
+          ip_label: '四川',
+          digg_count: 10
+        }
+      ]
+    }
+  ]
+}
+
+export const douyinCommentImageFallbacks: DouyinCommentData = {
+  ...douyinCommentBasic,
+  CommentLength: 5,
+  suggestWrod: [],
+  CommentsData: [
+    {
+      id: 1,
+      cid: '7412400000000000201',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('单图', 180),
+      nickname: '拍照的小周',
+      text: createRichTextDocument([createTextNode('今天只拍了这一张。')], { platform: 'douyin' }),
+      commentimage: [mockImage('F', 720, 960, 180)],
+      create_time: 1789650000,
+      ip_label: '浙江',
+      digg_count: 500
+    },
+    {
+      id: 2,
+      cid: '7412400000000000202',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('文字', 210),
+      nickname: '阿青',
+      text: createRichTextDocument([createTextNode('没带照片，来看看大家的分享。')], { platform: 'douyin' }),
+      create_time: 1789661000,
+      ip_label: '上海',
+      digg_count: 400
+    },
+    {
+      id: 3,
+      cid: '7412400000000000203',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('贴纸', 300),
+      nickname: '小林',
+      text: createRichTextDocument([createTextNode('用这张贴纸表达一下心情。')], { platform: 'douyin' }),
+      sticker: mockImage('G', 320, 320, 300),
+      create_time: 1789672000,
+      ip_label: '江苏',
+      digg_count: 300
+    },
+    {
+      id: 4,
+      cid: '7412400000000000204',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('贴纸回复', 30),
+      nickname: '山茶',
+      text: createRichTextDocument([createTextNode('照片没选上，贴纸还在。')], { platform: 'douyin' }),
+      commentimage: [],
+      sticker: mockImage('H', 360, 360, 30),
+      create_time: 1789700000,
+      ip_label: '四川',
+      digg_count: 200,
+      replyComment: [
+        {
+          cid: '7412400000000000241',
+          reply_to_reply_id: '7412400000000000204',
+          reply_to_username: '',
+          nickname: '路过的人',
+          label_text: '',
+          userimageurl: mockAvatar('文字回复', 120),
+          text: createRichTextDocument([createTextNode('看到了，下次再分享照片吧。')], { platform: 'douyin' }),
+          text_extra: [],
+          image_list: null,
+          create_time: 1789703600,
+          ip_label: '广东',
+          digg_count: 20
+        },
+        {
+          cid: '7412400000000000242',
+          reply_to_reply_id: '7412400000000000204',
+          reply_to_username: '',
+          nickname: '小满',
+          label_text: '',
+          userimageurl: mockAvatar('贴纸回复', 260),
+          text: createRichTextDocument([createTextNode('我也回一张贴纸。')], { platform: 'douyin' }),
+          text_extra: [],
+          image_list: [mockImage('I', 300, 300, 260)],
+          create_time: 1789707200,
+          ip_label: '北京',
+          digg_count: 10
+        }
+      ]
+    },
+    {
+      id: 5,
+      cid: '7412400000000000205',
+      aweme_id: '7412345678901234567',
+      userimageurl: mockAvatar('末楼', 60),
+      nickname: '晚风',
+      text: createRichTextDocument([createTextNode('最后留一句话，明天见。')], { platform: 'douyin' }),
+      commentimage: [],
+      create_time: 1789730000,
+      ip_label: '云南',
+      digg_count: 100
+    }
+  ]
 }

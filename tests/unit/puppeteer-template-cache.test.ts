@@ -8,11 +8,6 @@ vi.mock('../../src/runtime/import-host', () => ({
   importHost: async () => ({ default: hostState.current })
 }))
 vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: loggerMock }))
-vi.mock('../../src/runtime/screenshot-options', () => ({
-  convertScreenshotToPng: async (value: unknown) => value,
-  ensureImageSegment: (value: unknown) => value,
-  withPngScreenshot: (value: Record<string, unknown>) => ({ ...value })
-}))
 
 type Data = Record<string, unknown>
 type Watcher = { close: Mock<() => unknown> }
@@ -95,6 +90,71 @@ const expectReleased = (statics: ReturnType<typeof makeRendererStatics>, closed:
   expect(other.close).not.toHaveBeenCalled()
 }
 
+describe('截图桥向宿主请求 PNG，保留宿主返回的原图', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it.each(['screenshot', 'screenshots', 'screenshotFile', 'screenshotsFile'] as const)('%s 保留字节、false 和原错误', async method => {
+    const multi = method === 'screenshots' || method === 'screenshotsFile'
+    const fromFile = method === 'screenshotFile' || method === 'screenshotsFile'
+    const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+    const jpeg = Buffer.from(bytes)
+    const wrapped = { type: 'image', file: Buffer.from('page 2') }
+    const toImage = vi.fn((file: unknown) => ({ type: 'image', file }))
+    vi.stubGlobal('segment', { image: toImage })
+    const host = makeDispatcher(makeRendererStatics(), makeBackend(async () => multi ? [jpeg, wrapped] : jpeg), image => image)
+    const hostCall = vi.spyOn(host, multi ? 'screenshots' : 'screenshot')
+    const puppeteer = await loadPuppeteer(host)
+    const data = {
+      imgType: 'jpeg',
+      saveId: 'poster',
+      omitBackground: true,
+      tplFile: OTHER_TPL,
+      ...(fromFile ? { __kkkStaticHtmlFile: OTHER_TPL } : {})
+    }
+    const before = { ...data }
+    const name = 'kkk/react/test'
+    const capture = {
+      screenshot: () => puppeteer.screenshot(name, data),
+      screenshots: () => puppeteer.screenshots(name, data),
+      screenshotFile: () => puppeteer.screenshotFile(name, HTML_PATH, data),
+      screenshotsFile: () => puppeteer.screenshotsFile(name, HTML_PATH, data)
+    }[method]
+
+    const result = await capture()
+
+    const hostData = hostCall.mock.calls[0]?.[1]
+    expect(hostData?.imgType).toBe('png')
+    expect(hostData).not.toBe(data)
+    expect(hostData).toMatchObject({ saveId: 'poster', omitBackground: true, tplFile: fromFile ? HTML_PATH : OTHER_TPL })
+    if (fromFile) expect(hostData?.__kkkStaticHtmlFile).toBe(HTML_PATH)
+    if (multi) expect(hostData?.multiPage).toBe(true)
+    expect(data).toEqual(before)
+
+    expect(Array.isArray(result)).toBe(multi)
+    const images = Array.isArray(result) ? result : [result]
+    expect(images).toHaveLength(multi ? 2 : 1)
+    const first = images[0] as Data
+    expect(first.type).toBe('image')
+    expect(first.file).toBe(jpeg)
+    expect(first.file).toEqual(bytes)
+    expect(first).toBe(toImage.mock.results[0]?.value)
+    expect(toImage).toHaveBeenCalledTimes(1)
+    expect(toImage.mock.calls[0]?.[0]).toBe(jpeg)
+    if (multi) {
+      expect(images[1]).toBe(wrapped)
+      for (const image of images) expect(image).not.toBeInstanceOf(Promise)
+    }
+
+    hostCall.mockResolvedValueOnce(false)
+    await expect(capture()).resolves.toBe(false)
+    const failure = new Error('host failed')
+    hostCall.mockRejectedValueOnce(failure)
+    await expect(capture()).rejects.toBe(failure)
+  })
+})
+
 describe('screenshotFile 清理宿主调度器 readTpl 留下的缓存', () => {
   let statics: ReturnType<typeof makeRendererStatics>
 
@@ -162,25 +222,46 @@ describe('screenshotFile 清理宿主调度器 readTpl 留下的缓存', () => {
     expectReleased(statics, seen.watcher as Watcher, other)
   })
 
+  it('screenshotsFile 返回 false 后清理本次缓存', async () => {
+    const other = seedOtherTemplate(statics)
+    const { seen, capture } = watchCapture(async () => false)
+    const puppeteer = await loadPuppeteer(makeDispatcher(statics, makeBackend(capture)))
+
+    await expect(puppeteer.screenshotsFile('kkk/react/test', HTML_PATH, {})).resolves.toBe(false)
+
+    expectReleased(statics, seen.watcher as Watcher, other)
+  })
+
+  it('screenshotsFile 抛出原错误后清理本次缓存', async () => {
+    const other = seedOtherTemplate(statics)
+    const { seen, capture } = watchCapture(async () => [Buffer.from('a')])
+    const failure = new Error('segment.image exploded')
+    const puppeteer = await loadPuppeteer(makeDispatcher(statics, makeBackend(capture), () => { throw failure }))
+
+    await expect(puppeteer.screenshotsFile('kkk/react/test', HTML_PATH, {})).rejects.toBe(failure)
+
+    expectReleased(statics, seen.watcher as Watcher, other)
+  })
+
   it('watcher.close 同步抛错或异步拒绝都不影响截图结果，也不盖住原错误', async () => {
     const { seen, capture } = watchCapture(async () => Buffer.from('png'))
-    const puppeteer = await loadPuppeteer(makeDispatcher(statics, makeBackend(capture)))
     const breakClose = (impl: () => unknown) => {
       statics.readTpl(HTML_PATH)
       ;(statics.watcher[HTML_PATH] as Watcher).close.mockImplementation(impl)
     }
 
+    const failure = new Error('host failed')
+    const failing = await loadPuppeteer(makeDispatcher(statics, makeBackend(capture), () => { throw failure }))
+    breakClose(() => { throw new Error('close sync') })
+    await expect(failing.screenshotFile('kkk/react/test', HTML_PATH, {})).rejects.toBe(failure)
+
+    const puppeteer = await loadPuppeteer(makeDispatcher(statics, makeBackend(capture)))
     breakClose(() => { throw new Error('close sync') })
     await expect(puppeteer.screenshotFile('kkk/react/test', HTML_PATH, {})).resolves.toMatchObject({ type: 'image' })
 
     breakClose(async () => { throw new Error('close async') })
     await expect(puppeteer.screenshotFile('kkk/react/test', HTML_PATH, {})).resolves.toMatchObject({ type: 'image' })
-    await vi.waitFor(() => expect(loggerMock.debug).toHaveBeenCalledTimes(2))
-
-    const failure = new Error('host failed')
-    const failing = await loadPuppeteer(makeDispatcher(statics, makeBackend(capture), () => { throw failure }))
-    breakClose(() => { throw new Error('close sync') })
-    await expect(failing.screenshotFile('kkk/react/test', HTML_PATH, {})).rejects.toBe(failure)
+    await vi.waitFor(() => expect(loggerMock.debug).toHaveBeenCalledTimes(3))
 
     expect(seen.watcher).toBeDefined()
     expect(Object.hasOwn(statics.html, HTML_PATH)).toBe(false)

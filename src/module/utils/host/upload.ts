@@ -1,6 +1,6 @@
 import fs from 'fs'
 import { randomUUID } from 'node:crypto'
-import { join, parse } from 'node:path'
+import { dirname, join, parse } from 'node:path'
 import type { AxiosResponse } from 'axios'
 import type { FileInfo } from '@/types/platform'
 import {
@@ -9,6 +9,8 @@ import {
   resolveCdnCandidates
 } from '@/module/utils/Network/CdnRegistry'
 import { Networks, baseHeaders } from '@/module/utils/Network/index'
+import { beginMediaUse, currentMediaCacheManager, currentMediaDirectories, resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
+import { getCurrentCacheManager } from '@/module/utils/cache/runtime'
 import Version from '@/module/utils/diagnostics/Version'
 import Config from '@/module/utils/config/Config'
 import { sanitizeFilename } from '@/module/utils/media/filename'
@@ -18,7 +20,12 @@ import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import type { BaseEvent, DownloadFileOptions, MessageTarget, UploadFileDependencies, UploadFileOptions, VideoDownloadOptions } from '@/module/utils/primitives/types'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
-import Common from './Common'
+import { withVideoWait } from '@/module/utils/parse/ParseScheduler'
+import { withOneBotVideoScope } from '@/runtime/onebot-video'
+import Common, { type LegacyFileIdentity } from './Common'
+
+export const withVideoSend = <T> (target: unknown, kind: 'video' | 'video-file', operation: () => T | PromiseLike<T>): Promise<T> =>
+  withVideoWait(() => withOneBotVideoScope(target, kind, operation))
 
 const defaultUploadFileDependencies: UploadFileDependencies = {
   resolveBotAdapter
@@ -63,9 +70,9 @@ const sendVideoUrl = async (
 
   try {
     const videoMessage = segment.video(videoUrl)
-    const status = isActiveMessage
-      ? await target?.sendMsg?.(videoMessage || videoUrl)
-      : await e.reply?.(videoMessage || videoUrl)
+    const status = await withVideoSend(isActiveMessage && options?.activeOption ? Bot?.[options.activeOption.uin] : e.bot, 'video', () => isActiveMessage
+      ? target?.sendMsg?.(videoMessage || videoUrl)
+      : e.reply?.(videoMessage || videoUrl))
     return wasMessageSent(status)
   } catch (error) {
     kkkLogger.warn(`视频URL发送失败，回退本地下载上传: ${getErrorMessage(error)}`)
@@ -131,6 +138,27 @@ export const uploadFile = async (
 ): Promise<boolean> => {
   // 压缩会把 file.filepath 换成产物；源与产物都只由下面的 finally 定时删，早返回和压缩途中抛错也走它
   const sourcePath = file.filepath
+  const releaseHandles: Array<() => Promise<void> | void> = []
+  const acquireManagedFile = async (targetPath: string): Promise<void> => {
+    const scopeManager = currentMediaCacheManager()
+    const scopeDirs = currentMediaDirectories()
+    const scopeWorkspacePath = scopeDirs ? dirname(scopeDirs.video) : undefined
+    if (scopeManager && scopeWorkspacePath && scopeManager.getMediaWorkspaceIdentity(targetPath)?.path === scopeWorkspacePath) {
+      releaseHandles.push(beginMediaUse())
+      return
+    }
+    const liveCurrentManager = getCurrentCacheManager()
+    const retainManager = [liveCurrentManager, scopeManager].find(m => m?.isManaged(targetPath))
+    const isOrphanManaged = typeof Common.isOrphanManagedMediaFile === 'function' && Common.isOrphanManagedMediaFile(targetPath)
+    if (retainManager !== undefined) {
+      releaseHandles.push(await retainManager.retainFile(targetPath))
+      return
+    }
+    if (isOrphanManaged) {
+      throw Object.assign(new Error('CACHE_CLOSED'), { code: 'CACHE_CLOSED' })
+    }
+  }
+  await acquireManagedFile(sourcePath)
   try {
     let newFileSize = file.totalBytes
     const isActiveMessage = options?.active && options?.activeOption
@@ -153,6 +181,7 @@ export const uploadFile = async (
         resultPath: join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
       })
       file.filepath = String(compressedPath)
+      if (file.filepath !== sourcePath) await acquireManagedFile(file.filepath)
 
       newFileSize = await Common.getVideoFileSize(file.filepath)
       const compressTime = ((Date.now() - startTime) / 1000).toFixed(1)
@@ -205,26 +234,36 @@ export const uploadFile = async (
      * （调用点传的都是临时字面量对象），写回只会悄悄改写调用方的入参。
      */
     const requiredByCaller = options?.useGroupFile === true
-    const preferredByConfig = Boolean(Config.upload?.usegroupfile) && newFileSize > (Config.upload?.groupfilevalue || 100)
+    const preferredByConfig = Boolean(Config.upload?.usegroupfile) && newFileSize > (Config.upload?.groupfilevalue || 1536)
     const useGroupFile = requiredByCaller || preferredByConfig
 
     let File
     const useBase64Video = Config.upload.videoSendMode === 'base64' || Config.upload.sendbase64
     if (useBase64Video && !useGroupFile) {
-      File = `base64://${fs.readFileSync(file.filepath).toString('base64')}`
-      kkkLogger.mark('已开启base64转换...')
+      if (Common.canEncodeBase64((await fs.promises.stat(file.filepath)).size)) {
+        File = `base64://${fs.readFileSync(file.filepath).toString('base64')}`
+        kkkLogger.mark('已开启base64转换...')
+      } else {
+        File = `file://${file.filepath}`
+        kkkLogger.warn('视频 base64 编码将超过字符串长度上限，尝试使用本地文件路径')
+      }
     } else {
       File = useGroupFile ? file.filepath : `file://${file.filepath}`
     }
-    const preview = Common.registerVideoPreview(file.filepath, Boolean(Config.app.removeCache))
+    const effectiveRemoveCache = resolveEffectiveRemoveCache()
+    const previewManager = [currentMediaCacheManager(), getCurrentCacheManager()].find(m => m?.isManaged(file.filepath)) ?? currentMediaCacheManager() ?? getCurrentCacheManager()
+    const preview = previewManager !== undefined
+      ? Common.registerVideoPreview(file.filepath, effectiveRemoveCache, undefined, previewManager)
+      : Common.registerVideoPreview(file.filepath, effectiveRemoveCache)
     // 预览按随机令牌寻址，不在这里印出来就没人拿得到入口
-    if (Config.app.APIServer) kkkLogger.mark(`临时预览地址：/kkk/ssr/video/${preview.token}`)
+    if (Config.app.APIServer && preview) kkkLogger.mark(`临时预览地址：/kkk/ssr/video/${preview.token}`)
 
     try {
       const msgType = isActiveMessage ? '主动' : '被动'
       const uploadType = useGroupFile ? '群文件' : '消息'
       kkkLogger.mark(`${msgType}消息: ${newFileSize.toFixed(1)}MB 通过${uploadType}上传`)
 
+      const bot = isActiveMessage && options?.activeOption ? Bot?.[options.activeOption.uin] : e.bot
       const target = isActiveMessage && options?.activeOption?.uin
         ? Bot?.[options.activeOption.uin]?.pickGroup(options.activeOption.group_id)
         : toMessageTarget(e.isGroup ? e.group : e.friend)
@@ -242,22 +281,24 @@ export const uploadFile = async (
          */
         if (botAdapter === 'ICQQ') {
           if (!target?.fs?.upload) return failGroupFileChannel(botAdapter, newFileSize)
-          await target.fs.upload(File)
+          await withVideoSend(bot, 'video-file', () => target.fs!.upload!(File))
         } else if (['LagrangeCore', 'OneBotv11', 'Lagrange.OneBot'].includes(botAdapter)) {
           if (!target?.sendFile) return failGroupFileChannel(botAdapter, newFileSize)
-          await target.sendFile(File)
+          await withVideoSend(bot, 'video-file', () => target.sendFile!(File))
         } else {
           if (!target?.sendMsg) return failGroupFileChannel(botAdapter, newFileSize)
-          await target.sendMsg(segment.file(File))
+          await withVideoSend(bot, 'video-file', () => target.sendMsg!(segment.file(File)))
         }
         return true
       } else {
-        const status = isActiveMessage
-          ? await target?.sendMsg?.(segment.video(File) || videoUrl)
-          : await e.reply!(segment.video(File) || videoUrl)
+        const status = await withVideoSend(bot, 'video', () => isActiveMessage
+          ? target?.sendMsg?.(segment.video(File) || videoUrl)
+          : e.reply!(segment.video(File) || videoUrl))
         return wasMessageSent(status)
       }
     } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (code === 'CACHE_CLOSED' || code === 'CACHE_CLAIMED' || code === 'CACHE_IDENTITY') throw error
       if (options && options.active === false) {
         await e.reply?.('视频文件上传失败' + JSON.stringify(error, null, 2))
       }
@@ -265,11 +306,32 @@ export const uploadFile = async (
       return false
     }
   } finally {
+    while (releaseHandles.length > 0) {
+      const release = releaseHandles.pop()
+      if (release) await release()
+    }
     // 用 if 而不是 `a && b && c` 链：宿主的 logger.info 落到 log4js 的 `Logger.prototype[levelMethod]`，那个函数没有 return，&& 链会在第二项短路、后面的 setTimeout 从来没注册过 —— removeCache 默认是 true，而普通解析路径（downloadVideo -> uploadFile）的缓存视频就靠这一处删，于是只增不减
-    if (Config.app.removeCache) {
+    if (resolveEffectiveRemoveCache()) {
       for (const filepath of new Set([sourcePath, file.filepath])) {
+        if (
+          currentMediaCacheManager()?.isManaged(filepath) ||
+          getCurrentCacheManager()?.isManaged(filepath) ||
+          (typeof Common.isOrphanManagedMediaFile === 'function' && Common.isOrphanManagedMediaFile(filepath))
+        ) {
+          continue
+        }
+        let expectedIdentity: LegacyFileIdentity | undefined
+        if (typeof Common.captureLegacyFileIdentity === 'function') {
+          expectedIdentity = Common.captureLegacyFileIdentity(filepath)
+        } else {
+          const stat = fs.lstatSync(filepath, { bigint: true, throwIfNoEntry: false })
+          if (!stat?.isFile()) continue
+          const { dev, ino, birthtimeNs, ctimeNs, mtimeNs, size } = stat
+          expectedIdentity = { dev, ino, birthtimeNs, ctimeNs, mtimeNs, size }
+        }
+        if (!expectedIdentity) continue
         kkkLogger.info(`文件 ${filepath} 将在 10 分钟后删除`)
-        setTimeout(() => Common.removeFile(filepath), 10 * 60 * 1000)
+        setTimeout(() => Common.removeFile(filepath, false, expectedIdentity), 10 * 60 * 1000)
       }
     }
   }
@@ -385,8 +447,8 @@ export const downloadVideo = async (
   // 调用方的时间戳只到毫秒，两条下载同一毫秒开始就撞名，后到的那条会被 download-pipeline 当成断点续传、接着别人的字节写；后缀插在扩展名前，调用方给的 .mp4 仍在末尾
   const tempName = parse(downloadOpt.title.timestampTitle || 'temp')
   // 下载文件。备用地址要一路带下去 —— 这里是绝大多数视频下载的入口，漏了它就等于只有 downloadMergedStream 那一条路享受到换地址重试
-  let res = await downloadFile(downloadOpt.video_url, {
-    title: Config.app.removeCache ? `${tempName.name}_${randomUUID()}${tempName.ext}` : processFilename(downloadOpt.title.originTitle || 'video', 50),
+  let res = await withVideoWait(() => downloadFile(downloadOpt.video_url, {
+    title: resolveEffectiveRemoveCache() ? `${tempName.name}_${randomUUID()}${tempName.ext}` : processFilename(downloadOpt.title.originTitle || 'video', 50),
     headers: downloadOpt.headers || baseHeaders,
     isLiveStream: downloadOpt.isLiveStream,
     liveStreamMaxSize: downloadOpt.liveStreamMaxSize,
@@ -395,7 +457,7 @@ export const downloadVideo = async (
     resource: downloadOpt.resource,
     probeCdn: downloadOpt.probeCdn,
     signal: downloadOpt.signal
-  })
+  }))
 
   res = { ...res, ...downloadOpt.title }
   res.totalBytes = Number((res.totalBytes / (1024 * 1024)).toFixed(2))

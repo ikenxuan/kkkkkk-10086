@@ -217,6 +217,17 @@ const processCommentImage = async (imageUrl: string | null | undefined): Promise
   }
 }
 
+const processCommentImages = async (images: RawDouyinComment['image_list']): Promise<string[]> => {
+  const processedImages: string[] = []
+  for (const image of images ?? []) {
+    const imageUrl = firstUrl(image.origin_url)
+    if (!imageUrl) continue
+    const processedImage = await processCommentImage(imageUrl)
+    if (processedImage) processedImages.push(processedImage)
+  }
+  return processedImages
+}
+
 /** 把 data URL 换成宿主收得下的 base64:// 直链，其余原样 */
 const toSendableImage = (url: string): string =>
   url.startsWith('data:image/jpeg;base64,')
@@ -258,16 +269,13 @@ const fetchReplyComments = async (
     const replySearchTokens = extractSearchTokens(reply.text_extra, reply.text)
     const replyRichText = await buildDouyinRichText(reply.text, emojiData, replyUserintextlongid, replySearchTokens)
 
-    const replyImageUrl = reply.image_list?.[0]?.origin_url?.url_list?.[0]
+    const replyImages = await processCommentImages(reply.image_list)
     const replyStickerUrl = reply.sticker?.animate_url?.url_list?.[0]
 
     let replyImageList: string[] | null = null
-    if (replyImageUrl) {
-      const processedReplyImage = await processCommentImage(replyImageUrl)
-      if (processedReplyImage) {
-        replyImageList = [processedReplyImage]
-        imageUrls.push(toSendableImage(processedReplyImage))
-      }
+    if (replyImages.length > 0) {
+      replyImageList = replyImages
+      imageUrls.push(...replyImages.map(toSendableImage))
     } else if (replyStickerUrl) {
       replyImageList = [replyStickerUrl]
       imageUrls.push(replyStickerUrl)
@@ -309,16 +317,15 @@ export async function douyinComments (
     const text = comment.text
     // `|| null` 不多余：下游按「有没有贴纸」分支，firstUrl 取不到给的是空串，会当成存在的值落进渲染数据
     const sticker = firstUrl(comment.sticker?.animate_url) || null
-    const imageurl = comment.image_list?.[0]?.origin_url?.url_list?.[0] ?? null
     const userintextlongid = extractMentionSecUids(comment.text_extra)
     const search_text = extractSearchText(comment.text_extra)
     const searchTokens = extractSearchTokens(comment.text_extra, text)
     const richText = await buildDouyinRichText(text, emojidata, userintextlongid, searchTokens)
 
-    const processedImageUrl = await processCommentImage(imageurl)
+    const processedImages = await processCommentImages(comment.image_list)
 
     // 收集评论图片与表情包，供「评论图片收集」合并转发
-    if (processedImageUrl) imageUrls.push(toSendableImage(processedImageUrl))
+    imageUrls.push(...processedImages.map(toSendableImage))
     if (sticker) imageUrls.push(sticker)
 
     const replyComments = await fetchReplyComments(comment.aweme_id, comment.cid, emojidata, imageUrls)
@@ -335,7 +342,7 @@ export async function douyinComments (
       ip_label: comment.ip_label ?? '未知',
       // 时间戳原样透传（秒）：在这里格式化成「3分钟前」，模板拿到字符串再走 fromUnixTime 只会得到 Invalid Date
       create_time: comment.create_time,
-      commentimage: processedImageUrl ?? undefined,
+      commentimage: processedImages.length > 0 ? processedImages : undefined,
       label_type: comment.label_type ?? -1,
       sticker: sticker ?? undefined,
       status_label: comment.label_list?.[0]?.text ?? undefined,

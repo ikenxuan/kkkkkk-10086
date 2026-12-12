@@ -1,4 +1,6 @@
-import { basename, dirname, normalize } from 'node:path'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, normalize } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { getBilibiliID } from '../../src/module/platform/bilibili/getid'
@@ -48,7 +50,16 @@ const doubles = vi.hoisted(() => ({
 const config = vi.hoisted(() => ({
   douyin: {} as { live?: { maxDuration?: number, quality?: string } },
   bilibili: {} as { live?: { maxDuration?: number, qn?: number } },
-  upload: {} as { usefilelimit?: boolean, filelimit?: number }
+  upload: {} as { usefilelimit?: boolean, filelimit?: number },
+  app: { removeCache: false }
+}))
+
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { BotName: 'TRSS-Yunzai' } }))
+vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({ resolveBotAdapter: () => 'ICQQ' }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: { registerVideoPreview: () => undefined, removeFile: doubles.removeFile }
 }))
 
 vi.mock('../../src/module/utils/index', async () => ({
@@ -145,6 +156,7 @@ beforeEach(() => {
   config.douyin = {}
   config.bilibili = {}
   config.upload = {}
+  config.app.removeCache = false
 
   doubles.getDouyinID.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', room_id: '26139686' }))
   doubles.getBilibiliID.mockResolvedValue(parseSucceeded({ type: 'live_room_detail', room_id: '1017' }))
@@ -166,6 +178,109 @@ beforeEach(() => {
   doubles.uploadFile.mockResolvedValue(true)
   doubles.mkdir.mockResolvedValue(true)
   doubles.removeFile.mockResolvedValue(true)
+})
+
+describe('录制等待处理预算', () => {
+  it.each(['douyin', 'bilibili'] as const)('%s 录制 pending 时处理预算到期并返回 ERR_REQUEST_TIMEOUT', async platform => {
+    const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    const entered = Promise.withResolvers<void>()
+    const event = createEvent()
+    doubles.recordLiveStream.mockImplementation(() => {
+      entered.resolve()
+      return pending.promise
+    })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    let work: Promise<boolean> | undefined
+    const execution = scheduler.submit(`q8-t7-record-${platform}`, () => {
+      work = recordLiveRoom(event, platform, platform === 'douyin' ? DOUYIN_URL : BILIBILI_URL)
+      return work
+    }, 'owner-1')
+    let settled = false
+    const observed = execution.finally(() => { settled = true }).catch(() => undefined)
+    try {
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(99)
+      expect(settled).toBe(false)
+      expect(doubles.uploadFile).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await expect(execution).rejects.toMatchObject({ code: 'ERR_REQUEST_TIMEOUT' })
+    } finally {
+      pending.resolve({ success: false })
+      await work
+      await observed
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('录制后实际发送责任', () => {
+  it.each(['douyin', 'bilibili'] as const)('%s 首条视频 reply pending 时只发送一次，结算后释放槽并清理', async platform => {
+    const { uploadFile } = await import('../../src/module/utils/host/upload')
+    const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
+    const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
+    const pending = Promise.withResolvers<{ message_id: number }>()
+    const entered = Promise.withResolvers<void>()
+    const event = createEvent()
+    let videos = 0
+    event.reply.mockImplementation((message: unknown) => {
+      if ((message as { type?: string }).type !== 'video') return Promise.resolve({ message_id: 1 })
+      videos++
+      entered.resolve()
+      return pending.promise
+    })
+    vi.stubGlobal('segment', { video: (file: string) => ({ type: 'video', file }) })
+    config.app.removeCache = true
+    doubles.uploadFile.mockImplementation(uploadFile)
+    const tempDir = mkdtempSync(join(tmpdir(), 'kkk-live-rec-'))
+    const tempFile = join(tempDir, 'rec.flv')
+    writeFileSync(tempFile, 'flv')
+    doubles.recordLiveStream.mockResolvedValue({
+      success: true,
+      filePath: tempFile,
+      durationMs: 300_000,
+      bytes: 41_943_040
+    })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const execution = scheduler.submit(`q8-v-record-${platform}`, () => recordLiveRoom(event, platform, platform === 'douyin' ? DOUYIN_URL : BILIBILI_URL), 'owner-1')
+    let settled = false
+    const observed = execution.finally(() => { settled = true }).catch(() => undefined)
+    const next = vi.fn()
+    let queued: Promise<unknown> | undefined
+    try {
+      await entered.promise
+      queued = scheduler.submit(`q8-v-record-${platform}-next`, next, 'owner-2')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(videos).toBe(1)
+      expect(settled).toBe(false)
+      expect(next).not.toHaveBeenCalled()
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 1, queued: 1 })
+      expect(doubles.removeFile).not.toHaveBeenCalled()
+      pending.resolve({ message_id: 1 })
+      await expect(execution).resolves.toBe(true)
+      await queued
+      expect(videos).toBe(1)
+      expect(next).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(600000)
+      expect(doubles.removeFile).toHaveBeenCalledExactlyOnceWith(tempFile, false, expect.objectContaining({
+        dev: expect.any(BigInt),
+        ino: expect.any(BigInt),
+        birthtimeNs: expect.any(BigInt),
+        ctimeNs: expect.any(BigInt),
+        mtimeNs: expect.any(BigInt),
+        size: expect.any(BigInt)
+      }))
+      expect(scheduler.getSnapshot()).toMatchObject({ running: 0, queued: 0 })
+    } finally {
+      pending.resolve({ message_id: 1 })
+      await observed
+      await queued
+      vi.useRealTimers()
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('recordLiveRoom getid 边界', () => {

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 
 import type { Linter } from 'eslint'
 import globalsPackage from 'globals'
@@ -30,6 +30,15 @@ const globals: Linter.Globals = {
 }
 
 const standardConfig = neostandard({ ts: true, globals, ignores })
+
+const REQUIRE_TYPE_MESSAGE = 'require() 的类型断言必须直接使用包的 typeof import() 或其索引派生，不要手写对象或使用本地类型别名。'
+
+const REQUIRE_ASSERTION_SELECTOR = 'TSAsExpression[expression.type="CallExpression"][expression.callee.type="Identifier"][expression.callee.name="require"]'
+
+const REQUIRE_TYPE_RESTRICTION = {
+  selector: `${REQUIRE_ASSERTION_SELECTOR} > .typeAnnotation:not(TSIndexedAccessType):not(TSTypeQuery[exprName.type="TSImportType"]):not(TSImportType[isTypeOf=true]), ${REQUIRE_ASSERTION_SELECTOR} > TSIndexedAccessType.typeAnnotation .objectType:not(TSIndexedAccessType):not(TSTypeQuery[exprName.type="TSImportType"]):not(TSImportType[isTypeOf=true]):not(TSIndexedAccessType.indexType *):not(:not(TSIndexedAccessType).objectType *)`,
+  message: REQUIRE_TYPE_MESSAGE
+}
 
 // 下面那个降级区块要的是 standard 规则集里「与 TS 无关的通用部分」。这里按 name 精确点名，
 // 不靠 files / ignores 的形状去猜。原来的判据是「files 里没有 .ts 就算通用区块」，
@@ -145,68 +154,11 @@ const DESCENDANT_IMPORT_MESSAGE = '跨目录导入不要使用 "./子目录/模�
 
 const DYNAMIC_IMPORT_MESSAGE = '动态 import() 不要写相对路径，一律用 "@/" 别名（不带扩展名）。tsc-alias 会把动态导入里的别名连相对路径带扩展名一起补好。'
 
-const STRIP_TYPES_MESSAGE = '该文件由 `node --experimental-strip-types` 运行，无法解析 tsconfig "paths"。请使用带 ".ts" 扩展名的显式相对导入。'
-
-/**
- * 这些文件由 `node --experimental-strip-types` 直接执行（package.json 里带这个开关的脚本，
- * 名单由下面的 assertStripTypesListIsCurrent 逐条核对，这里不再抄脚本名）。
- * Node 不解析 tsconfig 的 "paths"，所以它们必须保留带 ".ts" 扩展名的显式相对导入。
- *
- * 名单里既有脚本入口，也有它们导入的模块——被 strip-types 入口拖进来的文件同样跑在
- * 没有 "paths" 的 node 里，所以传染整条导入链。
- */
-const STRIP_TYPES_ENTRYPOINTS = [
-  'scripts/audit-runtime-deps.ts',
-  'scripts/gen-emoji-assets.ts',
-  'scripts/template-build.ts',
-  'scripts/react-template/registry-cli.ts',
-  'scripts/react-template/build-cleaner-cli.ts',
-  'scripts/react-template/cli-options.ts',
-  'scripts/react-template/build-cleaner.ts',
-  'scripts/react-template/registry-generator.ts',
-  'scripts/react-template/path-safety.ts'
-]
-
-/**
- * 校验上面那份手工名单没有和现实脱节，脱节就让 lint 直接崩。
- *
- * flat config 对「匹配不到任何文件的 files/ignores」一声不吭，所以名单漂移是静默失效，
- * 而且朝危险方向失效：新增的 strip-types 脚本落在名单外，就会被下面的别名规则要求改成
- * "@/"，改完 lint 过、tsc 过，运行时 ERR_MODULE_NOT_FOUND。
- *
- * 两道检查：
- * 1. 名单里的文件都还在（改名/删除会被抓到）；
- * 2. package.json 里每个 `--experimental-strip-types` 脚本的入口都在名单里
- *    （以脚本为唯一事实来源，新增入口漏登记会被抓到）。
- *
- * 检查不到的部分：入口 *传递导入* 的模块仍然靠手工维护，脚本里读不出来。
- */
-const assertStripTypesListIsCurrent = (entrypoints: string[]): void => {
-  const missing = entrypoints.filter(file => !existsSync(new URL(file, import.meta.url)))
-  if (missing.length > 0) {
-    throw new Error(
-      'eslint.config.ts: STRIP_TYPES_ENTRYPOINTS 里的文件不存在（改名或删除了？）：\n  ' +
-      missing.join('\n  ')
-    )
-  }
-
-  const scripts: Record<string, string> = JSON.parse(readFileSync(new URL('package.json', import.meta.url), 'utf8')).scripts ?? {}
-  const declared = new Set(entrypoints)
-  const unlisted = Object.entries(scripts)
-    .filter(([, command]) => command.includes('--experimental-strip-types'))
-    .flatMap(([name, command]) => (command.match(/[\w./-]+\.ts\b/g) ?? []).map(file => `${name} -> ${file}`))
-    .filter(entry => !declared.has(entry.split(' -> ')[1]))
-
-  if (unlisted.length > 0) {
-    throw new Error(
-      'eslint.config.ts: 这些脚本用 --experimental-strip-types 直接跑 .ts，但入口没登记进 STRIP_TYPES_ENTRYPOINTS。\n' +
-      '别名规则会误伤它们（lint 过、tsc 过，运行时 ERR_MODULE_NOT_FOUND）：\n  ' +
-      unlisted.join('\n  ')
-    )
-  }
+// Rust regex 不支持前瞻，两侧共用无前瞻补集，只放行 .mjs/.cjs/.json。
+const EXTENSION_IMPORT_PATTERN = {
+  regex: '^\\..*/[^/]*\\.([^mcj./][^./]*|[mc]([^j./][^./]*)?|[mc]j([^s./][^./]*)?|[mc]js[^./][^./]*|j([^s./][^./]*)?|js([^o./][^./]*)?|jso([^n./][^./]*)?|json[^./][^./]*)?$',
+  message: EXTENSION_MESSAGE
 }
-
-assertStripTypesListIsCurrent(STRIP_TYPES_ENTRYPOINTS)
 
 /**
  * flat config 对同名规则整条替换，平台专属区块必须完整带上通用护栏。
@@ -214,8 +166,7 @@ assertStripTypesListIsCurrent(STRIP_TYPES_ENTRYPOINTS)
  */
 const SRC_IMPORT_PATTERNS = [
   { regex: '(^|/)\\.\\.(/|$)', message: ALIAS_MESSAGE },
-  // 拦「末段带了扩展名」的相对导入（.js 也拦），只放行 .mjs/.cjs/.json；扩展名由 tsc-alias resolveFullPaths 补。
-  { regex: '^\\.(?!.*\\.(mjs|cjs|json)$).*/[^/]*\\.[^/]*$', message: EXTENSION_MESSAGE },
+  EXTENSION_IMPORT_PATTERN,
   { regex: '^\\./[^/]+/', message: DESCENDANT_IMPORT_MESSAGE }
 ]
 
@@ -223,9 +174,8 @@ const SRC_IMPORT_PATTERNS = [
  * no-restricted-imports 的 visitor 只有 Import/ExportNamed/ExportAllDeclaration，
  * 不访问 ImportExpression，动态 import() 得单独拦。同样要抽出来让 platform 区块带上。
  *
- * esquery 的属性正则里塞不进裸 '/'：它会先把 / 还原成真正的斜杠，把正则字面量
- * 提前截断（实测报 "Unterminated group"）。绕法是写成 \x2f——源码里没有真正的
- * 斜杠字符，逃过分词，new RegExp 又会把它解回 '/'（见下面 strip-types 那条）。
+ * esquery 的属性正则遇到裸 '/' 会提前截断；含路径分隔符的选择器用 \x2f，
+ * 见 PLATFORM_BARREL_SELECTOR_PATTERN。
  * 这里仍然选择「禁掉一切相对动态导入」而不是只拦含 .. 段的：一律走 "@/"，
  * tsc-alias 会把动态导入里的别名连相对路径带扩展名一起补好
  * （已在 lib/module/platform/douyin/parse/danmaku.js 里核对过）。
@@ -235,6 +185,22 @@ const RELATIVE_DYNAMIC_IMPORT_RESTRICTION = {
   selector: 'ImportExpression > Literal[value=/^[.]/]',
   message: DYNAMIC_IMPORT_MESSAGE
 }
+
+const NONEMPTY_TUPLE_RESTRICTION = {
+  selector: 'TSTupleType > TSRestType',
+  message: '不要用非空元组声明掩盖下标越界风险，请使用普通数组类型。'
+}
+
+const HOST_GLOBAL_RESTRICTIONS = [
+  {
+    selector: 'TSModuleDeclaration[kind="global"]',
+    message: '全局类型增补只放在 src/types/trss-yunzai.d.ts，不要在其他文件声明全局类型。'
+  },
+  {
+    selector: 'VariableDeclaration[declare=true][kind=/^(const|var)$/] > VariableDeclarator[id.name=/^(logger|Bot)$/]',
+    message: 'logger / Bot 的类型来自 @types/trss-yunzai；缺少字段请在 src/types/trss-yunzai.d.ts 增补，不要自造声明。'
+  }
+]
 
 const PLATFORM_BARREL_MESSAGE = 'src/module/platform/** 内部不许引任何平台的 barrel（"@/module/platform/<平台>/index"），自引和跨平台都算。请直接引具体模块。自引会在 lib/ 里绕成环，而且那几个 barrel 被大量单测按字面量整体替身掉：真实现从 barrel 进来的那条路在测试里是死的，替身漏导出一个符号就静默变成 undefined。'
 
@@ -304,7 +270,7 @@ const platformLayerPattern = (layers: string[]): string => `^@/module/platform/[
  * @param platform 当前源平台
  * @param layers 当前层禁止导入的层
  * @param isRoot 是否为排除 index.ts 的根模块
- * @returns 静态与动态导入的完整规则
+ * @returns 导入与语法的完整规则
  */
 const platformImportRules = (platform: string, layers: string[] = [], isRoot = false): Linter.RulesRecord => {
   const platformPatterns = [
@@ -320,7 +286,10 @@ const platformImportRules = (platform: string, layers: string[] = [], isRoot = f
   return {
     'no-restricted-imports': ['error', { patterns: [...SRC_IMPORT_PATTERNS, ...platformPatterns] }],
     'no-restricted-syntax': ['error',
+      REQUIRE_TYPE_RESTRICTION,
       RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+      NONEMPTY_TUPLE_RESTRICTION,
+      ...HOST_GLOBAL_RESTRICTIONS,
       ...platformPatterns.map(({ regex, message }) => ({
         selector: `ImportExpression > Literal[value=/${regex.replaceAll('/', '\\x2f')}/]`,
         message
@@ -331,9 +300,28 @@ const platformImportRules = (platform: string, layers: string[] = [], isRoot = f
 
 // 不接入 eslint-plugin-oxlint：它的 all/style 预设会关掉 no-new-func，那条正是证明降级区块生效的 warning。
 const config: Linter.Config[] = [
-  ...neostandard({ ts: true, globals, ignores }),
+  ...standardConfig,
+  ...standardConfig
+    .filter(entry => entry.files?.includes('**/*.ts'))
+    .map(entry => ({ ...entry, name: `${entry.name}/mts`, files: ['**/*.mts'] })),
   {
-    files: ['**/*.{js,mjs,cjs,ts}'],
+    linterOptions: {
+      reportUnusedDisableDirectives: 'error'
+    }
+  },
+  {
+    files: ['**/*.ts', '**/*.tsx', '**/*.mts'],
+    rules: {
+      '@typescript-eslint/ban-ts-comment': ['error', {
+        'ts-expect-error': 'allow-with-description',
+        'ts-ignore': true,
+        'ts-nocheck': true,
+        'ts-check': false
+      }]
+    }
+  },
+  {
+    files: ['**/*.{js,mjs,cjs,ts,mts}'],
     rules: {
       camelcase: 'off',
       eqeqeq: 'off',
@@ -367,18 +355,23 @@ const config: Linter.Config[] = [
     // 注意：若以后引入 eslint-plugin-import-x / perfectionist 或打开 n/no-missing-import，
     // 需要额外给它们配置能解析 "@/" 的 resolver（eslint-import-resolver-typescript）。
     files: ['src/**/*.{ts,tsx}'],
-    ignores: STRIP_TYPES_ENTRYPOINTS,
     rules: {
       // 用 regex 而不是 group。group 走的是 gitignore 风格的字面量匹配，'../*' / '../**'
       // 只认「以 ../ 开头」的字符串，于是 './../x.js'、'..'、'../' 全都从旁边溜过去——
       // 而 './../x.js' 归一化之后和 '../x.js' 完全等价，是一条能正常工作的绕过写法。
       'no-restricted-imports': ['error', { patterns: SRC_IMPORT_PATTERNS }],
-      'no-restricted-syntax': ['error', RELATIVE_DYNAMIC_IMPORT_RESTRICTION]
+      'no-restricted-syntax': ['error', REQUIRE_TYPE_RESTRICTION, RELATIVE_DYNAMIC_IMPORT_RESTRICTION, NONEMPTY_TUPLE_RESTRICTION, ...HOST_GLOBAL_RESTRICTIONS]
+    }
+  },
+  {
+    files: ['src/types/trss-yunzai.d.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', REQUIRE_TYPE_RESTRICTION, RELATIVE_DYNAMIC_IMPORT_RESTRICTION, NONEMPTY_TUPLE_RESTRICTION]
     }
   },
   // 通用 platform 与三层规则继续覆盖名单外目录；后面的四平台区块必须带齐这些规则。
   {
-    files: ['src/module/platform/**/*.ts'],
+    files: ['src/module/platform/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': ['error', {
         patterns: [
@@ -387,7 +380,10 @@ const config: Linter.Config[] = [
         ]
       }],
       'no-restricted-syntax': ['error',
+        REQUIRE_TYPE_RESTRICTION,
         RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        NONEMPTY_TUPLE_RESTRICTION,
+        ...HOST_GLOBAL_RESTRICTIONS,
         // 动态导入是绕开 barrel 禁令最顺手的写法（「反正 import() 不成环」），所以同款规则要配一条。
         {
           selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
@@ -397,7 +393,7 @@ const config: Linter.Config[] = [
     }
   },
   {
-    files: ['src/module/platform/*/parse/**/*.ts'],
+    files: ['src/module/platform/*/parse/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': ['error', {
         patterns: [
@@ -407,7 +403,10 @@ const config: Linter.Config[] = [
         ]
       }],
       'no-restricted-syntax': ['error',
+        REQUIRE_TYPE_RESTRICTION,
         RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        NONEMPTY_TUPLE_RESTRICTION,
+        ...HOST_GLOBAL_RESTRICTIONS,
         {
           selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
           message: PLATFORM_BARREL_MESSAGE
@@ -420,7 +419,7 @@ const config: Linter.Config[] = [
     }
   },
   {
-    files: ['src/module/platform/*/push/**/*.ts'],
+    files: ['src/module/platform/*/push/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': ['error', {
         patterns: [
@@ -430,7 +429,10 @@ const config: Linter.Config[] = [
         ]
       }],
       'no-restricted-syntax': ['error',
+        REQUIRE_TYPE_RESTRICTION,
         RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        NONEMPTY_TUPLE_RESTRICTION,
+        ...HOST_GLOBAL_RESTRICTIONS,
         {
           selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
           message: PLATFORM_BARREL_MESSAGE
@@ -443,7 +445,7 @@ const config: Linter.Config[] = [
     }
   },
   {
-    files: ['src/module/platform/*/shared/**/*.ts'],
+    files: ['src/module/platform/*/shared/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': ['error', {
         patterns: [
@@ -453,7 +455,10 @@ const config: Linter.Config[] = [
         ]
       }],
       'no-restricted-syntax': ['error',
+        REQUIRE_TYPE_RESTRICTION,
         RELATIVE_DYNAMIC_IMPORT_RESTRICTION,
+        NONEMPTY_TUPLE_RESTRICTION,
+        ...HOST_GLOBAL_RESTRICTIONS,
         {
           selector: `ImportExpression > Literal[value=/${PLATFORM_BARREL_SELECTOR_PATTERN}/]`,
           message: PLATFORM_BARREL_MESSAGE
@@ -471,47 +476,34 @@ const config: Linter.Config[] = [
       rules: platformImportRules(platform)
     },
     {
-      files: [`src/module/platform/${platform}/*.ts`],
+      files: [`src/module/platform/${platform}/*.{ts,tsx}`],
       ignores: [`src/module/platform/${platform}/index.ts`],
       rules: platformImportRules(platform, [], true)
     },
     {
-      files: [`src/module/platform/${platform}/parse/**/*.ts`],
+      files: [`src/module/platform/${platform}/parse/**/*.{ts,tsx}`],
       rules: platformImportRules(platform, ['push'])
     },
     {
-      files: [`src/module/platform/${platform}/push/**/*.ts`],
+      files: [`src/module/platform/${platform}/push/**/*.{ts,tsx}`],
       rules: platformImportRules(platform, ['parse'])
     },
     {
-      files: [`src/module/platform/${platform}/shared/**/*.ts`],
+      files: [`src/module/platform/${platform}/shared/**/*.{ts,tsx}`],
       rules: platformImportRules(platform, ['parse', 'push'])
     }
   ]),
   {
-    files: STRIP_TYPES_ENTRYPOINTS,
+    files: ['scripts/**/*.ts'],
+    ignores: ['scripts/oxlint-plugin.ts'],
     rules: {
       'no-restricted-imports': ['error', {
         patterns: [
-          { group: ['@/**', '~/**'], message: STRIP_TYPES_MESSAGE },
-          // 上面那条只禁掉别名，并不保证换回来的相对导入带对扩展名。
-          // './x' 和 './x.js' 在 moduleResolution: "Bundler" 下都能过 tsc（后者甚至会
-          // 解析到磁盘上的 x.ts），但 node 直接跑这些文件时两种都是 ERR_MODULE_NOT_FOUND。
-          // 所以把提示里承诺的 ".ts" 真正管起来，别让消息描述一条并不存在的规则。
-          { regex: '^\\.(?!.*\\.m?tsx?$)', message: STRIP_TYPES_MESSAGE }
+          EXTENSION_IMPORT_PATTERN,
+          { group: ['@/**'], message: EXTENSION_MESSAGE }
         ]
       }],
-      // 上面那条 no-restricted-imports 不访问 ImportExpression，所以动态 import('@/x')
-      // 会从两条规则之间穿过去：主区块的 no-restricted-syntax 被 files/ignores 排除在
-      // 这些文件之外，这里又没有同名规则接手（flat config 是整条替换而不是合并）。
-      // 结果就是这份名单存在的意义所在的那个故障——lint 过、tsc 过、node 跑时
-      // ERR_MODULE_NOT_FOUND——在动态导入这条路径上完全没人看着。
-      // \x2f 是「以 @/ 开头」的唯一写法：裸 '/' 会截断 esquery 的正则字面量，
-      // 而只匹配 '^@' 会把 @ikenxuan/amagi 这类正常 scoped 包一起误伤。
-      'no-restricted-syntax': ['error', {
-        selector: 'ImportExpression > Literal[value=/^@\\x2f/]',
-        message: STRIP_TYPES_MESSAGE
-      }]
+      'no-restricted-syntax': ['error', RELATIVE_DYNAMIC_IMPORT_RESTRICTION]
     }
   }
 ]

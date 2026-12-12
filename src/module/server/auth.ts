@@ -18,7 +18,7 @@ import { sendUnauthorized } from './response'
  * `Config.modify` 拒写时用的进程内密钥。
  *
  * 用户 yaml 解析不动时写回必然失败，每次都现生成一把新的等于让刚发出去的二维码立刻失效；
- * 每一代热重载都从空串重来，同一代内不变；写回成功时密钥在 app.yaml 里，用不到这把。
+ * 每一代热重载都从空串重来；写回成功或选用有效配置时清空，避免配置清空后旧密钥复活。
  */
 let fallbackKey = ''
 
@@ -38,32 +38,37 @@ const isSameKey = (provided: string, expected: string): boolean =>
   )
 
 /**
- * 当前生效的密钥，不产生副作用。
- * @returns 配置里的值，写回失败时是进程内那把临时密钥；都没有时为空串
+ * 选用有效配置时清空旧临时值，不生成密钥、不写盘。
+ * @returns 配置里的值，否则为尚未退出的临时密钥；都没有时为空串
  */
 export const resolveAPIServerAuthKey = (): string => {
   const configured = Config.app.APIServerAuthKey
-  if (typeof configured === 'string' && configured.trim()) return configured.trim()
+  if (typeof configured === 'string' && configured.trim()) {
+    fallbackKey = ''
+    return configured.trim()
+  }
   return fallbackKey
 }
 
 /**
  * 拿到一把可用的密钥，空值时生成并写回配置。
  *
- * 写回失败也照样返回生成的那把：密钥只在内存里，进程活着就还能用，比直接放行好。
+ * 写回失败时保留临时密钥供同代复用；写回成功后只依赖配置，不留旧值兜底。
  * @returns 当前生效的 API 服务密钥
  */
 export const ensureAPIServerAuthKey = (): string => {
   const current = resolveAPIServerAuthKey()
   if (current) return current
 
-  fallbackKey = generateAuthKey()
-  if (Config.modify('app', 'APIServerAuthKey', fallbackKey)) {
+  const generated = generateAuthKey()
+  fallbackKey = generated
+  if (Config.modify('app', 'APIServerAuthKey', generated)) {
+    fallbackKey = ''
     kkkLogger.mark('[API 服务] 已生成鉴权密钥并写入 config/config/app.yaml')
   } else {
     kkkLogger.warn('[API 服务] 鉴权密钥写回 app.yaml 失败，本次运行使用临时密钥，重启后会变化')
   }
-  return fallbackKey
+  return generated
 }
 
 /**

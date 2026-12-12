@@ -1,5 +1,6 @@
 /* eslint-disable indent */
-import { Base, Render, Config, Networks, mergeFile, Common, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent } from '@/module/utils/index'
+import { Base, Render, Config, Networks, mergeFile, Common, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent, withVideoWait, getVideoBudgetRemainingMs } from '@/module/utils/index'
+import { resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { burnDanmaku } from '@/module/platform/common/danmaku'
 import {
@@ -24,7 +25,8 @@ import { parseDynamicInfo } from './dynamic-parse'
 import { parseLiveRoomDetail } from './live-parse'
 import { hasBilibiliContent } from './content-guard'
 import { bilibiliCommentLimit } from '@/module/platform/common/comment-limit'
-import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks } from '@/module/utils/parse/media-tasks'
+import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks, type StagedMediaTask } from '@/module/utils/parse/media-tasks'
+import type { ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import { isSoftFailure, softFetch, SOFT_ERROR_CODES } from '@/module/utils/amagi/soft-error'
 import { fromSeconds, reportMedia } from '@/module/utils/statistics/media-metrics'
@@ -106,7 +108,7 @@ export class Bilibili extends Base {
    * @param iddata - getid 提取的资源 ID 数据
    * @returns 实际发出内容时 succeeded（番剧首解析的 value 是选集会话，交给 tools.ts 登记）；链接认得出来但没产出内容时 unresolved，由 runCoordinatedParse 翻成表情
    */
-  async parse (iddata: BilibiliIdData): Promise<ParseAttempt<EpisodeSession | void>> {
+  async parse (iddata: BilibiliIdData, context?: ParseExecutionContext): Promise<ParseAttempt<EpisodeSession | void>> {
     let sentContent = false
     let businessBranchStarted = false
     const originalReply = this.e.reply
@@ -119,25 +121,27 @@ export class Bilibili extends Base {
     }) as BilibiliEvent['reply']
 
     try {
+      context?.signal.throwIfAborted()
       if (this.Type === 'undefined') return parseUnresolved('无法识别的B站链接，getid 判为 type: undefined（原始链接见 [B站链接] 那条 warn）')
       !iddata?.Episode && (Config.app.parseTip || hasBilibiliContent('tip')) && await this.e.reply('检测到B站链接，开始解析')
+      context?.signal.throwIfAborted()
       businessBranchStarted = true
       switch (this.Type) {
         case 'one_video': {
-          const { outcome, sent } = await this.parseOneVideo(iddata)
+          const { outcome, sent } = await this.parseOneVideo(iddata, callReply, context)
           if (sent) sentContent = true
           if (outcome) return outcome
           break
         }
         case 'bangumi_video_info': {
-          const { outcome, sent, session } = await this.parseBangumiVideo(iddata, callReply)
+          const { outcome, sent, session } = await this.parseBangumiVideo(iddata, callReply, context)
           if (sent) sentContent = true
           if (outcome) return outcome
           if (session) return parseSucceeded(session)
           break
         }
         case 'dynamic_info': {
-          const outcome = await parseDynamicInfo(this, iddata)
+          const outcome = await parseDynamicInfo(this, iddata, callReply, context)
           if (outcome) return outcome
           break
         }
@@ -164,13 +168,14 @@ export class Bilibili extends Base {
   /**
    * `one_video` 分支：视频信息、视频本体、评论图三路并发。
    *
-   * 普通 reply 不用记账：`parse()` 给 `this.e.reply` 包了一层记账壳，这里拿到的是同一个 `this.e`，发成功自动置位；
-   * 只有群文件路径不经 `this.e.reply`，才靠返回值把手动置位带回调用点。
+   * 海报绕过自动记账壳，只有有效期内的回执才计成功；视频与评论沿用原发送路径。
    *
    * @param iddata - getid 提取的资源 ID 数据
-   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示群文件路径发出去了
+   * @param callReply - `parse()` 包装前的原始 reply
+   * @param context - 本次解析的取消信号与期限登记
+   * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示海报或视频确实发出去了
    */
-  private async parseOneVideo (iddata: BilibiliIdData): Promise<{ outcome?: ParseAttempt, sent: boolean }> {
+  private async parseOneVideo (iddata: BilibiliIdData, callReply: BilibiliEvent['reply'], context?: ParseExecutionContext): Promise<{ outcome?: ParseAttempt, sent: boolean }> {
     let sentContent = false
     // getid 的匹配函数比提取正则宽松，能判成 one_video 却提不出 BV 号
     if (!iddata.bvid) {
@@ -179,11 +184,14 @@ export class Bilibili extends Base {
     }
     // Amagi 以方法名分派固定响应；第三方边界在各调用点收窄到本文件读取的字段。
     const infoData = await this.amagi.bilibili.fetchVideoInfo({ bvid: iddata.bvid }, buildAmagiRequestConfig()) as VideoInfoResponse
+    context?.signal.throwIfAborted()
     const playUrlData = await this.amagi.bilibili.fetchVideoStreamUrl({
       avid: infoData.data.data.aid,
       cid: resolveVideoPage(infoData.data.data, iddata.p).cid
     }, buildAmagiRequestConfig())
+    context?.signal.throwIfAborted()
     this.islogin = (await checkCk()).Status === 'isLogin'
+    context?.signal.throwIfAborted()
 
     const { owner, pic, title, stat, desc } = infoData.data.data
     const { name } = owner
@@ -209,6 +217,7 @@ export class Bilibili extends Base {
             bvid: infoData.data.data.bvid,
             qn: Config.bilibili.videoQuality
           }, simplify, audioUrl)
+          context?.signal.throwIfAborted()
           playUrlPayload.dash.video = correctList.videoList
           playUrlPayload.accept_description = correctList.accept_description
           videoSize = await getvideosize(pickBilibiliStreamUrl(correctList.videoList[0]), audioUrl, infoData.data.data.bvid)
@@ -219,89 +228,107 @@ export class Bilibili extends Base {
       return preparePlaybackPromise
     }
 
-    const sendVideoInfo = hasBilibiliContent('info', 'info') && (Config.bilibili?.displayContent || []).length > 0
-      ? async (): Promise<void> => {
-        if (Config.bilibili.videoInfoMode === 'image') {
-          const userProfileData = await this.amagi.bilibili.fetchUserCard({ host_mid: Number(owner.mid) }, buildAmagiRequestConfig()) as UserProfileResponse
-          let hotDanmaku: ReturnType<typeof getHotBilibiliDanmaku> = []
-          if (Config.bilibili.showDanmakuInVideoInfo) {
-            const { cid: danmakuCid, duration: danmakuDuration } = resolveVideoPage(infoData.data.data, iddata.p)
-            hotDanmaku = getHotBilibiliDanmaku(await this.fetchVideoDanmakuList(danmakuCid, danmakuDuration), 20)
-          }
+    const sendVideoInfo: StagedMediaTask | undefined = hasBilibiliContent('info', 'info') && (Config.bilibili?.displayContent || []).length > 0
+      ? {
+          prepareTimeoutMs: 60_000,
+          prepare: async signal => {
+            let message: Parameters<BilibiliEvent['reply']>[0] | undefined
+            if (Config.bilibili.videoInfoMode === 'image') {
+              const userProfileData = await this.amagi.bilibili.fetchUserCard({ host_mid: Number(owner.mid) }, buildAmagiRequestConfig()) as UserProfileResponse
+              signal.throwIfAborted()
+              let hotDanmaku: ReturnType<typeof getHotBilibiliDanmaku> = []
+              if (Config.bilibili.showDanmakuInVideoInfo) {
+                const { cid: danmakuCid, duration: danmakuDuration } = resolveVideoPage(infoData.data.data, iddata.p)
+                hotDanmaku = getHotBilibiliDanmaku(await this.fetchVideoDanmakuList(danmakuCid, danmakuDuration), 20)
+                signal.throwIfAborted()
+              }
 
-          await this.e.reply(await Render('bilibili/videoInfo', {
-            share_url: 'https://b23.tv/' + infoData.data.data.bvid,
-            title,
-            // 模板对 desc 做 document.nodes.map()，必须是富文本
-            desc: formatBilibiliVideoDescRichText(infoData.data.data.desc_v2, desc),
-            stat: {
-              ...stat,
-              // 契约要 13 个必填，模板只读 7 个；缺的补同响应里的真实值或 0
-              aid: stat.aid ?? infoData.data.data.aid,
-              now_rank: stat.now_rank ?? 0,
-              his_rank: stat.his_rank ?? 0,
-              dislike: stat.dislike ?? 0,
-              evaluation: stat.evaluation ?? '',
-              vt: stat.vt ?? 0
-            },
-            bvid: infoData.data.data.bvid,
-            // 契约要秒级时间戳，传日期字符串会让 date-fns 抛 RangeError
-            ctime: infoData.data.data.ctime,
-            pic,
-            hotDanmaku,
-            owner: {
-              ...owner,
-              // 契约要 number，本地 VideoOwner.mid 是 number | string
-              mid: Number(owner.mid),
-              frame: userProfileData.data.data.card.pendant?.image || '',
-              name: userProfileData.data.data.card.name || owner.name,
-              face: userProfileData.data.data.card.face || owner.face
+              message = await Render('bilibili/videoInfo', {
+                share_url: 'https://b23.tv/' + infoData.data.data.bvid,
+                title,
+                // 模板对 desc 做 document.nodes.map()，必须是富文本
+                desc: formatBilibiliVideoDescRichText(infoData.data.data.desc_v2, desc),
+                stat: {
+                  ...stat,
+                  // 契约要 13 个必填，模板只读 7 个；缺的补同响应里的真实值或 0
+                  aid: stat.aid ?? infoData.data.data.aid,
+                  now_rank: stat.now_rank ?? 0,
+                  his_rank: stat.his_rank ?? 0,
+                  dislike: stat.dislike ?? 0,
+                  evaluation: stat.evaluation ?? '',
+                  vt: stat.vt ?? 0
+                },
+                bvid: infoData.data.data.bvid,
+                // 契约要秒级时间戳，传日期字符串会让 date-fns 抛 RangeError
+                ctime: infoData.data.data.ctime,
+                pic,
+                hotDanmaku,
+                owner: {
+                  ...owner,
+                  // 契约要 number，本地 VideoOwner.mid 是 number | string
+                  mid: Number(owner.mid),
+                  frame: userProfileData.data.data.card.pendant?.image || '',
+                  name: userProfileData.data.data.card.name || owner.name,
+                  face: userProfileData.data.data.card.face || owner.face
+                }
+              })
+            } else {
+              const processedCover = await processImageUrl(pic, title || 'B站视频封面', 0, this.mediaHeaders, { signal })
+              signal.throwIfAborted()
+              const contentMap = {
+                cover: await segment.image(processedCover),
+                title: `\n📺 标题: ${title}\n`,
+                author: `\n👤 作者: ${name}\n`,
+                stats: formatVideoStats(view, danmaku, like, coin, share, favorite),
+                desc: `\n\n📝 简介: ${desc}`
+              }
+              signal.throwIfAborted()
+              const replyContent: unknown[] = []
+              const fixedOrder: Array<keyof typeof contentMap> = ['cover', 'title', 'author', 'stats', 'desc']
+
+              fixedOrder.forEach(item => {
+                if ((Config.bilibili?.displayContent || []).includes(item) && contentMap[item]) {
+                  replyContent.push(contentMap[item])
+                }
+              })
+
+              if (replyContent.length > 0) {
+                message = this.mkMsg(replyContent, [
+                  {
+                    text: '视频链接',
+                    link: 'https://b23.tv/' + infoData.data.data.bvid
+                  }
+                ])
+              }
             }
-          }))
-          return
-        }
-
-        const processedCover = await processImageUrl(pic, title || 'B站视频封面', 0, this.mediaHeaders)
-        const contentMap = {
-          cover: await segment.image(processedCover),
-          title: `\n📺 标题: ${title}\n`,
-          author: `\n👤 作者: ${name}\n`,
-          stats: formatVideoStats(view, danmaku, like, coin, share, favorite),
-          desc: `\n\n📝 简介: ${desc}`
-        }
-        const replyContent: unknown[] = []
-        const fixedOrder: Array<keyof typeof contentMap> = ['cover', 'title', 'author', 'stats', 'desc']
-
-        fixedOrder.forEach(item => {
-          if ((Config.bilibili?.displayContent || []).includes(item) && contentMap[item]) {
-            replyContent.push(contentMap[item])
-          }
-        })
-
-        if (replyContent.length > 0) {
-          await this.e.reply(this.mkMsg(replyContent, [
-            {
-              text: '视频链接',
-              link: 'https://b23.tv/' + infoData.data.data.bvid
+            signal.throwIfAborted()
+            return {
+              send: async (sendSignal, deadlineAt) => {
+                if (message === undefined || sendSignal.aborted || Date.now() >= deadlineAt) return
+                const receipt = await callReply(message)
+                if (sendSignal.aborted || Date.now() >= deadlineAt) return
+                if (wasMessageSent(receipt)) sentContent = true
+              }
             }
-          ]))
+          }
         }
-      }
       : undefined
 
     const sendVideo = hasBilibiliContent('video', 'video')
       ? async (signal: AbortSignal): Promise<void> => {
-        // 从支线开头算：取弹幕、下载与烧录共用守卫的同一份 180 秒
+        // 独立调用没有视频预算上下文时，仍保留原来的处理截止。
         const burnDeadlineMs = Date.now() + PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS - BURN_UPLOAD_RESERVE_MS
         await preparePlayback()
+        signal.throwIfAborted()
         let danmakuList: BilibiliDanmakuItem[] = []
         if (this.forceBurnDanmaku || Config.bilibili.burnDanmaku) {
           const { cid, duration } = resolveVideoPage(infoData.data.data, iddata.p)
           danmakuList = await this.fetchVideoDanmakuList(cid, duration)
+          signal.throwIfAborted()
         }
 
         if (Config.upload.usefilelimit && Number(videoSize) > Number(Config.upload.filelimit)) {
-          await this.e.reply(`设定的最大上传大小为 ${Config.upload.filelimit}MB\n当前解析到的视频大小为 ${Number(videoSize)}MB\n` + '视频太大了，还是去B站看吧~', { reply: true })
+          await this.e.reply(`设定的最大上传大小为 ${Config.upload.filelimit}MB\n当前解析到的视频大小为 ${Number(videoSize)}MB\n` + '视频太大了，还是去B站看吧~', true)
           return
         }
         // 度量在体积检查之后、发送之前：超限已 return 不计。duration 单位秒，videoSize 是「视频 + 音频」的 MB 字符串，换回字节
@@ -327,8 +354,9 @@ export class Bilibili extends Base {
     const commentLimit = bilibiliCommentLimit()
     /** 评论图自己取数、渲染、发送，与上面两条分支并发；preparePlayback 记忆化，三处 await 只取一次 */
     const sendComment = hasBilibiliContent('comment', 'comment') && commentLimit > 0
-      ? async (): Promise<void> => {
+      ? async (signal: AbortSignal): Promise<void> => {
         await preparePlayback()
+        signal.throwIfAborted()
         // isSoftFailure 只认返回值，裸 fetcher 遇到失败信封会抛
         const commentsData = await softFetch(
           async () => await this.amagi.bilibili.fetchComments({
@@ -339,6 +367,7 @@ export class Bilibili extends Base {
           }, buildAmagiRequestConfig('')),
           SOFT_ERROR_CODES.bilibili
         ) as CommentsResponse
+        signal.throwIfAborted()
         // UP 主关评论区是正常拒绝：明确告知一句，不出空评论卡
         if (isSoftFailure(commentsData, SOFT_ERROR_CODES.bilibili)) {
           await this.e.reply('UP主已关闭评论区，无法获取评论')
@@ -358,6 +387,7 @@ export class Bilibili extends Base {
           shareurl: 'https://b23.tv/' + infoData.data.data.bvid,
           AuthorAvatar: owner.face
         })
+        signal.throwIfAborted()
         await this.e.reply(this.mkMsg(commentImage, [
           {
             text: '视频链接',
@@ -372,6 +402,7 @@ export class Bilibili extends Base {
       video: sendVideo,
       comment: sendComment
     }, {
+      context,
       // 只放宽视频支线：海报与评论卡就是取数加一次渲染，跟着放宽只会让卡死的渲染多挂两分钟
       taskTimeoutMs: { video: PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS },
       onTaskFailure: ({ task, error }) => {
@@ -389,13 +420,17 @@ export class Bilibili extends Base {
    *
    * @param iddata - getid 提取的资源 ID 数据
    * @param callReply - `parse()` 包装前的原始 reply；进度提示走它，刻意不计入 sentContent
+   * @param context - 本次解析的取消信号，选择会话不保存它
    * @returns `outcome` 有值时调用点直接 return 它，`undefined` 时调用点继续走 `sentContent` 收口；`sent` 为真表示视频或海报确实发出去了；`session` 是首解析建的选集会话，海报发送失败也照样带回
    */
-  private async parseBangumiVideo (iddata: BilibiliIdData, callReply: BilibiliEvent['reply']): Promise<{ outcome?: ParseAttempt, sent: boolean, session?: EpisodeSession }> {
+  private async parseBangumiVideo (iddata: BilibiliIdData, callReply: BilibiliEvent['reply'], context?: ParseExecutionContext): Promise<{ outcome?: ParseAttempt, sent: boolean, session?: EpisodeSession }> {
     let sentContent = false
     const videoInfo = await this.amagi.bilibili.fetchBangumiInfo({ [iddata.isEpid ? 'ep_id' : 'season_id']: iddata.realid }, buildAmagiRequestConfig()) as BangumiInfoResponse
+    context?.signal.throwIfAborted()
     this.islogin = (await checkCk()).Status === 'isLogin'
+    context?.signal.throwIfAborted()
     this.isVIP = (await checkCk()).isVIP
+    context?.signal.throwIfAborted()
 
     if (!videoInfo.data) {
       kkkLogger.warn(videoInfo.message, `错误码: ${videoInfo.code}`)
@@ -427,7 +462,10 @@ export class Bilibili extends Base {
         compose: (poster, page, s) => this.mkMsg([...poster, buildEpisodeSelectionText(s, page)], mode === 'button' ? buildEpisodeKeyboardRows(s, page) : [])
       })
       const sentAt = Date.now()
-      const res = await this.e.reply(await session.buildReply(initialPage))
+      const message = await session.buildReply(initialPage)
+      context?.signal.throwIfAborted()
+      const res = await this.e.reply(message)
+      context?.signal.throwIfAborted()
       session.recordMessage(getSentMessageIds(res), sentAt)
       // 发送失败也保留会话（照上游）：用户随后发「第3集」仍能选上
       return { sent: wasMessageSent(res), session }
@@ -445,11 +483,14 @@ export class Bilibili extends Base {
       ep_id: info.ep_id.toString() || ''
     })
     const Params = await genParams(bangumidataBASEURL)
+    context?.signal.throwIfAborted()
     if (!this.islogin) await this.e.reply('B站ck未配置或已失效，无法获取视频流，可尝试【#B站登录】以配置新ck')
+    context?.signal.throwIfAborted()
     const playUrlData = await new Networks({
       url: bangumidataBASEURL + Params,
       headers: this.headers
     }).getData() as BangumiPlayResponse
+    context?.signal.throwIfAborted()
     if (info.badge === '会员' && !this.isVIP) {
       kkkLogger.warn('该CK不是大会员，无法获取视频流')
       // 集号已认出、缺的是账号权限，表情传达不了「为什么」，所以这里额外回一句
@@ -464,10 +505,13 @@ export class Bilibili extends Base {
         bvid: videoInfo.data.result.season_id.toString(),
         qn: Config.bilibili.videoQuality
       }, simplify, pickBilibiliStreamUrl(at(playUrlData.result.dash.audio)))
+      context?.signal.throwIfAborted()
       playUrlData.result.dash.video = correctList.videoList
       playUrlData.result.cept_description = correctList.accept_description
     }
-    if (await this.getvideo({ infoData: videoInfo.data, playUrlData })) sentContent = true
+    const sent = await this.getvideo({ infoData: videoInfo.data, playUrlData }, context?.signal)
+    context?.signal.throwIfAborted()
+    if (sent) sentContent = true
     return { sent: sentContent }
   }
 
@@ -544,7 +588,7 @@ export class Bilibili extends Base {
     const resourceBase = resourceKey ?? ''
     // 音频流也测速：它曾被单独掐到 0.07MB/s（视频流同时还有 10MB/s），而两条流是并发下的，跳过测速并不能蹭到视频那次的缓存
     const probeCdn = Config.bilibili.bilibiliCdnProbe === true
-    const [bmp4, bmp3] = await Promise.all([
+    const [bmp4, bmp3] = await withVideoWait(() => Promise.all([
       downloadFile(videoUrl, {
         title: `Bil_V_${suffix}.mp4`,
         headers: streamHeaders,
@@ -561,7 +605,7 @@ export class Bilibili extends Base {
         probeCdn,
         signal
       })
-    ])
+    ]))
 
     const videoFilePath = bmp4.filepath
     const audioFilePath = bmp3.filepath
@@ -594,11 +638,12 @@ export class Bilibili extends Base {
         let sourcePath = resultPath
         if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
           const burnPath = join(Common.tempDri.video, `Bil_Danmaku_${Date.now()}_${randomUUID()}.mp4`)
+          const remainingMs = getVideoBudgetRemainingMs()
           const ok = await burnDanmaku('bilibili', resultPath, danmakuList, burnPath, {
             danmakuArea: Config.bilibili.danmakuArea,
             danmakuFontSize: Config.bilibili.danmakuFontSize,
             danmakuOpacity: Config.bilibili.danmakuOpacity,
-            deadlineMs: burnDeadlineMs,
+            deadlineMs: remainingMs === undefined ? burnDeadlineMs : Date.now() + remainingMs - BURN_UPLOAD_RESERVE_MS,
             signal,
             onBudgetStop: reason => this.onBurnBudgetStop(reason)
           })
@@ -608,7 +653,7 @@ export class Bilibili extends Base {
           }
         }
 
-        const filePath = join(Common.tempDri.video, `${Config.app.removeCache ? `tmp_${Date.now()}_${randomUUID()}` : this.downloadfilename}.mp4`)
+        const filePath = join(Common.tempDri.video, `${resolveEffectiveRemoveCache() ? `tmp_${Date.now()}_${randomUUID()}` : this.downloadfilename}.mp4`)
         fs.renameSync(sourcePath, filePath)
         kkkLogger.mark(`视频文件重命名完成: ${resultPath.split('/').pop()} -> ${filePath.split('/').pop()}`)
         kkkLogger.mark('正在尝试删除缓存文件')
@@ -655,21 +700,22 @@ export class Bilibili extends Base {
   }): Promise<boolean> {
     const probeCdn = Config.bilibili.bilibiliCdnProbe === true
     if ((this.forceBurnDanmaku || Config.bilibili.burnDanmaku) && danmakuList.length > 0) {
-      const videoFile = await downloadFile(videoUrl, {
+      const videoFile = await withVideoWait(() => downloadFile(videoUrl, {
         title: `Bil_V_tmp_${Date.now()}_${randomUUID()}.mp4`,
         headers: this.mediaHeaders,
         candidates: videoCandidates,
         resource,
         probeCdn,
         signal
-      })
+      }))
       if (videoFile.filepath) {
         const resultPath = join(Common.tempDri.video, `Bil_Danmaku_${Date.now()}_${randomUUID()}.mp4`)
+        const remainingMs = getVideoBudgetRemainingMs()
         const ok = await burnDanmaku('bilibili', videoFile.filepath, danmakuList, resultPath, {
           danmakuArea: Config.bilibili.danmakuArea,
           danmakuFontSize: Config.bilibili.danmakuFontSize,
           danmakuOpacity: Config.bilibili.danmakuOpacity,
-          deadlineMs: burnDeadlineMs,
+          deadlineMs: remainingMs === undefined ? burnDeadlineMs : Date.now() + remainingMs - BURN_UPLOAD_RESERVE_MS,
           signal,
           onBudgetStop: reason => this.onBurnBudgetStop(reason)
         })
@@ -705,14 +751,14 @@ export class Bilibili extends Base {
    */
   private async onBurnBudgetStop (reason: BurnStopReason): Promise<void> {
     if (!this.forceBurnDanmaku) return
-    await this.e.reply(reason === 'killed' ? '弹幕烧录超时，改发原视频' : '预计来不及烧完弹幕，改发原视频', { reply: true })
+    await this.e.reply(reason === 'killed' ? '弹幕烧录超时，改发原视频' : '预计来不及烧完弹幕，改发原视频', true)
   }
 
   /**
    * @param infoData - 单视频 / 番剧的信息响应
    * @param playUrlData - 播放地址响应
    * @param danmakuList - 需要烧进画面的弹幕；空数组表示不烧
-   * @param signal - 媒体支线守卫的取消信号；番剧路径不经守卫，不传
+   * @param signal - 媒体支线守卫或本次选集解析的取消信号
    * @returns 视频是否确实发出去了，取自下载 / 上传层的返回值
    */
   async getvideo ({ infoData, playUrlData, danmakuList = [], burnDeadlineMs }: GetVideoInput, signal?: AbortSignal): Promise<boolean> {

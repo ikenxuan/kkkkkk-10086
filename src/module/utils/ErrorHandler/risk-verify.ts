@@ -84,7 +84,7 @@ export const handleRiskChallenge = async (
   const { signal } = abortController
 
   try {
-    const target = resolveFirstMaster(event)
+    const target = await resolveFirstMaster(event)
     if (!target) {
       kkkLogger.warn(`[风控验证] ${label} 需要人机验证，但没有可用的主人私聊目标`)
       return false

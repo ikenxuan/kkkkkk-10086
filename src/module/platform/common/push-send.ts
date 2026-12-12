@@ -5,10 +5,12 @@
  * 一上线就把攒下的历史卡片全补发一遍）；「何时写已推」的判据同样两边一致。这几处散着抄时
  * 漏掉任何一环都不会报错，只会在线上表现成刷屏或静默丢消息，所以收在这里只写一份。
  */
-import { Version } from '@/module/utils/index'
+import { currentGeneration, isNewTaskAdmitted } from '@/module/hot-reload/index'
+import { resolveForwardAuthor } from '@/module/utils/config/app-config'
+import { Config, Version } from '@/module/utils/index'
+import { getErrorCode } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { isRecord } from '@/module/utils/primitives/record'
-import common from '@/runtime/common'
+import { isRecord, readPath } from '@/module/utils/primitives/record'
 
 /**
  * 「已处理但没有发出消息」的投递结果：bot/群不存在、或者这条本来就没有卡片要发。
@@ -36,22 +38,80 @@ export const sendToGroup = async (botId: string, groupId: string, message: unkno
     ? await Bot[botId].pickGroup(groupId).sendMsg(message as never)
     : (kkkLogger.warn(`bot${botId}不存在或群${groupId}不存在`), PUSH_HANDLED_WITHOUT_SEND)
 
+const restoreForwardNews = (card: unknown, nickname: string, oldName: string): void => {
+  if (!isRecord(card) || card.type !== 'json' || !isRecord(card.data) || card.data.app !== 'com.tencent.multimsg') return
+  const news = readPath(card.data, ['meta', 'detail', 'news'])
+  if (!Array.isArray(news)) return
+  const prefix = `${nickname}: `
+  for (const line of news.slice(0, 4)) {
+    if (isRecord(line) && typeof line.text === 'string' && line.text.startsWith(prefix)) {
+      line.text = `${oldName}: ${line.text.slice(prefix.length)}`
+    }
+  }
+}
+
+const icqqSingleBrief = (message: unknown): string | undefined => {
+  const part: unknown = Array.isArray(message) && message.length === 1 ? message[0] : message
+  if (typeof part === 'string') return part
+  if (!isRecord(part)) return undefined
+  if (part.type === 'text' && typeof part.text === 'string') return part.text
+  if (part.type === 'image') {
+    if (!part.summary) return '[图片]'
+    if (typeof part.summary === 'string') return part.summary
+  }
+  if (part.type === 'video') return '[视频]'
+  return undefined
+}
+
 /**
- * 两个分支的入参形状本来就不同：Miao-Yunzai 版自己把每条消息包成固定节点、拿整个数组，
- * 另一版走宿主 common 拿 bot 实例和标题，所以这里只做分发，不试图统一签名。
+ * Miao 在订阅机器人上打包正文；TRSS 的标题也是节点，协议转换由目标群的适配器负责。
  *
  * @param botId 机器人账号
+ * @param groupId 订阅目标群号
  * @param messages 转发节点内容
  * @param title 转发卡片标题，仅非 Miao-Yunzai 分支用得上
- * @returns 宿主构造出的转发消息
+ * @returns 可投递的转发消息；缺少目标或没有卡片时返回空值
  */
-export const makeGroupForwardMsg = (botId: string, messages: unknown[], title: string): unknown =>
-  Version.BotName === 'Miao-Yunzai'
-    ? Bot?.makeForwardMsg(messages.map(img => ({
-      user_id: 2854196310,
-      message: img
-    })) as never)
-    : common?.makeForwardMsg(Bot?.[botId], messages, title)
+export const makeGroupForwardMsg = async (botId: string, groupId: string, messages: unknown[], title: string): Promise<unknown> => {
+  const bot = Bot?.[botId]
+  const group: unknown = bot?.pickGroup(groupId)
+  if (!bot || !isRecord(group) || !messages.length) return undefined
+
+  const author = resolveForwardAuthor(Config.app)
+  const nodes = messages.map(message => ({ ...author, message }))
+  let card: unknown
+  if (Version.BotName === 'Miao-Yunzai') {
+    card = await bot.makeForwardMsg?.(nodes as never)
+    restoreForwardNews(card, author.nickname, '2854196310')
+  } else {
+    if (title) nodes.unshift({ ...author, message: title })
+    const adapter: unknown = bot.adapter
+    const envelope = { type: 'node', data: nodes }
+    let needsSdkBrief = false
+    if (isRecord(adapter) && adapter.name === 'ICQQ') {
+      for (const node of nodes.slice(0, 4)) {
+        const brief = icqqSingleBrief(node.message)
+        if (brief === undefined) {
+          needsSdkBrief = true
+          break
+        }
+        Object.assign(node, { preview: `匿名消息: ${brief.slice(0, 50)}` })
+      }
+      if (needsSdkBrief) {
+        const raw = group.raw
+        if (!isRecord(raw) || !bot.sdk || raw.c !== bot.sdk || typeof raw.makeForwardMsg !== 'function' ||
+          typeof adapter.makeMsg !== 'function') return undefined
+        const batches: unknown = await adapter.makeMsg(botId, raw, envelope)
+        const batch: unknown = Array.isArray(batches) ? batches[0] : undefined
+        if (!Array.isArray(batch) || !batch.length) return undefined
+        card = await raw.makeForwardMsg(batch)
+        restoreForwardNews(card, author.nickname, '匿名消息')
+      }
+    }
+    if (!needsSdkBrief) card = typeof group.makeForwardMsg === 'function' ? await group.makeForwardMsg(nodes) : envelope
+  }
+  return Array.isArray(card) && !card.length ? undefined : card
+}
 
 /** 一条推送要投递到的群与机器人账号 */
 export interface PushBatchTarget {
@@ -112,13 +172,16 @@ export const runPushBatch = async <Item extends { targets: readonly PushBatchTar
   items: Record<string, Item>,
   hooks: PushBatchHooks<Item, Card>
 ): Promise<void> => {
+  const batchGeneration = currentGeneration()
   for (const key in items) {
     const item = items[key]
     if (!item) continue
+    if (!isNewTaskAdmitted() || currentGeneration() !== batchGeneration) return
     const card = await hooks.render(key, item)
     if (!card) continue
 
     for (const target of item.targets) {
+      if (!isNewTaskAdmitted() || currentGeneration() !== batchGeneration) return
       const entry = { key, item, card, target }
       let delivered = card.skip
       try {
@@ -128,6 +191,7 @@ export const runPushBatch = async <Item extends { targets: readonly PushBatchTar
           await hooks.afterDeliver(entry, { delivered, status })
         }
       } catch (error) {
+        if (getErrorCode(error) === 'HOT_RELOAD_ADMISSION_CLOSED') return
         kkkLogger.error(error)
       } finally {
         if (delivered) await hooks.markPushed(entry)

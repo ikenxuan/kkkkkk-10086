@@ -1,11 +1,13 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { auditRuntimeDeps, main } from '../../scripts/audit-runtime-deps'
 
 const repositoryRoot = resolve(import.meta.dirname, '..', '..')
+const tsxCli = createRequire(import.meta.url).resolve('tsx/cli')
 const temporaryRoots: string[] = []
 
 const createTemporaryRoot = (): string => {
@@ -242,7 +244,7 @@ describe('入口守卫', () => {
   it('照 package.json 的相对路径直接运行时执行 main()', () => {
     const run = spawnSync(
       process.execPath,
-      ['--experimental-strip-types', 'scripts/audit-runtime-deps.ts'],
+      [tsxCli, 'scripts/audit-runtime-deps.ts'],
       { cwd: repositoryRoot, encoding: 'utf8' }
     )
     // 只认前缀不认退出码：lib/ 可能落后于源码，这里只证明守卫放行了 main()。

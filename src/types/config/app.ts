@@ -12,6 +12,17 @@ export interface AppConfig {
   videoTool?: boolean
   defaulttool?: boolean
   removeCache?: boolean
+  cache?: {
+    orphanHours?: number
+    legacyHours?: number
+    mediaMinutes?: number
+    maxFiles?: number
+    maxSizeMB?: number
+    sweepMinutes?: number
+    debugHours?: number
+    debugMaxFiles?: number
+    debugMaxSizeMB?: number
+  }
   updateCheck?: boolean
   /** 额外订阅的更新渠道，当前安装的渠道不必列出 */
   UpdateNotifyChannels?: UpdateNotifyChannel[]
@@ -37,6 +48,9 @@ export interface AppConfig {
   /** 同时解析任务数，范围 1~16 */
   parseConcurrency?: number
   fakeForward?: boolean
+  forwardAuthorMode?: '' | 'trigger' | 'custom' | 'manager'
+  forwardAuthorAccount?: number | string
+  forwardAuthorNickname?: string
   /** 错误日志接收者，可选值：master、allMasters、trigger */
   errorLogSendTo?: string[]
   multiPageRender?: boolean

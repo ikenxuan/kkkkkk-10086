@@ -10,11 +10,15 @@ import type { MessageEvent } from '@/types/message'
 import { isRecord } from '@/module/utils/primitives/record'
 import { hostMemberAvatarUrl, qqUserAvatarUrl } from '@/module/utils/primitives/avatar'
 import { buildDitherAvatar } from '@/module/utils/render/dither-avatar'
-import type { aggregateGroup } from './statistics-aggregate'
+import type { StatisticsPlatform } from '@/types/database'
 import type { Client } from 'trss-yunzai'
 
-/** 聚合层给出的一行，从它的返回类型上取，免得两边手抄一份会漂 */
-type TopUserRow = ReturnType<typeof aggregateGroup>['topUserRows'][number]
+/** 调用方已排好序的用户行，成员补全不重排或过滤 */
+interface TopUserRow {
+  key: string
+  count: number
+  segments: Array<{ platform: StatisticsPlatform; count: number }>
+}
 
 /** 宿主的群成员表：群号 -> （用户号 -> 成员信息）。两层键的类型各适配器不一 */
 type HostMemberMap = Map<string | number, Map<string | number, unknown> | undefined>
@@ -90,7 +94,7 @@ const createMemberNameResolver = (e: MessageEvent, groupId: string): ((userId: s
 }
 
 /**
- * 把聚合层算好的活跃用户行补上昵称 / 头像，装成契约要的形状。
+ * 把已排好序的活跃用户行补上昵称 / 头像，装成契约要的形状。
  *
  * 不写返回类型：靠推断让 `Render()` 那个调用点真拿模板契约校验这几个字段。
  * 全程同步、不发请求，所以不存在「某个用户查失败拖累其他人」的情况——
@@ -98,7 +102,7 @@ const createMemberNameResolver = (e: MessageEvent, groupId: string): ((userId: s
  *
  * @param e 收到命令的事件
  * @param groupId 群号
- * @param rows `aggregateGroup()` 的 `topUserRows`，已按次数降序
+ * @param rows 已排好序的用户行，顺序和次数原样保留
  */
 export const buildGroupUserRanking = (
   e: MessageEvent,

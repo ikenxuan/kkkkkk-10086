@@ -70,11 +70,13 @@ export const buildLivePhotoMessages = async (
  */
 export const buildLivePhotoMessagesBatch = async (
   images: ReadonlyArray<XiaohongshuImageItem | undefined>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  itemTimeoutMs?: { download: number, compose: number }
 ): Promise<BuildLivePhotoBatchResult> => {
   return await buildCommonLivePhotoMessagesBatch(images.map(toLivePhotoBatchItem), {
     platform: 'xiaohongshu',
     headers: xiaohongshuLivePhotoHeaders(),
-    signal
+    signal,
+    itemTimeoutMs
   })
 }

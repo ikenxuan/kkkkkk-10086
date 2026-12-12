@@ -228,6 +228,86 @@ describe('adapter metadata', () => {
     expect(info?.communication).toBe('unknown')
   })
 
+  it.each([
+    ['无内部连接', {}],
+    ['有内部 WebSocket', { ws: dialedSocket }]
+  ] as const)('ICQQ 直调 SDK 时显示 sdk：%s', (_, sdk) => {
+    const info = getAdapterInfo({ bot: { adapter: { id: 'QQ', name: 'ICQQ' }, sdk } })
+
+    expect(info?.communication).toBe('sdk')
+  })
+
+  it.each(['communication', 'transport'])('ICQQ 显式声明的 %s 优先于 SDK 推断', field => {
+    const info = getAdapterInfo({
+      bot: { adapter: { id: 'QQ', name: 'ICQQ', [field]: 'RPC' }, sdk: { ws: dialedSocket } }
+    })
+
+    expect(info?.communication).toBe('RPC')
+  })
+
+  it('只有 QQ 平台、只有 sendApi 或没有通信信息时保持 unknown', () => {
+    expect(getAdapterInfo({ adapter_id: 'QQ' })?.communication).toBe('unknown')
+    expect(getAdapterInfo({ bot: { sendApi: async () => ({}) } })?.communication).toBe('unknown')
+    expect(getAdapterInfo({ bot: {} })?.communication).toBe('unknown')
+  })
+
+  it.each([
+    ['readline SDK', {}],
+    ['SDK 带 WebSocket', { ws: dialedSocket }]
+  ] as const)('标准输入按 stdin 识别：%s', (_, sdk) => {
+    const info = getAdapterInfo({ bot: { adapter: { id: 'stdin', name: '标准输入' }, sdk } })
+
+    expect(info?.communication).toBe('stdin')
+  })
+
+  it('Milky 明确将 ws 置为 null 时识别为 webhook', () => {
+    const info = getAdapterInfo({ bot: { adapter: { id: 'Milky', name: 'Milky' }, ws: null } })
+
+    expect(info?.communication).toBe('webhook')
+  })
+
+  it('Milky 缺少 ws 时保持 unknown', () => {
+    const info = getAdapterInfo({ bot: { adapter: { id: 'Milky', name: 'Milky' } } })
+
+    expect(info?.communication).toBe('unknown')
+  })
+
+  it('QQBot 当前实例命中 appid 登记表时识别为 webhook', () => {
+    const adapter = { id: 'QQBot', name: 'QQBot', appid: {} as Record<string, unknown> }
+    const bot = { adapter, sdk: {}, info: { id: '10001', appid: '20001' } }
+    adapter.appid[bot.info.appid] = bot
+
+    expect(getAdapterInfo({ bot })?.communication).toBe('webhook')
+  })
+
+  it('QQBot 的 appid 登记了另一个 bot 时保持 unknown', () => {
+    const adapter = { id: 'QQBot', name: 'QQBot', appid: {} as Record<string, unknown> }
+    const bot = { adapter, sdk: {}, info: { id: '10001', appid: '20001' } }
+    adapter.appid[bot.info.appid] = { ...bot }
+
+    expect(getAdapterInfo({ bot })?.communication).toBe('unknown')
+  })
+
+  it.each(['communication', 'transport', 'mode'])('显式 %s 的 grpc 优先于 stdin、webhook 与 WebSocket 推断', field => {
+    const adapter = { id: 'QQBot', name: 'QQBot', [field]: 'grpc', appid: {} as Record<string, unknown> }
+    const qqbot = { adapter, sdk: {}, info: { id: '10001', appid: '20001' } }
+    adapter.appid[qqbot.info.appid] = qqbot
+    const bots = [
+      { adapter: { id: 'stdin', name: '标准输入', [field]: 'grpc' }, sdk: { ws: dialedSocket } },
+      { adapter: { id: 'Milky', name: 'Milky', [field]: 'grpc' }, ws: null },
+      { adapter: { id: 'QQ', name: 'OneBotv11', [field]: 'grpc' }, ws: acceptedSocket },
+      qqbot
+    ]
+
+    for (const bot of bots) expect(getAdapterInfo({ bot })?.communication).toBe('grpc')
+  })
+
+  it('Satori 挂在 adapter.ws 上的连接仍识别为 WebSocket', () => {
+    const info = getAdapterInfo({ bot: { adapter: { id: 'Satori', name: 'Satori', ws: dialedSocket } } })
+
+    expect(info?.communication).toBe('webSocketClient')
+  })
+
   it('normalizes QQBot to the lowercase id runtime-report keys its multiPage guard on', () => {
     // runtime-report.ts 里 renderer.multiPage 判的是 `protocol !== 'qqbot'`，
     // 而宿主 QQBot 适配器自称 id/name 都是 "QQBot"，不归一的话那个判断永远不成立。
@@ -239,6 +319,7 @@ describe('adapter metadata', () => {
 
     expect(info?.protocol).toBe('qqbot')
     expect(info?.standard).toBe('qqbot')
+    expect(info?.communication).toBe('unknown')
   })
 
   it('finds the QQBot socket inside the SDK instead of reporting unknown', () => {

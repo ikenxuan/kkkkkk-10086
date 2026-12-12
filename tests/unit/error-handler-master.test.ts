@@ -72,95 +72,95 @@ beforeEach(() => {
 })
 
 describe('hasErrorReportTarget', () => {
-  it('登记过主人的 Bot 有收件人', () => {
-    expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
+  it('登记过主人的 Bot 有收件人', async () => {
+    expect(await hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
   })
 
-  it('没登记主人、又回不了话的 Bot 没有收件人 —— 不能退化去读 masterQQ', () => {
+  it('没登记主人、又回不了话的 Bot 没有收件人 —— 不能退化去读 masterQQ', async () => {
     // 退化读 masterQQ 会拿到 ICQQ 那个主人号配给 QQBot，最终 11255
-    expect(hasErrorReportTarget(ctxWith(BOT_UNREGISTERED))).toBe(false)
+    expect(await hasErrorReportTarget(ctxWith(BOT_UNREGISTERED))).toBe(false)
   })
 
-  it('没登记主人但事件回得了话时算有收件人 —— 兜底会把卡片退回触发者', () => {
+  it('没登记主人但事件回得了话时算有收件人 —— 兜底会把卡片退回触发者', async () => {
     // 真机常态：QQBot 的 self_id 不在宿主主人表里，而消息事件一定带 reply。
     // 原来这里返回 false，于是卡片压根不渲，用户只剩一行「处理失败：...」。
-    expect(hasErrorReportTarget(ctxWith(BOT_UNREGISTERED, async () => {}))).toBe(true)
+    expect(await hasErrorReportTarget(ctxWith(BOT_UNREGISTERED, async () => {}))).toBe(true)
   })
 
-  it('errorLogSendTo 为空时没有收件人', () => {
+  it('errorLogSendTo 为空时没有收件人', async () => {
     appConfigMock.app.errorLogSendTo = []
-    expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(false)
+    expect(await hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(false)
   })
 
-  it('只配了 trigger 时，有 reply 的事件就算有收件人', () => {
+  it('只配了 trigger 时，有 reply 的事件就算有收件人', async () => {
     appConfigMock.app.errorLogSendTo = ['trigger']
-    expect(hasErrorReportTarget(ctxWith(BOT_UNREGISTERED, async () => {}))).toBe(true)
+    expect(await hasErrorReportTarget(ctxWith(BOT_UNREGISTERED, async () => {}))).toBe(true)
   })
 
-  it('只配了 trigger 但事件没有 reply 时没有收件人', () => {
+  it('只配了 trigger 但事件没有 reply 时没有收件人', async () => {
     appConfigMock.app.errorLogSendTo = ['trigger']
-    expect(hasErrorReportTarget(ctxWith(BOT_UNREGISTERED))).toBe(false)
+    expect(await hasErrorReportTarget(ctxWith(BOT_UNREGISTERED))).toBe(false)
   })
 
-  it('定时推送没有事件、也没有 platform 时没有收件人', () => {
+  it('定时推送没有事件、也没有 platform 时没有收件人', async () => {
     // 推送路径的兜底要 platform 才走得通（它决定去 pushlist 的哪个平台取 botId）。
     // 这条钉的是「连 platform 都没有」时不能瞎猜一个 Bot 出来
-    expect(hasErrorReportTarget(ctxWith(undefined))).toBe(false)
+    expect(await hasErrorReportTarget(ctxWith(undefined))).toBe(false)
   })
 
-  it('定时推送从 pushlist 推出 botId 后算有收件人', () => {
+  it('定时推送从 pushlist 推出 botId 后算有收件人', async () => {
     // 推送任务的 ctx.event 是 undefined，只按事件取 botId 会一路返回 undefined，
     // 于是「推送出错了」这件事在主人那边永远没有下文
     appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED)
-    expect(hasErrorReportTarget(pushCtx('douyin'))).toBe(true)
+    expect(await hasErrorReportTarget(pushCtx('douyin'))).toBe(true)
   })
 
-  it('pushlist 里那个 bot 没登记主人时仍旧没有收件人', () => {
+  it('pushlist 里那个 bot 没登记主人时仍旧没有收件人', async () => {
     appConfigMock.pushlist.douyin = pushItem(BOT_UNREGISTERED)
-    expect(hasErrorReportTarget(pushCtx('douyin'))).toBe(false)
+    expect(await hasErrorReportTarget(pushCtx('douyin'))).toBe(false)
   })
 
-  it('pushlist 里没有对应平台时不猜另一个平台的 Bot', () => {
+  it('pushlist 里没有对应平台时不猜另一个平台的 Bot', async () => {
     appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED)
-    expect(hasErrorReportTarget(pushCtx('bilibili'))).toBe(false)
+    expect(await hasErrorReportTarget(pushCtx('bilibili'))).toBe(false)
   })
 
-  it('有事件时不会去看 pushlist', () => {
+  it('有事件时不会去看 pushlist', async () => {
     // 事件自带 self_id，走它；pushlist 里配的是另一个 Bot，拿错就是发错人
     appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED_2)
-    expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
+    expect(await hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
   })
 
-  it('只有 masterQQ 的宿主（Miao-Yunzai）行为不变', () => {
+  it('只有 masterQQ 的宿主（Miao-Yunzai）行为不变', async () => {
     // master 为空对象时退回 masterQQ —— 那种宿主本来就没有按 Bot 分表
     cfgMock.master = {}
-    expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
+    expect(await hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
   })
 
-  it('master 真是数组时也能用（防御宿主实现变化）', () => {
+  it('master 真是数组时也能用（防御宿主实现变化）', async () => {
     cfgMock.master = [MASTER_ID]
     cfgMock.masterQQ = []
-    expect(hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
+    expect(await hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(true)
   })
 })
 
 describe('resolveFirstMaster', () => {
-  it('事件带 self_id 且该 Bot 登记了主人：返回 Bot 与第一个主人', () => {
-    expect(resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({ botId: BOT_REGISTERED, master: MASTER_ID })
+  it('事件带 self_id 且该 Bot 登记了主人：返回 Bot 与第一个主人', async () => {
+    expect(await resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({ botId: BOT_REGISTERED, master: MASTER_ID })
   })
 
-  it('该 Bot 没登记主人：undefined，不退化去读 masterQQ', () => {
-    expect(resolveFirstMaster({ self_id: BOT_UNREGISTERED } as never)).toBeUndefined()
+  it('该 Bot 没登记主人：undefined，不退化去读 masterQQ', async () => {
+    expect(await resolveFirstMaster({ self_id: BOT_UNREGISTERED } as never)).toBeUndefined()
   })
 
-  it('推送路径（无事件）从 pushlist 推出 Bot', () => {
+  it('推送路径（无事件）从 pushlist 推出 Bot', async () => {
     appConfigMock.pushlist.douyin = pushItem(BOT_REGISTERED_2)
-    expect(resolveFirstMaster(undefined, 'douyin')).toEqual({ botId: BOT_REGISTERED_2, master: MASTER_ID })
+    expect(await resolveFirstMaster(undefined, 'douyin')).toEqual({ botId: BOT_REGISTERED_2, master: MASTER_ID })
   })
 
-  it('不看 errorLogSendTo：错误卡片关掉了也照样找得到主人', () => {
+  it('不看 errorLogSendTo：错误卡片关掉了也照样找得到主人', async () => {
     appConfigMock.app.errorLogSendTo = []
-    expect(resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({ botId: BOT_REGISTERED, master: MASTER_ID })
+    expect(await resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({ botId: BOT_REGISTERED, master: MASTER_ID })
   })
 })
 
@@ -240,6 +240,14 @@ describe('master 与 allMasters 的投递', () => {
     expect(delivered).toEqual([MASTER_ID, MASTER_ID_2])
   })
 
+  it('B8C T5 allMasters 对同一主人去重并保留顺序', async () => {
+    appConfigMock.app.errorLogSendTo = ['allMasters']
+    cfgMock.master = { [BOT_REGISTERED]: [MASTER_ID, MASTER_ID, MASTER_ID_2] }
+
+    expect(await sendErrorToAllMasters(ctxWith(BOT_REGISTERED), 'card')).toBe(true)
+    expect(delivered).toEqual([MASTER_ID, MASTER_ID_2])
+  })
+
   it('只勾 master 时照常发给第一个主人', async () => {
     appConfigMock.app.errorLogSendTo = ['master']
     const ctx = ctxWith(BOT_REGISTERED)
@@ -267,6 +275,79 @@ describe('master 与 allMasters 的投递', () => {
     expect(deliveredBy[BOT_REGISTERED]).toEqual([MASTER_ID])
     expect(deliveredBy[BOT_REGISTERED_2]).toBeUndefined()
   })
+})
+
+describe('B8C T4/T5 真实配置桥按需加载', () => {
+  const importHostMock = vi.fn(async (..._parts: string[]) => ({ default: cfgMock }))
+
+  const withHostConfig = async (check: (sender: typeof import('../../src/module/utils/ErrorHandler/sender')) => Promise<void>) => {
+    importHostMock.mockReset().mockResolvedValue({ default: cfgMock })
+    vi.doMock('../../src/runtime/import-host', () => ({ importHost: importHostMock }))
+    vi.doUnmock('../../src/runtime/config')
+    vi.resetModules()
+    try {
+      await check(await import('../../src/module/utils/ErrorHandler/sender'))
+    } finally {
+      vi.doMock('../../src/runtime/config', () => ({ default: cfgMock }))
+      vi.doUnmock('../../src/runtime/import-host')
+      vi.resetModules()
+    }
+  }
+
+  it('导入和既有早退不加载宿主，首次读取才加载且字段变更立即可见', async () => {
+    await withHostConfig(async sender => {
+      expect(importHostMock).toHaveBeenCalledTimes(0)
+      appConfigMock.app.errorLogSendTo = []
+      expect(await sender.hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(false)
+      expect(await sender.sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(false)
+      expect(await sender.sendErrorToAllMasters(ctxWith(BOT_REGISTERED), 'card')).toBe(false)
+      appConfigMock.app.errorLogSendTo = ['master', 'allMasters']
+      expect(await sender.sendErrorToMaster(ctxWith(BOT_REGISTERED), 'card')).toBe(false)
+      expect(await sender.sendErrorToAllMasters(ctxWith(), 'card')).toBe(false)
+      expect(await sender.hasErrorReportTarget(ctxWith(BOT_REGISTERED, async () => true))).toBe(true)
+      expect(await sender.hasErrorReportTarget(ctxWith())).toBe(false)
+      expect(importHostMock).toHaveBeenCalledTimes(0)
+
+      expect(await sender.resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({
+        botId: BOT_REGISTERED, master: MASTER_ID
+      })
+      expect(importHostMock).toHaveBeenCalledExactlyOnceWith('lib', 'config', 'config.js')
+      cfgMock.master = { [BOT_REGISTERED]: ['changed-master'] }
+      expect(await sender.resolveFirstMaster({ self_id: BOT_REGISTERED } as never)).toEqual({
+        botId: BOT_REGISTERED, master: 'changed-master'
+      })
+      cfgMock.master = { [BOT_REGISTERED_2]: [MASTER_ID] }
+      expect(await sender.hasErrorReportTarget(ctxWith(BOT_REGISTERED))).toBe(false)
+      expect(importHostMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it.each(['resolveFirstMaster', 'hasErrorReportTarget', 'sendErrorToMaster', 'sendErrorToAllMasters'] as const)(
+    '%s 保留 importHost 拒绝对象，不发送也不记成发送失败',
+    async entry => {
+      const failure = new Error('测试配置加载失败')
+      const sendMsg = vi.fn(async () => ({ message_id: 1 }))
+      const originalBot = globalThis.Bot
+      const errorLog = vi.fn()
+      globalThis.Bot = { makeLog: errorLog, [BOT_REGISTERED]: { pickFriend: () => ({ sendMsg }) } } as unknown as typeof Bot
+      try {
+        await withHostConfig(async sender => {
+          importHostMock.mockRejectedValue(failure)
+          appConfigMock.app.errorLogSendTo = [entry === 'sendErrorToAllMasters' ? 'allMasters' : 'master']
+          const call = Promise.resolve().then<unknown>(() => entry === 'resolveFirstMaster'
+            ? sender.resolveFirstMaster({ self_id: BOT_REGISTERED } as never)
+            : entry === 'hasErrorReportTarget'
+              ? sender.hasErrorReportTarget(ctxWith(BOT_REGISTERED))
+              : sender[entry](ctxWith(BOT_REGISTERED), 'card'))
+          await expect(call).rejects.toBe(failure)
+          expect(sendMsg).not.toHaveBeenCalled()
+          expect(errorLog).not.toHaveBeenCalled()
+        })
+      } finally {
+        globalThis.Bot = originalBot
+      }
+    }
+  )
 })
 
 describe('触发者那一路也按 e.reply 的返回值判送达', () => {

@@ -32,7 +32,7 @@ const FLOOR = DEFAULT_SLOW_FLOOR_BYTES
 /** 每拍 32KB / 2 秒 = 16KB/s，远在地板速之下 */
 const SLOW_STEP = 32 * 1024
 
-/** 每拍 2MB / 2 秒 = 1MB/s，正好压在地板速上 */
+/** 每拍 1.8MiB / 2 秒 = 0.9MiB/s，正好压在地板速上 */
 const FLOOR_STEP = FLOOR * (SAMPLE_INTERVAL_MS / 1000)
 
 /** 仍然落在宽限期里的拍数：8 秒宽限期下是第 1~3 拍 */
@@ -118,7 +118,8 @@ describe('看守的各个窗口', () => {
     const driver = drive(guard)
     driver.steps(GRACE_STEPS, SLOW_STEP)
     driver.steps(SUSTAIN_STEPS - 1, SLOW_STEP)
-    driver.step(FLOOR_STEP)
+    // 下载字节数为整数，向上取整保证恢复样本达标，避免累计浮点尾差落到阈值下方
+    driver.step(Math.ceil(FLOOR_STEP))
 
     expect(driver.steps(SUSTAIN_STEPS - 1, SLOW_STEP).some(verdict => verdict.triggered)).toBe(false)
     expect(driver.step(SLOW_STEP).triggered).toBe(true)
@@ -522,7 +523,7 @@ describe('createSlowDownloadError', () => {
   })
 
   it('地板速够大时自动进到 MB 档，不打出「1024KB/s」这种要用户自己换算的文案', () => {
-    expect(createSlowDownloadError(0.1 * 1024 * 1024, FLOOR).message)
+    expect(createSlowDownloadError(0.1 * 1024 * 1024, MB).message)
       .toBe('下载速度持续低于下限（102.4KB/s < 1.0MB/s）')
   })
 })
@@ -531,6 +532,7 @@ describe('createSlowDownloadError', () => {
 // 而症状（每次下载都判低速 / 判定永远不响）都不像是单位问题，所以每种写法都要钉住。
 describe('parseBytesPerSecond', () => {
   it.each([
+    ['0.9m/s', 943718.4],
     ['1mb/s', MB],
     ['1MB/s', MB],
     ['1mb', MB],
@@ -579,11 +581,11 @@ describe('parseBytesPerSecond', () => {
     expect(parseBytesPerSecond(input)).toBeUndefined()
   })
 
-  it('默认地板速正好是 formatSpeed 能说清的 1MB/s', () => {
+  it('默认地板速为 943718.4B/s，格式化显示 921.6KB/s', () => {
     // 面板文案、yaml 注释、判定日志三处都引用这个数，口径必须同源
-    expect(DEFAULT_SLOW_FLOOR_BYTES).toBe(MB)
-    expect(formatSpeed(DEFAULT_SLOW_FLOOR_BYTES)).toBe('1.0MB/s')
-    expect(parseBytesPerSecond('1mb/s')).toBe(DEFAULT_SLOW_FLOOR_BYTES)
+    expect(DEFAULT_SLOW_FLOOR_BYTES).toBe(943718.4)
+    expect(formatSpeed(DEFAULT_SLOW_FLOOR_BYTES)).toBe('921.6KB/s')
+    expect(parseBytesPerSecond('0.9m/s')).toBe(943718.4)
   })
 })
 

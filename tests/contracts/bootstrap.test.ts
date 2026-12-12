@@ -10,7 +10,7 @@
  * 目录之后，这里补的是完整顺序、可选 server 的两种分支，以及单个 app 载入失败时
  * 的日志行为。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { listDisposers } from '../../src/module/hot-reload/disposers'
 import { getRuntime } from '../../src/module/hot-reload/runtime'
 
@@ -28,10 +28,25 @@ const state = vi.hoisted(() => ({
   failedFiles: [] as FailedFile[],
   /** 启动步骤的实际发生顺序 */
   calls: [] as string[],
+  /** 含缓存管理器与清扫调度的两段式生命周期顺序 */
+  lifecycleCalls: [] as string[],
   /** 直播预览模块求值期抛错，模拟它闭包里的 sharp 等原生依赖加载失败 */
   livePreviewImportFails: false,
   /** server 模块求值期抛错 */
-  serverImportFails: false
+  serverImportFails: false,
+  apps: { admin: class {} } as Record<string, new () => object>,
+  manager: { id: 'cache-manager' },
+  cacheOptions: undefined as unknown,
+  schedulerOptions: undefined as unknown,
+  serverOptions: undefined as unknown,
+  loaderPatchResult: { installed: false, restore: () => 'noop' as const } as {
+    installed: boolean
+    isJiuLi?: boolean
+    changePluginInstalled?: boolean
+    restore: () => 'restored' | 'noop' | 'conflict'
+  },
+  livePreviewModuleLoaded: false,
+  events: [] as string[]
 }))
 
 const spies = vi.hoisted(() => ({
@@ -41,7 +56,31 @@ const spies = vi.hoisted(() => ({
   loadApps: vi.fn(),
   startPluginServer: vi.fn(),
   stopPluginServer: vi.fn(async () => false),
-  restoreLivePreviewQueue: vi.fn()
+  restoreLivePreviewQueue: vi.fn(),
+  recordCommandShapeBaseline: vi.fn(),
+  getCacheManager: vi.fn((options: unknown) => {
+    state.lifecycleCalls.push('cacheManager')
+    state.cacheOptions = options
+    return state.manager
+  }),
+  resolveProductionCacheOptions: vi.fn((app: unknown) => ({ app })),
+  startProductionCacheSweepScheduler: vi.fn((options: unknown) => {
+    state.lifecycleCalls.push('cacheScheduler')
+    state.schedulerOptions = options
+  }),
+  runProductionCacheSweep: vi.fn((trigger: string) => {
+    state.lifecycleCalls.push(`sweep:${trigger}`)
+    return Promise.resolve()
+  })
+}))
+
+vi.mock('../../src/runtime/onebot-video', () => ({
+  installOneBotVideoBridge: () => () => {}
+}))
+
+vi.mock('../../src/module/hot-reload/host-reload', () => ({
+  recordCommandShapeBaseline: spies.recordCommandShapeBaseline,
+  reloadHostPlugin: vi.fn()
 }))
 
 vi.mock('../../src/module/db/index', () => ({
@@ -50,22 +89,35 @@ vi.mock('../../src/module/db/index', () => ({
   })
 }))
 
+vi.mock('../../src/module/utils/cache/runtime', () => ({
+  getCacheManager: spies.getCacheManager,
+  resolveProductionCacheOptions: spies.resolveProductionCacheOptions,
+  startProductionCacheSweepScheduler: spies.startProductionCacheSweepScheduler,
+  runProductionCacheSweep: spies.runProductionCacheSweep
+}))
+
+vi.mock('../../src/module/utils/config/app-config', () => ({
+  resolveCacheConfig: vi.fn(() => ({ sweepMinutes: 5 }))
+}))
+
 // 真实实现会 import 宿主 E:\Yunzai\lib\plugins\loader.js（连带 puppeteer），这里替身化才 hermetic；
 // 它必须排在 apps 之前，否则 apps 已在分发路径上时冷却还没放开
 vi.mock('../../src/module/loader/host-loader-patch', () => ({
   installHostLoaderPatch: spies.installHostLoaderPatch.mockImplementation(async () => {
     state.calls.push('loaderPatch')
-    return { installed: false, restore: () => 'noop' }
+    return state.loaderPatchResult
   })
 }))
 
 // resetModules 之后 vitest 仍复用工厂上次的返回值，要让开关生效得在用例里 vi.doMock 重新登记同一个工厂
 const factories = vi.hoisted(() => ({
   livePreview: () => {
+    state.livePreviewModuleLoaded = true
     if (state.livePreviewImportFails) throw new Error('sharp gone')
     return {
       restoreLivePreviewQueue: spies.restoreLivePreviewQueue.mockImplementation(async () => {
         state.calls.push('livePreview')
+        state.lifecycleCalls.push('livePreview')
         return 0
       })
     }
@@ -75,8 +127,10 @@ const factories = vi.hoisted(() => ({
     // 工厂只在模块第一次被真正导入时求值，因此这里可以当作“是否导入过”的探针
     state.serverModuleLoaded = true
     return {
-      startPluginServer: spies.startPluginServer.mockImplementation(() => {
+      startPluginServer: spies.startPluginServer.mockImplementation((options?: unknown) => {
+        state.serverOptions = options
         state.calls.push('server')
+        state.lifecycleCalls.push('server')
       }),
       // 入口把它登记成热重载的 disposer，mock 漏了这个导出会让整条 bootstrap 断在解构上
       stopPluginServer: spies.stopPluginServer
@@ -103,7 +157,7 @@ vi.mock('../../src/module/utils/host/Common', () => ({
 vi.mock('../../src/module/loader/index', () => ({
   loadApps: spies.loadApps.mockImplementation(async () => {
     state.calls.push('apps')
-    return { apps: { admin: class {} }, loadedFiles: [], failedFiles: state.failedFiles }
+    return { apps: state.apps, loadedFiles: [], failedFiles: state.failedFiles }
   })
 }))
 
@@ -127,16 +181,130 @@ const loggerSpies = {
 globalThis.logger = loggerSpies as unknown as typeof logger
 
 describe('plugin bootstrap', () => {
+  let originalGeneration: number
+
   beforeEach(() => {
+    const runtime = getRuntime()
+    originalGeneration = runtime.generation
+    runtime.generation = 0
+    runtime.lastUnloadedGeneration = -1
+    runtime.switchPhase = 'idle'
+    runtime.admittingNewTasks = false
+    runtime.deactivated = false
+    runtime.deactivationReason = undefined
+    runtime.nativeUnloadPending = false
+    runtime.stagedActivation = undefined
     vi.resetModules()
     vi.clearAllMocks()
+    vi.doMock('../../src/module/platform/live/preview', factories.livePreview)
+    vi.doMock('../../src/module/server/index', factories.server)
+    state.apps = { admin: class {} }
+    state.livePreviewModuleLoaded = false
+    state.events = []
+    spies.recordCommandShapeBaseline.mockImplementation(() => { state.events.push('baseline') })
+    loggerSpies.error.mockImplementation((message: unknown) => { state.events.push(String(message)) })
     state.apiServer = false
     state.serverModuleLoaded = false
     state.failedFiles = []
     state.calls.length = 0
+    state.lifecycleCalls.length = 0
+    state.cacheOptions = undefined
+    state.schedulerOptions = undefined
+    state.serverOptions = undefined
+    state.loaderPatchResult = { installed: false, restore: () => 'noop' }
     state.livePreviewImportFails = false
     state.serverImportFails = false
-    getRuntime().disposers.clear()
+    runtime.disposers.clear()
+  })
+
+  afterEach(() => {
+    const runtime = getRuntime()
+    runtime.generation = originalGeneration
+    runtime.lastUnloadedGeneration = -1
+    runtime.switchPhase = 'idle'
+    runtime.admittingNewTasks = false
+    runtime.deactivated = false
+    runtime.deactivationReason = undefined
+    runtime.nativeUnloadPending = false
+    runtime.stagedActivation = undefined
+  })
+
+  it('第0代同时记录导入与导出校验错误，仍按顺序启动正常 app 和 API', async () => {
+    state.apiServer = true
+    const importError = new SyntaxError('import failed')
+    const exportError = new Error('bad.js must export exactly one named plugin constructor')
+    state.failedFiles = [{ file: 'broken.js', error: importError }, { file: 'bad.js', error: exportError }]
+
+    const result = await import('../../src/index')
+
+    expect(result.apps).toBe(state.apps)
+    expect(loggerSpies.error).toHaveBeenNthCalledWith(1, '载入插件错误：broken.js', importError)
+    expect(loggerSpies.error).toHaveBeenNthCalledWith(2, '载入插件错误：bad.js', exportError)
+    expect(spies.recordCommandShapeBaseline).toHaveBeenCalledWith(state.apps)
+    expect(state.calls).toEqual(['database', 'directory', 'directory', 'loaderPatch', 'apps', 'livePreview', 'server'])
+  })
+
+  it.each([
+    { generation: 1, empty: false },
+    { generation: 7, empty: false },
+    { generation: 3, empty: true }
+  ])('第 $generation 代失败清单非空时先记全部错误再拒绝（空 apps=$empty）', async ({ generation, empty }) => {
+    getRuntime().generation = generation
+    state.apiServer = true
+    if (empty) state.apps = {}
+    const original = new Error('import failed')
+    const nonError = { cause: 'invalid export' }
+    state.failedFiles = [
+      { file: 'broken.js', error: original },
+      { file: 'invalid.js', error: nonError },
+      { file: 'primitive.js', error: null }
+    ]
+    const outcome = await import('../../src/index').then(
+      entry => ({ entry, error: undefined }),
+      (error: unknown) => {
+        state.events.push('rejected')
+        return { entry: undefined, error }
+      }
+    )
+
+    expect.soft(outcome.entry, '非首代失败入口不得正常完成').toBeUndefined()
+    expect.soft(outcome.error).toBeInstanceOf(AggregateError)
+    if (outcome.error instanceof AggregateError) {
+      expect(outcome.error.message).toContain('broken.js')
+      expect(outcome.error.message).toContain('invalid.js')
+      expect(outcome.error.message).toContain('primitive.js')
+      expect(outcome.error.errors).toHaveLength(3)
+      expect(outcome.error.errors[0]).toBe(original)
+      expect(outcome.error.errors[1]).toBe(nonError)
+      expect(outcome.error.errors[2]).toBe(null)
+    }
+    expect.soft(state.events).toEqual([
+      '载入插件错误：broken.js', '载入插件错误：invalid.js', '载入插件错误：primitive.js', 'rejected'
+    ])
+    state.failedFiles.forEach(({ file, error }, index) => {
+      expect(loggerSpies.error).toHaveBeenNthCalledWith(index + 1, `载入插件错误：${file}`, error)
+    })
+    expect.soft(spies.recordCommandShapeBaseline).not.toHaveBeenCalled()
+    expect.soft(state.livePreviewModuleLoaded).toBe(false)
+    expect.soft(spies.restoreLivePreviewQueue).not.toHaveBeenCalled()
+    expect.soft(state.serverModuleLoaded).toBe(false)
+    expect.soft(spies.startPluginServer).not.toHaveBeenCalled()
+    expect.soft(loggerSpies.info).not.toHaveBeenCalledWith(`kkkkkk-10086 已重载（第 ${generation} 代）`)
+  })
+
+  it.each([false, true])('非首代完整入口允许合法删 app（空集合=%s），不提前宣布宿主成功', async empty => {
+    getRuntime().generation = 2
+    state.apiServer = true
+    if (empty) state.apps = {}
+
+    const result = await import('../../src/index')
+
+    expect(result.apps).toBe(state.apps)
+    expect(Object.keys(result).sort()).toEqual(['apps', 'stagePlugin'])
+    expect(spies.recordCommandShapeBaseline).toHaveBeenCalledWith(state.apps)
+    expect(spies.restoreLivePreviewQueue).toHaveBeenCalledTimes(1)
+    expect(spies.startPluginServer).toHaveBeenCalledTimes(1)
+    expect(loggerSpies.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 2 代）')
   })
 
   it('initialises the database, then the directories, then the loader patch, then the apps', async () => {
@@ -206,5 +374,125 @@ describe('plugin bootstrap', () => {
     expect(loggerSpies.error.mock.calls.some(call => String(call[0]).includes('[API 服务]'))).toBe(true)
     expect(state.calls).not.toContain('server')
     expect(spies.startPluginServer).not.toHaveBeenCalled()
+  })
+
+  it('分支 A：控制器在途切换阶段只执行准备段不自激活，activate 按序完成且同代幂等', async () => {
+    const runtime = getRuntime()
+    runtime.generation = 1
+    runtime.switchPhase = 'staging_new'
+    state.apiServer = true
+    state.loaderPatchResult = { installed: true, restore: () => 'restored' }
+
+    const entry = await import('../../src/index')
+
+    expect(entry.apps).toBe(state.apps)
+    expect(typeof entry.stagePlugin).toBe('function')
+    expect(state.calls).toEqual(['database', 'directory', 'directory', 'loaderPatch', 'apps'])
+    expect(state.lifecycleCalls).toEqual(['cacheManager'])
+    expect(runtime.admittingNewTasks).toBe(false)
+    expect(state.livePreviewModuleLoaded).toBe(false)
+    expect(state.serverModuleLoaded).toBe(false)
+    expect(spies.startProductionCacheSweepScheduler).not.toHaveBeenCalled()
+    expect(spies.runProductionCacheSweep).not.toHaveBeenCalled()
+    expect(listDisposers()).toContain('hostLoaderPatch')
+    expect(listDisposers()).not.toContain('pluginServer')
+    expect(runtime.stagedActivation?.generation).toBe(1)
+
+    runtime.switchPhase = 'activating'
+    await runtime.stagedActivation?.activate()
+
+    expect(runtime.admittingNewTasks).toBe(true)
+    expect(runtime.deactivated).toBe(false)
+    expect(runtime.deactivationReason).toBeUndefined()
+    expect(state.calls).toEqual(['database', 'directory', 'directory', 'loaderPatch', 'apps', 'livePreview', 'server'])
+    expect(state.lifecycleCalls).toEqual(['cacheManager', 'livePreview', 'server', 'cacheScheduler', 'sweep:startup'])
+    expect(listDisposers()).toContain('pluginServer')
+    expect(state.serverOptions).toMatchObject({
+      previewCacheManager: state.manager,
+      isPreviewAdmitted: expect.any(Function)
+    })
+    const serverOpts = state.serverOptions as { isPreviewAdmitted: () => boolean }
+    expect(serverOpts.isPreviewAdmitted()).toBe(true)
+
+    await runtime.stagedActivation?.activate()
+    expect(spies.restoreLivePreviewQueue).toHaveBeenCalledTimes(1)
+    expect(spies.startPluginServer).toHaveBeenCalledTimes(1)
+    expect(spies.startProductionCacheSweepScheduler).toHaveBeenCalledTimes(1)
+    expect(spies.runProductionCacheSweep).toHaveBeenCalledTimes(1)
+  })
+
+  it('分支 B：JiuLi 原生单 key 重载在途只准备不自激活；跳板不可修补时转入 partial_stopped', async () => {
+    const runtime = getRuntime()
+    runtime.generation = 1
+    runtime.nativeUnloadPending = true
+    state.apiServer = true
+    state.loaderPatchResult = {
+      installed: true,
+      isJiuLi: true,
+      changePluginInstalled: true,
+      restore: () => 'restored'
+    }
+
+    await import('../../src/index')
+
+    expect(runtime.switchPhase).toBe('idle')
+    expect(runtime.admittingNewTasks).toBe(false)
+    expect(state.serverModuleLoaded).toBe(false)
+    expect(runtime.stagedActivation?.generation).toBe(1)
+
+    vi.resetModules()
+    vi.clearAllMocks()
+    vi.doMock('../../src/module/platform/live/preview', factories.livePreview)
+    vi.doMock('../../src/module/server/index', factories.server)
+    state.calls.length = 0
+    state.lifecycleCalls.length = 0
+    runtime.disposers.clear()
+    runtime.generation = 2
+    runtime.switchPhase = 'idle'
+    runtime.admittingNewTasks = false
+    runtime.deactivated = false
+    runtime.nativeUnloadPending = true
+    state.loaderPatchResult = {
+      installed: false,
+      isJiuLi: true,
+      changePluginInstalled: false,
+      restore: () => 'noop'
+    }
+
+    await import('../../src/index')
+
+    expect(runtime.switchPhase).toBe('partial_stopped')
+    expect(runtime.deactivated).toBe(true)
+    expect(runtime.admittingNewTasks).toBe(false)
+    expect(runtime.nativeUnloadPending).toBe(false)
+    expect(runtime.deactivationReason).toBeTruthy()
+    await runtime.stagedActivation?.activate()
+    expect(spies.startPluginServer).not.toHaveBeenCalled()
+    expect(spies.restoreLivePreviewQueue).not.toHaveBeenCalled()
+  })
+
+  it('分支 C：JiuLi 第 0 代冷启动只准备并进入停用态，不自激活且保留刚登记的 disposers', async () => {
+    const restorePatch = vi.fn(() => 'restored' as const)
+    state.apiServer = true
+    state.loaderPatchResult = {
+      installed: true,
+      isJiuLi: true,
+      changePluginInstalled: true,
+      restore: restorePatch
+    }
+
+    await import('../../src/index')
+
+    const runtime = getRuntime()
+    expect(runtime.admittingNewTasks).toBe(false)
+    expect(runtime.deactivated).toBe(true)
+    expect(runtime.deactivationReason).toBeTruthy()
+    expect(state.livePreviewModuleLoaded).toBe(false)
+    expect(state.serverModuleLoaded).toBe(false)
+    expect(spies.startProductionCacheSweepScheduler).not.toHaveBeenCalled()
+    expect(spies.runProductionCacheSweep).not.toHaveBeenCalled()
+    expect(restorePatch).not.toHaveBeenCalled()
+    expect(listDisposers()).toContain('hostLoaderPatch')
+    expect(listDisposers()).toContain('oneBotVideoBridge')
   })
 })

@@ -70,7 +70,7 @@ beforeEach(async () => {
   vi.resetModules()
   mocks.Render.mockReset().mockResolvedValue([POSTER])
   mocks.createQrImage.mockClear()
-  mocks.resolveFirstMaster.mockReset().mockReturnValue({ botId: 'bot-1', master: 'master-1' })
+  mocks.resolveFirstMaster.mockReset().mockResolvedValue({ botId: 'bot-1', master: 'master-1' })
   mocks.sendPrivate.mockReset().mockResolvedValue(true)
   for (const fn of Object.values(mocks.logger)) if (vi.isMockFunction(fn)) fn.mockClear()
   ;({ handleRiskChallenge } = await import('../../src/module/utils/ErrorHandler/risk-verify'))
@@ -94,7 +94,7 @@ describe('前置条件不满足时直接 false', () => {
   })
 
   it('找不到主人：false，不渲图、不轮询', async () => {
-    mocks.resolveFirstMaster.mockReturnValue(undefined)
+    mocks.resolveFirstMaster.mockResolvedValue(undefined)
     const probe = vi.fn(async () => true)
 
     await expect(handleRiskChallenge(EVENT, riskFailure(), probe)).resolves.toBe(false)
@@ -197,16 +197,77 @@ describe('按平台单飞', () => {
     await expect(first).resolves.toBe(true)
   })
 
-  it('同一 tick 并发两个同平台 challenge：Render 只调 1 次', async () => {
+  it('B8C T7 同一 tick 两请求：目标查询一次，等待时零渲染，放行后一次', async () => {
+    const entered = Promise.withResolvers<void>()
+    const target = Promise.withResolvers<{ botId: string, master: string } | undefined>()
+    mocks.resolveFirstMaster.mockImplementationOnce(() => {
+      entered.resolve()
+      return target.promise
+    })
     mocks.sendPrivate.mockResolvedValue(false)
+    const probe = vi.fn(async () => true)
+    const first = handleRiskChallenge(EVENT, riskFailure('douyin'), probe).then(
+      value => ({ value }), (error: unknown) => ({ error })
+    )
+    const second = handleRiskChallenge(EVENT, riskFailure('douyin'), probe).then(
+      value => ({ value }), (error: unknown) => ({ error })
+    )
+    try {
+      await entered.promise
+      // 两个调用都已同步跑到第一个 await，此刻的计数就是「过了闸的有几个」
+      expect(mocks.resolveFirstMaster).toHaveBeenCalledTimes(1)
+      expect(mocks.Render).not.toHaveBeenCalled()
+      expect(mocks.sendPrivate).not.toHaveBeenCalled()
+      expect(probe).not.toHaveBeenCalled()
+      expect(await second).toEqual({ value: false })
 
-    const first = handleRiskChallenge(EVENT, riskFailure('douyin'), vi.fn())
-    const second = handleRiskChallenge(EVENT, riskFailure('douyin'), vi.fn())
-    // 两个调用都已同步跑到第一个 await，此刻的计数就是「过了闸的有几个」
-    expect(mocks.Render).toHaveBeenCalledTimes(1)
+      target.resolve({ botId: 'bot-1', master: 'master-1' })
+      expect(await first).toEqual({ value: false })
+      expect(mocks.Render).toHaveBeenCalledTimes(1)
+      expect(mocks.sendPrivate).toHaveBeenCalledExactlyOnceWith('bot-1', 'master-1', expect.any(Array))
+      expect(probe).not.toHaveBeenCalled()
+    } finally {
+      target.resolve(undefined)
+      await Promise.all([first, second])
+    }
+  })
 
-    await expect(Promise.all([first, second])).resolves.toEqual([false, false])
-    expect(mocks.Render).toHaveBeenCalledTimes(1)
+  it('B8C T7 目标查询 reject 保留身份并释放占位，不进入冷却', async () => {
+    const entered = Promise.withResolvers<void>()
+    const target = Promise.withResolvers<undefined>()
+    const failure = new Error('主人配置读取失败')
+    const probe = vi.fn(async () => true)
+    mocks.resolveFirstMaster.mockImplementationOnce(() => {
+      entered.resolve()
+      return target.promise
+    }).mockResolvedValueOnce(undefined)
+    mocks.sendPrivate.mockResolvedValue(false)
+    const targetObserved = target.promise.catch(() => undefined)
+    const first = handleRiskChallenge(EVENT, riskFailure(), probe).then(
+      value => ({ value, error: undefined }),
+      (error: unknown) => ({ value: undefined, error })
+    )
+    let next: Promise<unknown> | undefined
+    try {
+      await entered.promise
+      target.reject(failure)
+      expect((await first).error).toBe(failure)
+      expect(mocks.Render).not.toHaveBeenCalled()
+      expect(mocks.sendPrivate).not.toHaveBeenCalled()
+      expect(probe).not.toHaveBeenCalled()
+      next = handleRiskChallenge(EVENT, riskFailure(), probe).then(
+        value => ({ value }), (error: unknown) => ({ error })
+      )
+      expect(await next).toEqual({ value: false })
+      expect(mocks.resolveFirstMaster).toHaveBeenCalledTimes(2)
+      expect(mocks.Render).not.toHaveBeenCalled()
+      expect(mocks.sendPrivate).not.toHaveBeenCalled()
+      expect(probe).not.toHaveBeenCalled()
+      expect(mocks.logger.debug).not.toHaveBeenCalled()
+    } finally {
+      target.resolve(undefined)
+      await Promise.all([targetObserved, first, next])
+    }
   })
 })
 

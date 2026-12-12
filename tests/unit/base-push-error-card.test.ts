@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 
 import type { ProxyConfig, ResolvedProxy } from '../../src/types/config'
 
@@ -69,6 +69,16 @@ vi.mock('../../src/module/utils/host/Common', () => ({
     getVideoFileSize: vi.fn(async () => 1),
     calculateBitrate: vi.fn(() => 100),
     registerVideoPreview: vi.fn()
+  }
+}))
+
+const hotReloadMock = vi.hoisted(() => ({
+  registrations: [] as Array<{ name: string, dispose: () => unknown }>
+}))
+
+vi.mock('../../src/module/hot-reload', () => ({
+  registerDisposer: (name: string, dispose: () => unknown): void => {
+    hotReloadMock.registrations.push({ name, dispose })
   }
 }))
 
@@ -265,6 +275,10 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   globalWithHost.Bot = originalBot
+})
+
+afterAll(() => {
+  hotReloadMock.registrations.length = 0
 })
 
 describe('push error card target rows', () => {
@@ -715,5 +729,236 @@ describe('推送错误卡片去重', () => {
 
     expect(results).toEqual([{ status: 'rejected', reason: error }, { status: 'rejected', reason: error }])
     expect(delivered()).toBe(1)
+  })
+
+  describe('ERRMAP 过期回收', () => {
+    const CAPTURE_KEY = '订阅:douyin:-:sec_uid=errmap-capture:500'
+    const B_KEY = '订阅:douyin:-:sec_uid=errmap-b:500'
+    const originalDescriptor = Object.getOwnPropertyDescriptor(Map.prototype, 'set')
+    if (!originalDescriptor) throw new Error('ERRMAP_SET_DESCRIPTOR_MISSING')
+    const nativeSet: (this: Map<unknown, unknown>, key: unknown, value: unknown) => Map<unknown, unknown> = Map.prototype.set
+    let captured: Map<unknown, unknown> | undefined
+    let setSpy: MockInstance<typeof nativeSet> | undefined
+
+    const releaseObservation = (): void => {
+      setSpy?.mockRestore()
+      setSpy = undefined
+      captured = undefined
+    }
+
+    const observePushErrorMap = async (
+      start: () => Promise<void>,
+      inspect: (map: Map<unknown, unknown>) => void | Promise<void>
+    ): Promise<void> => {
+      const captureAt = Date.now()
+      let captures = 0
+      const spy = vi.spyOn(Map.prototype, 'set')
+      setSpy = spy
+      spy.mockImplementation(function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+        const result = nativeSet.call(this, key, value)
+        if (key === CAPTURE_KEY && typeof value === 'number' && Number.isFinite(value) && value === captureAt) {
+          captured = result
+          captures++
+          spy.mockRestore()
+        }
+        return result
+      })
+      try {
+        await start()
+        if (!captured) throw new Error('ERRMAP_TARGET_NOT_CAPTURED')
+        expect(captures).toBe(1)
+        expect(Object.getOwnPropertyDescriptor(Map.prototype, 'set')).toEqual(originalDescriptor)
+        expect(Map.prototype.set).toBe(nativeSet)
+        await inspect(captured)
+      } finally {
+        releaseObservation()
+      }
+    }
+
+    const expectObservationReleased = (): void => {
+      expect(captured).toBeUndefined()
+      expect(setSpy).toBeUndefined()
+      expect(Object.getOwnPropertyDescriptor(Map.prototype, 'set')).toEqual(originalDescriptor)
+      expect(Map.prototype.set).toBe(nativeSet)
+    }
+
+    afterEach(() => {
+      try {
+        expectObservationReleased()
+      } finally {
+        releaseObservation()
+      }
+    })
+
+    afterAll(() => {
+      try {
+        expectObservationReleased()
+      } finally {
+        releaseObservation()
+      }
+    })
+
+    it('B 命中冷却前仍回收 A', async () => {
+      await observePushErrorMap(() => douyinFails(500, 'errmap-capture'), async map => {
+        advanceClock(1_800_000)
+        await douyinFails(500, 'errmap-b')
+        const tB = Date.now()
+        advanceClock(1_800_000)
+        await douyinFails(500, 'errmap-b')
+
+        expect(map.has(CAPTURE_KEY), 'ERRMAP_EXPIRED_KEY_REMOVED').toBe(false)
+        expect(map.get(B_KEY)).toBe(tB)
+        expect(renderMock).toHaveBeenCalledTimes(2)
+        expect(delivered()).toBe(2)
+      })
+    })
+
+    it.each([
+      { age: 3_599_999, present: true },
+      { age: 3_600_000, present: false },
+      { age: 3_600_001, present: false }
+    ])('不同键触发 age=$age', async ({ age, present }) => {
+      const t0 = Date.now()
+      await observePushErrorMap(() => douyinFails(500, 'errmap-capture'), async map => {
+        advanceClock(age)
+        await douyinFails(500, 'errmap-trigger')
+
+        expect(map.has(CAPTURE_KEY), `ERRMAP_BOUNDARY age=${age}`).toBe(present)
+        expect(map.get(CAPTURE_KEY)).toBe(present ? t0 : undefined)
+      })
+    })
+
+    it('只有墙钟前进不会回收旧键', async () => {
+      const t0 = Date.now()
+      await observePushErrorMap(() => douyinFails(500, 'errmap-capture'), async map => {
+        advanceClock(3_600_001)
+        expect(map.has(CAPTURE_KEY)).toBe(true)
+        expect(map.get(CAPTURE_KEY)).toBe(t0)
+
+        await douyinFails(500, 'errmap-trigger')
+        expect(map.has(CAPTURE_KEY), 'ERRMAP_EXPIRED_KEY_REMOVED').toBe(false)
+      })
+    })
+
+    it('窗口内保留在途占位且同键并发不重复出卡', async () => {
+      const t0 = Date.now()
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<string[]>()
+      const work: Array<Promise<PromiseSettledResult<void>>> = []
+      let results: Array<PromiseSettledResult<void>> = []
+      const trackFailure = (sec_uid: string): Promise<PromiseSettledResult<void>> => {
+        const result = douyinFails(500, sec_uid).then<PromiseSettledResult<void>, PromiseSettledResult<void>>(
+          () => ({ status: 'fulfilled', value: undefined }),
+          reason => ({ status: 'rejected', reason })
+        )
+        work.push(result)
+        return result
+      }
+      renderMock.mockImplementationOnce(() => {
+        entered.resolve()
+        return release.promise
+      })
+
+      try {
+        await observePushErrorMap(async () => {
+          const first = trackFailure('errmap-capture')
+          const state = await Promise.race([
+            entered.promise.then(() => 'entered'),
+            first.then(() => 'settled')
+          ])
+          expect(state, 'ERRMAP_RENDER_ENTERED').toBe('entered')
+        }, async map => {
+          advanceClock(1_800_000)
+          await trackFailure('errmap-b')
+          expect(map.get(CAPTURE_KEY)).toBe(t0)
+
+          await trackFailure('errmap-capture')
+          expect(map.get(CAPTURE_KEY)).toBe(t0)
+          expect(renderMock).toHaveBeenCalledTimes(2)
+          expect(delivered()).toBe(1)
+        })
+      } finally {
+        release.resolve(['image'])
+        results = await Promise.all(work)
+        releaseObservation()
+      }
+      expect(results).toEqual([
+        { status: 'fulfilled', value: undefined },
+        { status: 'fulfilled', value: undefined },
+        { status: 'fulfilled', value: undefined }
+      ])
+      expect(delivered()).toBe(2)
+    })
+
+    it('只执行本模块 disposer 并清空实际 Map', async () => {
+      const registrations = hotReloadMock.registrations.filter(({ name }) => name === 'base:pushErrorCardSentAt')
+      expect(registrations, 'ERRMAP_DISPOSER_REGISTERED_ONCE').toHaveLength(1)
+      const registration = registrations[0]
+      if (!registration) throw new Error('ERRMAP_DISPOSER_MISSING')
+
+      await observePushErrorMap(() => douyinFails(500, 'errmap-capture'), async map => {
+        await douyinFails(500, 'errmap-b')
+        expect(map.has(CAPTURE_KEY)).toBe(true)
+        expect(map.has(B_KEY)).toBe(true)
+
+        await registration.dispose()
+        expect(map.size, 'ERRMAP_DISPOSE_EMPTY').toBe(0)
+      })
+    })
+
+    it('观测器捕获前失败仍恢复并释放', async () => {
+      const abort = new Error('ERRMAP_ABORT_BEFORE_CAPTURE')
+      const inspect = vi.fn()
+      try {
+        await expect(observePushErrorMap(async () => { throw abort }, inspect)).rejects.toBe(abort)
+        expect(inspect).not.toHaveBeenCalled()
+        expectObservationReleased()
+      } finally {
+        releaseObservation()
+      }
+    })
+
+    it('观测器捕获后断言失败仍恢复并释放', async () => {
+      let assertionError: unknown
+      try {
+        const rejection = await observePushErrorMap(() => douyinFails(500, 'errmap-capture'), map => {
+          expect(Object.getOwnPropertyDescriptor(Map.prototype, 'set')).toEqual(originalDescriptor)
+          expect(Map.prototype.set).toBe(nativeSet)
+          try {
+            expect(map.has(CAPTURE_KEY), 'ERRMAP_ASSERTION_SENTINEL').toBe(false)
+          } catch (error: unknown) {
+            assertionError = error
+            throw error
+          }
+        }).then(() => undefined, (error: unknown) => error)
+
+        expect(assertionError).toBeInstanceOf(Error)
+        expect(rejection).toBe(assertionError)
+        expect(rejection).toHaveProperty('message', expect.stringContaining('ERRMAP_ASSERTION_SENTINEL'))
+        expectObservationReleased()
+      } finally {
+        releaseObservation()
+      }
+    })
+
+    it('观测器透传非目标 Map 的原生行为', async () => {
+      const otherMap = new Map<unknown, unknown>()
+      const t0 = Date.now()
+      await observePushErrorMap(async () => {
+        expect(otherMap.set('other', 1)).toBe(otherMap)
+        expect(otherMap.get('other')).toBe(1)
+        expect(otherMap.size).toBe(1)
+        otherMap.set(CAPTURE_KEY, 'not-a-timestamp')
+        expect(captured).toBeUndefined()
+        otherMap.set(CAPTURE_KEY, Date.now() - 1)
+        expect(captured).toBeUndefined()
+        expect(() => Reflect.apply(Map.prototype.set, {}, ['x', 1])).toThrow(TypeError)
+
+        await douyinFails(500, 'errmap-capture')
+      }, map => {
+        expect(map).not.toBe(otherMap)
+        expect(map.get(CAPTURE_KEY)).toBe(t0)
+      })
+    })
   })
 })

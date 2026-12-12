@@ -53,3 +53,22 @@ export const douyinDynamicLongText: DouyinDynamicData = {
     ]
   }
 }
+
+export const douyinDynamicArticleHead: DouyinDynamicData = {
+  ...douyinDynamicBasic,
+  image_url: mockImage('头图 F', 1440, 1080, 220),
+  article_body_image_url: mockImage('正文 B', 1080, 1440, 30),
+  desc: '阳台改造手记：把旧物清出去，给书桌留一个靠窗的位置，傍晚再开一盏台灯。',
+  share_url: 'https://www.douyin.com/note/7552918364027135242'
+}
+
+export const douyinDynamicArticleBodyFallback: DouyinDynamicData = {
+  ...douyinDynamicArticleHead,
+  image_url: ''
+}
+
+export const douyinDynamicArticleNoCover: DouyinDynamicData = {
+  ...douyinDynamicArticleHead,
+  image_url: '',
+  article_body_image_url: ''
+}

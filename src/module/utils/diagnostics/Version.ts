@@ -4,6 +4,7 @@ import { ClientPath, PluginPath } from '@/dir'
 import { isRecord } from '@/module/utils/primitives/record'
 
 interface PackageMetadata {
+  name: unknown
   version: string
   /** `repository` 字段的地址，接受字符串或 `{ url }` 两种写法；缺席或形状不对时为 `null` */
   repository: string | null
@@ -32,6 +33,9 @@ export default {
   get BotName (): 'Miao-Yunzai' | 'TRSS-Yunzai' {
     return getBotName()
   },
+  get hostDisplayName (): string {
+    return hostPackageJson.name === 'jiuli' || process.env.JIULI_PID === String(process.pid) ? 'JiuLi' : getBotName()
+  },
   BotVersion
 }
 
@@ -41,5 +45,5 @@ function readPackageMetadata (file: string): PackageMetadata {
     throw new TypeError(`package.json version is invalid: ${file}`)
   }
   const repo = isRecord(value.repository) ? value.repository.url : value.repository
-  return { version: value.version, repository: typeof repo === 'string' && repo ? repo : null }
+  return { name: value.name, version: value.version, repository: typeof repo === 'string' && repo ? repo : null }
 }

@@ -122,14 +122,8 @@ type HostPrivateOnlyFields = Omit<HostPrivateFields, keyof HostGroupFields>
  */
 type HostEventFields = Omit<HostGroupFields & HostPrivateOnlyFields, 'bot' | 'message' | 'reply'>
 
-/**
- * `reply` 第二格（是否引用回复）。
- *
- * 包按宿主的真实签名声明成 `boolean`，但 `bilibili.ts:265` 与 `douyin/music-work.ts:85`
- * 传的是 `{ reply: true }` —— 那是上游 Karin 版本的选项对象，移植过来后落进了 `quote` 这一格。
- * 在 TRSS 上它是个真值，所以「引用回复」的效果碰巧还对。
- */
-type HostReplyQuote = Parameters<CustomEvent['reply']>[1] | { reply?: boolean }
+/** `reply` 第二格（是否引用回复），沿用宿主签名，避免混入其它框架的选项对象。 */
+type HostReplyQuote = Parameters<CustomEvent['reply']>[1]
 /** `reply` 第三格（at / 定时撤回），照包原样带过来 */
 type HostReplyData = Parameters<CustomEvent['reply']>[2]
 

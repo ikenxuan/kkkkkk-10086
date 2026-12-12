@@ -106,6 +106,7 @@ vi.mock('../../src/module/utils/index', async () => {
     mergeFile: spies.mergeFile,
     processImageUrl: spies.processImageUrl,
     uploadFile: spies.uploadFile,
+    withVideoWait: async <T> (operation: () => T | PromiseLike<T>): Promise<T> => await operation(),
     wasMessageSent: stubs.wasMessageSent
   }
 })

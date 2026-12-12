@@ -1,0 +1,4 @@
+import '@/module/platform/douyin'
+import '@/module/platform/douyin/getid'
+export const GuardView = () => <div />
+const lintControl = 0

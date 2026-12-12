@@ -11,13 +11,14 @@ import type { ErrorHandlerPlugin } from '@/module/utils/ErrorHandler/types'
 import { EmojiReactionManager } from '@/module/utils/host/emoji-reaction'
 import {
   createParseFingerprint,
-  ParseCoordinator,
+  getSharedParseCoordinator,
+  bindSharedParseConcurrency,
   setActiveParseCoordinator,
   type ParseJobIdentity,
   type ParseScope,
   type ParseTarget
 } from '@/module/utils/parse/ParseCoordinator'
-import { ParseQueueCapacityError } from '@/module/utils/parse/ParseScheduler'
+import { ParseQueueCapacityError, type ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
 import { createEmojiParseReactionPort } from '@/module/utils/parse/parse-reaction-adapter'
 import { createMessageEventView } from '@/module/utils/host/message-event-view'
 import {
@@ -62,6 +63,8 @@ import {
   touchEpisodeSession
 } from '@/module/platform/common/episode-selection'
 import { getSentMessageIds, wasMessageSent } from '@/module/utils/primitives/send-result'
+import { withMediaTaskScope } from '@/module/utils/cache/media-scope'
+import { getErrorCode } from '@/module/utils/primitives/error-message'
 import type { ParseReactionPort } from '@/module/utils/parse/ParseCoordinator'
 
 interface PlatformConfig {
@@ -89,16 +92,17 @@ interface DouyinMusicData {
   }
 }
 
-/** 解析入口透传给平台处理器的开关，目前只有「烧弹幕」。 */
+/** 解析入口透传的平台开关与本次执行上下文。 */
 interface ParseOptions {
   forceBurnDanmaku?: boolean
+  context?: ParseExecutionContext
 }
 
 /**
  * 一次解析的执行体。刻意不收 boolean：平台层的 `return true` 同时兼着
  * 「我处理过了」和「解析成功」，业务失败会因此一路走成 succeeded 表情。
  */
-type ToolsHandler = (event: CommandEvent) => Promise<ParseAttempt<unknown>>
+type ToolsHandler = (event: CommandEvent, context?: ParseExecutionContext) => Promise<ParseAttempt<unknown>>
 
 interface PlatformParser {
   businessName: string
@@ -142,12 +146,13 @@ const DOUYIN_INDEX_PATTERN = /^#?(\d{1,2})$/
 /** B站卡片候选的等待秒数，与抖音主页选集同值 */
 const CARD_SELECTION_TTL_SECONDS = 120
 
-// 传函数不传数字：协调器是模块单例，改配置后不重启也要换上新并发数，非法值归 2 由调度器兜底
-const parseCoordinator = new ParseCoordinator({ concurrency: () => Number(Config.app.parseConcurrency) })
+// 传函数不传数字：共享协调器每次派发现读本代配置，非法值归 2 由调度器兜底。
+bindSharedParseConcurrency(() => Number(Config.app.parseConcurrency))
+const parseCoordinator = getSharedParseCoordinator()
 
-// 登记给诊断卡用：协调器实例的所有权在这里（并发数要读配置），而 runtime-report 在 utils 层、引不到 apps。
+// tools 只登记诊断入口，运行账本由共享协调器跨代持有。
 setActiveParseCoordinator(parseCoordinator)
-// 换代时撤掉登记：`activeCoordinator` 在 utils 层，新代重新求值后它已是另一份模块，不撤的话诊断卡会一直读旧代那个再也收不到新任务的协调器。
+// 换代只撤本代诊断登记，不清除仍有下载或发送责任的共享账本。
 registerDisposer('tools:activeParseCoordinator', () => setActiveParseCoordinator(undefined))
 
 /**
@@ -508,10 +513,10 @@ export class kkkTools extends plugin<'message'> {
     if (links.length === 0) return false
 
     const parsers: Record<SupportedPlatform, PlatformParser> = {
-      douyin: { businessName: '抖音视频解析', run: async event => await this._douyin(event, options) },
-      bilibili: { businessName: 'B站视频解析', run: async event => await this._bilibili(event, options) },
+      douyin: { businessName: '抖音视频解析', run: async (event, context) => await this._douyin(event, { ...options, context }) },
+      bilibili: { businessName: 'B站视频解析', run: async (event, context) => await this._bilibili(event, { ...options, context }) },
       kuaishou: { businessName: '快手视频解析', run: async event => await this._kuaishou(event) },
-      xiaohongshu: { businessName: '小红书笔记解析', run: async event => await this._xiaohongshu(event) }
+      xiaohongshu: { businessName: '小红书笔记解析', run: async (event, context) => await this._xiaohongshu(event, { ...options, context }) }
     }
 
     const seen = new Set<string>()
@@ -601,13 +606,6 @@ export class kkkTools extends plugin<'message'> {
     inputSummary: string
   ): Promise<ParseQueueCapacityError | undefined> {
     const pluginContext = this as unknown as ErrorHandlerPlugin
-    const handler = wrapWithErrorHandler(() => fn.call(this, e), {
-      businessName,
-      platform,
-      plugin: pluginContext,
-      emojiReaction: false,
-      rethrowAfterHandle: true
-    })
     const reaction = createEmojiParseReactionPort(new EmojiReactionManager(e))
 
     // 指纹构造要在进队列**之前**单独兜住：下面那个 catch 是给「已经弹过错误卡」的业务异常准备的，而空目标之类的 TypeError 谁都没处理过，混在一起会静默跳过解析。
@@ -626,7 +624,14 @@ export class kkkTools extends plugin<'message'> {
       parsed = await parseCoordinator.submit(
         identity,
         // 媒体度量的作用域包在协调器**里面**：submit 会对重复请求去重，被去重掉的那一方在外面开作用域会写一条全 0 的耗时记录，把成功率和平均耗时都掺水。
-        async () => {
+        async (signal, registerDeadline) => {
+          const handler = wrapWithErrorHandler(() => fn.call(this, e, { signal, registerDeadline }), {
+            businessName,
+            platform,
+            plugin: pluginContext,
+            emojiReaction: false,
+            rethrowAfterHandle: true
+          })
           const startedAt = Date.now()
           // 成败要在这里自己记：handler 配了 rethrowAfterHandle，失败时异常穿过 runWithMediaMetrics 一路抛出去，onSettled 里看不到成败。
           let outcome: 'success' | 'failure' = 'failure'
@@ -681,7 +686,7 @@ export class kkkTools extends plugin<'message'> {
     const iddata = idAttempt.value
     const forceBurnDanmaku = options.forceBurnDanmaku ?? false
     const douyin = new DouYin(e, iddata, { forceBurnDanmaku })
-    const result = await douyin.parse(iddata)
+    const result = await douyin.parse(iddata, options.context)
     if (isParseUnresolved(result)) return result
     if (result.value instanceof EpisodeSession) return this.offerEpisodeSession(result.value)
     if (isDouyinSelectionResult(result.value)) {
@@ -822,6 +827,10 @@ export class kkkTools extends plugin<'message'> {
       const previous = session.lastMessage
       const sentAt = Date.now()
       const res = await e.reply?.(await session.buildReply(page))
+      if (!wasMessageSent(res)) {
+        reaction?.setState('failed')
+        return true
+      }
       const ids = getSentMessageIds(res)
       if (canRecallSelectionMessage(previous.sentAt)) {
         for (const id of previous.ids) {
@@ -832,7 +841,7 @@ export class kkkTools extends plugin<'message'> {
           }
         }
       }
-      reaction?.setState(wasMessageSent(res) ? 'succeeded' : 'failed')
+      reaction?.setState('succeeded')
       // 等待期间被人选掉了：不改页、不续期
       if (session.ended) return true
       session.recordMessage(ids, sentAt)
@@ -903,10 +912,10 @@ export class kkkTools extends plugin<'message'> {
       e,
       'douyin',
       businessName,
-      async event => {
+      async (event, context) => {
         const startedAt = Date.now()
         const douyin = new DouYin(event, iddata, { forceBurnDanmaku })
-        const result = await douyin.parse(iddata)
+        const result = await douyin.parse(iddata, context)
         if (isParseUnresolved(result)) return result
         await recordParseStatistics(event, 'douyin', { workType: douyin.workType, durationMs: Date.now() - startedAt })
         return parseSucceeded()
@@ -942,7 +951,7 @@ export class kkkTools extends plugin<'message'> {
     if (isParseUnresolved(idAttempt)) return idAttempt
     const iddata = idAttempt.value
     const bilibili = new Bilibili(e, iddata, { forceBurnDanmaku: options.forceBurnDanmaku ?? false })
-    const result = await bilibili.parse(iddata)
+    const result = await bilibili.parse(iddata, options.context)
     // 没解析出内容就不记统计、也不留选集：那两件事都是「这次真解析出了一个作品」的后果
     if (isParseUnresolved(result)) return result
     if (result.value instanceof EpisodeSession) {
@@ -999,7 +1008,7 @@ export class kkkTools extends plugin<'message'> {
     return await this.dispatchLinks(e, e.msg || '')
   }
 
-  async _xiaohongshu (e: CommandEvent): Promise<ParseAttempt<unknown>> {
+  async _xiaohongshu (e: CommandEvent, options: ParseOptions = {}): Promise<ParseAttempt<unknown>> {
     const url = firstPlatformLink('xiaohongshu', e.msg)
     if (!url) return parseUnresolved(`消息里抽不出小红书链接: ${e.msg}`)
 
@@ -1008,7 +1017,7 @@ export class kkkTools extends plugin<'message'> {
     const iddata = await getXiaohongshuID(url)
     if (isParseUnresolved(iddata)) return iddata
     const xiaohongshu = new Xiaohongshu(e, iddata.value)
-    const result = await xiaohongshu.parse(iddata.value)
+    const result = await xiaohongshu.parse(iddata.value, options.context)
     if (isParseUnresolved(result)) return result
     await recordParseStatistics(e, 'xiaohongshu', { workType: xiaohongshu.workType, durationMs: Date.now() - startedAt })
     return parseSucceeded()
@@ -1027,25 +1036,29 @@ export class kkkTools extends plugin<'message'> {
         return false
       }
 
-      const data = await douyinFetcher.fetchMusicInfo({
-        music_id: musicId
-      }, buildAmagiRequestConfig())
+      const removeCache = Boolean(Config.app.removeCache)
+      return await withMediaTaskScope({ removeCache }, async () => {
+        const data = await douyinFetcher.fetchMusicInfo({
+          music_id: musicId
+        }, buildAmagiRequestConfig())
 
-      if (!isDouyinMusicData(data)) {
-        await e.reply!('获取音乐数据失败，可能是音乐ID错误或网络问题')
-        return false
-      }
+        if (!isDouyinMusicData(data)) {
+          await e.reply!('获取音乐数据失败，可能是音乐ID错误或网络问题')
+          return false
+        }
 
-      const { title, play_url } = data.data.music_info
-      const music_url = play_url.uri
-      const musicInfo = `《${title}》\n${music_url}`
+        const { title, play_url } = data.data.music_info
+        const music_url = play_url.uri
+        const musicInfo = `《${title}》\n${music_url}`
 
-      await e.reply!(`正在上传: ${musicInfo}`)
-      // UploadRecord 对 bot 的要求比通用消息事件更窄，运行时仍是同一个宿主事件对象。
-      const uploadEvent = e as Parameters<typeof UploadRecord>[0]
-      await e.reply!(await UploadRecord(uploadEvent, music_url, 0, !Config.douyin.sendHDrecord))
-      return true
+        await e.reply!(`正在上传: ${musicInfo}`)
+        // UploadRecord 对 bot 的要求比通用消息事件更窄，运行时仍是同一个宿主事件对象。
+        const uploadEvent = e as Parameters<typeof UploadRecord>[0]
+        await e.reply!(await UploadRecord(uploadEvent, music_url, 0, !Config.douyin.sendHDrecord))
+        return true
+      })
     } catch (error) {
+      if (getErrorCode(error) === 'HOT_RELOAD_ADMISSION_CLOSED') return false
       kkkLogger.error('上传音乐记录时发生错误:', error)
       await e.reply!('处理音乐时发生错误，请稍后重试')
       return false
@@ -1068,10 +1081,10 @@ export class kkkTools extends plugin<'message'> {
       e,
       'bilibili',
       'B站番剧选集解析',
-      async event => {
+      async (event, context) => {
         const startedAt = Date.now()
         const bilibili = new Bilibili(event, iddata, { forceBurnDanmaku })
-        const result = await bilibili.parse(iddata)
+        const result = await bilibili.parse(iddata, context)
         if (isParseUnresolved(result)) return result
         await recordParseStatistics(event, 'bilibili', { workType: bilibili.workType, durationMs: Date.now() - startedAt })
         return parseSucceeded()

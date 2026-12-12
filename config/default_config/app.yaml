@@ -10,6 +10,28 @@ defaulttool: true
 # 缓存删除，非必要不修改！
 removeCache: true
 
+# 缓存策略当前仅保存配置，尚未接入生产清扫。
+# 接入后，重启或模块换代创建新实例时读取；保存不会改变当前实例及旧任务。
+cache:
+  # 异常退出后受管遗留的保留时长，1–720 小时；不解除活租约保护
+  orphanHours: 24
+  # 保留的兼容字段，1–2160 小时；未知目录和手工历史样本不清理
+  legacyHours: 168
+  # 最后一个消费者结束后的正常保留时长，1–1440 分钟；容量限制仍适用
+  mediaMinutes: 10
+  # 普通受管缓存的文件数上限，10–100000 个；活对象和年轻对象仍受保护
+  maxFiles: 1000
+  # 普通受管缓存的容量上限，16–10240 MB；每 MB 按 1024² 字节换算
+  maxSizeMB: 256
+  # 维护清扫间隔，1–1440 分钟；调度尚未接入，当前不会启动任务
+  sweepMinutes: 30
+  # 调试快照的正常保留时长，1–168 小时；容量限制仍适用
+  debugHours: 24
+  # 调试快照的文件数上限，1–1000 个；与普通缓存分别计算
+  debugMaxFiles: 50
+  # 调试快照的容量上限，1–1024 MB；与普通缓存分别计算
+  debugMaxSizeMB: 64
+
 # 自动检查插件更新，每 6 小时一次。发现新版本时私聊主人推送更新日志，同一个版本只提醒一次
 updateCheck: true
 
@@ -66,8 +88,15 @@ parseTip: false
 # 同时解析任务数，范围 1~16
 parseConcurrency: 2
 
-# 是否伪造合并转发消息，开启后使用触发者身份展示转发
+# 未选择转发节点署名时，旧开关为 true 用触发命令者，false 用 Q群管家
 fakeForward: false
+
+# 转发节点署名：trigger 触发命令者，custom 自定义，manager Q群管家；留空沿用旧开关
+forwardAuthorMode: ''
+# 仅自定义时生效，填写正整数账号；也可用引号保留十进制文本
+forwardAuthorAccount: ''
+# 仅自定义时生效，昵称不能全为空白
+forwardAuthorNickname: ''
 
 # 遇到错误时谁会收到错误日志？可选值：master、allMasters、trigger
 errorLogSendTo:

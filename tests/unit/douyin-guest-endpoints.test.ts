@@ -177,6 +177,48 @@ describe('原声走 fetchGuestMusicInfo / fetchGuestMusicAwemeList', () => {
     expect(seen).toBeTypeOf('function')
   })
 
+  it('原声无音频时先发卡片再引用说明且不上传语音', async () => {
+    const { Render, UploadRecord } = await import('../../src/module/utils/index')
+    mocks.fetchMusicInfo.mockResolvedValueOnce({ data: { music_info: { mid: '762', title: '歌', sec_uid: 'sec-1' } } })
+    mocks.fetchMusicAwemeList.mockResolvedValueOnce({ data: { aweme_list: [] } })
+    vi.mocked(Render).mockResolvedValueOnce([{ type: 'image', file: Buffer.from('music-card') }])
+    const expectedCard = ['原声信息卡片']
+    const send = vi.fn(async () => ({ message_id: 1 }))
+    const finish = vi.fn(() => ({ outcome: 'succeeded' as const, value: undefined }))
+    const io = {
+      amagi: {
+        douyin: {
+          fetchUserProfile: vi.fn(async () => ({
+            data: {
+              user: {
+                sec_uid: 'sec-1',
+                nickname: '原声作者',
+                avatar_larger: { url_list: [] },
+                follower_count: 0,
+                following_count: 0,
+                total_favorited: 0,
+                unique_id: 'musician'
+              }
+            }
+          }))
+        }
+      },
+      e: { reply: send },
+      send,
+      mkMsg: vi.fn(() => expectedCard),
+      finish
+    }
+
+    const result = await runDouyinMusicWork({ type: 'music_work', music_id: '762' }, io as never)
+
+    expect(result).toEqual({ outcome: 'succeeded', value: undefined })
+    expect(finish).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenNthCalledWith(1, expectedCard)
+    expect(send).toHaveBeenNthCalledWith(2, '该原声抖音未提供可下载的音频，已只发送原声信息', true)
+    expect(UploadRecord).not.toHaveBeenCalled()
+  })
+
   it('作品列表按 number 取，只收字符串 aweme_id', async () => {
     mocks.fetchGuestMusicAwemeList.mockResolvedValue({ data: { aweme_list: [{ aweme_id: 'a1' }, { aweme_id: 2 }, {}] } })
 

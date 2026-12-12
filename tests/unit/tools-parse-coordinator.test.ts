@@ -1,14 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { getRuntime as getHotReloadRuntime } from '@/module/hot-reload/runtime'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import {
   ParseCoordinator,
+  DEFAULT_PARSE_TIMEOUT_MS,
+  getSharedParseCoordinator,
   createParseFingerprint,
   getParseCoordinatorSnapshot,
   type ParseJobIdentity,
   type ParseReactionPort
 } from '../../src/module/utils/parse/ParseCoordinator'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '../../src/module/utils/parse/parse-outcome'
-import type { ParseTask } from '../../src/module/utils/parse/ParseScheduler'
+import type { ParseExecutionContext, ParseTask } from '../../src/module/utils/parse/ParseScheduler'
+import { runMediaTasks, type PreparedMediaTask } from '../../src/module/utils/parse/media-tasks'
 import type { EpisodeSession } from '../../src/module/platform/common/episode-selection'
 import type { getBilibiliID, BilibiliIdData } from '../../src/module/platform/bilibili/getid'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
@@ -22,6 +30,7 @@ const getBilibiliIdMock = vi.hoisted(() => vi.fn<typeof getBilibiliID>())
 const bilibiliResourcesMock = vi.hoisted(() => vi.fn())
 const getKuaishouIdMock = vi.hoisted(() => vi.fn<typeof GetKuaishouID>())
 const getXiaohongshuIdMock = vi.hoisted(() => vi.fn<typeof getXiaohongshuID>())
+const xiaohongshuResourcesMock = vi.hoisted(() => vi.fn())
 const getReplyMessageMock = vi.hoisted(() => vi.fn())
 const downloadVideoMock = vi.hoisted(() => vi.fn())
 const wrapWithErrorHandlerMock = vi.hoisted(() => vi.fn())
@@ -33,8 +42,10 @@ const configMock = vi.hoisted(() => ({
     videoTool: true,
     defaulttool: true,
     priority: 100,
-    parseConcurrency: 2
+    parseConcurrency: 2,
+    removeCache: false
   },
+  upload: { videoSendMode: 'local' },
   douyin: { switch: true },
   bilibili: { switch: true },
   kuaishou: { switch: true },
@@ -42,6 +53,22 @@ const configMock = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+
+const downloadStreamMock = vi.hoisted(() => vi.fn())
+const uploadTempDir = vi.hoisted(() => ({ video: '' }))
+const removeVideoMock = vi.hoisted(() => vi.fn())
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { BotName: 'TRSS-Yunzai' } }))
+vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({ resolveBotAdapter: () => 'ICQQ' }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: { tempDri: uploadTempDir, removeFile: removeVideoMock, registerVideoPreview: () => undefined }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  baseHeaders: {},
+  Networks: class {
+    async getHeaders () { return {} }
+    downloadStream = downloadStreamMock
+  }
+}))
 
 vi.mock('../../src/module/platform/douyin/index', () => ({
   getDouyinID: getDouyinIdMock,
@@ -65,7 +92,9 @@ vi.mock('../../src/module/platform/kuaishou/index', () => ({
 
 vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   getXiaohongshuID: getXiaohongshuIdMock,
-  Xiaohongshu: class {}
+  Xiaohongshu: class {
+    parse = xiaohongshuResourcesMock
+  }
 }))
 
 vi.mock('../../src/module/utils/index', () => ({
@@ -136,6 +165,7 @@ const { createEpisodeSession, episodeSelectionOwner, episodeSelectionScope } = a
  * 这样「显式 work-id 目标算出什么指纹」才能被断言，而不是只能看副作用。
  */
 const submittedIdentities: ParseJobIdentity[] = []
+const submittedContexts: ParseExecutionContext[] = []
 const realSubmit = ParseCoordinator.prototype.submit
 
 vi.spyOn(ParseCoordinator.prototype, 'submit').mockImplementation(function (
@@ -145,7 +175,10 @@ vi.spyOn(ParseCoordinator.prototype, 'submit').mockImplementation(function (
   reaction?: ParseReactionPort
 ) {
   submittedIdentities.push(identity)
-  return realSubmit.call(this, identity, task, reaction)
+  return realSubmit.call(this, identity, (signal, registerDeadline) => {
+    submittedContexts.push({ signal, registerDeadline })
+    return task(signal, registerDeadline)
+  }, reaction)
 })
 
 const warnMock = (): ReturnType<typeof vi.fn> => globalThis.logger.warn as unknown as ReturnType<typeof vi.fn>
@@ -164,10 +197,17 @@ const createDeferred = <T>(): Deferred<T> => {
   return { promise, resolve: resolveDeferred }
 }
 
+let restoreRuntime: () => void
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = { admittingNewTasks: runtime.admittingNewTasks, deactivated: runtime.deactivated, switchPhase: runtime.switchPhase }
+  restoreRuntime = () => Object.assign(runtime, previous)
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   vi.clearAllMocks()
   reactionStates.clear()
   submittedIdentities.length = 0
+  submittedContexts.length = 0
+  xiaohongshuResourcesMock.mockReset()
   wrapWithErrorHandlerMock.mockImplementation((fn: (...args: unknown[]) => unknown) => async (...args: unknown[]) => await fn(...args))
   getReplyMessageMock.mockImplementation(async (event: { msg?: string }) => event.msg || '')
   getDouyinIdMock.mockReset()
@@ -183,10 +223,175 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  restoreRuntime()
   resetPluginContexts()
 })
 
 describe('kkkTools parse coordination', () => {
+  it('Q8：普通工具入口与直接媒体共用C，不重复占额', async () => {
+    const KkkTools = kkkTools
+    const concurrency = configMock.app.parseConcurrency
+    vi.useRealTimers()
+    configMock.app.parseConcurrency = 1
+    const coordinator = getSharedParseCoordinator()
+    const entered = createDeferred<void>()
+    const gate = createDeferred<void>()
+    const videoGate = createDeferred<void>()
+    const videoWork = vi.fn(async () => { await videoGate.promise })
+    const media = coordinator.submitMedia('douyin', 'q8:push:tools-test', 'q8:push:douyin', async () => {
+      entered.resolve()
+      await gate.promise
+    })
+    const event = { msg: 'https://www.douyin.com/video/7345', group_id: 10009, user_id: 19, self_id: 'bot', message_id: 'q8-tools', reply: vi.fn() }
+    let parsing: Promise<unknown> | undefined
+    try {
+      await entered.promise
+      douyinResourcesMock.mockImplementation(async (_id, context: ParseExecutionContext) => {
+        await runMediaTasks({ video: { prepareTimeoutMs: 60_000, prepare: async () => ({ send: videoWork }) } }, { context })
+        return parseSucceeded()
+      })
+      parsing = Object.assign(new KkkTools(), { e: event }).douyin(event)
+      await vi.waitFor(() => expect(coordinator.getSnapshot()).toMatchObject({ concurrency: 1, running: 1, queued: 1 }))
+      expect(douyinResourcesMock).not.toHaveBeenCalled()
+      expect(videoWork).not.toHaveBeenCalled()
+      gate.resolve()
+      await media
+      await vi.waitFor(() => {
+        expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
+        expect(videoWork).toHaveBeenCalledTimes(1)
+        expect(coordinator.getSnapshot()).toMatchObject({ concurrency: 1, running: 1, queued: 0 })
+      })
+      videoGate.resolve()
+      await parsing
+      expect(douyinResourcesMock).toHaveBeenCalledTimes(1)
+      expect(coordinator.getSnapshot()).toMatchObject({ running: 0, queued: 0, pending: 0 })
+    } finally {
+      gate.resolve()
+      videoGate.resolve()
+      configMock.app.parseConcurrency = concurrency
+      // C=1 的嵌套准入失败后，恢复并发并提交一次任务才能推动真实队列收口。
+      const cleanup = coordinator.submitMedia('douyin', 'q8:tools:cleanup', 'q8:tools:cleanup', async () => {})
+      await Promise.all([media, parsing, cleanup])
+      douyinResourcesMock.mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it('S4-T01 三平台普通入口透传各自 submit 的 signal 与登记函数', async () => {
+    const KkkTools = kkkTools
+    const registrations = [vi.fn(), vi.fn(), vi.fn()]
+    for (const [index, parser] of [douyinResourcesMock, bilibiliResourcesMock, xiaohongshuResourcesMock].entries()) {
+      parser.mockImplementation(async (_id, context: ParseExecutionContext) => {
+        await runMediaTasks({ image: { prepareTimeoutMs: 60_000, prepare: async () => ({ send: async () => {} }) } }, {
+          context: {
+            ...context,
+            registerDeadline: deadlineAt => {
+              registrations[index](deadlineAt)
+              return context.registerDeadline?.(deadlineAt) ?? false
+            }
+          }
+        })
+        return parseSucceeded()
+      })
+    }
+    getBilibiliIdMock.mockResolvedValue(parseSucceeded({ type: 'one_video', bvid: 'BV1xx411c7mD' }))
+    getXiaohongshuIdMock.mockResolvedValue(parseSucceeded({ type: 'note', note_id: 'testnote', xsec_token: 'test' }))
+    const event = {
+      msg: 'https://www.douyin.com/video/7345 https://www.bilibili.com/video/BV1xx411c7mD https://www.xiaohongshu.com/explore/675000000000000000000001',
+      group_id: 10009,
+      user_id: 19,
+      self_id: 'bot',
+      message_id: 's4-context',
+      reply: vi.fn()
+    }
+    await Object.assign(new KkkTools(), { e: event }).douyin(event)
+    expect(submittedContexts).toHaveLength(3)
+    for (const [index, parser] of [douyinResourcesMock, bilibiliResourcesMock, xiaohongshuResourcesMock].entries()) {
+      expect(parser).toHaveBeenCalledTimes(1)
+      expect(parser.mock.calls[0]?.[1]).toEqual(submittedContexts[index])
+      expect(registrations[index]).toHaveBeenCalledOnce()
+    }
+    expect(new Set(submittedContexts.map(context => context.signal)).size).toBe(3)
+  })
+
+  it('S4-T01：99图在前置取数之后登记，跨720秒仍占位，准备截止后无发送', async () => {
+    const KkkTools = kkkTools
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(0)
+    const fetching = Promise.withResolvers<void>()
+    const details = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const registration = vi.fn()
+    const send = vi.fn()
+    const compose = vi.fn()
+    let prepareSignal: AbortSignal | undefined
+    let original: Promise<PreparedMediaTask> | undefined
+    douyinResourcesMock.mockImplementationOnce(async (_id, context: ParseExecutionContext) => {
+      fetching.resolve()
+      await details.promise
+      await runMediaTasks({
+        image: {
+          prepareTimeoutMs: 2_970_000,
+          prepare: async signal => {
+            prepareSignal = signal
+            original = (async () => {
+              entered.resolve()
+              await gate.promise
+              signal.throwIfAborted()
+              compose()
+              return { send: async () => { send() } }
+            })()
+            return await original
+          }
+        }
+      }, {
+        context: {
+          ...context,
+          registerDeadline: deadlineAt => {
+            registration(deadlineAt)
+            return context.registerDeadline?.(deadlineAt) ?? false
+          }
+        }
+      })
+      return parseSucceeded()
+    })
+    const event = {
+      msg: 'https://www.douyin.com/video/7345',
+      group_id: 99901,
+      user_id: 19,
+      self_id: 'bot',
+      message_id: 's4-long-prepare',
+      reply: vi.fn()
+    }
+    const execution = Object.assign(new KkkTools(), { e: event }).douyin(event)
+    const finished = vi.fn()
+    const settled = execution.then(finished, finished)
+    try {
+      await fetching.promise
+      await vi.advanceTimersByTimeAsync(100_000)
+      expect(registration).not.toHaveBeenCalled()
+      details.resolve()
+      await entered.promise
+      expect(registration).toHaveBeenCalledExactlyOnceWith(3_250_000)
+      await vi.advanceTimersByTimeAsync(620_001)
+      expect(finished).not.toHaveBeenCalled()
+      expect(prepareSignal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_349_999)
+      await nextTurn()
+      expect(prepareSignal?.aborted).toBe(true)
+      expect(send).not.toHaveBeenCalled()
+      expect(compose).not.toHaveBeenCalled()
+    } finally {
+      details.resolve()
+      gate.resolve()
+      await Promise.allSettled([execution, settled, original])
+      vi.useRealTimers()
+    }
+    expect(send).not.toHaveBeenCalled()
+    expect(compose).not.toHaveBeenCalled()
+  })
+
   it('抖音 getid 未解析由协调器标记失败且只 warn 一次，后续B站仍成功', async () => {
     const douyinUrl = 'https://www.douyin.com/user/aaa'
     const bilibiliUrl = 'https://www.bilibili.com/video/BV1xx411c7mD'
@@ -210,7 +415,7 @@ describe('kkkTools parse coordination', () => {
     expect(getDouyinIdMock).toHaveBeenCalledExactlyOnceWith(douyinUrl)
     expect(douyinResourcesMock).not.toHaveBeenCalled()
     expect(getBilibiliIdMock).toHaveBeenCalledExactlyOnceWith(bilibiliUrl)
-    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith({ type: 'one_video', bvid: 'BV1xx411c7mD' })
+    expect(bilibiliResourcesMock).toHaveBeenCalledExactlyOnceWith({ type: 'one_video', bvid: 'BV1xx411c7mD' }, submittedContexts.at(-1))
     expect(recordParseMock).toHaveBeenCalledExactlyOnceWith('10009', '19', 'bilibili', expect.any(Object))
     const states = reactionStates.get('getid-unresolved') ?? []
     expect(states.filter(state => state === 'failed')).toHaveLength(1)
@@ -267,15 +472,35 @@ describe('kkkTools parse coordination', () => {
   })
 
   it('coordinates duplicate raw Douyin media URLs before downloading', async () => {
-    const gate = createDeferred<void>()
-    downloadVideoMock.mockImplementation(async () => await gate.promise)
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
+    const concurrency = configMock.app.parseConcurrency
+    const removeCache = configMock.app.removeCache
+    const directory = fs.mkdtempSync(join(tmpdir(), 'q8-tools-raw-'))
+    const filepath = join(directory, 'video.mp4')
+    fs.writeFileSync(filepath, 'q8')
+    uploadTempDir.video = directory
+    downloadStreamMock.mockResolvedValue({ filepath, totalBytes: 2 })
+    removeVideoMock.mockImplementation((path: string) => fs.unlinkSync(path))
+    downloadVideoMock.mockImplementation(downloadVideo)
+    configMock.app.parseConcurrency = 1
+    configMock.app.removeCache = true
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const coordinator = getSharedParseCoordinator()
+    const gate = createDeferred<{ message_id: string }>()
+    let videos = 0
+    const reply = vi.fn((message: unknown) => {
+      if ((message as { type?: string }).type !== 'video') return Promise.resolve({ message_id: 'raw-tip' })
+      videos++
+      return gate.promise
+    })
+    vi.stubGlobal('segment', { video: (file: string) => ({ type: 'video', file }) })
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
     const firstEvent = {
       msg: 'https://aweme.snssdk.com/aweme/v1/play/?video_id=raw-1&foo=bar',
       group_id: 10001,
       user_id: 1,
       message_id: 'raw-winner',
-      reply: vi.fn()
+      reply
     } as never
     const duplicateEvent = {
       msg: 'https://aweme.snssdk.com/aweme/v1/play/?foo=bar&video_id=raw-1',
@@ -286,22 +511,66 @@ describe('kkkTools parse coordination', () => {
     } as never
 
     const first = tools.prefix(firstEvent)
+    let settled = false
+    const observed = first.finally(() => { settled = true }).catch(() => undefined)
+    const next = vi.fn(async () => {})
     let duplicate: Promise<boolean> | undefined
+    let queued: Promise<unknown> | undefined
     try {
-      await vi.waitFor(() => expect(downloadVideoMock).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(videos).toBe(1))
+      expect(downloadVideoMock).toHaveBeenCalledTimes(1)
+      expect(downloadStreamMock).toHaveBeenCalledTimes(1)
+      expect(reply).toHaveBeenCalledWith({ type: 'video', file: expect.stringContaining(filepath) })
       duplicate = tools.prefix(duplicateEvent)
-      await new Promise(resolve => setTimeout(resolve, 10))
+      queued = coordinator.submitMedia('douyin', 'q8:tools:raw-next', 'q8:tools:raw-next', next)
+      await vi.advanceTimersByTimeAsync(DEFAULT_PARSE_TIMEOUT_MS * 2)
 
+      expect(videos).toBe(1)
+      expect(settled).toBe(false)
+      expect(next).not.toHaveBeenCalled()
+      expect(coordinator.getSnapshot()).toMatchObject({ concurrency: 1, running: 1, queued: 1, pending: 2 })
+      expect(submittedContexts).toHaveLength(1)
+      expect(submittedContexts[0]?.signal.aborted).toBe(false)
       expect(downloadVideoMock).toHaveBeenCalledTimes(1)
       expect(reactionStates.get('raw-winner')).toEqual(['queued', 'processing'])
       expect(reactionStates.get('raw-duplicate')).toBeUndefined()
+      expect(fs.existsSync(filepath)).toBe(true)
+      expect(removeVideoMock).not.toHaveBeenCalled()
+      gate.resolve({ message_id: 'raw-video' })
+      await expect(Promise.all([first, duplicate])).resolves.toEqual([true, true])
+      await queued
+      expect(videos).toBe(1)
+      expect(next).toHaveBeenCalledOnce()
+      expect(coordinator.getSnapshot()).toMatchObject({ running: 0, queued: 0, pending: 0 })
+      expect(reactionStates.get('raw-winner')).toEqual(['queued', 'processing', 'succeeded'])
+      expect(reactionStates.get('raw-duplicate')).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      expect(removeVideoMock).toHaveBeenCalledExactlyOnceWith(filepath, false, expect.objectContaining({
+        dev: expect.any(BigInt),
+        ino: expect.any(BigInt),
+        birthtimeNs: expect.any(BigInt),
+        ctimeNs: expect.any(BigInt),
+        mtimeNs: expect.any(BigInt),
+        size: expect.any(BigInt)
+      }))
+      expect(fs.existsSync(filepath)).toBe(false)
     } finally {
-      gate.resolve()
+      gate.resolve({ message_id: 'raw-video' })
+      configMock.app.parseConcurrency = concurrency
+      // 决定性断言之后才恢复并发，给 C=1 嵌套准入失败的队列一个收口机会。
+      const cleanup = coordinator.submitMedia('douyin', 'q8:tools:raw-cleanup', 'q8:tools:raw-cleanup', async () => {})
+      await Promise.allSettled([observed, duplicate, queued, cleanup])
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      configMock.app.removeCache = removeCache
+      downloadVideoMock.mockReset()
+      downloadStreamMock.mockReset()
+      removeVideoMock.mockReset()
+      uploadTempDir.video = ''
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+      if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
+      fs.rmdirSync(directory)
     }
-
-    await expect(Promise.all([first, duplicate])).resolves.toEqual([true, true])
-    expect(reactionStates.get('raw-winner')).toEqual(['queued', 'processing', 'succeeded'])
-    expect(reactionStates.get('raw-duplicate')).toBeUndefined()
   })
 })
 
@@ -369,6 +638,7 @@ describe('kkkTools bilibili episode selection coordination', () => {
       { type: 'bangumi_video_info', isEpid: true, realid: 'ep2002' }
     )
 
+    const initialSignals = submittedContexts.map(context => context.signal)
     submittedIdentities.length = 0
     reactionStates.clear()
     // 预热那几次解析也走了协调器、也调过 parse，计数器必须清掉，
@@ -385,6 +655,10 @@ describe('kkkTools bilibili episode selection coordination', () => {
     try {
       await vi.waitFor(() => expect(bilibiliResourcesMock).toHaveBeenCalledTimes(2))
       expect(submittedIdentities).toHaveLength(2)
+      const pickedContexts = bilibiliResourcesMock.mock.calls.map(call => call[1] as ParseExecutionContext)
+      expect(pickedContexts).toEqual(submittedContexts.slice(-2))
+      expect(new Set(pickedContexts.map(context => context.signal)).size).toBe(2)
+      for (const context of pickedContexts) expect(initialSignals).not.toContain(context.signal)
       const [firstFingerprint, secondFingerprint] = fingerprintsOf(submittedIdentities)
       expect(firstFingerprint).not.toBe(secondFingerprint)
       expect(submittedIdentities[0]?.target.value).toContain('ep1001')
@@ -689,19 +963,102 @@ describe('kkkTools bilibili episode selection coordination', () => {
   })
 
   it('抖音合集选中一集：交给协调器的业务名是「抖音合集选集解析」', async () => {
+    const { uploadFile } = await import('../../src/module/utils/host/upload')
+    const concurrency = configMock.app.parseConcurrency
+    const removeCache = configMock.app.removeCache
+    const directory = fs.mkdtempSync(join(tmpdir(), 'q8-tools-mix-'))
+    const filepath = join(directory, 'video.mp4')
+    fs.writeFileSync(filepath, 'q8')
+    removeVideoMock.mockImplementation((path: string) => fs.unlinkSync(path))
+    configMock.app.parseConcurrency = 1
+    configMock.app.removeCache = true
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const coordinator = getSharedParseCoordinator()
+    const gate = createDeferred<{ message_id: string }>()
+    let videos = 0
+    const reply = vi.fn((message: unknown) => {
+      if ((message as { type?: string }).type !== 'video') return Promise.resolve({ message_id: 'mix-tip' })
+      videos++
+      return gate.promise
+    })
+    vi.stubGlobal('segment', { video: (file: string) => ({ type: 'video', file }) })
     const tools = Reflect.construct(kkkTools, []) as InstanceType<typeof kkkTools>
-    await primeDouyinMixSelection(
-      tools,
-      createEvent({ msg: 'https://www.douyin.com/collection/7620377442435205166', group_id: 10011, user_id: 36, message_id: 'mix-prime-name' })
-    )
-    wrapWithErrorHandlerMock.mockClear()
-    douyinResourcesMock.mockResolvedValueOnce(parseSucceeded())
+    const selectedEvent = Object.assign(
+      sentEvent({ msg: '第3集', group_id: 10011, user_id: 36, message_id: 'mix-pick-name' }) as object,
+      { reply }
+    ) as never
+    const next = vi.fn(async () => {})
+    let parsing: Promise<unknown> | undefined
+    let observed: Promise<unknown> | undefined
+    let queued: Promise<unknown> | undefined
+    let settled = false
+    try {
+      await primeDouyinMixSelection(
+        tools,
+        createEvent({ msg: 'https://www.douyin.com/collection/7620377442435205166', group_id: 10011, user_id: 36, message_id: 'mix-prime-name' })
+      )
+      wrapWithErrorHandlerMock.mockClear()
+      douyinResourcesMock.mockImplementationOnce(async (_id, context: ParseExecutionContext) => {
+        await runMediaTasks({
+          video: {
+            prepareTimeoutMs: 60_000,
+            prepare: async () => ({
+              send: async () => { await uploadFile(selectedEvent, { filepath, totalBytes: 2 / 1048576 }, '') }
+            })
+          }
+        }, { context })
+        return parseSucceeded()
+      })
+      parsing = pickEpisode(selectedEvent)
+      observed = parsing.finally(() => { settled = true }).catch(() => undefined)
+      await vi.waitFor(() => expect(videos).toBe(1))
+      queued = coordinator.submitMedia('douyin', 'q8:tools:mix-next', 'q8:tools:mix-next', next)
+      await vi.advanceTimersByTimeAsync(DEFAULT_PARSE_TIMEOUT_MS * 2)
 
-    await expect(pickEpisode(sentEvent({ msg: '第3集', group_id: 10011, user_id: 36, message_id: 'mix-pick-name' }))).resolves.toBe(true)
-
-    expect(wrapWithErrorHandlerMock).toHaveBeenCalledOnce()
-    expect(wrapWithErrorHandlerMock.mock.calls[0]?.[1]).toMatchObject({ businessName: '抖音合集选集解析', platform: 'douyin' })
-    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' })
+      expect(videos).toBe(1)
+      expect(settled).toBe(false)
+      expect(next).not.toHaveBeenCalled()
+      expect(coordinator.getSnapshot()).toMatchObject({ concurrency: 1, running: 1, queued: 1, pending: 2 })
+      expect(reply).toHaveBeenCalledWith({ type: 'video', file: expect.stringContaining(filepath) })
+      expect(wrapWithErrorHandlerMock).toHaveBeenCalledOnce()
+      expect(wrapWithErrorHandlerMock.mock.calls[0]?.[1]).toMatchObject({ businessName: '抖音合集选集解析', platform: 'douyin' })
+      expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '1003' }, submittedContexts.at(-1))
+      expect(submittedContexts).toHaveLength(2)
+      expect(submittedContexts.at(-1)?.signal).not.toBe(submittedContexts[0]?.signal)
+      expect(submittedContexts.at(-1)?.signal.aborted).toBe(false)
+      expect(fs.existsSync(filepath)).toBe(true)
+      expect(removeVideoMock).not.toHaveBeenCalled()
+      gate.resolve({ message_id: 'mix-video' })
+      await expect(parsing).resolves.toBe(true)
+      await queued
+      expect(videos).toBe(1)
+      expect(next).toHaveBeenCalledOnce()
+      expect(coordinator.getSnapshot()).toMatchObject({ running: 0, queued: 0, pending: 0 })
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      expect(removeVideoMock).toHaveBeenCalledExactlyOnceWith(filepath, false, expect.objectContaining({
+        dev: expect.any(BigInt),
+        ino: expect.any(BigInt),
+        birthtimeNs: expect.any(BigInt),
+        ctimeNs: expect.any(BigInt),
+        mtimeNs: expect.any(BigInt),
+        size: expect.any(BigInt)
+      }))
+      expect(fs.existsSync(filepath)).toBe(false)
+    } finally {
+      gate.resolve({ message_id: 'mix-video' })
+      configMock.app.parseConcurrency = concurrency
+      // 决定性断言之后才恢复并发，给 C=1 嵌套准入失败的队列一个收口机会。
+      const cleanup = coordinator.submitMedia('douyin', 'q8:tools:mix-cleanup', 'q8:tools:mix-cleanup', async () => {})
+      await Promise.allSettled([observed, queued, cleanup])
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      configMock.app.removeCache = removeCache
+      douyinResourcesMock.mockReset()
+      removeVideoMock.mockReset()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+      if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
+      fs.rmdirSync(directory)
+    }
   })
 })
 
@@ -825,7 +1182,8 @@ describe('kkkTools douyin work selection coordination', () => {
 
     expect(wrapWithErrorHandlerMock).toHaveBeenCalledOnce()
     expect(wrapWithErrorHandlerMock.mock.calls[0]?.[1]).toMatchObject({ businessName: '抖音主页作品选择解析', platform: 'douyin' })
-    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '888' })
+    expect(douyinResourcesMock).toHaveBeenLastCalledWith({ type: 'one_work', aweme_id: '888' }, submittedContexts.at(-1))
+    expect(submittedContexts.at(-1)?.signal).not.toBe(submittedContexts[0]?.signal)
   })
 })
 
@@ -913,6 +1271,54 @@ describe('kkkTools 链接派发的去重与配额', () => {
     const reply = vi.fn()
     return { event: { msg, user_id: userId, group_id: groupId, message_id: messageId, reply } as never, reply }
   }
+
+  it.each([
+    { slots: 2, links: '不同链接', secondId: 'raw-b' },
+    { slots: 2, links: '同一链接', secondId: 'raw-a' },
+    { slots: 1, links: '不同链接', secondId: 'raw-b' },
+    { slots: 1, links: '同一链接', secondId: 'raw-a' }
+  ])('两群发$links、全局 $slots 槽：B 群按可用槽进入，两群各回一次', async ({ slots, secondId }) => {
+    const base = 'https://aweme.snssdk.com/aweme/v1/play/?video_id='
+    const first = createQuotaEvent(`${base}raw-a`, 61, 'group-a', 60001)
+    const second = createQuotaEvent(`看看 ${base}${secondId}`, 61, 'group-b', 60002)
+    const releaseFirst = createDeferred<void>()
+    const entered: number[] = []
+    downloadVideoMock.mockImplementation(async (event, video) => {
+      entered.push(event.group_id)
+      if (event.group_id === 60001) await releaseFirst.promise
+      await event.reply(video.video_url)
+    })
+
+    const original = configMock.app
+    configMock.app = { ...original, parseConcurrency: slots }
+    const KkkTools = kkkTools
+    const firstRun = Object.assign(new KkkTools(), { e: first.event }).douyin(first.event)
+    let secondRun: Promise<boolean> | undefined
+    try {
+      await vi.waitFor(() => expect(entered).toEqual([60001]))
+      secondRun = Object.assign(new KkkTools(), { e: second.event }).douyin(second.event)
+      if (slots === 2) {
+        await vi.waitFor(() => expect(second.reply).toHaveBeenCalledExactlyOnceWith(`${base}${secondId}`))
+        expect(entered).toEqual([60001, 60002])
+      } else {
+        expect(getParseCoordinatorSnapshot()).toMatchObject({ running: 1, queued: 1 })
+        expect(entered).toEqual([60001])
+        expect(second.reply).not.toHaveBeenCalled()
+      }
+      expect(first.reply).not.toHaveBeenCalled()
+    } finally {
+      releaseFirst.resolve()
+      await Promise.allSettled([firstRun, secondRun])
+      configMock.app = original
+      downloadVideoMock.mockReset()
+    }
+
+    await expect(Promise.all([firstRun, secondRun])).resolves.toEqual([true, true])
+    expect(entered).toEqual([60001, 60002])
+    expect(first.reply).toHaveBeenCalledExactlyOnceWith(`${base}raw-a`)
+    expect(second.reply).toHaveBeenCalledExactlyOnceWith(`${base}${secondId}`)
+    if (slots === 1) expect(first.reply).toHaveBeenCalledBefore(second.reply)
+  })
 
   it('同一条消息里逐字相同的链接只入口一次', async () => {
     douyinResourcesMock.mockResolvedValue(parseSucceeded())

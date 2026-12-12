@@ -1,6 +1,5 @@
 import type { MessageEvent, MessageId } from '@/types/message'
 import type { Platform } from '@/types/platform'
-import cfg from '@/runtime/config'
 import Config from '@/module/utils/config/Config'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { statBotId } from '@/module/utils/host/master-message'
@@ -46,7 +45,8 @@ const getBotId = (event?: MessageEvent, platform?: Platform): MessageId | undefi
  *
  * @param botId 目标 Bot 的账号；取不到时退回不带归属的扁平表
  */
-const getMasterList = (botId?: MessageId): string[] => {
+const getMasterList = async (botId?: MessageId): Promise<string[]> => {
+  const { default: cfg } = await import('@/runtime/config')
   const master = cfg.master
   if (master && !Array.isArray(master) && Object.keys(master).length > 0) {
     const scoped = master[String(botId)]
@@ -70,9 +70,9 @@ const getMasterList = (botId?: MessageId): string[] => {
  * @param platform 业务所属平台，只有推送路径用得上
  * @returns 取不到 Bot 或该 Bot 没登记主人时为 undefined
  */
-export const resolveFirstMaster = (event?: MessageEvent, platform?: Platform): { botId: MessageId, master: string } | undefined => {
+export const resolveFirstMaster = async (event?: MessageEvent, platform?: Platform): Promise<{ botId: MessageId, master: string } | undefined> => {
   const botId = getBotId(event, platform)
-  const master = getMasterList(botId)[0]
+  const master = (await getMasterList(botId))[0]
   if (!master || !botId) return undefined
   return { botId, master }
 }
@@ -100,7 +100,7 @@ export const sendPrivate = async (botId: MessageId, userId: string, message: unk
  * @param ctx 错误上下文
  * @returns 至少有一个投递目标可用时为 true
  */
-export const hasErrorReportTarget = (ctx: ErrorHandlerContext): boolean => {
+export const hasErrorReportTarget = async (ctx: ErrorHandlerContext): Promise<boolean> => {
   const sendTo = Config.app.errorLogSendTo
   if (!sendTo?.length) return false
 
@@ -109,7 +109,7 @@ export const hasErrorReportTarget = (ctx: ErrorHandlerContext): boolean => {
 
   const botId = getBotId(ctx.event, ctx.options.platform)
   if (!botId) return false
-  const masters = getMasterList(botId)
+  const masters = await getMasterList(botId)
   if (masters.length === 0) return false
 
   return sendTo.includes('master') || sendTo.includes('allMasters')
@@ -155,7 +155,7 @@ export const sendErrorToMaster = async (ctx: ErrorHandlerContext, message: unkno
   // 两项都勾时让给 allMasters：它遍历的整张表里本来就有 [0]，否则第一个主人会收到两张一模一样的卡
   if (Config.app.errorLogSendTo.includes('allMasters')) return false
 
-  const target = resolveFirstMaster(ctx.event, ctx.options.platform)
+  const target = await resolveFirstMaster(ctx.event, ctx.options.platform)
   if (!target) return false
 
   try {
@@ -173,7 +173,7 @@ export const sendErrorToAllMasters = async (ctx: ErrorHandlerContext, message: u
   if (!botId) return false
 
   let delivered = false
-  for (const master of new Set(getMasterList(botId))) {
+  for (const master of new Set(await getMasterList(botId))) {
     try {
       if (await sendPrivate(botId, master, message)) delivered = true
     } catch (error: unknown) {

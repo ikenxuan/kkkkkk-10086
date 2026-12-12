@@ -54,7 +54,7 @@ describe('template build cleaner module', () => {
 
     expect(targets).toEqual([
       // 当前构建真正的产物目录（karin.template.ts 的 standalone.outDir）。
-      // 少了它，pnpm clean:template 就只会去删六个早已不存在的旧路径，静默空转。
+      // 少了它，pnpm template:clean 就只会去删六个早已不存在的旧路径，静默空转。
       resolve(root, 'lib/react-template'),
       resolve(root, 'lib/template-registry.js'),
       resolve(root, 'lib/template-registry.js.map'),

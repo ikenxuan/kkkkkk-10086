@@ -1,13 +1,20 @@
+import { basename } from 'node:path'
+import { PluginPath } from '@/dir'
+import { activateStagedGeneration, getRuntime } from '@/module/hot-reload/runtime'
+import { runDisposers } from '@/module/hot-reload/disposers'
 import { isEpisodeSelectionCooldownExempt } from '@/module/platform/common/episode-selection'
 import { hasSupportedLinkInEvent } from '@/module/platform/supported-links'
 
 const PATCH_MARKER = Symbol.for('kkkkkk-10086.host-loader-patch')
+const CHANGE_PLUGIN_MARKER = Symbol.for('kkkkkk-10086.host-change-plugin-patch')
 const HOST_LOADER_MODULE = '../../../../../lib/plugins/loader.js'
 
 export type HostLoaderRestoreStatus = 'restored' | 'noop' | 'conflict'
 
 export interface HostLoaderPatchResult {
   installed: boolean
+  readonly isJiuLi?: boolean
+  readonly changePluginInstalled?: boolean
   restore: () => HostLoaderRestoreStatus
 }
 
@@ -16,6 +23,7 @@ type WarnFn = (message: string) => void
 interface InstallHostLoaderPatchOptions {
   loader?: unknown
   warn?: WarnFn
+  pluginKey?: string
 }
 
 interface ExplicitLoaderOptions extends InstallHostLoaderPatchOptions {
@@ -30,6 +38,13 @@ interface HostLoader {
   deal: (...args: unknown[]) => unknown
   checkLimit: (event: unknown, config?: Record<string, unknown>) => unknown
   setLimit: (event: unknown, config?: Record<string, unknown>) => unknown
+  taskMap?: Map<string, unknown>
+  unloadPlugin?: (...args: unknown[]) => unknown
+  loadPlugin?: (...args: unknown[]) => unknown
+  importPlugin?: (...args: unknown[]) => unknown
+  loadKey?: (...args: unknown[]) => unknown
+  changePlugin?: (...args: unknown[]) => unknown
+  watcher?: Record<PropertyKey, unknown>
   [PATCH_MARKER]?: PatchState
 }
 
@@ -40,9 +55,17 @@ interface PatchState {
   restore: () => HostLoaderRestoreStatus
 }
 
+interface ChangePluginPatchState {
+  brand: object
+  original: NonNullable<HostLoader['changePlugin']>
+  patched: NonNullable<HostLoader['changePlugin']>
+  restore: () => HostLoaderRestoreStatus
+}
+
 type CooldownMethod = 'checkLimit' | 'setLimit'
 
 const PATCH_BRAND = Object.freeze({})
+const CHANGE_PLUGIN_BRAND = Object.freeze({})
 // 补丁靠替换 deal 传入的 config 生效，宿主 deal 里必须是把群配置传进去的这两个真实子串
 const DEAL_COOLDOWN_CALLS = ['this.checkLimit(e, groupCfg)', 'this.setLimit(e, groupCfg)'] as const
 
@@ -80,6 +103,134 @@ const activePatchState = (value: unknown): PatchState | undefined => {
   const state = readPatchState(value)
   if (!state || !isRecord(value)) return undefined
   return value.checkLimit === state.checkLimit && value.setLimit === state.setLimit ? state : undefined
+}
+
+const isChangePluginPatchState = (value: unknown): value is ChangePluginPatchState =>
+  isRecord(value) && value.brand === CHANGE_PLUGIN_BRAND &&
+  typeof value.original === 'function' && typeof value.patched === 'function' && typeof value.restore === 'function'
+
+const isJiuLiLoader = (value: unknown): value is Record<PropertyKey, unknown> => {
+  if (!isRecord(value) || !(value.taskMap instanceof Map)) return false
+  if (typeof value.unloadPlugin !== 'function' || typeof value.loadPlugin !== 'function' || typeof value.importPlugin !== 'function') {
+    return false
+  }
+  return typeof value.loadKey === 'function' || (
+    typeof value.changePlugin === 'function' && isRecord(value.watcher) && Boolean(value.watcher['#root'])
+  )
+}
+
+const stopGeneration = (reason: string): void => {
+  const runtime = getRuntime()
+  runtime.switchPhase = 'partial_stopped'
+  runtime.admittingNewTasks = false
+  runtime.deactivated = true
+  runtime.deactivationReason = reason
+  runtime.nativeUnloadPending = false
+  runtime.stagedActivation = undefined
+}
+
+const installChangePluginTrampoline = (
+  loader: Record<PropertyKey, unknown>,
+  pluginKey: string,
+  warn?: WarnFn
+): { installed: boolean, restore: () => HostLoaderRestoreStatus } => {
+  const marker = loader[CHANGE_PLUGIN_MARKER]
+  if (isChangePluginPatchState(marker)) {
+    if (loader.changePlugin === marker.patched) return { installed: true, restore: marker.restore }
+    safeWarn(warn, '[宿主 loader 补丁] changePlugin marker 已过期')
+    return { installed: false, restore: () => 'noop' }
+  }
+  if (Object.getOwnPropertyDescriptor(loader, CHANGE_PLUGIN_MARKER)) {
+    safeWarn(warn, '[宿主 loader 补丁] changePlugin marker 已存在且不兼容')
+    return { installed: false, restore: () => 'noop' }
+  }
+
+  const originalCandidate = loader.changePlugin
+  if (typeof originalCandidate !== 'function') return { installed: false, restore: () => 'noop' }
+  const original = originalCandidate as NonNullable<HostLoader['changePlugin']>
+  const descriptor = Object.getOwnPropertyDescriptor(loader, 'changePlugin')
+  if (descriptor && (!('value' in descriptor) || (descriptor.configurable === false && descriptor.writable !== true))) {
+    safeWarn(warn, '[宿主 loader 补丁] changePlugin 属性描述符不可写且不可配置')
+    return { installed: false, restore: () => 'noop' }
+  }
+  if (!descriptor && !Object.isExtensible(loader)) {
+    safeWarn(warn, '[宿主 loader 补丁] loader 不可扩展，无法安装 changePlugin 跳板')
+    return { installed: false, restore: () => 'noop' }
+  }
+
+  const patched: NonNullable<HostLoader['changePlugin']> = async function (this: unknown, ...args: unknown[]) {
+    if (args[0] !== pluginKey) return Reflect.apply(original, this, args)
+
+    const runtime = getRuntime()
+    if (runtime.switchPhase === 'idle' || runtime.switchPhase === 'partial_stopped') {
+      runtime.admittingNewTasks = false
+      runtime.deactivated = true
+      if (runtime.generation > runtime.lastUnloadedGeneration) {
+        runtime.lastUnloadedGeneration = runtime.generation
+        await runDisposers()
+        runtime.generation += 1
+      }
+      runtime.switchPhase = 'idle'
+      runtime.nativeUnloadPending = true
+    }
+
+    let result: unknown
+    try {
+      result = await Reflect.apply(original, this, args)
+    } catch (error) {
+      stopGeneration('JiuLi changePlugin 执行失败')
+      throw error
+    }
+    if (result !== true || getRuntime().switchPhase === 'partial_stopped') {
+      stopGeneration(result === false ? 'JiuLi changePlugin 返回失败' : 'JiuLi changePlugin 未完成新代注册')
+      return false
+    }
+
+    try {
+      if (!await activateStagedGeneration()) {
+        stopGeneration('JiuLi changePlugin 成功但新代未登记激活入口')
+        return false
+      }
+    } catch (error) {
+      stopGeneration('JiuLi 新代激活失败')
+      throw error
+    }
+    runtime.nativeUnloadPending = false
+    return true
+  }
+
+  let restored = false
+  const restore = (): HostLoaderRestoreStatus => {
+    if (restored) return 'noop'
+    restored = true
+    if (loader.changePlugin !== patched) return 'conflict'
+    try {
+      if (descriptor) Object.defineProperty(loader, 'changePlugin', descriptor)
+      else Reflect.deleteProperty(loader, 'changePlugin')
+      if (loader[CHANGE_PLUGIN_MARKER] === state) Reflect.deleteProperty(loader, CHANGE_PLUGIN_MARKER)
+      return 'restored'
+    } catch {
+      return 'conflict'
+    }
+  }
+  const state: ChangePluginPatchState = { brand: CHANGE_PLUGIN_BRAND, original, patched, restore }
+  try {
+    Object.defineProperties(loader, {
+      changePlugin: {
+        ...(descriptor ?? { configurable: true, enumerable: true, writable: true }),
+        value: patched
+      },
+      [CHANGE_PLUGIN_MARKER]: { configurable: true, enumerable: false, value: state }
+    })
+  } catch (error) {
+    try {
+      if (descriptor) Object.defineProperty(loader, 'changePlugin', descriptor)
+      else Reflect.deleteProperty(loader, 'changePlugin')
+    } catch {}
+    safeWarn(warn, `[宿主 loader 补丁] changePlugin 跳板写入失败：${describeError(error)}`)
+    return { installed: false, restore: () => 'noop' }
+  }
+  return { installed: true, restore }
 }
 
 const functionSource = (value: (...args: never[]) => unknown): string =>
@@ -237,15 +388,47 @@ const installValidatedLoader = (loader: HostLoader, warn?: WarnFn): HostLoaderPa
   return { installed: true, restore }
 }
 
-const installOnLoader = (value: unknown, warn?: WarnFn): HostLoaderPatchResult => {
+const installOnLoader = (value: unknown, warn?: WarnFn, pluginKey = basename(PluginPath)): HostLoaderPatchResult => {
+  const isJiuLi = isJiuLiLoader(value)
   const active = activePatchState(value)
-  if (active) return { installed: true, restore: active.restore }
-  const validation = validateLoader(value)
-  if (!validation.loader) {
-    safeWarn(warn, `[宿主 loader 补丁] 未安装：${validation.reason}`)
-    return noopResult()
+  let cooldown: HostLoaderPatchResult
+  if (active) {
+    cooldown = { installed: true, restore: active.restore }
+  } else {
+    const validation = validateLoader(value)
+    if (validation.loader) cooldown = installValidatedLoader(validation.loader, warn)
+    else if (isJiuLi) cooldown = noopResult()
+    else {
+      safeWarn(warn, `[宿主 loader 补丁] 未安装：${validation.reason}`)
+      return noopResult()
+    }
   }
-  return installValidatedLoader(validation.loader, warn)
+  if (!isJiuLi) return cooldown
+
+  const changePlugin = installChangePluginTrampoline(value, pluginKey, warn)
+  let restored = false
+  return {
+    installed: cooldown.installed || changePlugin.installed,
+    isJiuLi: true,
+    changePluginInstalled: changePlugin.installed,
+    restore: () => {
+      if (restored) return 'noop'
+      restored = true
+      let conflict = false
+      let didRestore = false
+      if (cooldown.installed) {
+        const status = cooldown.restore()
+        conflict ||= status === 'conflict'
+        didRestore ||= status === 'restored'
+      }
+      if (changePlugin.installed) {
+        const status = changePlugin.restore()
+        conflict ||= status === 'conflict'
+        didRestore ||= status === 'restored'
+      }
+      return conflict ? 'conflict' : didRestore ? 'restored' : 'noop'
+    }
+  }
 }
 
 export function installHostLoaderPatch (options: ExplicitLoaderOptions): HostLoaderPatchResult
@@ -253,10 +436,11 @@ export function installHostLoaderPatch (options?: InstallHostLoaderPatchOptions)
 export function installHostLoaderPatch (
   options: InstallHostLoaderPatchOptions = {}
 ): HostLoaderPatchResult | Promise<HostLoaderPatchResult> {
-  if ('loader' in options) return installOnLoader(options.loader, options.warn)
+  const pluginKey = options.pluginKey ?? basename(PluginPath)
+  if ('loader' in options) return installOnLoader(options.loader, options.warn, pluginKey)
 
   return import(HOST_LOADER_MODULE)
-    .then(hostModule => installOnLoader(hostModule.default, options.warn))
+    .then(hostModule => installOnLoader(hostModule.default, options.warn, pluginKey))
     .catch(error => {
       safeWarn(options.warn, `[宿主 loader 补丁] 安装宿主 loader 补丁失败：${describeError(error)}`)
       return noopResult()

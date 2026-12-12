@@ -152,6 +152,8 @@ type CompleteConfig = Partial<PluginConfigMap> & {
   amagi: AmagiConfig
 }
 
+type BilibiliCredentialPair = { bilibili: string; bilibiliRefreshToken: string }
+
 type ConfigService = PluginConfigMap & {
   amagi: AmagiConfig
   bilibiliRefreshToken: Cfg['bilibiliRefreshToken']
@@ -159,6 +161,7 @@ type ConfigService = PluginConfigMap & {
   modify: Cfg['modify']
   update: Cfg['update']
   ModifyPro: Cfg['ModifyPro']
+  saveBilibiliCredentialsIfCurrent: Cfg['saveBilibiliCredentialsIfCurrent']
   /** 运行时的 Proxy 会转发这个方法，业务代码里以 `Config.getConfig?.(name)` 的形式调用 */
   getConfig: Cfg['getConfig']
   syncConfigToDatabase: Cfg['syncConfigToDatabase']
@@ -462,6 +465,9 @@ export class Cfg {
    * 锅巴就会无条件回「保存成功」。写失败不删缓存，文件没动内存那份仍是对的。
    */
   modify<K extends ConfigName> (name: K, key: string, value: unknown, type: ConfigSource = 'config'): boolean {
+    if (name === 'cookies' && key === 'bilibili' && type === 'config') {
+      return this.writeModuleConfig(name, { bilibili: value }, type)
+    }
     const ok = new YamlReader(this.configFile(type, name)).set(key, value)
     if (ok) delete this.config[`${type}.${name}`]
     return ok
@@ -529,6 +535,23 @@ export class Cfg {
     }
 
     return this.writeModuleConfig(name, value, type)
+  }
+
+  saveBilibiliCredentialsIfCurrent (expected: BilibiliCredentialPair, next: BilibiliCredentialPair): 'written' | 'conflict' | 'failed' {
+    const path = this.configFile('config', 'cookies')
+    if (!fs.existsSync(path)) return 'failed'
+    const reader = new YamlReader(path)
+    if (!reader.writable) return 'failed'
+    if (
+      asCookieString(reader.document.get('bilibili')) !== asCookieString(expected.bilibili) ||
+      asCookieString(reader.document.get('bilibiliRefreshToken')) !== asCookieString(expected.bilibiliRefreshToken)
+    ) return 'conflict'
+
+    const success = this.writeModuleConfig('cookies', {
+      bilibili: next.bilibili,
+      bilibiliRefreshToken: next.bilibiliRefreshToken
+    }, 'config', reader)
+    return success ? 'written' : 'failed'
   }
 
   async syncPushlistToDatabase (): Promise<void> {
@@ -739,11 +762,24 @@ export class Cfg {
     }
   }
 
-  private writeModuleConfig (name: ConfigName, value: Record<string, unknown>, type: ConfigSource): boolean {
+  private writeModuleConfig (name: ConfigName, value: Record<string, unknown>, type: ConfigSource, currentReader?: YamlReader): boolean {
     const path = this.configFile(type, name)
     if (!fs.existsSync(path)) return false
-    const reader = new YamlReader(path)
-    for (const [key, item] of Object.entries(value)) reader.document.set(key, item)
+    const reader = currentReader ?? new YamlReader(path)
+    if (!reader.writable) return reader.write()
+    const patch = Object.fromEntries(Object.entries(value))
+    if (name === 'cookies' && type === 'config' && Object.hasOwn(patch, 'bilibili')) {
+      const cookie = asCookieString(patch.bilibili)
+      const hasRefreshToken = Object.hasOwn(patch, 'bilibiliRefreshToken')
+      if (!cookie) {
+        if (hasRefreshToken && asCookieString(patch.bilibiliRefreshToken)) return false
+        patch.bilibili = ''
+        patch.bilibiliRefreshToken = ''
+      } else if (!hasRefreshToken && cookie !== asCookieString(reader.document.get('bilibili'))) {
+        patch.bilibiliRefreshToken = ''
+      }
+    }
+    for (const [key, item] of Object.entries(patch)) reader.document.set(key, item)
     const success = reader.write()
     if (success) delete this.config[`${type}.${name}`]
     return success

@@ -14,6 +14,7 @@
  * 下面的 barrel 转发受同一条约束——只能挂纯声明式的表单模块。
  */
 import * as sections from '@/module/guoba/schemas/index'
+import { resolveForwardAuthorMode, validateCustomForwardAuthor } from '@/module/utils/config/app-config'
 import Config from '@/module/utils/config/Config'
 import { isRecord as isPlainRecord } from '@/module/utils/primitives/record'
 
@@ -33,6 +34,28 @@ const CONFIG_NAMES = [
 
 const isConfigName = (name: string): name is ConfigName =>
   CONFIG_NAMES.some(configName => configName === name)
+
+const authorFields = ['forwardAuthorMode', 'forwardAuthorAccount', 'forwardAuthorNickname'] as const
+
+function collectForwardAuthor (entries: Array<[string, unknown]>) {
+  const fields: Record<string, unknown> = {}
+  let writeAt: string | undefined
+  for (const [key, value] of entries) {
+    if (key === 'app' && isPlainRecord(value)) {
+      for (const field of authorFields) {
+        if (!Object.hasOwn(value, field)) continue
+        fields[field] = value[field]
+        writeAt = 'app'
+      }
+    } else if (key.startsWith('app.')) {
+      const field = authorFields.find(field => key === `app.${field}`)
+      if (!field) continue
+      fields[field] = value
+      writeAt ??= key
+    }
+  }
+  return { fields, writeAt }
+}
 
 /**
  * 每个配置节文件自带 SOFT_GROUP_BEGIN，所以这个数组的顺序就是用户在面板上看到的
@@ -68,9 +91,10 @@ export function supportGuoba (): GuobaSupport {
     configInfo: {
       schemas,
       getConfigData () {
+        const app = Config.app
         return {
           cookies: Config.cookies,
-          app: Config.app,
+          app: { ...app, forwardAuthorMode: resolveForwardAuthorMode(app) },
           douyin: Config.douyin,
           bilibili: Config.bilibili,
           pushlist: Config.pushlist,
@@ -83,10 +107,58 @@ export function supportGuoba (): GuobaSupport {
       async setConfigData (data, { Result }) {
         try {
           const touched = new Set<string>()
-          const entries: Array<[string, unknown]> = Object.entries(data || {})
+          const entries: Array<[string, unknown]> = []
+          let cookiesEntry: [string, Record<string, unknown>] | undefined
+          let cookiesState: 'unseen' | 'collecting' | 'interrupted' = 'unseen'
 
-          for (const [key, value] of entries) {
+          for (const [key, value] of Object.entries(data || {})) {
+            let cookieFields: Array<[string, unknown]> | undefined
+            if (key === 'cookies' && isPlainRecord(value)) cookieFields = Object.entries(value)
+            else if (/^cookies\.[^.]+$/.test(key)) cookieFields = [[key.slice('cookies.'.length), value]]
+
+            if (!cookieFields) {
+              if (cookiesState === 'collecting' && key && !key.startsWith('.') && (key.includes('.') || isPlainRecord(value))) {
+                cookiesState = 'interrupted'
+              }
+              entries.push([key, value])
+              continue
+            }
+            if (cookiesState === 'interrupted') {
+              throw new Error('cookies 配置项交错，无法保持写入顺序；请将 cookies 对象和单层字段连续提交。')
+            }
+            if (!cookiesEntry) {
+              cookiesEntry = [key, Object.create(null)]
+              entries.push(cookiesEntry)
+              cookiesState = 'collecting'
+            }
+            for (const [field, item] of cookieFields) cookiesEntry[1][field] = item
+          }
+
+          const { fields, writeAt } = collectForwardAuthor(entries)
+          const current = writeAt ? Config.app : undefined
+          for (let [key, value] of entries) {
             if (!key) continue
+
+            if (key === writeAt) {
+              const proposed = { ...current, ...fields }
+              const mode = resolveForwardAuthorMode(proposed)
+              const patch: Record<string, unknown> = { ...(key === 'app' && isPlainRecord(value) ? value : {}), ...fields }
+              if (mode === 'custom') {
+                const author = validateCustomForwardAuthor(proposed)
+                if ('error' in author) return Result.error(author.error, new Error(author.error))
+              } else {
+                delete patch.forwardAuthorAccount
+                delete patch.forwardAuthorNickname
+              }
+              if (fields.forwardAuthorMode !== mode || (!current?.forwardAuthorMode && mode === resolveForwardAuthorMode(current))) {
+                delete patch.forwardAuthorMode
+              }
+              if (!Object.keys(patch).length) continue
+              key = 'app'
+              value = patch
+            } else if (key.startsWith('app.') && Object.hasOwn(fields, key.slice(4))) {
+              continue
+            }
 
             if (!key.includes('.') && isPlainRecord(value)) {
               if (!isConfigName(key)) throw new Error(`未知配置域: ${key}`)
@@ -99,7 +171,10 @@ export function supportGuoba (): GuobaSupport {
             if (!filename || parts.length === 0) continue
             if (!isConfigName(filename)) throw new Error(`未知配置域: ${filename}`)
             // 必须看 modify 的返回值（ModifyPro 那支同理）：yaml 解析失败时 YamlReader 拒写以保护原文件，丢了返回值就会「面板说存好了、磁盘一个字没动」，正是「设了 ck 却说未配置」的来源
-            if (!Config.modify(filename, parts.join('.'), value)) {
+            const success = key === cookiesEntry?.[0]
+              ? Config.ModifyPro(filename, cookiesEntry[1])
+              : Config.modify(filename, parts.join('.'), value)
+            if (!success) {
               throw new Error(`配置写入失败: ${key}（${filename}.yaml 可能存在语法错误，已拒绝写入以避免清空原文件）`)
             }
             touched.add(filename)

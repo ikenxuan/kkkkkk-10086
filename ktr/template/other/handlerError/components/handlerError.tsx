@@ -26,7 +26,7 @@ import _ from 'lodash'
 import React from 'react'
 import { MdSchedule } from 'react-icons/md'
 
-import { DefaultLayout } from '../../../components/DefaultLayout'
+import { DefaultLayout, frameworkLogo } from '../../../components/DefaultLayout'
 import { KkkLogo } from '../../../components/KkkLogo'
 import type { PosterProps } from '../../../types/ctx'
 import { generateQRCode } from '../../../../utils/QRcode'
@@ -1095,8 +1095,11 @@ export const handlerError: React.FC<PosterProps<ApiErrorData>> = (props) => {
           {/* 和页脚各一份版本信息不是重复：这份是出错环境的框架/插件版本（截图报 bug 最先要读的），页脚那份是全模板统一的品牌带；适配器信息页脚没有 */}
           <div className="grid grid-cols-2 gap-10 mb-12">
             <div className="flex items-center gap-6">
-              {/* 本仓这张 Yunzai 图没有透明边，按上游 frame-logo.png 的边距比例（648 宽、墨迹 x 64–640）内缩，文字列起点与上游一致 */}
-              <img src="/image/frame-logo.png" className="h-16 w-16 object-contain pl-[6.32px] pr-[0.79px]" alt="Framework" />
+              <img
+                src={frameworkLogo(props.ctx.version?.poweredBy)}
+                className={props.ctx.version?.poweredBy === 'JiuLi' ? 'h-17 w-auto object-contain' : 'h-16 w-16 object-contain rounded-[14px]'}
+                alt="Framework"
+              />
               <div>
                 <p className="whitespace-nowrap text-xl" style={{ color: mutedColor }}>
                   Framework / 框架版本

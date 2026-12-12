@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { otherHelpBasic, otherHelpMember } from '../../ktr/template/other/help/mock'
 import type { getBilibiliID } from '../../src/module/platform/bilibili/getid'
 import type { getDouyinID } from '../../src/module/platform/douyin/getid'
 import { parseSucceeded, parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
+import type { MessageEvent } from '../../src/types/message'
 import { PluginContextDouble } from '../helpers/plugin-context'
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   getBilibiliID: vi.fn<typeof getBilibiliID>(),
   parseWork: vi.fn(),
   fetchDynamicDetail: vi.fn(),
+  fetchGuestUserInfo: vi.fn(),
+  searchContent: vi.fn(),
+  fetchUserProfile: vi.fn(),
+  fetchUserCard: vi.fn(),
   getDouyinDB: vi.fn(),
   getBilibiliDB: vi.fn(),
   addAwemeCache: vi.fn(),
@@ -21,29 +27,63 @@ const config = vi.hoisted(() => ({
   app: { defaulttool: false, priority: 500 },
   douyin: { push: { switch: false } },
   bilibili: { push: { switch: false } },
+  cookies: { bilibili: '' },
+  modify: vi.fn(),
+  update: vi.fn(),
   pushlist: {
     douyin: [] as Array<{ sec_uid: string, group_id: string[] }>,
     bilibili: [] as Array<{ host_mid: number, group_id: string[] }>
   }
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: config,
-  wrapWithErrorHandler: (fn: unknown) => fn
-}))
-vi.mock('../../src/module/platform/douyin/index', () => ({
-  DouYinpush: class {},
+vi.mock('../../src/module/utils/index', async () => {
+  const { douyinFetcher, bilibiliFetcher } = await import('../../src/module/utils/amagi/amagi-client')
+  return {
+    Config: config,
+    Base: class {
+      e: MessageEvent | undefined
+      amagi = { douyin: douyinFetcher, bilibili: bilibiliFetcher }
+      constructor (event?: MessageEvent) { this.e = event }
+    },
+    Common: { count: String },
+    Render: vi.fn(),
+    wrapWithErrorHandler: (fn: unknown) => fn
+  }
+})
+vi.mock('../../src/module/platform/douyin/index', async () => ({
+  DouYinpush: (await import('../../src/module/platform/douyin/push/push')).DouYinpush,
   getDouyinID: mocks.getDouyinID
 }))
-vi.mock('../../src/module/platform/bilibili/index', () => ({
-  Bilibilipush: class {},
+vi.mock('../../src/module/platform/bilibili/index', async () => ({
+  Bilibilipush: (await import('../../src/module/platform/bilibili/push/push')).Bilibilipush,
   getBilibiliID: mocks.getBilibiliID
 }))
-vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
-  douyinFetcher: { parseWork: mocks.parseWork },
-  bilibiliFetcher: { fetchDynamicDetail: mocks.fetchDynamicDetail },
-  buildAmagiRequestConfig: () => mocks.requestConfig
-}))
+vi.mock('../../src/module/utils/amagi/amagi-client', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/amagi/amagi-client')>()
+  return {
+    ...actual,
+    douyinFetcher: actual.wrapAmagiClient({
+      parseWork: mocks.parseWork,
+      fetchGuestUserInfo: mocks.fetchGuestUserInfo,
+      searchContent: mocks.searchContent,
+      fetchUserProfile: mocks.fetchUserProfile
+    }),
+    bilibiliFetcher: actual.wrapAmagiClient({
+      fetchDynamicDetail: mocks.fetchDynamicDetail,
+      fetchUserCard: mocks.fetchUserCard
+    }),
+    buildAmagiRequestConfig: () => mocks.requestConfig,
+    loadAmagiEnums: () => ({ DynamicType: {} })
+  }
+})
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+vi.mock('../../src/module/hot-reload/index', () => ({ registerDisposer: vi.fn() }))
+vi.mock('../../src/module/utils/Network/DownloadBudget', () => ({ withDownloadBucket: vi.fn() }))
+vi.mock('../../src/module/platform/bilibili/push/fetch', () => ({}))
+vi.mock('../../src/module/platform/douyin/push/fetch', () => ({}))
+vi.mock('../../src/module/platform/bilibili/push/deliver', () => ({}))
+vi.mock('../../src/module/platform/douyin/push/deliver', () => ({}))
+vi.mock('../../src/module/platform/douyin/work-type', () => ({ getDouyinLiveVideoUrl: vi.fn() }))
 vi.mock('../../src/module/db/index', () => ({
   getDouyinDB: mocks.getDouyinDB,
   getBilibiliDB: mocks.getBilibiliDB
@@ -52,6 +92,10 @@ vi.mock('../../src/module/db/index', () => ({
 Object.assign(globalThis, { plugin: PluginContextDouble as unknown as typeof plugin })
 
 const { kkkPush: KkkPush } = await import('../../src/apps/push')
+const { DouYinpush } = await import('../../src/module/platform/douyin/push/push')
+const { Bilibilipush } = await import('../../src/module/platform/bilibili/push/push')
+const { AmagiError } = await import('../../src/module/utils/amagi/amagi-client')
+const { buildHelpGroups } = await import('../../src/module/help/content')
 const DOUYIN_URL = 'https://www.douyin.com/video/12345'
 const BILIBILI_URL = 'https://t.bilibili.com/98765'
 const createEvent = () => ({ msg: '#kkk推送全局忽略', user_id: 1, group_id: 100, reply: vi.fn() })
@@ -69,6 +113,8 @@ beforeEach(() => {
     data: { data: { item: { type: 'DYNAMIC_TYPE_AV', modules: { module_author: { mid: 42 } } } } }
   })
 })
+
+afterEach(() => vi.restoreAllMocks())
 
 describe('推送全局忽略的 getid 边界', () => {
   it('抖音成功值的作品 ID 用于查询与逐群写标记，不向 API 或数据库透传信封', async () => {
@@ -290,5 +336,265 @@ describe('推送开关与推送机器人的写入结果', () => {
     expect(update.mock.calls.map(([name, key]) => [name, key])).toEqual([['pushlist', 'douyin'], ['pushlist', 'bilibili']])
     expect(update.mock.calls[0]![2]([{ sec_uid: 'sec-1', group_id: ['100:bot-1'] }])).toEqual([{ sec_uid: 'sec-1', group_id: ['100:bot-9'] }])
     expect(event.reply).toHaveBeenCalledExactlyOnceWith(reply)
+  })
+})
+
+describe.each(['设置', '订阅'])('%s 推送同义命令', prefix => {
+  const createSubscriptionEvent = (msg: string) => ({
+    msg, user_id: 1, group_id: 100, self_id: 'bot-1', group_name: '测试群', reply: vi.fn()
+  })
+  const database = {
+    isSubscribed: vi.fn(),
+    subscribeDouyinUser: vi.fn(),
+    unsubscribeDouyinUser: vi.fn(),
+    subscribeBilibiliUser: vi.fn(),
+    unsubscribeBilibiliUser: vi.fn()
+  }
+
+  beforeEach(() => {
+    config.cookies.bilibili = 'synthetic-test-cookie'
+    config.pushlist.douyin = []
+    config.pushlist.bilibili = []
+    config.modify = vi.fn().mockReturnValue(true)
+    config.update = vi.fn().mockImplementation((_name: string, key: 'douyin' | 'bilibili', mutate: (current: unknown) => unknown) => {
+      Object.assign(config.pushlist, { [key]: mutate(config.pushlist[key]) })
+      return true
+    })
+    mocks.fetchGuestUserInfo.mockResolvedValue({ data: { user_info: { sec_uid: 'sec-1', unique_id: '123456789' } } })
+    mocks.searchContent.mockResolvedValue({ data: { data: [{ card_unique_name: 'user', user_list: [{ user_info: { sec_uid: 'sec-1' } }] }] } })
+    mocks.fetchUserProfile.mockResolvedValue({ data: { user: { unique_id: '123456789', nickname: '测试博主' } } })
+    mocks.fetchUserCard.mockResolvedValue({ data: { data: { card: { mid: 12345, name: '测试UP主' } } } })
+    mocks.getDouyinDB.mockResolvedValue(database)
+    mocks.getBilibiliDB.mockResolvedValue(database)
+    database.isSubscribed.mockResolvedValue(false)
+    vi.spyOn(DouYinpush.prototype, 'renderPushList').mockResolvedValue(undefined)
+    vi.spyOn(Bilibilipush.prototype, 'renderPushList').mockResolvedValue(undefined)
+    vi.spyOn(DouYinpush.prototype, 'settingBySecUid')
+  })
+
+  afterEach(() => {
+    Object.assign(config.douyin.push, { permission: undefined })
+    Object.assign(config.bilibili.push, { permission: undefined })
+  })
+
+  it.each([
+    ['抖音', 'setdyPush'],
+    ['B站', 'setbiliPush'],
+    ['b站', 'setbiliPush']
+  ])('A1 %s 原路由接走同一 handler，不放宽句首', (platform, method) => {
+    const rule = new KkkPush().rule?.find(item => item.fnc === method)
+    expect(rule?.reg).toBeInstanceOf(RegExp)
+    const pattern = rule?.reg as RegExp
+    expect(pattern.test(`#${prefix}${platform}推送 123456789`)).toBe(true)
+    expect(pattern.test(`我想#${prefix}${platform}推送 123456789`)).toBe(false)
+    expect(pattern.test(`${prefix}${platform}推送 123456789`)).toBe(false)
+  })
+
+  it('A2 精确抖音号成功不搜索，真实 settingBySecUid 只调用一次', async () => {
+    await expect(new KkkPush().setdyPush(createSubscriptionEvent(`#${prefix}抖音推送 123456789 `))).resolves.toBe(true)
+    expect(mocks.fetchGuestUserInfo).toHaveBeenCalledExactlyOnceWith({ unique_id: '123456789' }, mocks.requestConfig)
+    expect(mocks.searchContent).not.toHaveBeenCalled()
+    expect(DouYinpush.prototype.settingBySecUid).toHaveBeenCalledExactlyOnceWith('sec-1')
+    expect(mocks.fetchUserProfile).toHaveBeenCalledExactlyOnceWith({ sec_uid: 'sec-1' }, mocks.requestConfig)
+    expect(database.subscribeDouyinUser).toHaveBeenCalledExactlyOnceWith('100', 'bot-1', 'sec-1', '123456789', '测试博主')
+  })
+
+  it.each([
+    { label: 'reject', response: new Error('guest failed') },
+    { label: '{}', response: {} },
+    { label: '{data:{}}', response: { data: {} } },
+    { label: '空 user_info', response: { data: { user_info: {} } } }
+  ])('A2 SDK $label 经真实 resolver 回退搜索一次', async ({ response }) => {
+    if (response instanceof Error) mocks.fetchGuestUserInfo.mockRejectedValueOnce(response)
+    else mocks.fetchGuestUserInfo.mockResolvedValueOnce(response)
+    await expect(new KkkPush().setdyPush(createSubscriptionEvent(`#${prefix}抖音推送 123456789`))).resolves.toBe(true)
+    expect(mocks.fetchGuestUserInfo).toHaveBeenCalledExactlyOnceWith({ unique_id: '123456789' }, mocks.requestConfig)
+    expect(mocks.searchContent).toHaveBeenCalledExactlyOnceWith({ query: '123456789' }, mocks.requestConfig)
+    expect(DouYinpush.prototype.settingBySecUid).toHaveBeenCalledExactlyOnceWith('sec-1')
+    expect(database.subscribeDouyinUser).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['UID:12345', 'uid:12345', ' 12345 '])('A3 B站参数 %s 传同一 host_mid', async suffix => {
+    await expect(new KkkPush().setbiliPush(createSubscriptionEvent(`#${prefix}B站推送${suffix}`))).resolves.toBe(true)
+    expect(mocks.fetchUserCard).toHaveBeenCalledExactlyOnceWith({ host_mid: 12345 }, mocks.requestConfig)
+    expect(database.subscribeBilibiliUser).toHaveBeenCalledExactlyOnceWith('100', 'bot-1', 12345, '测试UP主')
+  })
+
+  it.each([' UID:12345', 'abc', '12345x'])('A3 不自动修正旧非法输入 %s', async suffix => {
+    const event = createSubscriptionEvent(`#${prefix}B站推送${suffix}`)
+    await expect(new KkkPush().setbiliPush(event)).resolves.toBe(true)
+    expect(mocks.fetchUserCard).not.toHaveBeenCalled()
+    expect(config.update).not.toHaveBeenCalled()
+    expect(mocks.getBilibiliDB).not.toHaveBeenCalled()
+    expect(event.reply).not.toHaveBeenCalled()
+  })
+
+  it('A3 无 Cookie 保留原提示，不取数、不订阅', async () => {
+    config.cookies.bilibili = ''
+    const event = createSubscriptionEvent(`#${prefix}B站推送UID:12345`)
+    await expect(new KkkPush().setbiliPush(event)).resolves.toBe(true)
+    expect(event.reply).toHaveBeenCalledExactlyOnceWith('\n请先配置B站Cookie', true)
+    expect(mocks.fetchUserCard).not.toHaveBeenCalled()
+    expect(config.update).not.toHaveBeenCalled()
+    expect(mocks.getBilibiliDB).not.toHaveBeenCalled()
+  })
+
+  describe.each([
+    { platform: 'douyin', name: '抖音', method: 'setdyPush', permission: 'group.admin', hostPermission: 'admin' },
+    { platform: 'bilibili', name: 'B站', method: 'setbiliPush', permission: 'group.owner', hostPermission: 'owner' }
+  ] as const)('$name 权限、开关与订阅', ({ platform, name, method, permission, hostPermission }) => {
+    it.each(['开启', '123456789'])('A4 私聊非主人 %s 在取数和写入前被拦截', async suffix => {
+      Object.assign(config[platform].push, { permission })
+      const event = { ...createSubscriptionEvent(`#${prefix}${name}推送 ${suffix}`), isPrivate: true, isMaster: false }
+      const app = new KkkPush()
+      expect(app.rule?.find(rule => rule.fnc === method)?.permission).toBe(hostPermission)
+      await expect(app[method](event)).resolves.toBe(true)
+      expect(event.reply).toHaveBeenCalledExactlyOnceWith('暂无权限，该命令只能在群聊中使用')
+      expect(config.modify).not.toHaveBeenCalled()
+      expect(config.update).not.toHaveBeenCalled()
+      for (const fetcher of [mocks.fetchGuestUserInfo, mocks.searchContent, mocks.fetchUserProfile, mocks.fetchUserCard, mocks.getDouyinDB, mocks.getBilibiliDB]) {
+        expect(fetcher).not.toHaveBeenCalled()
+      }
+    })
+
+    it.each(['开启', '关闭'])('A4 主人私聊 %s 只写原 push.switch', async suffix => {
+      Object.assign(config[platform].push, { permission })
+      const event = { ...createSubscriptionEvent(`#${prefix}${name}推送 ${suffix}`), isPrivate: true, isMaster: true }
+      await expect(new KkkPush()[method](event)).resolves.toBe(true)
+      expect(config.modify).toHaveBeenCalledExactlyOnceWith(platform, 'push.switch', suffix === '开启')
+      expect(event.reply).toHaveBeenCalledExactlyOnceWith(`${name}推送已${suffix}，几秒内自动生效（不支持重建的宿主上要重启 Bot）`)
+      expect(config.update).not.toHaveBeenCalled()
+      for (const fetcher of [mocks.fetchGuestUserInfo, mocks.searchContent, mocks.fetchUserProfile, mocks.fetchUserCard, mocks.getDouyinDB, mocks.getBilibiliDB]) {
+        expect(fetcher).not.toHaveBeenCalled()
+      }
+    })
+
+    it('A4 主人私聊订阅参数不取数、不写订阅', async () => {
+      const event = { ...createSubscriptionEvent(`#${prefix}${name}推送 123456789`), isPrivate: true, isMaster: true }
+      await expect(new KkkPush()[method](event)).resolves.toBe(true)
+      expect(config.modify).not.toHaveBeenCalled()
+      expect(config.update).not.toHaveBeenCalled()
+      for (const fetcher of [mocks.fetchGuestUserInfo, mocks.searchContent, mocks.fetchUserProfile, mocks.fetchUserCard, mocks.getDouyinDB, mocks.getBilibiliDB]) {
+        expect(fetcher).not.toHaveBeenCalled()
+      }
+      expect(event.reply).not.toHaveBeenCalled()
+    })
+
+    it('A4 群内重复订阅仍取消，不变成只添加', async () => {
+      const event = createSubscriptionEvent(`#${prefix}${name}推送 ${platform === 'douyin' ? '123456789' : '12345'}`)
+      const app = new KkkPush()
+      await expect(app[method](event)).resolves.toBe(true)
+      database.isSubscribed.mockResolvedValue(true)
+      await expect(app[method](event)).resolves.toBe(true)
+      expect(config.update).toHaveBeenCalledTimes(2)
+      expect(config.pushlist[platform]).toEqual([])
+      const subscribe = platform === 'douyin' ? database.subscribeDouyinUser : database.subscribeBilibiliUser
+      const unsubscribe = platform === 'douyin' ? database.unsubscribeDouyinUser : database.unsubscribeBilibiliUser
+      expect(subscribe).toHaveBeenCalledTimes(1)
+      expect(unsubscribe).toHaveBeenCalledExactlyOnceWith('100', platform === 'douyin' ? 'sec-1' : 12345)
+      expect(event.reply).toHaveBeenCalledWith(expect.stringContaining('删除成功！'))
+    })
+
+    it('A5 modify false 仅尝试一次，原 YAML 提示且零订阅', async () => {
+      config.modify.mockReturnValue(false)
+      const event = { ...createSubscriptionEvent(`#${prefix}${name}推送 开启`), isPrivate: true, isMaster: true }
+      await expect(new KkkPush()[method](event)).resolves.toBe(true)
+      expect(config.modify).toHaveBeenCalledExactlyOnceWith(platform, 'push.switch', true)
+      expect(event.reply).toHaveBeenCalledExactlyOnceWith(`${name}推送开关没能写入 config/config/${platform}.yaml，这个文件可能有语法错误，修好后再试`)
+      expect(config.update).not.toHaveBeenCalled()
+      expect(mocks.getDouyinDB).not.toHaveBeenCalled()
+      expect(mocks.getBilibiliDB).not.toHaveBeenCalled()
+    })
+
+    it('A5 update false 零 DB、成功回复、列表渲染与重试', async () => {
+      config.update.mockReturnValue(false)
+      const event = createSubscriptionEvent(`#${prefix}${name}推送 ${platform === 'douyin' ? '123456789' : '12345'}`)
+      await expect(new KkkPush()[method](event)).resolves.toBe(true)
+      expect(config.update).toHaveBeenCalledExactlyOnceWith('pushlist', platform, expect.any(Function))
+      expect(config.pushlist[platform]).toEqual([])
+      expect(event.reply).toHaveBeenCalledExactlyOnceWith('订阅配置保存失败，未执行本次数据库变更。')
+      expect(mocks.getDouyinDB).not.toHaveBeenCalled()
+      expect(mocks.getBilibiliDB).not.toHaveBeenCalled()
+      expect(DouYinpush.prototype.renderPushList).not.toHaveBeenCalled()
+      expect(Bilibilipush.prototype.renderPushList).not.toHaveBeenCalled()
+    })
+  })
+
+  describe.each(['searchContent', 'fetchUserProfile', 'fetchUserCard'] as const)('A5 %s', endpoint => {
+    beforeEach(() => {
+      if (endpoint === 'searchContent') mocks.fetchGuestUserInfo.mockResolvedValue({})
+    })
+
+    it.each(['reject', '失败信封'])('%s 保原错误，零切换且不重试', async mode => {
+      const failure = new Error('SDK failed')
+      if (mode === 'reject') mocks[endpoint].mockRejectedValueOnce(failure)
+      else {
+        mocks[endpoint].mockResolvedValueOnce({
+          success: false,
+          message: 'SDK failed',
+          error: { kind: 'network', code: 'NETWORK_ERROR', message: 'SDK failed', retryable: false }
+        })
+      }
+      const event = createSubscriptionEvent(endpoint === 'fetchUserCard' ? `#${prefix}B站推送 12345` : `#${prefix}抖音推送 123456789`)
+      const app = new KkkPush()
+      const result = endpoint === 'fetchUserCard' ? app.setbiliPush(event) : app.setdyPush(event)
+      if (mode === 'reject') await expect(result).rejects.toBe(failure)
+      else {
+        await expect(result).rejects.toBeInstanceOf(AmagiError)
+        await expect(result).rejects.toMatchObject({ reason: 'SDK failed', kind: 'network', amagiCode: 'NETWORK_ERROR' })
+      }
+      expect(mocks[endpoint]).toHaveBeenCalledTimes(1)
+      expect(config.update).not.toHaveBeenCalled()
+      expect(mocks.getDouyinDB).not.toHaveBeenCalled()
+      expect(mocks.getBilibiliDB).not.toHaveBeenCalled()
+      expect(event.reply).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    { endpoint: 'searchContent', label: 'null', response: null, error: TypeError, message: '抖音搜索数据返回结构异常' },
+    { endpoint: 'searchContent', label: '{}', response: {}, error: TypeError, message: undefined },
+    { endpoint: 'searchContent', label: '{data:{}}', response: { data: {} }, error: Error, message: '未找到用户信息' },
+    { endpoint: 'searchContent', label: '空 data 数组', response: { data: { data: [] } }, error: Error, message: '未找到用户信息' },
+    { endpoint: 'searchContent', label: '空 user_list', response: { data: { data: [{ card_unique_name: 'user', user_list: [] }] } }, error: Error, message: '无法获取用户sec_uid' },
+    { endpoint: 'fetchUserProfile', label: '{}', response: {}, error: Error, message: '获取用户信息失败' },
+    { endpoint: 'fetchUserProfile', label: '{data:{}}', response: { data: {} }, error: Error, message: '获取用户信息失败' },
+    { endpoint: 'fetchUserProfile', label: '空 user', response: { data: { user: {} } }, error: Error, message: '无法获取用户抖音号' },
+    { endpoint: 'fetchUserCard', label: 'null', response: null, error: TypeError, message: 'B站用户主页数据返回结构异常' },
+    { endpoint: 'fetchUserCard', label: '{}', response: {}, error: TypeError, message: undefined },
+    { endpoint: 'fetchUserCard', label: '{data:{}}', response: { data: {} }, error: TypeError, message: undefined },
+    { endpoint: 'fetchUserCard', label: '{data:{data:{}}}', response: { data: { data: {} } }, error: TypeError, message: undefined }
+  ] as const)('A5 $endpoint 业务 $label 保原失败，零切换', async ({ endpoint, response, error, message }) => {
+    if (endpoint === 'searchContent') mocks.fetchGuestUserInfo.mockResolvedValue({})
+    mocks[endpoint].mockResolvedValueOnce(response)
+    const event = createSubscriptionEvent(endpoint === 'fetchUserCard' ? `#${prefix}B站推送 12345` : `#${prefix}抖音推送 123456789`)
+    const app = new KkkPush()
+    const result = endpoint === 'fetchUserCard' ? app.setbiliPush(event) : app.setdyPush(event)
+    await expect(result).rejects.toBeInstanceOf(error)
+    if (message) await expect(result).rejects.toThrow(message)
+    expect(mocks[endpoint]).toHaveBeenCalledTimes(1)
+    expect(config.update).not.toHaveBeenCalled()
+    expect(mocks.getDouyinDB).not.toHaveBeenCalled()
+    expect(mocks.getBilibiliDB).not.toHaveBeenCalled()
+    expect(DouYinpush.prototype.renderPushList).not.toHaveBeenCalled()
+    expect(Bilibilipush.prototype.renderPushList).not.toHaveBeenCalled()
+    expect(event.reply).not.toHaveBeenCalled()
+  })
+})
+
+describe('A6 订阅帮助与面板 mock', () => {
+  it.each([
+    ['#设置抖音推送 + 抖音号', '在群聊中发送以对该群订阅该抖音博主的作品更新；也支持 #订阅抖音推送'],
+    ['#设置B站推送 + UP主UID', '在群聊中发送以对该群订阅该B站UP主的稿件/动态更新；也支持 #订阅B站推送']
+  ])('%s 保原标题、追加别名并保留再次取消说明', (title, description) => {
+    const groups = buildHelpGroups()
+    const subgroup = groups.flatMap(group => group.subGroups ?? []).find(group => group.items.some(item => item.title === title))
+    expect(subgroup?.title).toBe('在群聊中再发送一次即可取消订阅')
+    expect(subgroup?.items.find(item => item.title === title)?.description).toBe(description)
+    const mockGroup = otherHelpBasic.menu?.flatMap(group => group.subGroups ?? []).find(group => group.items.some(item => item.title === title))
+    expect(mockGroup?.title).toBe('在群聊中再发送一次即可取消订阅')
+    expect(mockGroup?.items.find(item => item.title === title)?.description).toBe(description)
+    expect(otherHelpBasic.list.find(item => item.title === title)?.description).toBe(description)
+    expect(otherHelpMember.list.some(item => item.title === title)).toBe(false)
   })
 })

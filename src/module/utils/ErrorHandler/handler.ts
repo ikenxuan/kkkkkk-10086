@@ -42,7 +42,7 @@ export const handleBusinessError = async (
 
   // 没有收件人就别起 puppeteer（白渲一张，还会被适配器走 markdown 顺手上传一次图床）；triggerGotCard 只看**触发者**收到没有 —— 默认 errorLogSendTo 只有 master，那条 `处理失败：...` 文字是触发者唯一的反馈，不能因为主人收到卡片就吞掉
   let triggerGotCard = false
-  if (hasErrorReportTarget(ctx)) {
+  if (await hasErrorReportTarget(ctx)) {
     const report = await renderErrorReport(ctx)
     const message = Array.isArray(report) ? report : [report]
     triggerGotCard = await sendErrorToTrigger(ctx, message)

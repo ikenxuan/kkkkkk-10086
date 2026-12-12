@@ -2,6 +2,7 @@ import { processImageUrl } from '@/module/utils/index'
 import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage } from '@/module/platform/common/live-photo'
 import type { LivePhotoBatchItem } from '@/module/platform/common/types'
 import type { AxiosRequestConfig } from 'axios'
+import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 
 /** 动态图片条目，只声明本模块读取的字段 */
 interface DynamicImageItem {
@@ -38,8 +39,11 @@ export const buildDynamicImageMessages = async (
     title: string
     tempFiles: Array<{ filepath?: string }>
     signal?: AbortSignal
+    itemTimeoutMs?: { download: number, compose: number }
+    imageContext?: ImageProcessingContext
   }
 ): Promise<unknown[]> => {
+  options.signal?.throwIfAborted()
   const imgArray: unknown[] = []
 
   // 非实况图的位置传空条目，让结果和 images 逐位对齐 —— imgArray 的顺序就是转发消息里图片的顺序。
@@ -52,26 +56,36 @@ export const buildDynamicImageMessages = async (
   const livePhotoBatch = await buildLivePhotoMessagesBatch(livePhotoItems, {
     platform: 'bilibili',
     headers: options.livePhotoHeaders,
-    signal: options.signal
+    signal: options.signal,
+    itemTimeoutMs: options.itemTimeoutMs
   })
   options.tempFiles.push(...livePhotoBatch.tempFiles)
+  options.signal?.throwIfAborted()
 
   for (const [index, item] of images.entries()) {
+    options.signal?.throwIfAborted()
     const imageSrc = options.pickUrl(item)
     if (!imageSrc) continue
 
     const livePhoto = livePhotoBatch.results[index]
+    if (livePhoto?.timedOut) {
+      imgArray.push(segment.image(imageSrc))
+      continue
+    }
     if (livePhoto !== undefined && livePhoto.messages.length > 0) {
       imgArray.push(...livePhoto.messages)
       continue
     }
 
-    const imageUrl = await processImageUrl(imageSrc, options.title, index, options.imageHeaders)
+    const imageUrl = await processImageUrl(imageSrc, options.title, index, options.imageHeaders, options.imageContext)
+    options.signal?.throwIfAborted()
     imgArray.push(segment.image(imageUrl))
   }
 
   if (livePhotoBatch.generatedLivePhoto) {
+    options.signal?.throwIfAborted()
     imgArray.push(await buildLivePhotoTipMessage())
+    options.signal?.throwIfAborted()
   }
 
   return imgArray

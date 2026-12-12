@@ -2,17 +2,52 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
+import { Script } from 'node:vm'
 import { parse } from 'yaml'
 
-// tsconfig 是 JSONC：tsc 允许注释，JSON.parse 不允许。这里剥掉整行 `//` 注释再解析
-// （本仓库的 tsconfig 只用这一种注释形式，不做块注释/行尾注释处理，避免误伤字符串里的 `//`）。
-const readJson = path => JSON.parse(
+interface JsonFiles {
+  'package.json': typeof import('../../package.json')
+  '.release-please-config.json': typeof import('../../.release-please-config.json')
+  '.release-please-manifest.json': typeof import('../../.release-please-manifest.json')
+  'tsconfig.json': typeof import('../../tsconfig.json')
+  'tsconfig.test.json': typeof import('../../tsconfig.test.json')
+  'tsconfig.template.json': typeof import('../../tsconfig.template.json')
+}
+
+interface WorkflowStep {
+  id?: string
+  name?: string
+  uses?: string
+  run?: string
+  with?: Record<string, string>
+  env?: Record<string, string>
+  if?: string
+  shell?: string
+  'working-directory'?: string
+  'continue-on-error'?: boolean
+}
+
+interface Workflow {
+  on: { push?: { branches: string[] } }
+  permissions: Record<string, string>
+  jobs: Record<string, {
+    steps: WorkflowStep[]
+    if?: string
+    needs?: string | string[]
+    permissions?: Record<string, string>
+    strategy?: { matrix: { os: string[] } }
+    'continue-on-error'?: boolean
+  }>
+}
+
+// 本仓 JSONC 只用整行注释，剥掉它们而不误伤字符串里的 `//`。
+const readJson = <Path extends keyof JsonFiles>(path: Path): JsonFiles[Path] => JSON.parse(
   readFileSync(path, 'utf8')
     .split('\n')
     .filter(line => !line.trim().startsWith('//'))
     .join('\n')
 )
-const readWorkflow = path => parse(readFileSync(path, 'utf8'))
+const readWorkflow = (path: string): Workflow => parse(readFileSync(path, 'utf8'))
 
 // 文件名是 check.yml 而不是 ci.yml：GitHub 的 workflow 实体按**路径**存，
 // 侧边栏显示的名字只在该路径首次登记时读一次 `name:`。ci.yml 那条实体的名字
@@ -28,14 +63,28 @@ const issueWorkflowPaths = [
   '.github/workflows/issue_similarity.yml'
 ]
 
-const findStep = (workflow, jobName, predicate) =>
-  workflow.jobs[jobName].steps.find(predicate)
+const findStep = (workflow: Workflow, jobName: string, predicate: (step: WorkflowStep) => unknown) => {
+  const step = workflow.jobs[jobName].steps.find(predicate)
+  assert.ok(step, `${jobName}: 找不到指定步骤`)
+  return step
+}
 // `if:` 带不带 `${{ }}` 在 GitHub 上等价，比较前统一剥掉
-const expr = value => String(value ?? '').replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim()
+const expr = (value: unknown) => String(value ?? '').replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').trim()
 // 正式版产物不许被盖成 rc：release job 与 gate 的 verify 都不能传 KKK_PUBLISH_VERSION
-const assertNoPublishVersion = (step, label) => assert.equal(
+const assertNoPublishVersion = (step: WorkflowStep, label: string) => assert.equal(
   Object.hasOwn(step.env ?? {}, 'KKK_PUBLISH_VERSION'), false, `${label}: 正式版构建不许传 KKK_PUBLISH_VERSION`
 )
+
+test('B9 CI checkout 读取完整历史', () => {
+  const checkout = findStep(readWorkflow(ciPath), 'check', step => step.uses === 'actions/checkout@v7')
+  assert.equal(checkout.with?.['fetch-depth'], 0, 'CI checkout 必须设置数值 fetch-depth: 0')
+})
+
+test('B9 CI 检查传入事件基准且保留 pnpm check', () => {
+  const checks = findStep(readWorkflow(ciPath), 'check', step => step.name === 'Run project checks')
+  assert.equal(checks.run, 'pnpm check')
+  assert.equal(checks.env?.COMMENT_POLICY_BASE, '$' + '{{ github.event.pull_request.base.sha || github.event.before }}')
+})
 
 test('dev publishes preview builds and owns the v4 release-please line', () => {
   assert.equal(existsSync(previewPath), true)
@@ -55,17 +104,17 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
   const release = readWorkflow(releasePath)
   const stale = readWorkflow('.github/workflows/stale.yml')
 
-  assert.deepEqual(preview.on.push.branches, ['dev'])
+  assert.deepEqual(preview.on.push?.branches, ['dev'])
   assert.equal(Object.hasOwn(preview.on, 'workflow_dispatch'), true)
   assert.equal(preview.permissions.contents, 'write')
   assert.equal(
-    preview.jobs['build-and-push'].steps.at(-1).with.publish_branch,
+    preview.jobs['build-and-push'].steps.at(-1)?.with?.publish_branch,
     'preview'
   )
 
   // A workflow only ever runs from a branch that contains it, and this file exists on dev only.
   // Listening on master here meant the push trigger could never fire at all.
-  assert.deepEqual(release.on.push.branches, ['dev'])
+  assert.deepEqual(release.on.push?.branches, ['dev'])
   assert.equal(Object.hasOwn(release.on, 'workflow_dispatch'), true)
   assert.equal(release.permissions.contents, 'write')
   assert.equal(release.permissions['pull-requests'], 'write')
@@ -74,7 +123,7 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
   // target-branch 写死 dev 而不从 github.ref_name 推导，理由相同。
   assert.equal(release.jobs['release-please'].if, "github.ref_name == 'dev'")
   assert.equal(
-    release.jobs['release-please'].steps[0].with['target-branch'],
+    release.jobs['release-please'].steps[0].with?.['target-branch'],
     'dev'
   )
   assert.equal(
@@ -84,7 +133,7 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
   // 构建产物推到 master：远端只有 dev / docs / master / preview 四条线，没有 release 分支
   // （核对方式：`git ls-remote --heads origin`）。dev 走 preview，master 是稳定线。
   assert.equal(
-    release.jobs['release-please'].steps.at(-1).with.publish_branch,
+    release.jobs['release-please'].steps.at(-1)?.with?.publish_branch,
     'master'
   )
 
@@ -95,7 +144,8 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
 
 test('master 的产物提交信息自带上下文，不是 dev 那条 squash 信息', () => {
   const release = readWorkflow(releasePath)
-  const message = release.jobs['release-please'].steps.at(-1).with.full_commit_message
+  const message = release.jobs['release-please'].steps.at(-1)?.with?.full_commit_message
+  assert.ok(message)
 
   // 这一步只在 release_created 时执行，那一刻 dev 的 head 必然是 release-please
   // 的「chore(dev): release X.Y.Z (#N)」。直接搬它等于让 master 上每条产物提交都
@@ -124,12 +174,13 @@ test('master 的产物提交信息自带上下文，不是 dev 那条 squash 信
   const preview = readWorkflow(previewPath)
   const previewSteps = preview.jobs['build-and-push'].steps
   assert.match(
-    previewSteps.at(-1).with.full_commit_message,
+    previewSteps.at(-1)?.with?.full_commit_message ?? '',
     /^\$\{\{ steps\.message\.outputs\.message \}\}$/,
     'preview 的提交信息必须来自 message 步骤，head_commit 只代表这次推送的最后一个提交'
   )
   const messageStep = previewSteps.find(step => step.id === 'message')
   assert.ok(messageStep, 'preview 缺少 id 为 message 的步骤')
+  assert.ok(messageStep.run)
   assert.ok(previewSteps.indexOf(messageStep) < previewSteps.length - 1, 'message 步骤必须排在推送之前')
   // 起点认 preview 上次写下的源提交行；force push 后它不再是祖先，必须检测出来退回单提交。
   assert.match(messageStep.run, /源提交:/)
@@ -170,7 +221,8 @@ test('published artifacts are stamped with the branch they ship to, not the bran
   for (const [path, jobName] of [[previewPath, 'build-and-push'], [releasePath, 'release-please']]) {
     const workflow = readWorkflow(path)
     const job = workflow.jobs[jobName]
-    const publishBranch = job.steps.at(-1).with.publish_branch
+    const publishBranch = job.steps.at(-1)?.with?.publish_branch
+    assert.ok(publishBranch)
     const buildStep = findStep(workflow, jobName, step => (step.run ?? '').includes('pnpm verify'))
 
     assert.ok(buildStep, `${path}: 找不到执行 pnpm verify 的构建步骤`)
@@ -189,9 +241,10 @@ test('发布 workflow 删完 devDependencies 后、推送前，对要发的那�
   for (const [label, job] of [
     ['release-please job', readWorkflow(releasePath).jobs['release-please']],
     ['preview build-and-push job', readWorkflow(previewPath).jobs['build-and-push']]
-  ]) {
+  ] satisfies [string, Workflow['jobs'][string]][]) {
     const steps = job.steps
     const publish = steps.at(-1)
+    assert.ok(publish?.with)
     const publishDir = publish.with.publish_dir
     const pruneIndex = steps.findIndex(step => step.run === 'pnpm pkg delete devDependencies')
     assert.ok(pruneIndex > 0, `${label}: 找不到删 devDependencies 的步骤`)
@@ -239,6 +292,7 @@ test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files �
   // 判定先置 pending=true，只有读到版本号且 tag 确实存在才改成 false：任何一环出错都停在 true
   const decide = steps[decideIndex]
   assert.equal(decide.shell, 'bash')
+  assert.ok(decide.run)
   const lines = decide.run.split('\n').map(line => line.trim()).filter(Boolean)
   const ifIndex = lines.findIndex(line => line.startsWith('if '))
   // 不带 --exit-code 时 ls-remote 查不到 tag 也退出 0，pending 会被误判成 false
@@ -266,7 +320,9 @@ test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files �
   assert.ok(install >= 0 && verify > install, 'gate 里要先装依赖再跑 pnpm verify')
   // lib 由 verify 构建出来，files 清单里有它，所以存在性检查只能排在 verify 之后
   assert.ok(files > verify, 'files 清单存在性检查必须排在 pnpm verify 之后')
-  assert.equal(checks[verify].env?.KKK_PUBLISH_BRANCH, releaseJob.steps.at(-1).with.publish_branch, 'gate 构建的必须是发布 job 要推的同一份产物')
+  const publishBranch = releaseJob.steps.at(-1)?.with?.publish_branch
+  assert.ok(publishBranch)
+  assert.equal(checks[verify].env?.KKK_PUBLISH_BRANCH, publishBranch, 'gate 构建的必须是发布 job 要推的同一份产物')
   assertNoPublishVersion(checks[verify], 'release-gate')
   assert.equal(pins.length, 1, 'gate 里应当恰好有一个依赖 pin 检查步骤')
   assert.equal(pins[0].run, 'node scripts/check-dependency-pins.ts package.json', 'gate 的依赖 pin 检查必须是硬模式')
@@ -283,7 +339,9 @@ test('release job 只在正式版时构建并推 master，beta 只留 release-pl
   for (const step of steps.slice(1)) {
     assert.equal(expr(step.if), stableOnly, `${step.name}: 只许在正式版发布时执行`)
   }
-  assert.equal(steps.at(-1).with.tag_name, undefined, 'tag 归 release-please 管，推 master 时不许再打')
+  const publish = steps.at(-1)
+  assert.ok(publish?.with)
+  assert.equal(publish.with.tag_name, undefined, 'tag 归 release-please 管，推 master 时不许再打')
 })
 
 test('preview 由 CI 现算 -rc.N，只盖在推送产物上，并随推送打同名 tag', () => {
@@ -291,6 +349,7 @@ test('preview 由 CI 现算 -rc.N，只盖在推送产物上，并随推送打�
   const release = readWorkflow(releasePath)
   const steps = preview.jobs['build-and-push'].steps
   const publish = steps.at(-1)
+  assert.ok(publish?.with)
   // 从别的分支手点 workflow_dispatch 会把那棵树推上 preview 并留下永久的 rc tag，算号守卫拦不住（号照样更大）
   assert.equal(preview.jobs['build-and-push'].if, "github.ref_name == 'dev'", 'preview job 必须只在 dev 上运行，if 表达式逐字一致')
 
@@ -303,6 +362,7 @@ test('preview 由 CI 现算 -rc.N，只盖在推送产物上，并随推送打�
   // 算号只用 git 与 node 内置模块，排在 install 之前：守卫失败时不白跑 install 与 pnpm check
   assert.ok(setupNodeIndex >= 0 && setupNodeIndex < rcIndex && rcIndex < installIndex, 'rc 步骤必须在 setup-node 之后、install 之前')
   assert.equal(rc.shell, 'bash')
+  assert.ok(rc.run)
 
   const rcLines = rc.run.split('\n').map(line => line.trim())
   // 正式 tag 从 HEAD^ 找：正式版合并提交上不论 tag 先到后到都算出 X-rc.N（小于 X）
@@ -335,10 +395,12 @@ test('preview 由 CI 现算 -rc.N，只盖在推送产物上，并随推送打�
   assert.equal(stamp['working-directory'], publish.with.publish_dir, '盖号只许改要推送的那个目录')
   assert.ok(pruneIndex >= 0 && pruneIndex < stampIndex && stampIndex < pinIndex, '盖号必须排在删 devDependencies 之后、依赖 pin 检查之前')
   assert.deepEqual(Object.keys(stamp.env ?? {}), ['KKK_PUBLISH_VERSION'], '盖号步骤只许经 env 拿 rc 版本号')
+  assert.ok(stamp.env)
   assert.match(stamp.env.KKK_PUBLISH_VERSION, /^\$\{\{ steps\.rc\.outputs\.version \}\}$/, '盖号步骤的版本号必须来自 rc 步骤')
   // 回读是盖号的唯一校验：它前面任何一行短路、它自己被 `|| true` 吞掉、或整步 continue-on-error，盖错的号都会原样推上 preview
+  assert.ok(stamp.run)
   const stampLines = stamp.run.split('\n').map(line => line.trim()).filter(Boolean)
-  assert.match(stampLines.at(-1), /^node -e "const v = require\('\.\/package\.json'\)\.version; if \(v !== process\.env\.KKK_PUBLISH_VERSION\) throw new Error\([^"]*\)"$/, '盖号步骤最后一行必须是回读校验，且不许带任何短路前后缀')
+  assert.match(stampLines.at(-1) ?? '', /^node -e "const v = require\('\.\/package\.json'\)\.version; if \(v !== process\.env\.KKK_PUBLISH_VERSION\) throw new Error\([^"]*\)"$/, '盖号步骤最后一行必须是回读校验，且不许带任何短路前后缀')
   assert.deepEqual(stampLines.slice(0, -1), ['pnpm pkg set "version=$KKK_PUBLISH_VERSION"'], '回读之前只许有 pnpm pkg set 这一行，不许有 || true、; true、exit 0 之类的短路')
   assert.equal(stamp['continue-on-error'], undefined, '盖号步骤不许 continue-on-error，回读失败必须拦下推送')
 
@@ -350,16 +412,17 @@ test('preview 由 CI 现算 -rc.N，只盖在推送产物上，并随推送打�
 
 test('rc 步骤的算号脚本取正式 tag 的 patch+1 与 manifest 核心版本中较大者，并且必须大于 preview 上一版', () => {
   const rc = findStep(readWorkflow(previewPath), 'build-and-push', step => step.id === 'rc')
+  assert.ok(rc.run)
   // 直接跑 workflow 里那段 heredoc，不复制实现：复制的话改了 yml 而测试还绿
   const heredoc = /node - <<'NODE'\n([\s\S]*?)\n\s*NODE/.exec(rc.run)
   assert.ok(heredoc, 'rc 步骤里找不到以 NODE 为终止符的 node heredoc')
   const body = heredoc[1].split('\n')
-  const indent = Math.min(...body.filter(line => line.trim()).map(line => /^ */.exec(line)[0].length))
+  const indent = Math.min(...body.filter(line => line.trim()).map(line => /^ */.exec(line)?.[0].length ?? 0))
   const input = body.map(line => line.slice(indent)).join('\n')
 
   const regress = /拒绝倒退/
   const unparsable = /无法解析版本输入/
-  const cases = [
+  const cases: [string, string, string, string, string | RegExp, string][] = [
     ['v2.41.0', '16', '2.41.0', '2.41.0', '2.41.1-rc.16', '今天的实际值'],
     ['v2.41.0', '3', '2.42.0-beta.0', '2.41.1-rc.2', '2.42.0-rc.3', '合 beta PR 后 rc 要大于 beta'],
     ['v2.41.0', '6', '2.42.0', '2.42.0-rc.5', '2.42.0-rc.6', '正式版合并提交上 tag 还没被看见'],
@@ -374,7 +437,7 @@ test('rc 步骤的算号脚本取正式 tag 的 patch+1 与 manifest 核心版�
     ['v2.41.0', '1', 'undefined', '2.41.0', unparsable, 'manifest 读取失败时 node -p 打印 undefined'],
     ['v2.41.0', '1', '2.41.0', '2.42.0-beta.0', unparsable, 'preview 上出现 rc 以外的预发布号']
   ]
-  const mismatches = []
+  const mismatches: string[] = []
   for (const [STABLE_TAG, SINCE, MANIFEST, PREVIOUS, expected, label] of cases) {
     const result = spawnSync(process.execPath, ['-'], {
       input, encoding: 'utf8', env: { ...process.env, STABLE_TAG, SINCE, MANIFEST, PREVIOUS }
@@ -396,17 +459,17 @@ test('build workflow command layers stay aligned with local validation', () => {
   const preview = readWorkflow(previewPath)
   const release = readWorkflow(releasePath)
 
-  assert.deepEqual(ci.jobs.check.strategy.matrix.os, [
+  assert.deepEqual(ci.jobs.check.strategy?.matrix.os, [
     'ubuntu-latest',
     'windows-latest'
   ])
   assert.equal(
     findStep(ci, 'check', step => step.uses === 'pnpm/action-setup@v6').with
-      .version,
+      ?.version,
     '9.15.9'
   )
   assert.equal(
-    findStep(ci, 'check', step => step.uses === 'actions/setup-node@v7').with[
+    findStep(ci, 'check', step => step.uses === 'actions/setup-node@v7').with?.[
       'node-version'
     ],
     'lts/*'
@@ -421,15 +484,15 @@ test('build workflow command layers stay aligned with local validation', () => {
     [preview, 'build-and-push'],
     [release, 'release-please'],
     [release, 'release-gate']
-  ]) {
+  ] satisfies [Workflow, string][]) {
     assert.equal(
       findStep(workflow, jobName, step => step.uses === 'pnpm/action-setup@v6').with
-        .version,
+        ?.version,
       '9.15.9'
     )
     assert.equal(
       findStep(workflow, jobName, step => step.uses === 'actions/setup-node@v7')
-        .with['node-version'],
+        .with?.['node-version'],
       'lts/*'
     )
     assert.equal(
@@ -473,10 +536,8 @@ test('相似度算法能分开真重复对和仅共用模板前缀的无关对',
 
   // 直接跑 workflow 里那段脚本，不复制一份实现 —— 复制的话改了 yml 而测试还绿，
   // 正是这个测试要防的情况。
-  const run = new Function(
-    'github', 'context', 'core', 'process',
-    `return (async () => {${step.with.script}})()`
-  )
+  assert.ok(step.with?.script)
+  const run = new Script(`(async () => {${step.with.script}})()`, { filename: path })
 
   // 真实标题。前四条是人工标注的重复对，后面是「只共用 issue 模板前缀」的无关对 ——
   // 照抄老 action 依赖的 compare-similarity 时，这些无关对全都过了阈值。
@@ -497,32 +558,34 @@ test('相似度算法能分开真重复对和仅共用模板前缀的无关对',
   }))
 
   const listForRepo = Symbol('listForRepo')
-  const analyze = async target => {
-    let posted = null
+  const analyze = async (target: { number: number, title: string }): Promise<string | null> => {
+    let posted: string | null = null
     const github = {
-      paginate: async fn => (fn === listForRepo ? issues : []),
+      paginate: async (fn: symbol) => (fn === listForRepo ? issues : []),
       rest: {
         issues: {
           listForRepo,
           listComments: Symbol('listComments'),
-          createComment: async ({ body }) => { posted = body },
+          createComment: async ({ body }: { body: string }) => { posted = body },
           updateComment: async () => {},
           deleteComment: async () => {}
         }
       }
     }
-    await run(
+    await run.runInNewContext({
       github,
-      { repo: { owner: 'o', repo: 'r' }, payload: { issue: target }, issue: { number: target.number } },
-      { info: () => {}, setFailed: message => assert.fail(message) },
-      { env: step.env }
-    )
+      context: { repo: { owner: 'o', repo: 'r' }, payload: { issue: target }, issue: { number: target.number } },
+      core: { info: () => {}, setFailed: (message: string) => assert.fail(message) },
+      process: { env: step.env }
+    })
     return posted
   }
 
-  const listed = async number => {
-    const body = await analyze(issues.find(i => i.number === number))
-    return body ? [...body.matchAll(/#(\d+)/g)].map(m => Number(m[1])) : []
+  const listed = async (number: number) => {
+    const target = issues.find(issue => issue.number === number)
+    assert.ok(target)
+    const body = await analyze(target)
+    return body ? [...body.matchAll(/#(\d+)/g)].map(match => Number(match[1])) : []
   }
 
   // 命中：#115/#106 是同一个抖音解析报错
@@ -541,7 +604,8 @@ test('相似度算法能分开真重复对和仅共用模板前缀的无关对',
 
 test('欢迎流程用 listForRepo 判定首次提 issue，不用最终一致的 search', () => {
   const script = readWorkflow('.github/workflows/issue_welcome.yml')
-    .jobs['issue-welcome'].steps[0].with.script
+    .jobs['issue-welcome'].steps[0].with?.script
+  assert.ok(script)
 
   // search 走最终一致的索引，而这个流程在 issues.opened 的瞬间就跑（实测 #128 创建于
   // 05:34:17、workflow 05:34:19 触发，只差 2 秒）。新 issue 还没进索引时，老作者会被算成
@@ -623,11 +687,11 @@ test('release configuration and package file contract are present', () => {
   assert.match(packageJson.scripts.build, /tsc-alias/)
   assert.ok(packageJson.devDependencies['tsc-alias'])
 
-  // vitest.config.ts 明确把 tests/contracts/**/*.test.mjs 与 *.node.test.ts 排除掉交给 node --test，
+  // vitest.config.ts 明确把 tests/contracts/**/*.test.mjs、*.node.test.ts 与 *.node.test.mts 排除掉交给 node --test，
   // 所以没有这个脚本的话，包括本文件在内的整批契约测试没有任何东西会运行。
   // 它现在是 `check` 的最后一步（tests/ 已经进仓库），排在 build 之后：
   // react-template-dist.node.test.ts 断言的是 lib/ 里的产物。
-  assert.equal(packageJson.scripts['test:dist'], 'node --test tests/contracts/*.test.mjs tests/contracts/*.node.test.ts')
+  assert.equal(packageJson.scripts['test:dist'], 'node --test tests/contracts/*.test.mjs tests/contracts/*.node.test.ts tests/contracts/*.node.test.mts')
 })
 
 test('@kkk/richtext resolves to the react-free core on the src side and to the ktr barrel on the template side', () => {

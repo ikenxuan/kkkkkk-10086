@@ -701,7 +701,10 @@ describe('downloadWithTool 的收场', () => {
     childProcessMock.spawn.mockImplementation(() => {
       const child = createFakeChild()
       spawnCalls.push({ command: 'curl', args: [], child })
-      setImmediate(() => child.emit('error', Object.assign(new Error('spawn curl ENOENT'), { code: 'ENOENT' })))
+      setImmediate(() => {
+        child.emit('error', Object.assign(new Error('spawn curl ENOENT'), { code: 'ENOENT' }))
+        child.emit('close', -1)
+      })
       return child
     })
 
@@ -798,6 +801,145 @@ describe('downloadWithTool 的收场', () => {
     })
 
     expect((await downloadWithTool('curl', { url: 'https://x.example.com/v', filepath })).totalBytes).toBe(2)
+  })
+
+  it('同步 spawn 抛错时保留原错误，不等不存在的 close', async () => {
+    const firstError = new Error('同步启动失败')
+    childProcessMock.spawn.mockImplementation(() => { throw firstError })
+
+    await expect(downloadWithTool('curl', { url: 'https://x.example.com/v', filepath: targetPath() }))
+      .rejects.toBe(firstError)
+    expect(spawnCalls).toHaveLength(0)
+  })
+
+  it.each(['异步启动失败', '运行中错误'])('%s 在 close 前不结算，close 后保留首错及字段', async label => {
+    const ready = Promise.withResolvers<FakeChild>()
+    const firstError = Object.assign(new Error(label), { code: label === '异步启动失败' ? 'ENOENT' : 'EIO' })
+    const controller = new AbortController()
+    const removed = vi.spyOn(controller.signal, 'removeEventListener')
+    stubSpawn(child => ready.resolve(child))
+    let settled = false
+    const outcome = downloadWithTool('curl', {
+      url: 'https://x.example.com/v',
+      filepath: targetPath(),
+      signal: controller.signal
+    }).then(
+      value => { settled = true; return value },
+      (error: unknown) => { settled = true; return error }
+    )
+    const child = await ready.promise
+    try {
+      if (label === '运行中错误') child.emit('spawn')
+      child.stderr.emit('data', Buffer.from('x'.repeat(5000) + '尾部'))
+      child.emit('error', firstError)
+      await yieldRealMacrotask()
+      expect(settled).toBe(false)
+      child.emit('close', 28)
+      expect(await outcome).toBe(firstError)
+      expect(firstError).toMatchObject({
+        code: 'KKK_EXTERNAL_DOWNLOAD_SPAWN_FAILED',
+        exitCode: null,
+        slow: false,
+        stderr: ('x'.repeat(5000) + '尾部').slice(-4096)
+      })
+      child.emit('close', 0)
+      expect(removed).toHaveBeenCalledTimes(1)
+    } finally {
+      child.emit('close', -1)
+      await outcome
+      child.stderr.destroy()
+      removed.mockRestore()
+    }
+  })
+
+  it('取消只发送一次 SIGTERM，close 前不结算，close 后移除监听', async () => {
+    const ready = Promise.withResolvers<FakeChild>()
+    const controller = new AbortController()
+    stubSpawn(child => ready.resolve(child))
+    let settled = false
+    const outcome = downloadWithTool('curl', {
+      url: 'https://x.example.com/v',
+      filepath: targetPath(),
+      signal: controller.signal
+    }).then(
+      value => { settled = true; return value },
+      (error: unknown) => { settled = true; return error }
+    )
+    const child = await ready.promise
+    const removed = vi.spyOn(controller.signal, 'removeEventListener')
+    try {
+      controller.abort(new Error('取消下载'))
+      await yieldRealMacrotask()
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+      expect(settled).toBe(false)
+      child.emit('close', null)
+      expect(await outcome).toMatchObject({ code: 'KKK_EXTERNAL_DOWNLOAD_FAILED', exitCode: null, slow: false })
+      expect(removed).toHaveBeenCalledExactlyOnceWith('abort', expect.any(Function))
+      child.emit('close', 0)
+      expect(removed).toHaveBeenCalledTimes(1)
+    } finally {
+      child.emit('close', null)
+      await outcome
+      child.stderr.destroy()
+      removed.mockRestore()
+    }
+  })
+
+  it('预取消的 SIGTERM 同步触发 error 和 close 时监听已经安装', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const firstError = new Error('终止过程报错')
+    const child = createFakeChild()
+    const listeners: number[] = []
+    child.kill.mockImplementation(() => {
+      listeners.push(child.listenerCount('error'), child.listenerCount('close'))
+      if (child.listenerCount('error')) child.emit('error', firstError)
+      child.emit('close', null)
+      return true
+    })
+    childProcessMock.spawn.mockReturnValue(child)
+    const outcome = downloadWithTool('curl', {
+      url: 'https://x.example.com/v', filepath: targetPath(), signal: controller.signal
+    }).catch((error: unknown) => error)
+    try {
+      await yieldRealMacrotask()
+      while (childProcessMock.spawn.mock.calls.length === 0) await yieldRealMacrotask()
+      expect(listeners).toEqual([1, 1])
+      expect(await outcome).toBe(firstError)
+    } finally {
+      child.emit('close', null)
+      await outcome
+      child.stderr.destroy()
+    }
+  })
+
+  it('close 成功但 stat 失败时保留文件系统错误', async () => {
+    stubSpawn(child => child.emit('close', 0))
+    const filepath = targetPath()
+    await expect(downloadWithTool('curl', { url: 'https://x.example.com/v', filepath }))
+      .rejects.toMatchObject({ code: 'ENOENT', path: filepath })
+  })
+
+  it('收场前再次 error 不替换首错，仍由 close 结算', async () => {
+    const ready = Promise.withResolvers<FakeChild>()
+    const firstError = new Error('第一次进程错误')
+    const laterError = new Error('随后终止失败')
+    stubSpawn(child => ready.resolve(child))
+    const outcome = downloadWithTool('curl', { url: 'https://x.example.com/v', filepath: targetPath() })
+      .catch((error: unknown) => error)
+    const child = await ready.promise
+    try {
+      child.emit('error', firstError)
+      expect(() => child.emit('error', laterError)).not.toThrow()
+      child.emit('close', 22)
+      expect(await outcome).toBe(firstError)
+      expect(child.listenerCount('error')).toBe(0)
+      expect(child.listenerCount('close')).toBe(0)
+    } finally {
+      child.emit('close', 22)
+      await outcome
+      child.stderr.destroy()
+    }
   })
 })
 

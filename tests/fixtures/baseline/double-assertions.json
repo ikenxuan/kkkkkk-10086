@@ -13,6 +13,6 @@
     { "file": "src/module/utils/host/upload.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" },
     { "file": "src/module/utils/media/UploadRecord.ts", "count": 3, "reason": "历史存量；G3a 不改已有双断言" },
     { "file": "src/module/utils/render/dither-avatar.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" },
-    { "file": "src/runtime/screenshot-options.ts", "count": 6, "reason": "历史存量；G3a 不改已有双断言" }
+    { "file": "src/runtime/screenshot-options.ts", "count": 1, "reason": "历史存量；G3a 不改已有双断言" }
   ]
 }

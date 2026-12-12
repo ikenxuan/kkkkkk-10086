@@ -58,6 +58,11 @@ interface AwemeCacheDeleteConditions {
   aweme_id?: string
 }
 
+interface DouyinLivePushTarget {
+  groupId: string
+  botId: string
+}
+
 export class DouyinDBBase {
   db: Database | null = null
   dbPath: string
@@ -84,6 +89,9 @@ export class DouyinDBBase {
       kkkLogger.debug(logger.green('--------------------------[DouyinDB] 初始化数据库完成--------------------------'))
     } catch (error) {
       kkkLogger.error('[DouyinDB] 数据库初始化失败:', error)
+      await this.close().catch(closeError => {
+        throw new AggregateError([error, closeError], '[DouyinDB] 数据库初始化及关闭连接失败', { cause: error })
+      })
       throw error
     }
     return this
@@ -123,6 +131,17 @@ export class DouyinDBBase {
         PRIMARY KEY (groupId, sec_uid),
         FOREIGN KEY (groupId) REFERENCES Groups(id),
         FOREIGN KEY (sec_uid) REFERENCES DouyinUsers(sec_uid)
+      )`,
+
+      `CREATE TABLE IF NOT EXISTS DouyinLivePushCycles (
+        sec_uid TEXT PRIMARY KEY NOT NULL
+      )`,
+
+      `CREATE TABLE IF NOT EXISTS DouyinLivePushTargets (
+        sec_uid TEXT NOT NULL,
+        groupId TEXT NOT NULL,
+        botId TEXT NOT NULL,
+        PRIMARY KEY (sec_uid, groupId, botId)
       )`,
 
       `CREATE TABLE IF NOT EXISTS AwemeCaches (
@@ -531,6 +550,91 @@ export class DouyinDBBase {
     return { living: user?.living || false }
   }
 
+  private async withLivePushTransaction<T> (work: (tx: DouyinDBBase) => Promise<T>): Promise<T> {
+    if (!this.db) throw new Error('[DouyinDB] 数据库连接已关闭或尚未初始化，查询被拒绝')
+    const tx = new DouyinDBBase(path.dirname(this.dbPath))
+    tx.db = await new Promise<Database>((resolve, reject) => {
+      const db = new sqlite3.Database(this.dbPath, sqlite3.OPEN_READWRITE, error => {
+        if (error) reject(error)
+        else resolve(db)
+      })
+    })
+
+    const errors: unknown[] = []
+    let active = false
+    try {
+      await tx.runQuery('BEGIN IMMEDIATE')
+      active = true
+      const result = await work(tx)
+      await tx.runQuery('COMMIT')
+      return result
+    } catch (error) {
+      errors.push(error)
+      if (active) await tx.runQuery('ROLLBACK').catch(rollbackError => errors.push(rollbackError))
+    } finally {
+      await tx.close().catch(closeError => {
+        if (!errors.length) throw closeError
+        errors.push(closeError)
+      })
+    }
+    if (errors.length === 1) throw errors[0]
+    throw new AggregateError(errors, '[DouyinDB] 直播推送事务及清理失败', { cause: errors[0] })
+  }
+
+  async prepareLivePushTargets (sec_uid: string, targets: DouyinLivePushTarget[]): Promise<DouyinLivePushTarget[]> {
+    return await this.withLivePushTransaction(async tx => {
+      if (!sec_uid || !targets.length) return []
+      const state = await tx.getQuery<{ living: number; initialized: number }>(
+        `SELECT living, EXISTS (SELECT 1 FROM DouyinLivePushCycles WHERE sec_uid = u.sec_uid) AS initialized
+         FROM DouyinUsers u WHERE u.sec_uid = ?`, [sec_uid]
+      )
+      if (!state || (!state.initialized && state.living)) return []
+
+      const groups = state.initialized
+        ? await tx.allQuery<Pick<GroupRow, 'id' | 'botId'>>(
+          `SELECT g.id, g.botId FROM DouyinLivePushTargets t
+           JOIN GroupUserSubscriptions s ON s.groupId = t.groupId AND s.sec_uid = t.sec_uid
+           JOIN Groups g ON g.id = t.groupId AND g.botId = t.botId
+           WHERE t.sec_uid = ?`, [sec_uid]
+        )
+        : await tx.getUserSubscribedGroups(sec_uid)
+      const eligible = new Map(groups.map(group => [group.id, group.botId]))
+      const pending = targets.filter(({ groupId, botId }) => {
+        if (!groupId || !botId || eligible.get(groupId) !== botId) return false
+        return eligible.delete(groupId)
+      })
+      if (!state.initialized && pending.length) {
+        await tx.runQuery('INSERT INTO DouyinLivePushCycles (sec_uid) VALUES (?)', [sec_uid])
+        for (const { groupId, botId } of pending) {
+          await tx.runQuery('INSERT INTO DouyinLivePushTargets (sec_uid, groupId, botId) VALUES (?, ?, ?)', [sec_uid, groupId, botId])
+        }
+      }
+      return pending
+    })
+  }
+
+  async completeLivePushTarget (sec_uid: string, target: DouyinLivePushTarget): Promise<void> {
+    await this.withLivePushTransaction(async tx => {
+      const identity = [sec_uid, target.groupId, target.botId]
+      const pending = await tx.getQuery(
+        `SELECT 1 FROM DouyinLivePushTargets JOIN DouyinLivePushCycles USING (sec_uid)
+         WHERE sec_uid = ? AND groupId = ? AND botId = ?`, identity
+      )
+      if (!pending) return
+      if (!await tx.updateLiveStatus(sec_uid, true)) throw new Error(`[DouyinDB] 无法更新抖音用户 ${sec_uid} 的直播状态，保留待发目标`)
+      await tx.runQuery('DELETE FROM DouyinLivePushTargets WHERE sec_uid = ? AND groupId = ? AND botId = ?', identity)
+    })
+  }
+
+  async clearLivePushCycle (sec_uid: string): Promise<void> {
+    await this.withLivePushTransaction(async tx => {
+      await tx.runQuery('DELETE FROM DouyinLivePushTargets WHERE sec_uid = ?', [sec_uid])
+      await tx.runQuery('DELETE FROM DouyinLivePushCycles WHERE sec_uid = ?', [sec_uid])
+      await tx.runQuery('UPDATE DouyinUsers SET living = 0, updatedAt = ? WHERE sec_uid = ? AND living IS NOT 0',
+        [new Date().toISOString(), sec_uid])
+    })
+  }
+
   /**
    * 批量同步配置文件中的订阅到数据库
    */
@@ -572,16 +676,24 @@ export class DouyinDBBase {
       }
     }
     // 3. 清理不再被任何群组订阅的抖音用户记录及其过滤词和过滤标签
-    const allUsers = await this.allQuery<DouyinUserRow>('SELECT * FROM DouyinUsers')
-    for (const user of allUsers) {
-      const sec_uid = user.sec_uid
-      const subscribedGroups = await this.getUserSubscribedGroups(sec_uid)
-      if (subscribedGroups.length === 0) {
-        await this.runQuery('DELETE FROM FilterWords WHERE sec_uid = ?', [sec_uid])
-        await this.runQuery('DELETE FROM FilterTags WHERE sec_uid = ?', [sec_uid])
-        await this.runQuery('DELETE FROM DouyinUsers WHERE sec_uid = ?', [sec_uid])
-        kkkLogger.mark(`已删除抖音用户 ${sec_uid} 的记录及相关过滤设置（不再被任何群组订阅）`)
+    const removedUsers = await this.withLivePushTransaction(async tx => {
+      const subscriptions = 'FROM GroupUserSubscriptions s JOIN Groups g ON g.id = s.groupId'
+      await tx.runQuery(`DELETE FROM DouyinLivePushTargets WHERE NOT EXISTS (
+        SELECT 1 ${subscriptions} WHERE s.sec_uid = DouyinLivePushTargets.sec_uid
+        AND s.groupId = DouyinLivePushTargets.groupId AND g.botId = DouyinLivePushTargets.botId
+      )`)
+      const unsubscribed = `sec_uid NOT IN (SELECT s.sec_uid ${subscriptions} WHERE s.sec_uid IS NOT NULL)`
+      await tx.runQuery(`DELETE FROM DouyinLivePushCycles WHERE ${unsubscribed}`)
+      const users = await tx.allQuery<Pick<DouyinUserRow, 'sec_uid'>>(`SELECT sec_uid FROM DouyinUsers WHERE ${unsubscribed}`)
+      for (const { sec_uid } of users) {
+        await tx.runQuery('DELETE FROM FilterWords WHERE sec_uid = ?', [sec_uid])
+        await tx.runQuery('DELETE FROM FilterTags WHERE sec_uid = ?', [sec_uid])
+        await tx.runQuery('DELETE FROM DouyinUsers WHERE sec_uid = ?', [sec_uid])
       }
+      return users
+    })
+    for (const { sec_uid } of removedUsers) {
+      kkkLogger.mark(`已删除抖音用户 ${sec_uid} 的记录及相关过滤设置（不再被任何群组订阅）`)
     }
   }
 

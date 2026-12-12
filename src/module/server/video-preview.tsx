@@ -3,7 +3,6 @@ import { renderToString } from 'react-dom/server'
 
 export interface VideoPreviewRenderOptions {
   filename: string
-  filePath: string
   videoUrl: string
   removeCache: boolean
   createdAt: number
@@ -19,7 +18,6 @@ export interface VideoPreviewRenderOptions {
 
 interface VideoPreviewState {
   filename: string
-  filePath: string
   videoUrl: string
   removeCache: boolean
   createdAt: number
@@ -275,7 +273,6 @@ export const renderVideoPreviewPage = (options: VideoPreviewRenderOptions): stri
     : null
   const state: VideoPreviewState = {
     filename: options.filename,
-    filePath: options.filePath,
     videoUrl: options.videoUrl,
     removeCache: options.removeCache,
     createdAt: options.createdAt,
@@ -326,13 +323,15 @@ ${options.fontStylesheetUrls.map((url) => `
         return hours > 0 ? pad(hours) + ':' + pad(minutes) + ':' + pad(seconds) : pad(minutes) + ':' + pad(seconds);
       };
       const update = (payload) => {
+        if (payload.removed) {
+          source?.close();
+          source = null;
+        }
         if (!payload.removeCache) {
           countdownEl.textContent = '不删除';
           return;
         }
         if (payload.removed) {
-          source?.close();
-          source = null;
           countdownEl.textContent = '00:00';
           return;
         }

@@ -5,7 +5,7 @@ import { buildMediaMetricsView } from '@/module/utils/statistics/media-metrics-v
 import { buildPushListGroupInfo } from '@/module/platform/common/push-list'
 import { buildGroupUserRanking } from '@/module/utils/statistics/user-ranking'
 import { buildDitherAvatar } from '@/module/utils/render/dither-avatar'
-import { Render } from '@/module/utils/index'
+import { Render, toSegments } from '@/module/utils/index'
 import { aggregateGlobal, aggregateGroup, TREND_DAYS } from '@/module/utils/statistics/statistics-aggregate'
 import type { CommandEvent, MessageEvent } from '@/types/message'
 import { isRecord } from '@/module/utils/primitives/record'
@@ -118,8 +118,9 @@ export class kkkStatistics extends plugin<'message'> {
     const activeDays = await statisticsDB.getGroupActiveDays(gid)
     const uniqueUsers = await statisticsDB.getGroupUniqueUsers(gid)
     const globalSummary = await statisticsDB.getGlobalSummary()
+    const userRanking = await statisticsDB.getGroupUserRanking(gid, 10)
 
-    const { topUserRows, ...groupData } = aggregateGroup({
+    const groupData = aggregateGroup({
       groupStats,
       groupHistory,
       hourRows,
@@ -142,12 +143,21 @@ export class kkkStatistics extends plugin<'message'> {
       groupId: gid,
       groupName: groupInfo.groupName,
       groupMemberCount: hostGroup.memberCount,
-      groupAvatar: groupInfo.groupAvatar,
+      groupAvatar: groupInfo.groupAvatar || buildDitherAvatar(gid),
       // 海报上标一下数据截止时间，免得旧图被当成新图看
       generatedAt: format(new Date(), 'yyyy-MM-dd HH:mm'),
       ...groupData,
-      // 聚合层只给出 userId 和次数，昵称 / 头像由宿主群成员表快照同步补齐，不发任何请求
-      topUsers: buildGroupUserRanking(e, gid, topUserRows),
+      // SQL 决定排行，昵称 / 头像由宿主群成员表快照同步补齐，不发任何请求
+      topUsers: buildGroupUserRanking(e, gid, userRanking.map(row => ({
+        key: row.userId,
+        count: row.totalParses,
+        segments: toSegments(new Map([
+          ['douyin', row.douyin],
+          ['bilibili', row.bilibili],
+          ['kuaishou', row.kuaishou],
+          ['xiaohongshu', row.xiaohongshu]
+        ]))
+      }))),
       globalTotalGroups: globalSummary.totalGroups,
       globalTotalParses: globalSummary.totalParses,
       // 上游没有的本地可选字段：本群一条媒体都没攒到时是 undefined，模板整块不渲染
@@ -163,8 +173,7 @@ export class kkkStatistics extends plugin<'message'> {
 
     // 逐条取数，理由同 groupStatistics
     const rawStats = await statisticsDB.getAllStatistics()
-    const historyData = await statisticsDB.getRecentHistory(TREND_DAYS)
-    const historyCompleteFrom = await statisticsDB.getHistoryCompleteFrom()
+    const historyData = await statisticsDB.getGlobalGroupRecentHistory()
     const workTypeRows = await statisticsDB.getGlobalWorkTypeStats()
     const rawFirstSeen = await statisticsDB.getGroupFirstSeen()
     const metricRows = await statisticsDB.getGlobalMetricStats()
@@ -176,13 +185,8 @@ export class kkkStatistics extends plugin<'message'> {
      * 而不是群号。聚合层不认识这个占位值，不在这里滤掉，群组排行里就会多出一行群号
      * 写着 `private` 的假群，群规模 / 群沉默 / 群增长几张图的群数也都会被它多算一个。
      *
-     * 私聊记录本身仍然照常写库（见 apps/tools.ts 的 recordParseStatistics）：
-     * 累计解析数、用户数算它是有意义的，只是不该被当成一个「群」。代价是本卡片的
-     * 「总解析 / 使用用户 / 平台分布」也一并只统计群内活动 —— 它们和群组排行都从同一份
-     * allStats 聚合，聚合层没有把两者分开的口子。
-     *
-     * 内容形态和耗时分布过不了这道滤：两条 SQL 都 GROUP BY 掉了 groupId，行上根本没有
-     * 群号可判，所以那两张图含私聊。「30 天趋势」走 ParseHistory 表，同样含私聊。
+     * 私聊记录仍照常写库，本卡所有维度只统计群内活动。内容形态、耗时、媒体和趋势
+     * 在数据库聚合前排除私聊；这些结果已不带 groupId，不能在这里补滤。
      */
     const allStats = rawStats.filter(stat => stat.groupId !== PRIVATE_GROUP_ID)
     const firstSeen = rawFirstSeen.filter(row => row.groupId !== PRIVATE_GROUP_ID)
@@ -192,8 +196,7 @@ export class kkkStatistics extends plugin<'message'> {
       historyData,
       firstSeen,
       workTypeRows,
-      metricRows,
-      historyCompleteFrom
+      metricRows
     })
 
     /**
@@ -219,12 +222,7 @@ export class kkkStatistics extends plugin<'message'> {
       ...globalData,
       statsSince,
       topGroups,
-      /**
-       * 这里用的是全量汇总、含私聊，跟上面 allStats 滤掉 PRIVATE_GROUP_ID 的口径不同：
-       * 私聊解析出去的媒体，时长和体积是真实发生的，计入「累计解析了多少时长」有意义；
-       * allStats 之所以要滤，是因为聚合层拿它算「群组排行」和「服务群组数」，
-       * 一个 groupId 写着 private 的假群会污染那两项（见 getAllMediaMetrics 的注释）。
-       */
+      /** 数据库先排除私聊，再汇总媒体，与本卡其余维度保持群口径 */
       mediaMetrics: buildMediaMetricsView(await statisticsDB.getGlobalMediaSummary())
     })
 

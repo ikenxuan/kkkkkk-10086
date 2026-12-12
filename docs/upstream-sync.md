@@ -10,12 +10,12 @@
 
 | 平台 | 上游 sha | 上游日期 | 上游版本 | 本仓 commit | 对齐范围 |
 |---|---|---|---|---|---|
-| bilibili | `1c64ace1` | 2026-10-22 | 2.45.1 | `3be55569` `2669ab0d` +本次 `e89b340a` `c04693fe` `003267e3` `1136a045` | 调用形态已对齐：中文方法名映射删除，全部调用点改走 amagi 英文 fetcher（现为 v7 实例制）。`-352` voucher 提取已合并成一处、路径扩到 8 条（见下），但真实 voucher 位置仍未确证。opus `node_type: 4` 站内图文链接已跟进。2026-11-01 清账：`269949c8` 的续期那半已移植（`c04693fe` 扫码登录一并保存 `bilibiliRefreshToken`，`003267e3` 加 `#B站续期`），bilibili.ts 那半只是 `mapping_table` 返回类型；`1c64ace1` 已移植（`e89b340a`）。弹幕改走 amagi 分段接口（`1136a045`，上游 `1dc5dbc4` 起就是这条路），时长为 0、负数或 `NaN` 时仍取第一段，上游这时取 0 段。番剧分页与选集（`122684b2` 起）排进 M3，未移植，所以上游 sha 停在 `1c64ace1`；之后乱序移植的 `119fc96b` `8a58ab93` `8480cece` 主要是模板（`8480cece` 另给番剧 payload 加了 `Staff`，已随 `275d76c1` 跟进），见「渲染 / 模板」行与下面的清账表 |
-| douyin | `e2975a32` | 2026-10-23 | 2.45.1 | `3be55569` `097807a0` `6d348d8c` `05d0905b` `6721e060` `c04693fe` `ea05509c` `3ee92bdf` | 调用形态已对齐。扫码登录走 v7 会话引擎 `client.douyin.login.qrcode().watch()`（`05d0905b`；passport 那段历史见下）。`live-room.ts` 的两步补号时序是本仓设施，上游无对应物。2026-10-14 清账：`3e13d29f`（剧集视频类型）与 `840ce1a9`（评论图二维码改走 `www.douyin.com` 规范短链）已移植，`ff54ba57` 与 `f4b53125` 判不移植，理由见「刻意不跟上游的地方」第 7 条。当时漏掉的祖先 `0e785c9b`（clip_type=4 短片不做实况图、`livephoto_only` 下兜底发视频）已于 2026-10-29 移植，落点是 `LivePhotoBatchItem.livePhotoCapable` 逐图能力位：`douyin/shared/work-images.ts` 只给 clip_type=5 标 true，`common/live-photo.ts` 的 `getGenerationPlan` 按它决定这张图出什么。2026-11-01 清账：`269949c8` 的 douyin 部分只是 `fetchLiveRoomInfo` 的 `room_id` 传参写法（本仓保留断言）；`dce1f124` 的 `SCAN_TIMEOUT` 110 秒已由 `c04693fe` 收进 `common/login-session.ts` 的 `LOGIN_RECALL_DEADLINE_MS`；`e2975a32` `090152d9` 已移植（`ea05509c`，单次超时与重试见 `3ee92bdf`）；`f1c00ace`（`aweme_type` 61）已移植（`3ee92bdf`）；`6ee68faa` 不跟。合集 / 短剧（`0fc91a22` 起）排进 M4，未移植，所以上游 sha 停在 `e2975a32` |
+| bilibili | `1c64ace1` | 2026-10-22 | 2.45.1 | `3be55569` `2669ab0d` +本次 `e89b340a` `c04693fe` `003267e3` `1136a045` `b6b3d573` | 调用形态已对齐：中文方法名映射删除，全部调用点改走 amagi 英文 fetcher（现为 v7 实例制）。`-352` voucher 提取已合并成一处、路径扩到 8 条（见下），但真实 voucher 位置仍未确证。opus `node_type: 4` 站内图文链接已跟进。2026-11-01 清账：`269949c8` 的续期那半已移植（`c04693fe` 扫码登录一并保存 `bilibiliRefreshToken`，`003267e3` 加 `#B站续期`），bilibili.ts 那半只是 `mapping_table` 返回类型；`1c64ace1` 已移植（`e89b340a`）。弹幕改走 amagi 分段接口（`1136a045`，上游 `1dc5dbc4` 起就是这条路），时长为 0、负数或 `NaN` 时仍取第一段，上游这时取 0 段。番剧分页与选集（`122684b2` 起）已移植（M3，`b6b3d573`）；本次未重核整体对齐点，上游 sha 仍记 `1c64ace1`；之后乱序移植的 `119fc96b` `8a58ab93` `8480cece` 主要是模板（`8480cece` 另给番剧 payload 加了 `Staff`，已随 `275d76c1` 跟进），见「渲染 / 模板」行与下面的清账表 |
+| douyin | `e2975a32` | 2026-10-23 | 2.45.1 | `3be55569` `097807a0` `6d348d8c` `05d0905b` `6721e060` `c04693fe` `ea05509c` `3ee92bdf` `a33a7d0a` | 调用形态已对齐。扫码登录走 v7 会话引擎 `client.douyin.login.qrcode().watch()`（`05d0905b`；passport 那段历史见下）。`live-room.ts` 的两步补号时序是本仓设施，上游无对应物。2026-10-14 清账：`3e13d29f`（剧集视频类型）与 `840ce1a9`（评论图二维码改走 `www.douyin.com` 规范短链）已移植，`ff54ba57` 与 `f4b53125` 判不移植，理由见「刻意不跟上游的地方」第 7 条。当时漏掉的祖先 `0e785c9b`（clip_type=4 短片不做实况图、`livephoto_only` 下兜底发视频）已于 2026-10-29 移植，落点是 `LivePhotoBatchItem.livePhotoCapable` 逐图能力位：`douyin/shared/work-images.ts` 只给 clip_type=5 标 true，`common/live-photo.ts` 的 `getGenerationPlan` 按它决定这张图出什么。2026-11-01 清账：`269949c8` 的 douyin 部分只是 `fetchLiveRoomInfo` 的 `room_id` 传参写法（本仓保留断言）；`dce1f124` 的 `SCAN_TIMEOUT` 110 秒已由 `c04693fe` 收进 `common/login-session.ts` 的 `LOGIN_RECALL_DEADLINE_MS`；`e2975a32` `090152d9` 已移植（`ea05509c`，单次超时与重试见 `3ee92bdf`）；`f1c00ace`（`aweme_type` 61）已移植（`3ee92bdf`）；`6ee68faa` 不跟。合集 / 短剧（`0fc91a22` 起）已移植（M4，`a33a7d0a`），真机验收未完成；本次未重核整体对齐点，上游 sha 仍记 `e2975a32` |
 | kuaishou | `dce1f124` | 2026-10-15 | 2.45.0 | `3be55569` `75f24318` `02c93a93` `13549326` `2dddf595` `ccb7911c` | 调用形态已对齐，同上。`getdata.ts` 的 `KUAISHOU_METHODS` 常量表是本仓设施。amagi 的 H5 迁移（`592ef877`）已移植，2026-10-05 核实：三个方法信封完全一致，剥壳只剥一层，表情表**故意**留在 GraphQL 形状（里面那层 `data` 留给调用点）。2026-11-01 清账：扫码登录（`269949c8`）已移植，模板、流程、命令与 `loginPerm` 分在 `75f24318` `02c93a93` `13549326`；风控过码（`dce1f124`）已移植（`2dddf595` `ccb7911c`）。上游这个目录在 `dce1f124` 之后没有提交 |
 | xiaohongshu | `e093d056` | 2026-10-18 | 2.45.1 | `3be55569` `bded0bb4` `75f24318` `02c93a93` `13549326` `2dddf595` `ccb7911c` `169c2b62` | 调用形态已对齐，同上。评论形状（`0659c2be`）已核实无需移植：本仓在边界用 `pickPictureUrl` 同时吃下两种 `pictures` 形状，amagi 的类型改名也没引进来。免 CK 的 Cookie 硬闸已否决，理由见「刻意不跟上游的地方」第 7 条。2026-11-01 清账：`f764ca7a` 的视频流编码优先级（`EF4`–`EF7`）已在 `bded0bb4` 落地；扫码登录与风控过码同快手；楼中楼条数（`39f96b4f`）已移植（`169c2b62`）；`e093d056` 不需要（见下方清账表）。上游这个目录在 `e093d056` 之后没有提交 |
 | 渲染 / 模板 | `ac96199` `e498c5f` | 2026-09-03 | 2.42.4 | 本次 | 隐水印整套删除、页脚版本信息强制常显；登录二维码中心嵌触发者头像。2026-10-14 清账另确认已对齐：`4f62fdea`（字体改走 npm 包）、`e0f9212e`（两个统计模板重写）、`ee224747`（LivePhotoTip）、`0e8f4798`（emoji）、`fc27e29c`（changelog 版式）、`a232c689`（`rawBody`）。2026-11-01 另确认已移植：快手 / 小红书 `qrcodeImg`（`269949c8` → `75f24318`）、`other/verifyQr`（`dce1f124` → `2dddf595`）、`douyin/mix` 与 `bilibili/bangumi` 版式（`119fc96b` `8a58ab93` `8480cece` → `2d3be4f6` `ffaeb5a8` `275d76c1`） |
-| 工具 / 错误处理 | `ba32b48a` | 2026-10-16 | 2.45.0 | `ccb7911c` `d980b8a2` | v7 分层错误、调用栈高亮（`6b7a9555`）、`rawBody` 均已对齐，本仓的 `rawBody` 还额外过了脱敏链。**请求轨迹刻意不移植** —— trace 里每条 URL 都带签名参数，而错误卡片要发回群里；信封里的结构化字段走 `ErrorHandler/diagnostics.ts` 的 `collectApiDiagnostics` 已经够用。风控自动过码（`dce1f124` `ba32b48a`）已移植（`ccb7911c`），只装在有消息事件的解析链上；失败即降级的副请求不进验证（`d980b8a2`），偏离上游，见「刻意不跟上游的地方」第 10 条。`0fc91a22` 起的 `Common.ts`、`coverTheme.ts`、`EpisodeSelection.ts` 改动归 M3 / M4 |
+| 工具 / 错误处理 | `ba32b48a` | 2026-10-16 | 2.45.0 | `ccb7911c` `d980b8a2` `b6b3d573` `a33a7d0a` | v7 分层错误、调用栈高亮（`6b7a9555`）、`rawBody` 均已对齐，本仓的 `rawBody` 还额外过了脱敏链。**请求轨迹刻意不移植** —— trace 里每条 URL 都带签名参数，而错误卡片要发回群里；信封里的结构化字段走 `ErrorHandler/diagnostics.ts` 的 `collectApiDiagnostics` 已经够用。风控自动过码（`dce1f124` `ba32b48a`）已移植（`ccb7911c`），只装在有消息事件的解析链上；失败即降级的副请求不进验证（`d980b8a2`），偏离上游，见「刻意不跟上游的地方」第 10 条。`0fc91a22` 起的 `Common.ts`、`coverTheme.ts`、`EpisodeSelection.ts` 相关改动归 M3 / M4；其中番剧分页选集与发起人限制已移植（`b6b3d573`），抖音合集 / 短剧分页选集已移植（`a33a7d0a`），M4 真机验收未完成 |
 | 帮助 / 命令 | `2ed7335d` | 2026-10-07 | 2.44.1 | 本次 `003267e3` `13549326` | `#kkk更新帮助` 与 `other/updateHelp` 面板已移植成简化版：只展示 `tooling/release-channel.ts` 已有的数据（分支、通道、本地版本）加上 `utils/diagnostics/update-check.ts` 落盘的远端版本，**不查 npm dist-tag**（用户 2026-10-15 拍板）。另有**明确不跟一条**：`7ac86556`（上游移除 `#kkk设置推送机器人`，本仓没有 Web 面板可替代，跟着删是净减功能）。`269949c8` 的登录命令落在 `apps/cookie.ts`：`#快手登录` `#小红书登录`（`13549326`），`#B站续期`（`003267e3`） |
 
 上游基准：分支 `main`，**上游 HEAD** 是 `08627f10`（2026-10-30，v2.45.2）。各平台对齐点按上表逐行记，不记全局 sha —— 把「本仓对齐到哪」和「上游 HEAD 是什么」写成一句会误导，这里曾经就是那样写的，而两者之间差了 112 条提交。
@@ -26,23 +26,23 @@
 
 | 提交 | 内容 | 处置 |
 |---|---|---|
-| `119fc96b` | 合集、短剧、番剧模板 UI | 模板已移植（`2d3be4f6`）；bilibili.ts 只给番剧 payload 加 `timeoutSeconds`，随 M3 |
-| `2e41a7d5` `5fa1d718` | 选集只许发起人操作；QQBot 原生按钮 permission 只在群聊加 | 用户 2026-10-30 拍板跟，排进 M3，未移植。本仓私聊不挂按钮，`5fa1d718` 那条限制自动满足。`5fa1d718` 的依赖升级：本仓 `@heroui/react`、`@thesvg/icons`、`lucide-react`、`oxlint`、`vite` 都已同版或更新；`oxfmt`、`@karinjs/adapter-qqbot` 本仓不用 |
+| `119fc96b` | 合集、短剧、番剧模板 UI | 模板已移植（`2d3be4f6`）；bilibili.ts 只给番剧 payload 加 `timeoutSeconds`，已随 M3 移植（`b6b3d573`） |
+| `2e41a7d5` `5fa1d718` | 选集只许发起人操作；QQBot 原生按钮 permission 只在群聊加 | 用户 2026-10-30 拍板跟，已随 M3 移植（`b6b3d573`）。本仓私聊不挂按钮，`5fa1d718` 那条限制自动满足。`5fa1d718` 的依赖升级：本仓 `@heroui/react`、`@thesvg/icons`、`lucide-react`、`oxlint`、`vite` 都已同版或更新；`oxfmt`、`@karinjs/adapter-qqbot` 本仓不用 |
 | `f1c00ace` | 抖音作品类型判断认 `aweme_type` 61 | 已移植（`3ee92bdf`） |
 | `8a58ab93` | 合集与番剧选集模板去掉装饰线 | 已移植（`ffaeb5a8`） |
-| `9f137b48` | 选集交互接表情反馈，统一父消息收尾 | 文字翻页与选集报错接表情：用户 2026-11-01 拍板跟，排进 M3；按钮路径上游也没接。`ErrorHandler/handler.ts` 改用 `createEmojiReactionFlow` 那半未评估 |
+| `9f137b48` | 选集交互接表情反馈，统一父消息收尾 | 文字翻页与选集报错接表情：用户 2026-11-01 拍板跟，已随 M3 移植（`b6b3d573`）；按钮路径上游也没接。`ErrorHandler/handler.ts` 改用 `createEmojiReactionFlow` 那半未评估 |
 | `8480cece` | 部分版权番剧（如 ss2572）缺 `up_info` 时番剧海报渲染失败 | 已移植（`275d76c1`）：`UPInfo` 改可选、页脚用制作公司与系列追番数兜底、`Colophon` 生成时间只取一次、补两个无 `UPInfo` 的 mock 与 `bangumi-render.test.ts`。本仓多补一例「制作」与「动画制作」同时出现时取动画制作 |
 | `6aca51aa` | CI | 上游专属 |
 | `29f57d71` `08627f10` | beta.4 与 v2.45.2 发版 | 发版噪声 |
 
 ### 清账：`e093d056..43958528` 共 12 条（2026-10-28）
 
-条数取 `compare/e093d056...43958528` 的 `total_commits`（ahead 12 / behind 0）。7 条功能性提交里 `6ee68faa` 不跟；`1c64ace1`、`e2975a32`、`090152d9` 已移植；合集三条（`0fc91a22` `122684b2` `e6932058`）排进 M3 / M4，未移植。
+条数取 `compare/e093d056...43958528` 的 `total_commits`（ahead 12 / behind 0）。7 条功能性提交里 `6ee68faa` 不跟；`1c64ace1`、`e2975a32`、`090152d9` 已移植；合集三条（`0fc91a22` `122684b2` `e6932058`）的代码已移植（M3：`b6b3d573`，M4：`a33a7d0a`），M4 真机验收未完成。
 
 | 提交 | 内容 | 处置 |
 |---|---|---|
-| `0fc91a22` `122684b2` `e6932058` | 抖音合集 / 短剧解析；番剧分页、QQBot 按钮选集、合集封面；合集与短剧的回复标题 | 用户 2026-10-27 拍板三块全跟。模板已移植（`2d3be4f6` `ffaeb5a8`），选集共用模块已落（`2583055f`）；番剧分页排进 M3、抖音合集与回复标题排进 M4，未移植。10-30 改判选集只许发起人（跟上游 `2e41a7d5`）。按钮选集走宿主 `setContext` 加插件自持的 token 表，不加 rule |
-| `1c64ace1` | B站下载避开被代理屏蔽的 PCDN 直链 | 已移植（`e89b340a`）。`PCDN_HOST` 补上 `mcdn.bilivideo.com`（`bilibili/shared/cdn.ts`）；推送下载与解析共用 `shared/stream.ts` 的 `pickBilibiliStreamUrl` / `pickFirstBilibiliStreamUrl`，同一条 PCDN 告警不再打两遍 |
+| `0fc91a22` `122684b2` `e6932058` | 抖音合集 / 短剧解析；番剧分页、QQBot 按钮选集、合集封面；合集与短剧的回复标题 | 用户 2026-10-27 拍板三块全跟。模板已移植（`2d3be4f6` `ffaeb5a8`），选集共用模块已落（`2583055f`）；番剧分页已随 M3 移植（`b6b3d573`），抖音合集 / 短剧与回复标题已随 M4 移植（`a33a7d0a`），M4 真机验收未完成。10-30 改判选集只许发起人（跟上游 `2e41a7d5`）。按钮选集走宿主 `setContext` 加插件自持的 token 表，不加 rule |
+| `1c64ace1` | B站下载避开被代理屏蔽的 PCDN 直链 | 已移植（`e89b340a`）。`PCDN_HOST` 补上 `mcdn.bilivideo.com`（`bilibili/shared/cdn.ts`）；推送下载与解析共用 `shared/stream.ts` 的 `pickBilibiliStreamUrl` / `pickFirstBilibiliStreamUrl`，同一条 PCDN 告警不再打两遍。本仓推送下载另用 `collectBilibiliStreamUrls` 保留视频、音频候选，传入下载参数 `candidates`；是否探测由 `Config.bilibili.bilibiliCdnProbe` 控制，经 `probeCdn` 传入，不会恒开测速 |
 | `e2975a32` `090152d9` | 抖音推送二维码改用 amagi 签发的 `v.douyin.com` 短链，后者把它扩到解析路径（作品详情图与评论图），签发失败都回退原链接 | 已移植（`ea05509c`；单次超时 5 秒、最多重试 3 次见 `3ee92bdf`）。`toDouyinShortUrl` 放在 `douyin/shared/share-url.ts` 而不是上游的推送目录：解析层不能引推送层。同一次解析只签发一次，直播链接不缩。签发不进风控过码（`ccb7911c`），失败回退原链接。`@ikenxuan/qrcode` 1.8.1 已在 `c1121322` 落地 |
 | `6ee68faa` | 设置推送时改用游客接口转 `sec_uid` | **不跟**：本仓 `douyin/push/resolve-user.ts` 已是它的超集 |
 | `f7656b43` `db1a3fc2` `f5d85bd2` `43958528` `6175b0c4` | beta.0 到 beta.3 发版，加上发版脚本优化 | 发版噪声 |
@@ -97,7 +97,7 @@
 
 `Watermark.ts` 里那三样和水印无关的东西（`ImageMessage` / `readImageBytes` / `replaceImageBytes`）搬进新的叶子模块 `src/module/utils/render/image-payload.ts` —— 分片（`render/image-slicer.ts`）、抖音扫码登录落盘、live photo 提示图三处都要读写消息段里的图片字节，和水印不是一回事。
 
-**顺带确认了一件事**：成图那圈透明圆角现在没有任何再编码环节了。截图侧本来就是 `imgType: 'png'` + `omitBackground: true` + `multiPage: false`（宿主见到 multiPage 为真会把编码覆盖成 jpeg，见 `render/image-slicer.ts` 开头），分片走自己的 sharp。这一点本仓**领先上游**：上游仍在用宿主的 multiPage。
+**顺带确认了一件事**：成图那圈透明圆角现在没有任何再编码环节了。截图侧本来就是 `imgType: 'png'` + `omitBackground: true` + `multiPage: false`（宿主见到 multiPage 为真会把编码覆盖成 jpeg，见 `render/image-slicer.ts` 开头），分片自己用 zlib 流式切。这一点本仓**领先上游**：上游仍在用宿主的 multiPage。
 
 ### 登录二维码头像（`e498c5f` → 本次）
 
@@ -128,7 +128,7 @@
 
 ## 刻意不跟上游的地方
 
-下一轮同步**不要**把这些当成「落后」再改回去。分叉不止 §1 一处，§2 到 §12 各记一类（§7 是清账后确认不跟的上游提交）。
+下一轮同步**不要**把这些当成「落后」再改回去。分叉不止 §1 一处，§2 到 §14 各记一类（§7 是清账后确认不跟的上游提交）。
 
 ### 1. UA 守卫（四平台共用）
 
@@ -196,7 +196,7 @@
 这几条都已拍板不做。每条都记了**为什么**不做 —— 只有结论没有理由的记录，下一轮还是会被重新调研一遍。
 
 - **TS 7 迁移**（`57af9206` `2362a4ba`）：本仓天花板是 TS 6.0.3。`typescript-eslint` 加载即抛 `does not support TS 7.0`，`pnpm lint` 整个崩掉；连它 canary 的 peer 区间都还是 `<6.1.0`，所以升 TS 7 的前置条件是换掉或绕开 typescript-eslint，不是改本仓代码。
-- **发布渠道整簇**（26 条，2026-10-05 → 10-08）：dist-tag 那套不做，其余按本仓的分支形态分批做了。显示层（`src/module/tooling/release-channel.ts`）与简化版 `other/updateHelp` 面板 2026-10-15 移植；`712d34a5` 起 preview 出 `-rc.N`、dev 出 `-beta.N` 预发布号；`899a27bf` 改成按渠道订阅更新提醒（`UpdateNotifyChannels`，本渠道始终查、列表里的额外查）；`2fa96e9d` 判不出安装分支时归为第四个渠道 `Local`，它没有自己的渠道，只查订阅列表。上游 `7d639f14` 还顺带删掉了 release-please，本仓的 `CHANGELOG.md` 正由它生成，所以这一条不跟。
+- **发布渠道整簇**（26 条，2026-10-05 → 10-08）：dist-tag 那套不做，其余按本仓的分支形态分批做了。显示层（`src/module/tooling/release-channel.ts`）与简化版 `other/updateHelp` 面板 2026-10-15 移植；`712d34a5` 起 preview 出 `-rc.N`、dev 出 `-beta.N` 预发布号；`899a27bf` 改成按渠道订阅更新提醒（`UpdateNotifyChannels`，本渠道始终查、列表里的额外查）；`2fa96e9d` 判不出安装分支时归为第四个渠道 `Local`，它没有自己的渠道，只查订阅列表。上游 `7d639f14` 还顺带删掉了 release-please，本仓的 `CHANGELOG.md` 正由它生成，所以这一条不跟。页脚渠道只按安装来源（分支）判断（`d0fd81e0`），`dirty` / `ahead` 作为本地状态另行展示，不再把渠道降为 `Dev`。
 - **`packages/web` 全部**：本仓用锅巴（`src/module/guoba/schemas/`，按配置文件分），没有 Web 面板这个对应物。唯一要跟的是配置语义，已逐条查过。
 - **免 CK 小红书解析**（`fc730d96` / `f764ca7a` 的 Cookie 硬闸）：amagi 的实测记录写明游客 CK 下 `xsec_token` 与「笔记 + 发放它的会话」双重绑定、跨会话必 461，而本仓的 token 来自用户转发的分享链 —— 那是**别人会话**发出来的，免 CK 路径对本仓的主要使用场景可能压根不通。上游自己也是把硬闸注释掉而不是删掉，说明对稳定性没把握。
 - **`f4b53125` 的 `.data.user` → `.user`**：上游修的是他们自己两端不一致（组装端丢了信封、读取端还在剥）。`Detail_Data` 是插件自己组装的推送项、不是 amagi 的裸响应，形状取决于各自的组装代码；本仓组装（`douyin/push/fetch.ts` 的 `user_info`）与读取（`douyin/push/deliver.ts`）两端都带信封，照抄会把本仓改坏。
@@ -235,6 +235,14 @@
 ### 12. 二维码头像多认 `data:` URI（偏离上游）
 
 上游 ikenxuan/karin-plugin-kkk `eae64cad` 的 `ktr/utils/QRCodeAvatar.ts` 里，`loadQRCodeAvatar` 只认 http(s) 头像。本仓在 http 分支之前多认 `data:image/(png|jpeg|webp);base64,`，用 `atob` 在本地解码，不进请求缓存。2MB 上限与魔数校验照用，并且先按 base64 长度拒绝、再解码，免得超大正文在解码时占满内存。这样做是为了让二维码 mock 的带头像分支真的能画出 logo；生产调用点目前只给 https。同步上游时这一支要手工保留。
+
+### 13. B站短链先取首跳 Location（本仓修复，`80a70bf2`）
+
+`bilibili/getid.ts` 对 `b23.tv`、`bili2233.cn` 短链先用 `Networks.getLocation()` 取首跳，只采用主机为 `bilibili.com` 或其子域的 Location，避免继续跟到视频终页。取不到符合条件的首跳时仍走 `getLongLink()`；长链接仍等于入参时，再走原有 `fetch` 兜底。这项修复不处理业务接口 `/x/web-interface/view` 的 `-412`；海外实测未完成。
+
+### 14. 抖音主页成功信封的形状守卫（本仓修复，`6504b91f`）
+
+`douyin/push/resolve-user.ts` 的 `isDouyinProfileResponse` 检查成功信封里的 `data.user`。缺失或不是对象时，当轮推送与推送列表跳过该订阅；列表全部无效则抛「获取用户信息失败」，不出空列表图。`fetch.ts` 的 `getAuthorUserInfo` 在同样情况下回退订阅者主页。守卫只验证对象形状，不逐字段校验昵称、头像等；不要把这些分支理解为所有请求异常都会被吞掉。
 
 ## 已决：三处 B站 调用刻意匿名取（本仓与上游的一处语义分叉）
 

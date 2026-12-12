@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 /**
@@ -144,12 +145,29 @@ const dynamicLiveItem = {
   }
 }
 
+let restoreRuntime: () => void
+
 beforeEach(() => {
+  const runtime = getHotReloadRuntime()
+  const previous = {
+    admittingNewTasks: runtime.admittingNewTasks,
+    deactivated: runtime.deactivated,
+    switchPhase: runtime.switchPhase,
+    generation: runtime.generation
+  }
+  restoreRuntime = () => {
+    Object.assign(runtime, previous)
+  }
+  Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
   getBilibiliDataMock.mockReset()
   shouldFilterMock.mockReset()
   shouldFilterMock.mockResolvedValue(false)
   renderMock.mockReset()
   renderMock.mockResolvedValue([])
+})
+
+afterEach(() => {
+  restoreRuntime()
 })
 
 describe('Bilibili live push identity', () => {

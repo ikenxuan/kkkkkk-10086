@@ -1,4 +1,6 @@
-import { baseHeaders, Common, Config, downloadFile, mergeFile, readMessageId, Render, sanitizeFilenameSegment, uploadFile } from '@/module/utils/index'
+import { isNewTaskAdmitted } from '@/module/hot-reload/index'
+import { withMediaTaskScope } from '@/module/utils/cache/media-scope'
+import { baseHeaders, Common, Config, downloadFile, getSharedParseCoordinator, mergeFile, readMessageId, Render, sanitizeFilenameSegment, uploadFile, withVideoWait } from '@/module/utils/index'
 import { buildBilibiliAdditionalCard, cover, generateDecorationCard, replacetext } from '@/module/platform/bilibili/shared/dynamic-card'
 import { buildDynamicAuthorFields, buildForwardAuthorBase, buildForwardOriginalContent } from '@/module/platform/bilibili/shared/dynamic-info'
 import { buildForwardPayload, buildLiveRcmdPayload } from '@/module/platform/bilibili/shared/dynamic-payload'
@@ -139,8 +141,8 @@ const renderDrawCard: BilibiliCardRenderer = async scope => {
         dynamicItem.Dynamic_Data.modules.module_dynamic.major?.opus?.summary?.rich_text_nodes || []
       ),
       additional: buildBilibiliAdditionalCard(dynamicItem.Dynamic_Data.modules.module_dynamic.additional),
-      // 'auto' 让模板按图片数自己挑布局，规则在 DYNAMIC_TYPE_DRAW.tsx 里
-      imageLayout: 'auto',
+      // 选择 'auto' 时由模板按图片数挑布局。
+      imageLayout: Config.bilibili.imageLayout ?? 'auto',
       dianzan: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.like.count),
       pinglun: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.comment.count),
       share: Common.count(dynamicItem.Dynamic_Data.modules.module_stat.forward.count),
@@ -450,7 +452,7 @@ const deliverDynamicCard = async (target: BilibiliPushTarget, dynamicItem: Bilib
           text: value => segment.text?.(value) ?? value,
           image: url => segment.image(url)
         },
-        makeForwardMsg: (messages, title) => makeGroupForwardMsg(botId, messages, title),
+        makeForwardMsg: (messages, title) => makeGroupForwardMsg(botId, groupId, messages, title),
         title: '专栏内容'
       }
     )
@@ -484,6 +486,9 @@ const parseDynamicMedia = async (
       case 'DYNAMIC_TYPE_AV': {
         if (ctx.send_video) {
           if (!ctx.dycrad) break
+          if (!isNewTaskAdmitted()) {
+            throw Object.assign(new Error('HOT_RELOAD_ADMISSION_CLOSED'), { code: 'HOT_RELOAD_ADMISSION_CLOSED' })
+          }
           let videoSize = ''
           const playUrlData = await io.amagi.bilibili.fetchVideoStreamUrl({
             avid: ctx.dycrad.aid,
@@ -516,113 +521,123 @@ const parseDynamicMedia = async (
             ])
             break
           }
-          kkkLogger.mark(`当前处于自动推送状态，解析到的视频大小为 ${logger.yellow(Number(videoSize))} MB`)
-          const infoData = asAmagiResponse<{ data: BilibiliVideoInfo }>(await io.amagi.bilibili.fetchVideoInfo({ bvid: ctx.dycrad.bvid }, buildAmagiRequestConfig()))
-          // 首位不再是裸 base_url：它可能就是本机解析不了的 PCDN，候选清单把它排到了最后
-          const videoCandidates = collectBilibiliStreamUrls(playUrlDash.video?.[0])
-          const audioCandidates = collectBilibiliStreamUrls(playUrlDash.audio?.[0])
-          // 流地址自带鉴权参数，再带 Cookie 反而会被判风控（与解析侧 downloadMergedStream 同一条）
-          const streamHeaders = { ...bilibiliBaseHeaders, Cookie: '' }
-          const probeCdn = Config.bilibili.bilibiliCdnProbe === true
-          const mp4File = await downloadFile(
-            videoCandidates[0] ?? '',
-            {
-              title: `Bil_V_${infoData.data.data.bvid}.mp4`,
-              headers: streamHeaders,
-              candidates: videoCandidates,
-              resource: `bili:${infoData.data.data.bvid}:video`,
-              probeCdn
-            }
-          )
-          const mp3File = await downloadFile(
-            audioCandidates[0] ?? '',
-            {
-              title: `Bil_A_${infoData.data.data.bvid}.mp3`,
-              headers: streamHeaders,
-              candidates: audioCandidates,
-              resource: `bili:${infoData.data.data.bvid}:audio`,
-              probeCdn
-            }
-          )
-
-          if (mp4File.filepath && mp3File.filepath) {
-            await mergeFile('二合一（视频 + 音频）', {
-              path: mp4File.filepath,
-              path2: mp3File.filepath,
-              resultPath: join(Common.tempDri.video, `Bil_Result_${infoData.data.data.bvid}.mp4`),
-              callback: async (success, resultPath) => {
-                if (success) {
-                  const filePath = join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
-                  fs.renameSync(resultPath, filePath)
-                  kkkLogger.mark(`视频文件重命名完成: ${resultPath.split('/').pop()} -> ${filePath.split('/').pop()}`)
-                  kkkLogger.mark('正在尝试删除缓存文件')
-                  await Common.removeFile(mp4File.filepath, true)
-                  await Common.removeFile(mp3File.filepath, true)
-
-                  const stats = fs.statSync(filePath)
-                  const fileSizeInMB = Number((stats.size / (1024 * 1024)).toFixed(2))
-                  if (fileSizeInMB > (Config.upload?.groupfilevalue || 100)) {
-                    return await uploadFile(
-                      io.e ?? {},
-                      { filepath: filePath, totalBytes: fileSizeInMB, originTitle: sanitizeFilenameSegment(infoData.data.data.desc, 50, 'B站视频') },
-                      '',
-                      { useGroupFile: true, active: true, activeOption: { group_id: groupId, uin: botId } }
-                    )
-                  } else {
-                    /** 因为本地合成，没有视频直链 */
-                    return await uploadFile(
-                      io.e ?? {},
-                      { filepath: filePath, totalBytes: fileSizeInMB },
-                      '',
-                      { active: true, activeOption: { group_id: groupId, uin: botId } }
-                    )
+          const bvid = ctx.dycrad.bvid
+          await getSharedParseCoordinator().submitMedia('bilibili', `q8:push:bilibili:${dynamicId}:${botId}:${groupId}`, 'q8:push:bilibili', async () =>
+            await withMediaTaskScope({ removeCache: Boolean(Config.app.removeCache) }, async () => {
+              kkkLogger.mark(`当前处于自动推送状态，解析到的视频大小为 ${logger.yellow(Number(videoSize))} MB`)
+              const infoData = asAmagiResponse<{ data: BilibiliVideoInfo }>(await io.amagi.bilibili.fetchVideoInfo({ bvid }, buildAmagiRequestConfig()))
+              // 首位不再是裸 base_url：它可能就是本机解析不了的 PCDN，候选清单把它排到了最后
+              const videoCandidates = collectBilibiliStreamUrls(playUrlDash.video?.[0])
+              const audioCandidates = collectBilibiliStreamUrls(playUrlDash.audio?.[0])
+              // 流地址自带鉴权参数，再带 Cookie 反而会被判风控（与解析侧 downloadMergedStream 同一条）
+              const streamHeaders = { ...bilibiliBaseHeaders, Cookie: '' }
+              const probeCdn = Config.bilibili.bilibiliCdnProbe === true
+              const { mp4File, mp3File } = await withVideoWait(async () => {
+                const mp4File = await downloadFile(
+                  videoCandidates[0] ?? '',
+                  {
+                    title: `Bil_V_${infoData.data.data.bvid}.mp4`,
+                    headers: streamHeaders,
+                    candidates: videoCandidates,
+                    resource: `bili:${infoData.data.data.bvid}:video`,
+                    probeCdn
                   }
-                } else {
-                  await Common.removeFile(mp4File.filepath, true)
-                  await Common.removeFile(mp3File.filepath, true)
-                  return true
-                }
+                )
+                const mp3File = await downloadFile(
+                  audioCandidates[0] ?? '',
+                  {
+                    title: `Bil_A_${infoData.data.data.bvid}.mp3`,
+                    headers: streamHeaders,
+                    candidates: audioCandidates,
+                    resource: `bili:${infoData.data.data.bvid}:audio`,
+                    probeCdn
+                  }
+                )
+                return { mp4File, mp3File }
+              })
+
+              if (mp4File.filepath && mp3File.filepath) {
+                await mergeFile('二合一（视频 + 音频）', {
+                  path: mp4File.filepath,
+                  path2: mp3File.filepath,
+                  resultPath: join(Common.tempDri.video, `Bil_Result_${infoData.data.data.bvid}.mp4`),
+                  callback: async (success, resultPath) => {
+                    if (success) {
+                      const filePath = join(Common.tempDri.video, `tmp_${Date.now()}_${randomUUID()}.mp4`)
+                      fs.renameSync(resultPath, filePath)
+                      kkkLogger.mark(`视频文件重命名完成: ${resultPath.split('/').pop()} -> ${filePath.split('/').pop()}`)
+                      kkkLogger.mark('正在尝试删除缓存文件')
+                      await Common.removeFile(mp4File.filepath, true)
+                      await Common.removeFile(mp3File.filepath, true)
+
+                      const stats = fs.statSync(filePath)
+                      const fileSizeInMB = Number((stats.size / (1024 * 1024)).toFixed(2))
+                      if (fileSizeInMB > (Config.upload?.groupfilevalue || 1536)) {
+                        return await uploadFile(
+                          io.e ?? {},
+                          { filepath: filePath, totalBytes: fileSizeInMB, originTitle: sanitizeFilenameSegment(infoData.data.data.desc, 50, 'B站视频') },
+                          '',
+                          { useGroupFile: true, active: true, activeOption: { group_id: groupId, uin: botId } }
+                        )
+                      } else {
+                        /** 因为本地合成，没有视频直链 */
+                        return await uploadFile(
+                          io.e ?? {},
+                          { filepath: filePath, totalBytes: fileSizeInMB },
+                          '',
+                          { active: true, activeOption: { group_id: groupId, uin: botId } }
+                        )
+                      }
+                    } else {
+                      await Common.removeFile(mp4File.filepath, true)
+                      await Common.removeFile(mp3File.filepath, true)
+                      return true
+                    }
+                  }
+                })
               }
             })
-          }
+          )
         }
         break
       }
       case 'DYNAMIC_TYPE_DRAW': {
-        const tempFiles: Array<{ filepath?: string }> = []
-        const images = (
-          dynamicItem.Dynamic_Data.modules.module_dynamic?.major &&
-          dynamicItem.Dynamic_Data.modules.module_dynamic?.major?.draw?.items
-        ) || dynamicItem.Dynamic_Data.modules.module_dynamic?.major?.opus?.pics || []
+        await withMediaTaskScope({ removeCache: Boolean(Config.app.removeCache) }, async () => {
+          const tempFiles: Array<{ filepath?: string }> = []
+          const images = (
+            dynamicItem.Dynamic_Data.modules.module_dynamic?.major &&
+            dynamicItem.Dynamic_Data.modules.module_dynamic?.major?.draw?.items
+          ) || dynamicItem.Dynamic_Data.modules.module_dynamic?.major?.opus?.pics || []
 
-        try {
-          const imgArray = await buildDynamicImageMessages(images, {
-            pickUrl: img2 => img2.src ?? img2.url,
-            livePhotoHeaders: {
-              ...bilibiliBaseHeaders,
-              Referer: 'https://www.bilibili.com/'
-            },
-            imageHeaders: bilibiliBaseHeaders,
-            title: dynamicItem.remark || 'B站动态图片',
-            tempFiles
-          })
+          try {
+            const imgArray = await buildDynamicImageMessages(images, {
+              pickUrl: img2 => img2.src ?? img2.url,
+              livePhotoHeaders: {
+                ...bilibiliBaseHeaders,
+                Referer: 'https://www.bilibili.com/'
+              },
+              imageHeaders: bilibiliBaseHeaders,
+              title: dynamicItem.remark || 'B站动态图片',
+              tempFiles
+            })
 
-          // 发送必须留在 try 内、清理之前：非 base64 模式的实况图消息段只带 `file://` 路径（见 common/live-photo.ts）；一张都没解析出来也只放弃本次二次解析，return false 会丢掉同轮后面所有 UP 的动态
-          if (imgArray.length) {
-            const forwardMsg = makeGroupForwardMsg(botId, imgArray, '动态图片')
-            if (forwardMsg) {
-              await sendToGroup(botId, groupId, forwardMsg)
+            // 发送必须留在 try 内、清理之前：非 base64 模式的实况图消息段只带 `file://` 路径（见 common/live-photo.ts）；一张都没解析出来也只放弃本次二次解析，return false 会丢掉同轮后面所有 UP 的动态
+            if (imgArray.length) {
+              const forwardMsg = await makeGroupForwardMsg(botId, groupId, imgArray, '动态图片')
+              if (forwardMsg) {
+                await sendToGroup(botId, groupId, forwardMsg)
+              } else {
+                kkkLogger.warn(`bot${botId}不存在或群${groupId}不存在`)
+              }
             } else {
-              kkkLogger.warn(`bot${botId}不存在或群${groupId}不存在`)
+              kkkLogger.warn(`[Bilibili 推送] 动态 ${dynamicId} 没有可发送的图片内容，跳过二次解析`)
             }
-          } else {
-            kkkLogger.warn(`[Bilibili 推送] 动态 ${dynamicId} 没有可发送的图片内容，跳过二次解析`)
+          } finally {
+            for (const item of tempFiles) {
+              if (item?.filepath) await Common.removeFile(item.filepath, true)
+            }
           }
-        } finally {
-          for (const item of tempFiles) {
-            if (item?.filepath) await Common.removeFile(item.filepath, true)
-          }
-        }
+        })
         break
       }
     }

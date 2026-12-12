@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { buildMediaMetricsView } from '../../src/module/utils/statistics/media-metrics-view'
+
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { pluginPath: join(tmpdir(), 'kkkkkk-statsdb-unused') }
 }))
@@ -252,6 +254,20 @@ describe('StatisticsDBBase', () => {
       const { db } = await createStatisticsDB()
 
       expect(await db.getGroupUserRanking('group-does-not-exist')).toEqual([])
+    })
+
+    it('T1：跨平台同分按 userId 排序，显式 limit 只截排行', async () => {
+      const { db } = await createStatisticsDB()
+      await seed(db, 'b', 'bilibili', 1)
+      await seed(db, 'a', 'douyin', 1)
+
+      expect(await db.getGroupUserRanking('group-1', 2)).toEqual([
+        { userId: 'a', totalParses: 1, douyin: 1, bilibili: 0, kuaishou: 0, xiaohongshu: 0 },
+        { userId: 'b', totalParses: 1, douyin: 0, bilibili: 1, kuaishou: 0, xiaohongshu: 0 }
+      ])
+      expect(await db.getGroupUserRanking('group-1', 1)).toEqual([
+        { userId: 'a', totalParses: 1, douyin: 1, bilibili: 0, kuaishou: 0, xiaohongshu: 0 }
+      ])
     })
   })
 
@@ -596,6 +612,139 @@ describe('StatisticsDBBase', () => {
       // CREATE TABLE IF NOT EXISTS 不该把已有行清掉
       await reopened.recordParse('group-1', 'user-2', 'douyin', { workType: 'video', durationMs: 800 })
       expect((await reopened.getGroupWorkTypeStats('group-1'))[0]?.parseCount).toBe(2)
+    })
+  })
+
+  describe('全局卡的群口径', () => {
+    it('T8：同平台同形态的私聊不进入全局形态与耗时', async () => {
+      const { db } = await createStatisticsDB()
+      await db.recordParse('group-1', 'user-1', 'douyin', { workType: 'video', durationMs: 800 })
+      await db.recordParse(PRIVATE_GROUP_ID, 'user-2', 'douyin', { workType: 'video', durationMs: 800 })
+
+      expect.soft(await db.getGlobalWorkTypeStats()).toEqual([
+        { platform: 'douyin', workType: 'video', parseCount: 1 }
+      ])
+      expect(await db.getGlobalMetricStats()).toEqual([
+        { metric: 'duration', bucket: '0.5-1s', count: 1 }
+      ])
+    })
+
+    it('T8：0ms 是有效样本，缺失维度不补形态或耗时', async () => {
+      const { db } = await createStatisticsDB()
+      await db.recordParse('group-1', 'user-1', 'douyin', { durationMs: 0 })
+      await db.recordParse('group-1', 'user-2', 'douyin')
+      await db.recordParse(PRIVATE_GROUP_ID, 'user-3', 'douyin', { workType: 'video', durationMs: 0 })
+
+      expect.soft(await db.getGlobalWorkTypeStats()).toEqual([])
+      expect(await db.getGlobalMetricStats()).toEqual([
+        { metric: 'duration', bucket: '<0.5s', count: 1 }
+      ])
+    })
+
+    it('T8：只有私聊时两种全局分布均为空', async () => {
+      const { db } = await createStatisticsDB()
+      await db.recordParse(PRIVATE_GROUP_ID, 'user-1', 'douyin', { workType: 'video', durationMs: 800 })
+
+      expect.soft(await db.getGlobalWorkTypeStats()).toEqual([])
+      expect(await db.getGlobalMetricStats()).toEqual([])
+    })
+
+    it('T9：全局媒体只汇总群，原全量接口仍返回群和私聊', async () => {
+      const { db } = await createStatisticsDB()
+      await db.recordMediaMetrics('group-1', 'douyin', [{ kind: 'video', durationMs: 30_000 }], 'success', 500)
+      await db.recordMediaMetrics(PRIVATE_GROUP_ID, 'douyin', [{ kind: 'video', durationMs: 90_000 }], 'failure', 9_000)
+
+      const allRows = await db.getAllMediaMetrics()
+      expect(allRows).toHaveLength(2)
+      expect(allRows.map(row => row.groupId)).toEqual(['group-1', PRIVATE_GROUP_ID])
+      expect(await db.getGlobalMediaSummary()).toMatchObject({
+        mediaCount: 1,
+        videoDurationMs: 30_000,
+        totalDurationMs: 30_000,
+        averageProcessingMs: 500,
+        successCount: 1,
+        failureCount: 0,
+        successRate: 1,
+        platforms: { douyin: { mediaCount: 1, totalDurationMs: 30_000 } }
+      })
+      expect((await db.getGroupMediaSummary(PRIVATE_GROUP_ID)).totalDurationMs).toBe(90_000)
+    })
+
+    it('T9：只有私聊媒体时群汇总为空，真实媒体视图不显示', async () => {
+      const { db } = await createStatisticsDB()
+      await db.recordMediaMetrics(PRIVATE_GROUP_ID, 'douyin', [{ kind: 'video', durationMs: 90_000 }], 'failure', 9_000)
+
+      const summary = await db.getGlobalMediaSummary()
+      expect(summary).toMatchObject({
+        mediaCount: 0, totalDurationMs: 0, successCount: 0, failureCount: 0
+      })
+      expect(buildMediaMetricsView(summary)).toBeUndefined()
+      expect(await db.getAllMediaMetrics()).toHaveLength(1)
+    })
+
+    it('T10：群历史含 UTC 首末日，排除窗口外与私聊，按日期升序', async () => {
+      const { db } = await createStatisticsDB()
+      const dates = await db.getQuery<{ first: string; last: string; before: string; future: string }>(
+        "SELECT date('now', '-29 days') AS first, date('now') AS last, date('now', '-30 days') AS before, date('now', '+1 day') AS future"
+      )
+      expect(dates).toBeDefined()
+      if (!dates) throw new Error('SQLite 没有返回 UTC 日期')
+      for (const [groupId, date, platform, count] of [
+        ['group-1', dates.last, 'douyin', 4],
+        ['group-2', dates.last, 'bilibili', 2],
+        ['group-1', dates.first, 'kuaishou', 3],
+        ['group-2', dates.first, 'xiaohongshu', 1],
+        ['group-1', dates.before, 'douyin', 40],
+        ['group-1', dates.future, 'douyin', 50],
+        [PRIVATE_GROUP_ID, dates.last, 'douyin', 100]
+      ]) {
+        await db.runQuery(
+          'INSERT INTO GroupParseHistory (groupId, date, platform, parseCount) VALUES (?, ?, ?, ?)',
+          [groupId, date, platform, count]
+        )
+      }
+
+      expect(await db.getGlobalGroupRecentHistory()).toEqual([
+        { date: dates.first, totalParses: 4, douyin: 0, bilibili: 0, kuaishou: 3, xiaohongshu: 1 },
+        { date: dates.last, totalParses: 6, douyin: 4, bilibili: 2, kuaishou: 0, xiaohongshu: 0 }
+      ])
+    })
+
+    it('T11：同一天 31 个群全部参与求和，不按原始行截 30 条', async () => {
+      const { db } = await createStatisticsDB()
+      for (let index = 0; index < 31; index++) {
+        await db.runQuery(
+          "INSERT INTO GroupParseHistory (groupId, date, platform, parseCount) VALUES (?, date('now'), 'douyin', 1)",
+          [`group-${index}`]
+        )
+      }
+      const rows = await db.getGlobalGroupRecentHistory()
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ totalParses: 31, douyin: 31, bilibili: 0, kuaishou: 0, xiaohongshu: 0 })
+    })
+
+    it('T11：空库和只有私聊的群历史都返回空数组', async () => {
+      const { db } = await createStatisticsDB()
+      expect(await db.getGlobalGroupRecentHistory()).toEqual([])
+
+      await db.recordParse(PRIVATE_GROUP_ID, 'user-1', 'douyin')
+      expect(await db.getGlobalGroupRecentHistory()).toEqual([])
+    })
+
+    it('T12：旧历史仍取最近 N 条混合记录，不套群历史的日期窗口', async () => {
+      const { db } = await createStatisticsDB()
+      await db.runQuery("INSERT INTO ParseHistory (date, totalParses, douyin) VALUES ('2020-01-01', 7, 7)")
+      await db.recordParse('group-1', 'user-1', 'douyin')
+      await db.recordParse(PRIVATE_GROUP_ID, 'user-2', 'bilibili')
+
+      const latest = await db.getRecentHistory(1)
+      expect(latest).toHaveLength(1)
+      expect(latest[0]).toMatchObject({ totalParses: 2, douyin: 1, bilibili: 1 })
+      expect(await db.getRecentHistory(2)).toMatchObject([
+        { totalParses: 2 },
+        { date: '2020-01-01', totalParses: 7, douyin: 7 }
+      ])
+      expect(await db.getRecentHistory()).toHaveLength(2)
     })
   })
 })

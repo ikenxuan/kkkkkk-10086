@@ -24,6 +24,8 @@ export interface Owner {
   comments: CommentInfo[]
   declarationStyle: boolean
   fingerprint: string | undefined
+  /** 遮自身名字并保留导入身份与变量声明上下文，避免误配 */
+  renameFingerprint: string | undefined
 }
 
 /** 单个文件的分析结果 */
@@ -134,10 +136,11 @@ const identity = (owner: DeclarationRef): string => `${owner.file}::${owner.key}
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex')
 const normalizeComment = (text: string): string => text.replaceAll('\r\n', '\n')
 
-const syntaxTree = (node: ts.Node, source: ts.SourceFile, masked: string): SyntaxTree => {
+const syntaxTree = (node: ts.Node, source: ts.SourceFile, masked: string, hiddenName?: ts.Node): SyntaxTree => {
+  if (node === hiddenName) return [ts.SyntaxKind.Identifier, '#name']
   const children = node.getChildren(source).filter(child => !isJSDocNode(child))
   if (children.length || node.kind > ts.SyntaxKind.LastToken) {
-    return [node.kind, children.map(child => syntaxTree(child, source, masked))]
+    return [node.kind, children.map(child => syntaxTree(child, source, masked, hiddenName))]
   }
   return [node.kind, masked.slice(node.getStart(source), node.end)]
 }
@@ -248,6 +251,23 @@ export const analyzeSource = (file: string, text: string): SourceAnalysis => {
     const leading = (ts.getLeadingCommentRanges(text, commentOwner.pos) ?? [])
       .map(range => commentByPosition.get(range.pos)).filter((comment): comment is CommentInfo => Boolean(comment))
     const start = node.getStart(source)
+    let renameFingerprint: string | undefined
+    if (named && ts.isImportSpecifier(node)) {
+      const clause = node.parent.parent
+      renameFingerprint = digest(JSON.stringify([
+        node.kind,
+        (clause.parent.moduleSpecifier as ts.StringLiteral).text,
+        (node.propertyName ?? node.name).text,
+        clause.isTypeOnly || node.isTypeOnly
+      ]))
+    } else if (named) {
+      const tree = syntaxTree(node, source, masked, declarationName)
+      renameFingerprint = digest(JSON.stringify(
+        ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent)
+          ? [...tree, node.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const), node.parent.parent.kind]
+          : tree
+      ))
+    }
     const owner = {
       file,
       key,
@@ -256,7 +276,8 @@ export const analyzeSource = (file: string, text: string): SourceAnalysis => {
       line: source.getLineAndCharacterOfPosition(start).line + 1,
       comments: leading,
       declarationStyle: named && !ts.isPropertyAssignment(node) && !ts.isShorthandPropertyAssignment(node),
-      fingerprint: named ? JSON.stringify(syntaxTree(node, source, masked)) : undefined
+      fingerprint: named ? JSON.stringify(syntaxTree(node, source, masked)) : undefined,
+      renameFingerprint
     }
     anchors.set(key, owner)
     if (named) {
@@ -408,12 +429,64 @@ export const auditCommentPolicy = (before: Map<string, string>, after: Map<strin
     const key = `${owner.key}\0${owner.fingerprint}`
     oldFingerprintCounts.set(key, (oldFingerprintCounts.get(key) ?? 0) + 1)
   }
+  const leftovers: Owner[] = []
   for (const owner of unmatched) {
     const key = `${owner.key}\0${owner.fingerprint}`
     const candidates = candidatesByFingerprint.get(key) ?? []
     if (candidates.length === 1 && oldFingerprintCounts.get(key) === 1) addPair(owner, candidates[0], '完整声明语法唯一匹配')
-    else result.removedDeclarations.push(owner)
+    else leftovers.push(owner)
   }
+  const mappedParents = new Map(result.pairs.filter(pair => pair.before.file === pair.after.file)
+    .map(pair => [identity(pair.before), pair.after]))
+  const renameCandidates = new Map<string, Owner[]>()
+  for (const owner of newDeclarations) {
+    if (used.has(identity(owner))) continue
+    const key = `${owner.file}\0${owner.key.slice(0, owner.key.lastIndexOf('/') + 1)}\0${owner.renameFingerprint}`
+    const candidates = renameCandidates.get(key) ?? []
+    candidates.push(owner)
+    renameCandidates.set(key, candidates)
+  }
+  const levels = new Map<number, Owner[]>()
+  for (const owner of leftovers) {
+    const depth = owner.key.split('/').length
+    const owners = levels.get(depth) ?? []
+    owners.push(owner)
+    levels.set(depth, owners)
+  }
+  for (const [, owners] of [...levels].sort(([a], [b]) => a - b)) {
+    const renameGroups = new Map<string, Owner[]>()
+    for (const owner of owners) {
+      let key = owner.key
+      let end = key.lastIndexOf('/')
+      while (end >= 0) {
+        const parent = key.slice(0, end)
+        const mapped = mappedParents.get(identity({ file: owner.file, key: parent }))
+        if (mapped) {
+          key = mapped.key + key.slice(end)
+          break
+        }
+        end = parent.lastIndexOf('/')
+      }
+      const destination = newById.get(identity({ file: owner.file, key }))
+      if (destination && !used.has(identity(destination))) {
+        addPair(owner, destination, '随父声明改名')
+        mappedParents.set(identity(owner), destination)
+      } else {
+        const group = `${owner.file}\0${key.slice(0, key.lastIndexOf('/') + 1)}\0${owner.renameFingerprint}`
+        const candidates = renameGroups.get(group) ?? []
+        candidates.push(owner)
+        renameGroups.set(group, candidates)
+      }
+    }
+    for (const [key, oldCandidates] of renameGroups) {
+      const candidates = (renameCandidates.get(key) ?? []).filter(owner => !used.has(identity(owner)))
+      if (oldCandidates.length === 1 && candidates.length === 1) {
+        addPair(oldCandidates[0], candidates[0], '同体改名')
+        mappedParents.set(identity(oldCandidates[0]), candidates[0])
+      }
+    }
+  }
+  result.removedDeclarations.push(...leftovers.filter(owner => !mappedParents.has(identity(owner))))
   const namedPairs = [...result.pairs]
   for (const source of left.values()) {
     for (const owner of source.taggedAnchors) {

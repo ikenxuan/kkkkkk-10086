@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { ExecFileException } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ffmpeg } from '@/module/utils/media/ffmpeg'
+import { ffmpeg, ffprobe } from '@/module/utils/media/ffmpeg'
 
 type ExecFileCallback = (error: ExecFileException | null, stdout: string, stderr: string) => void
 
@@ -61,6 +61,34 @@ afterEach(() => {
 })
 
 describe('exec 被取消时的退出等待', () => {
+  it.each([ffmpeg, ffprobe])('S2-T05 SIGTERM 自管退出超过五秒仍等待，迟到回调只完成一次', async execute => {
+    const child = fakeChild()
+    let finish: ExecFileCallback | undefined
+    mocks.execFile.mockImplementation((_file: string, _args: string[], _options: unknown, callback: ExecFileCallback) => {
+      finish = callback
+      return child
+    })
+    const controller = new AbortController()
+    let settlements = 0
+    const task = execute(['-version'], { signal: controller.signal, killSignal: 'SIGTERM' })
+    const observed = task.then(result => { settlements += 1; return result })
+    try {
+      expect(mocks.execFile.mock.calls[0]?.[2]).not.toHaveProperty('signal')
+      controller.abort()
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+      await vi.advanceTimersByTimeAsync(5001)
+      expect(settlements).toBe(0)
+      expect(mocks.warn).not.toHaveBeenCalled()
+      finish?.(execError({ killed: true, signal: 'SIGTERM' }), '', '')
+      expect((await observed).status).toBe(false)
+      finish?.(null, '', '')
+      expect(settlements).toBe(1)
+    } finally {
+      finish?.(null, '', '')
+      await observed
+    }
+  })
+
   it('E1 透传 signal 时等 child 退出后才返回', async () => {
     const child = fakeChild()
     callbackOnAbort(child, { code: 'ABORT_ERR' })

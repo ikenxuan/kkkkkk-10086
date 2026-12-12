@@ -321,4 +321,14 @@ describe('app 契约的结构约束', () => {
       }
     }
   })
+
+  it('宿主定时 task 收敛为 3 条，admin 不声明自动清缓存 task', () => {
+    expect(contract.admin!.task).toEqual([])
+    const tasksByApp = Object.fromEntries(
+      Object.entries(contract)
+        .filter(([, app]) => app.task.length > 0)
+        .map(([fileName, app]) => [fileName, app.task.length])
+    )
+    expect(tasksByApp).toEqual({ push: 2, update: 1 })
+  })
 })

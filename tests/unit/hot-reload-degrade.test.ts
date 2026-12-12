@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { HostReloadResult } from '../../src/module/hot-reload/host-reload'
 
 /** `node:module` 的替身：要模拟「这个 Node 没有 registerHooks」和「装钩子时抛错」两种 */
 const registerHooks = vi.hoisted(() => vi.fn())
@@ -286,6 +290,205 @@ describe('resolve 钩子的行为', () => {
       expect(registerHooks).toHaveBeenCalledTimes(1)
     })
   })
+
+  describe('模板 bundle 最终 URL', () => {
+    const pluginPath = join(tmpdir(), 'kkk-template-url-hook')
+    const codePath = join(pluginPath, 'lib')
+    const bundle = pathToFileURL(join(codePath, 'react-template', 'index.mjs')).href
+    const parent = pathToFileURL(join(codePath, 'module', 'utils', 'react-template', 'registry.js')).href
+
+    beforeEach(() => {
+      vi.doMock('@/dir', () => ({ PluginPath: pluginPath, CodePath: codePath }))
+    })
+
+    afterEach(() => {
+      vi.doUnmock('@/dir')
+      vi.resetModules()
+    })
+
+    it('U1 两代相同 v 复用完整 URL，不同 v 保留区别', async () => {
+      await withNodeVersion('22.18.0', async () => {
+        const resolve = await captureResolveHook()
+        const { getRuntime } = await import('@/module/hot-reload/runtime')
+        const urls: string[] = []
+
+        for (const generation of [1, 2]) {
+          getRuntime().generation = generation
+          const context = { parentURL: `${parent}?kkk=${generation}` }
+          for (const version of [11, 12]) {
+            const specifier = `${bundle}?v=${version}`
+            const resolved = { url: specifier, format: 'module', shortCircuit: true }
+            const nextResolve = vi.fn(() => resolved)
+            const result = resolve(specifier, context, nextResolve)
+
+            expect(result.url).toBe(specifier)
+            expect(result).toBe(resolved)
+            expect(nextResolve).toHaveBeenCalledTimes(1)
+            expect(nextResolve).toHaveBeenCalledWith(specifier, context)
+            urls.push(result.url)
+          }
+        }
+        expect(urls).toEqual([`${bundle}?v=11`, `${bundle}?v=12`, `${bundle}?v=11`, `${bundle}?v=12`])
+      })
+    })
+
+    it.each([0, 4])('U2 第 %i 代真实 H0 与未加标输入保留相同原始拼写', async generation => {
+      await withNodeVersion('22.18.0', async () => {
+        const resolve = await captureResolveHook()
+        const { getRuntime, tagUrl } = await import('@/module/hot-reload/runtime')
+        getRuntime().generation = generation
+        const specifier = `${bundle}?v=11&extra=a%20b&extra=c#frag`
+        const context = { parentURL: parent }
+        const tagged = tagUrl(specifier, 2)
+        expect(tagged).toBe(`${bundle}?v=11&extra=a+b&extra=c&kkk=2#frag`)
+
+        for (const url of [specifier, tagged]) {
+          const resolved = { url, format: 'module', shortCircuit: true }
+          const nextResolve = vi.fn(() => resolved)
+          expect(resolve(specifier, context, nextResolve))
+            .toEqual({ url: specifier, format: 'module', shortCircuit: true })
+          expect(nextResolve).toHaveBeenCalledTimes(1)
+          expect(nextResolve).toHaveBeenCalledWith(specifier, context)
+        }
+      })
+    })
+
+    it.each([0, 4])('U2 第 %i 代清掉手填的全部 kkk，保留重复参数和 fragment', async generation => {
+      await withNodeVersion('22.18.0', async () => {
+        const resolve = await captureResolveHook()
+        const { getRuntime } = await import('@/module/hot-reload/runtime')
+        getRuntime().generation = generation
+        const specifier = `${bundle}?kkk=2&v=11&extra=a%20b&kkk=9&extra=c#frag`
+        const context = { parentURL: parent }
+        const nextResolve = vi.fn(() => ({ url: specifier, format: 'module', shortCircuit: true }))
+
+        expect(resolve(specifier, context, nextResolve))
+          .toEqual({ url: `${bundle}?v=11&extra=a%20b&extra=c#frag`, format: 'module', shortCircuit: true })
+        expect(nextResolve).toHaveBeenCalledTimes(1)
+        expect(nextResolve).toHaveBeenCalledWith(specifier, context)
+      })
+    })
+
+    it.each([0, 4])('U2 第 %i 代保留解析器额外添加的参数，不用原请求覆盖', async generation => {
+      await withNodeVersion('22.18.0', async () => {
+        const resolve = await captureResolveHook()
+        const { getRuntime } = await import('@/module/hot-reload/runtime')
+        getRuntime().generation = generation
+        const specifier = `${bundle}?v=11&extra=a%20b&extra=c#frag`
+        const context = { parentURL: parent }
+        const nextResolve = vi.fn(() => ({
+          url: `${bundle}?v=11&extra=a%20b&kkk=2&extra=c&extra=upstream&kkk=9#frag`,
+          format: 'module',
+          shortCircuit: false
+        }))
+
+        expect(resolve(specifier, context, nextResolve)).toEqual({
+          url: `${bundle}?v=11&extra=a%20b&extra=c&extra=upstream#frag`,
+          format: 'module',
+          shortCircuit: false
+        })
+        expect(nextResolve).toHaveBeenCalledTimes(1)
+        expect(nextResolve).toHaveBeenCalledWith(specifier, context)
+      })
+    })
+
+    it.each([0, 4])('U2 第 %i 代两个已预标版本各自保留完整 v URL', async generation => {
+      await withNodeVersion('22.18.0', async () => {
+        const resolve = await captureResolveHook()
+        const { getRuntime, tagUrl } = await import('@/module/hot-reload/runtime')
+        getRuntime().generation = generation
+        const context = { parentURL: parent }
+        const urls: string[] = []
+
+        for (const version of [11, 12]) {
+          const specifier = `${bundle}?v=${version}&extra=a%20b&extra=c#frag`
+          const nextResolve = vi.fn(() => ({
+            url: tagUrl(specifier, 2),
+            format: 'module',
+            shortCircuit: true
+          }))
+          const result = resolve(specifier, context, nextResolve)
+
+          expect(result).toEqual({ url: specifier, format: 'module', shortCircuit: true })
+          expect(nextResolve).toHaveBeenCalledTimes(1)
+          expect(nextResolve).toHaveBeenCalledWith(specifier, context)
+          urls.push(result.url)
+        }
+        expect(urls).toEqual([
+          `${bundle}?v=11&extra=a%20b&extra=c#frag`,
+          `${bundle}?v=12&extra=a%20b&extra=c#frag`
+        ])
+      })
+    })
+
+    it.each([
+      { name: '相对请求', specifier: './index.mjs?v=11&extra=a%20b&extra=c#frag' },
+      { name: '解析目标改变', specifier: `${bundle}.other?v=11&extra=a%20b&extra=c#frag` },
+      { name: 'fragment 改变', specifier: `${bundle}?v=11&extra=a%20b&extra=c#original` }
+    ])('U2 $name 时以解析结果拼写为准', async ({ specifier }) => {
+      await withNodeVersion('22.18.0', async () => {
+        const resolve = await captureResolveHook()
+        const { getRuntime, tagUrl } = await import('@/module/hot-reload/runtime')
+        getRuntime().generation = 4
+        const context = { parentURL: parent }
+        const nextResolve = vi.fn(() => ({
+          url: tagUrl(`${bundle}?v=11&extra=a%20b&extra=c#frag`, 2),
+          format: 'module',
+          shortCircuit: true
+        }))
+
+        expect(resolve(specifier, context, nextResolve)).toEqual({
+          url: `${bundle}?v=11&extra=a+b&extra=c#frag`,
+          format: 'module',
+          shortCircuit: true
+        })
+        expect(nextResolve).toHaveBeenCalledTimes(1)
+        expect(nextResolve).toHaveBeenCalledWith(specifier, context)
+      })
+    })
+
+    it.each(['lib', 'src'])('U3 CodePath=%s 时相邻及近似源码仍换代，宿主和第三方不变', async codeDirectory => {
+      const activeCodePath = join(pluginPath, codeDirectory)
+      vi.doMock('@/dir', () => ({ PluginPath: pluginPath, CodePath: activeCodePath }))
+
+      await withNodeVersion('22.18.0', async () => {
+        const resolve = await captureResolveHook()
+        const { getRuntime } = await import('@/module/hot-reload/runtime')
+        getRuntime().generation = 4
+        const ownPaths = [
+          'react-template/other.mjs',
+          'react-template/nested/index.mjs',
+          'react-template-copy/index.mjs',
+          'module/utils/config/Config.js'
+        ]
+        if (codeDirectory === 'src') ownPaths.push('react-template/index.mjs')
+
+        for (const relative of ownPaths) {
+          const url = pathToFileURL(join(activeCodePath, relative)).href
+          const context = { parentURL: pathToFileURL(join(activeCodePath, 'index.js')).href }
+          const nextResolve = vi.fn(() => ({ url, format: 'module', shortCircuit: true }))
+          expect(resolve(url, context, nextResolve))
+            .toEqual({ url: `${url}?kkk=4`, format: 'module', shortCircuit: true })
+          expect(nextResolve).toHaveBeenCalledTimes(1)
+          expect(nextResolve).toHaveBeenCalledWith(url, context)
+        }
+
+        for (const url of [
+          pathToFileURL(join(activeCodePath, 'node_modules', 'dep', 'index.mjs')).href,
+          pathToFileURL(join(pluginPath, '..', 'host', 'lib', 'loader.js')).href,
+          'node:fs',
+          'https://example.com/react-template/index.mjs'
+        ]) {
+          const context = { parentURL: parent }
+          const resolved = { url, format: 'module', shortCircuit: true }
+          const nextResolve = vi.fn(() => resolved)
+          expect(resolve(url, context, nextResolve)).toBe(resolved)
+          expect(nextResolve).toHaveBeenCalledTimes(1)
+          expect(nextResolve).toHaveBeenCalledWith(url, context)
+        }
+      })
+    })
+  })
 })
 
 describe('reloadPlugin 编排顺序', () => {
@@ -417,34 +620,48 @@ describe('reloadPlugin 编排顺序', () => {
     })
   })
 
-  it('宿主那步降级或回滚都不翻 ok', async () => {
+  it('宿主那步降级或回滚在撤销后转入 partial_stopped 并返回失败', async () => {
     await withNodeVersion('22.18.0', async () => {
       const { reloadPlugin } = await loadReload()
+      const { getRuntime } = await import('../../src/module/hot-reload/runtime')
 
       for (const status of ['unsupported', 'rolledBack'] as const) {
         const result = await reloadPlugin({
           importEntry: async () => ({}),
           reloadHost: async () => ({ status, reason: '宿主换了形状', registered: 0 })
         })
-        // 模块代次已经换成功了，命令表照旧不等于重载失败
-        expect(result.ok).toBe(true)
+        expect(result.ok).toBe(false)
+        expect(result.tornDown).toBe(true)
+        expect(result.reason).toBe('宿主换了形状')
         expect(result.host?.status).toBe(status)
+        expect(getRuntime().switchPhase).toBe('partial_stopped')
+        expect(getRuntime().failedPhase).toBe('registering_host')
+        expect(getRuntime().admittingNewTasks).toBe(false)
+        expect(getRuntime().deactivated).toBe(true)
       }
     })
   })
 
-  it('宿主那步抛错被收成 failed，不冒泡掀掉整次重载', async () => {
+  it('宿主那步抛错被收成 failed，进入 partial_stopped 且不冒泡', async () => {
     await withNodeVersion('22.18.0', async () => {
       const { reloadPlugin } = await loadReload()
+      const { getRuntime } = await import('../../src/module/hot-reload/runtime')
 
       const result = await reloadPlugin({
         importEntry: async () => ({}),
         reloadHost: async () => { throw new Error('宿主 loader 炸了') }
       })
 
-      // 旧代的副作用早撤了，这里让异常漏出去等于回不去也没重建
-      expect(result.ok).toBe(true)
+      expect(result.ok).toBe(false)
+      expect(result.tornDown).toBe(true)
+      expect(result.reason).toBe('宿主 loader 炸了')
       expect(result.host).toEqual({ status: 'failed', reason: '宿主 loader 炸了', registered: 0 })
+      expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+      expect(getRuntime().switchPhase).toBe('partial_stopped')
+      expect(getRuntime().failedPhase).toBe('registering_host')
+      expect(getRuntime().admittingNewTasks).toBe(false)
+      expect(getRuntime().deactivated).toBe(true)
+      expect(getRuntime().reloading).toBe(false)
     })
   })
 
@@ -473,6 +690,8 @@ describe('reloadPlugin 编排顺序', () => {
       const result = await reloadPlugin({ importEntry: async () => ({}) })
       expect(result.ok).toBe(true)
       expect(result.host).toBeUndefined()
+      expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+      expect((await import('../../src/module/hot-reload/runtime')).getRuntime().reloading).toBe(false)
     })
   })
 
@@ -497,6 +716,107 @@ describe('reloadPlugin 编排顺序', () => {
       expect(reloadHost.mock.calls[0]?.[0]).toBe(apps)
       expect(order).toEqual(['import', 'host'])
     })
+  })
+
+  it('全部 app 失败时撤销事实和原聚合错误保留，宿主旧表未卸载', async () => {
+    const { reloadPlugin } = await loadReload()
+    const { registerDisposer } = await import('../../src/module/hot-reload/disposers')
+    const { getRuntime } = await import('../../src/module/hot-reload/runtime')
+    getRuntime().generation = 4
+    const order: string[] = []
+    const original = new Error('bad import')
+    const failure = new AggregateError([original, null], 'broken.js, invalid.js')
+    registerDisposer('old-service', () => { order.push('dispose') })
+    registerDisposer('broken-disposer', () => { order.push('dispose-failed'); throw original })
+    const oldTable = [{ name: 'old' }]
+    const reloadHost = vi.fn(async () => {
+      oldTable.length = 0
+      return { status: 'rolledBack' as const, registered: 0 }
+    })
+
+    const result = await reloadPlugin({
+      importEntry: async () => { order.push('entry'); throw failure },
+      reloadHost
+    })
+
+    expect(order.indexOf('entry')).toBeGreaterThan(order.indexOf('dispose'))
+    expect(order.indexOf('entry')).toBeGreaterThan(order.indexOf('dispose-failed'))
+    expect(result).toEqual({ ok: false, tornDown: true, generation: 5, disposed: 1, failed: 1, reason: 'broken.js, invalid.js' })
+    expect(loggerMock.error).toHaveBeenCalledWith('[热重载] 第 5 代加载失败', failure)
+    expect(reloadHost).not.toHaveBeenCalled()
+    expect(oldTable).toEqual([{ name: 'old' }])
+    expect(getRuntime().reloading).toBe(false)
+    expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 5 代）')
+  })
+
+  it('只在 TRSS 宿主完成后发一次原成功日志', async () => {
+    const { reloadPlugin } = await loadReload()
+    const { getRuntime } = await import('../../src/module/hot-reload/runtime')
+    const host = Promise.withResolvers<HostReloadResult>()
+    const entered = Promise.withResolvers<void>()
+    const order: string[] = []
+    const info = loggerMock.info.getMockImplementation()
+    loggerMock.info.mockImplementation((message: unknown) => {
+      if (message === 'kkkkkk-10086 已重载（第 1 代）') order.push('success')
+    })
+    const pending = reloadPlugin({
+      importEntry: async () => { order.push('entry'); return { apps: { good: class {} } } },
+      reloadHost: async () => {
+        order.push('host-start')
+        entered.resolve()
+        const result = await host.promise
+        order.push('host-end')
+        return result
+      }
+    })
+    try {
+      await entered.promise
+      expect(getRuntime().reloading).toBe(true)
+      expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+      host.resolve({ status: 'reloaded', registered: 1 })
+      expect((await pending).host).toEqual({ status: 'reloaded', registered: 1 })
+      expect(getRuntime().reloading).toBe(false)
+      expect(loggerMock.info.mock.calls.filter(([message]) => message === 'kkkkkk-10086 已重载（第 1 代）')).toHaveLength(1)
+      expect(order).toEqual(['entry', 'host-start', 'host-end', 'success'])
+    } finally {
+      host.resolve({ status: 'reloaded', registered: 1 })
+      await pending
+      loggerMock.info.mockImplementation(info ?? (() => {}))
+    }
+  })
+
+  it('宿主 unchanged 保留分阶段结果和 finally，不发完整成功日志', async () => {
+    const { reloadPlugin } = await loadReload()
+    const { getRuntime } = await import('../../src/module/hot-reload/runtime')
+    const host: HostReloadResult = { status: 'unchanged', registered: 2 }
+
+    const result = await reloadPlugin({ importEntry: async () => ({ apps: {} }), reloadHost: async () => host })
+
+    expect(result).toEqual({ ok: true, tornDown: true, generation: 1, disposed: 0, failed: 0, host })
+    expect(getRuntime().switchPhase).toBe('idle')
+    expect(getRuntime().reloading).toBe(false)
+    expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+    expect(sendToMasters).not.toHaveBeenCalled()
+  })
+
+  it.each<HostReloadResult>([
+    { status: 'unsupported', reason: 'unsupported loader', registered: 0 },
+    { status: 'rolledBack', reason: 'constructor failed', registered: 2 },
+    { status: 'failed', reason: 'restore failed', registered: 0 }
+  ])('宿主 $status 在撤销后转入 partial_stopped，保留 host 与 finally 且不发完整成功日志', async host => {
+    const { reloadPlugin } = await loadReload()
+    const { getRuntime } = await import('../../src/module/hot-reload/runtime')
+
+    const result = await reloadPlugin({ importEntry: async () => ({ apps: {} }), reloadHost: async () => host })
+
+    expect(result).toEqual({ ok: false, tornDown: true, generation: 1, disposed: 0, failed: 0, reason: host.reason, host })
+    expect(getRuntime().switchPhase).toBe('partial_stopped')
+    expect(getRuntime().failedPhase).toBe('registering_host')
+    expect(getRuntime().admittingNewTasks).toBe(false)
+    expect(getRuntime().deactivated).toBe(true)
+    expect(getRuntime().reloading).toBe(false)
+    expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+    expect(sendToMasters).not.toHaveBeenCalled()
   })
 
   it('旧 admin 换类成功后私聊一次定时任务仍旧的提示', async () => {
@@ -528,6 +848,8 @@ describe('reloadPlugin 编排顺序', () => {
         expect(notice).toContain('#kkk重载 已把消息命令换到新版（2 个 app）')
         expect(notice).toContain('推送、清缓存、检查更新这些定时任务仍是旧版，要重启 Bot 才换')
         expect(result).toStrictEqual(baseline)
+        expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+        expect((await import('../../src/module/hot-reload/runtime')).getRuntime().reloading).toBe(false)
       } finally {
         releaseSending([])
         await sending
@@ -551,6 +873,8 @@ describe('reloadPlugin 编排顺序', () => {
 
       expect(sendToMasters).not.toHaveBeenCalled()
       expect(result).toStrictEqual(baseline)
+      expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+      expect((await import('../../src/module/hot-reload/runtime')).getRuntime().reloading).toBe(false)
     })
   })
 
@@ -565,6 +889,8 @@ describe('reloadPlugin 编排顺序', () => {
 
       expect(sendToMasters).not.toHaveBeenCalled()
       expect(result).toStrictEqual(baseline)
+      expect(loggerMock.info).toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+      expect((await import('../../src/module/hot-reload/runtime')).getRuntime().reloading).toBe(false)
     })
   })
 
@@ -579,6 +905,8 @@ describe('reloadPlugin 编排顺序', () => {
       const result = await reloadPlugin({ importEntry: async () => ({}), reloadHost: async () => host })
 
       expect(result).toStrictEqual(baseline)
+      expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+      expect((await import('../../src/module/hot-reload/runtime')).getRuntime().reloading).toBe(false)
       await vi.waitFor(() => {
         expect(loggerMock.warn).toHaveBeenCalledWith('[热重载] 换类后的定时任务提示私聊失败', error)
       })
@@ -595,6 +923,8 @@ describe('reloadPlugin 编排顺序', () => {
       const result = await reloadPlugin({ importEntry: async () => ({}), reloadHost: async () => host })
 
       expect(result).toStrictEqual(baseline)
+      expect(loggerMock.info).not.toHaveBeenCalledWith('kkkkkk-10086 已重载（第 1 代）')
+      expect((await import('../../src/module/hot-reload/runtime')).getRuntime().reloading).toBe(false)
       await vi.waitFor(() => {
         expect(loggerMock.warn).toHaveBeenCalledWith('[热重载] 换类后的定时任务提示没能私聊到主人 10001')
       })

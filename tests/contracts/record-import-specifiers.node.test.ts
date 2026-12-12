@@ -8,11 +8,14 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { extname, join, relative, sep } from 'node:path'
+import { isBuiltin } from 'node:module'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
+
+import { parseDiagnosticsOf } from '../helpers/comment-ast.ts'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const sourceRoot = join(repositoryRoot, 'src')
@@ -41,6 +44,10 @@ const readSpecifiers = (file: string, source: string) => {
       const typeOnly = ts.isImportDeclaration(node) ? Boolean(node.importClause?.isTypeOnly) : node.isTypeOnly
       statics.push({ specifier: node.moduleSpecifier.text, typeOnly, location: describe(node) })
     }
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression && ts.isStringLiteral(node.moduleReference.expression)) {
+      statics.push({ specifier: node.moduleReference.expression.text, typeOnly: node.isTypeOnly, location: describe(node) })
+    }
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const argument = node.arguments[0]
       // 非字串实参（变量拼出来的路径）也要收：它同样可能是相对路径，只是拿不到字面值
@@ -49,7 +56,7 @@ const readSpecifiers = (file: string, source: string) => {
     ts.forEachChild(node, visit)
   }
   visit(parsed)
-  return { statics, dynamics }
+  return { source, parsed, statics, dynamics }
 }
 
 const isRelative = (specifier: string | null): specifier is string => typeof specifier === 'string' && specifier.startsWith('.')
@@ -57,6 +64,206 @@ const hasExtension = (specifier: string): boolean => /\.[A-Za-z0-9]+$/.test(spec
 
 const sourceFiles = collectFiles(sourceRoot, sourceExtensions)
 const sourceScan = sourceFiles.map(file => ({ file, ...readSpecifiers(file, readFileSync(file, 'utf8')) }))
+
+const runtimeSource = (file: string): boolean => /\.tsx?$/.test(file) && !/\.d\.ts$/.test(file)
+const repositoryPath = (file: string): string => relative(repositoryRoot, file).split(sep).join('/')
+
+const staticRoots = (files: string[]): string[] => {
+  const runtimeFiles = files.filter(runtimeSource)
+  const fixed = ['src/module/utils/media/ffmpeg.ts', 'src/module/db/index.ts']
+  for (const file of fixed) assert.ok(runtimeFiles.includes(file), `缺少固定根：${file}`)
+  const live = runtimeFiles.filter(file => file.startsWith('src/module/platform/live/')).sort()
+  assert.ok(live.length > 0, 'live 运行时根为空')
+  for (const file of ['src/module/platform/live/preview.ts', 'src/module/platform/live/record.ts']) {
+    assert.ok(live.includes(file), `缺少 live 根：${file}`)
+  }
+  return [...fixed, ...live]
+}
+
+const staticPathsToConfig = (scan: typeof sourceScan, roots: string[], options: ts.CompilerOptions): string[] => {
+  const snapshot = new Map(scan.map(entry => [resolve(entry.file), entry]))
+  const host: ts.ModuleResolutionHost = {
+    fileExists: file => snapshot.has(resolve(file)),
+    readFile: file => snapshot.get(resolve(file))?.source,
+    getCurrentDirectory: () => repositoryRoot
+  }
+  const aliases = Object.keys(options.paths ?? {})
+  const edges = new Map<string, string[]>()
+  for (const entry of scan) {
+    if (!runtimeSource(entry.file)) continue
+    const diagnostics = parseDiagnosticsOf(entry.parsed)
+    assert.deepEqual(diagnostics.map(diagnostic =>
+      `${repositoryPath(entry.file)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`), [], '源码解析失败')
+    const targets: string[] = []
+    for (const item of entry.statics) {
+      if (item.typeOnly || isBuiltin(item.specifier)) continue
+      const localAlias = aliases.some(alias => {
+        const wildcard = alias.indexOf('*')
+        return wildcard < 0
+          ? item.specifier === alias
+          : item.specifier.startsWith(alias.slice(0, wildcard)) && item.specifier.endsWith(alias.slice(wildcard + 1))
+      })
+      if (!localAlias && !isRelative(item.specifier) && !isAbsolute(item.specifier)) continue
+      const target = ts.resolveModuleName(item.specifier, entry.file, options, host).resolvedModule?.resolvedFileName
+      assert.ok(target, `本地模块缺失：${item.location} → ${item.specifier}`)
+      if (runtimeSource(target)) targets.push(repositoryPath(target))
+    }
+    edges.set(repositoryPath(entry.file), targets)
+  }
+  const paths: string[] = []
+  for (const root of roots) {
+    assert.ok(edges.has(root), `缺少运行时根：${root}`)
+    const visited = new Set<string>()
+    const visit = (file: string): string[] | undefined => {
+      if (file === 'src/runtime/config.ts') return [file]
+      if (visited.has(file)) return undefined
+      visited.add(file)
+      for (const target of edges.get(file) ?? []) {
+        const path = visit(target)
+        if (path) return [file, ...path]
+      }
+      return undefined
+    }
+    const path = visit(root)
+    if (path) paths.push(path.join(' → '))
+  }
+  return paths
+}
+
+const configFile = ts.readConfigFile(join(repositoryRoot, 'tsconfig.json'), file => readFileSync(file, 'utf8'))
+assert.equal(configFile.error, undefined, '根 tsconfig 读取失败')
+const parsedConfig = ts.parseJsonConfigFileContent(configFile.config, {
+  useCaseSensitiveFileNames: true,
+  fileExists: file => sourceFiles.includes(file),
+  readFile: file => sourceScan.find(entry => entry.file === file)?.source,
+  readDirectory: () => sourceFiles
+}, repositoryRoot)
+assert.deepEqual(parsedConfig.errors, [], '根 tsconfig 解析失败')
+
+const samplePaths = (sources: Record<string, string>): string[] => staticPathsToConfig(
+  Object.entries(sources).map(([file, source]) => {
+    const absolute = join(repositoryRoot, file)
+    return { file: absolute, ...readSpecifiers(absolute, source) }
+  }),
+  ['src/entry.ts'],
+  parsedConfig.options
+)
+
+test('B8C T1 ffmpeg、db 与全部 live 根的静态闭包不加载宿主配置', () => {
+  const roots = staticRoots(sourceFiles.map(repositoryPath))
+  assert.deepEqual(staticPathsToConfig(sourceScan, roots, parsedConfig.options), [], '静态路径到达宿主配置')
+})
+
+test('B8C T2 根集合包含嵌套 tsx，不含声明文件', () => {
+  assert.deepEqual(staticRoots([
+    'src/module/utils/media/ffmpeg.ts',
+    'src/module/db/index.ts',
+    'src/module/platform/live/record.ts',
+    'src/module/platform/live/preview.ts',
+    'src/module/platform/live/nested/panel.tsx',
+    'src/module/platform/live/types.d.ts'
+  ]), [
+    'src/module/utils/media/ffmpeg.ts',
+    'src/module/db/index.ts',
+    'src/module/platform/live/nested/panel.tsx',
+    'src/module/platform/live/preview.ts',
+    'src/module/platform/live/record.ts'
+  ])
+})
+
+for (const [missing, message] of [
+  ['src/module/utils/media/ffmpeg.ts', '缺少固定根：src/module/utils/media/ffmpeg.ts'],
+  ['src/module/db/index.ts', '缺少固定根：src/module/db/index.ts'],
+  ['src/module/platform/live/preview.ts', '缺少 live 根：src/module/platform/live/preview.ts'],
+  ['src/module/platform/live/record.ts', '缺少 live 根：src/module/platform/live/record.ts']
+]) {
+  test(`B8C T2 缺少 ${missing} 不得空通过`, () => {
+    const files = [
+      'src/module/utils/media/ffmpeg.ts', 'src/module/db/index.ts',
+      'src/module/platform/live/preview.ts', 'src/module/platform/live/record.ts'
+    ].filter(file => file !== missing)
+    assert.throws(() => staticRoots(files), { message })
+  })
+}
+
+test('B8C T2 只有 live 声明文件仍算空目录', () => {
+  assert.throws(() => staticRoots([
+    'src/module/utils/media/ffmpeg.ts', 'src/module/db/index.ts', 'src/module/platform/live/types.d.ts'
+  ]), { message: 'live 运行时根为空' })
+})
+
+for (const statement of [
+  "import cfg from '@/runtime/config'",
+  "import '@/runtime/config'",
+  "export { cfg } from '@/runtime/config'",
+  "export * from '@/runtime/config'",
+  "import cfg = require('@/runtime/config')",
+  "import { type Config } from '@/runtime/config'",
+  "export { type Config } from '@/runtime/config'"
+]) {
+  test(`B8C T3 静态边 ${statement}`, () => {
+    assert.deepEqual(samplePaths({
+      'src/entry.ts': statement,
+      'src/runtime/config.ts': 'export const cfg = {}'
+    }), ['src/entry.ts → src/runtime/config.ts'])
+  })
+}
+
+for (const statement of [
+  "import type { Config } from '@/runtime/config'",
+  "export type { Config } from '@/runtime/config'",
+  "export type * from '@/runtime/config'",
+  "import type cfg = require('@/runtime/config')",
+  "const load = () => import('@/runtime/config')",
+  "// import '@/runtime/config'\nconst text = \"import '@/runtime/config'\"",
+  "import 'node:fs'; import 'fs'; import 'external-package'"
+]) {
+  test(`B8C T3 非运行时本地边 ${statement}`, () => {
+    assert.deepEqual(samplePaths({ 'src/entry.ts': statement }), [])
+  })
+}
+
+test('B8C T3 相对、目录 index、本地 paths 别名形成逐跳路径', () => {
+  assert.deepEqual(samplePaths({
+    'src/entry.ts': "import './bridge'",
+    'src/bridge/index.ts': "export * from '@kkk/richtext'",
+    'src/richtext/index.ts': "export { cfg } from '@/runtime/config'",
+    'src/runtime/config.ts': 'export const cfg = {}'
+  }), ['src/entry.ts → src/bridge/index.ts → src/richtext/index.ts → src/runtime/config.ts'])
+})
+
+for (const specifier of ['./missing', '@/missing', '@kkk/richtext']) {
+  test(`B8C T3 本地缺失 ${specifier} 单独失败`, () => {
+    assert.throws(() => samplePaths({ 'src/entry.ts': `import '${specifier}'` }), {
+      message: `本地模块缺失：src/entry.ts:1 → ${specifier}`
+    })
+  })
+}
+
+test('B8C T3 坏语法单独失败', () => {
+  assert.throws(() => samplePaths({ 'src/entry.ts': 'const broken =' }), /源码解析失败/)
+})
+
+test('B8C T3 声明文件不作为运行时中转', () => {
+  assert.deepEqual(samplePaths({
+    'src/entry.ts': "import './types'",
+    'src/types.d.ts': "export * from '@/runtime/config'",
+    'src/runtime/config.ts': 'export const cfg = {}'
+  }), [])
+})
+
+test('B8C T3 纯环结束，环后通向目标仍报告完整路径', () => {
+  const sources = {
+    'src/entry.ts': "import './bridge'",
+    'src/bridge.ts': "import './entry'"
+  }
+  assert.deepEqual(samplePaths(sources), [])
+  assert.deepEqual(samplePaths({
+    ...sources,
+    'src/bridge.ts': "import './entry'; export * from '@/runtime/config'",
+    'src/runtime/config.ts': 'export const cfg = {}'
+  }), ['src/entry.ts → src/bridge.ts → src/runtime/config.ts'])
+})
 
 test('src 的相对说明符一律同目录、不带扩展名', t => {
   const relativeSpecifiers = sourceScan.flatMap(entry => entry.statics.filter(item => isRelative(item.specifier)))

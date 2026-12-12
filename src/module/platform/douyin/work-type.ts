@@ -50,6 +50,40 @@ export const isDouyinVideo = (aweme: DouyinAweme | undefined): boolean => !isDou
 export const isDouyinImage = (aweme: DouyinAweme | undefined): boolean =>
   !isDouyinArticle(aweme) && !isDouyinVideo(aweme) && (aweme?.images?.length ?? 0) > 0
 
+const isHeicOrHeifUrl = (url: string): boolean => {
+  let decoded = url
+  try {
+    decoded = decodeURIComponent(url)
+  } catch {
+    decoded = url
+  }
+  if (/^data:image\/hei[cf](?:;|,)/i.test(decoded)) return true
+  try {
+    const parsed = new URL(decoded, 'https://douyin-image.invalid')
+    if (/\.hei[cf]$/i.test(parsed.pathname)) return true
+    for (const [key, value] of parsed.searchParams) {
+      if (/^(?:fmt|format|image[_-]?format|file[_-]?format|type|image[_-]?type|mime(?:[_-]?type)?|content[_-]?type)$/i.test(key) &&
+        /^hei[cf]$|^image\/(?:x-)?hei[cf](?:\s*;|$)|\.hei[cf]$/i.test(value.trim())) return true
+    }
+    return false
+  } catch {
+    return /\.hei[cf]$/i.test(decoded)
+  }
+}
+
+export const getDouyinArticleCoverUrl = (aweme: DouyinAweme | undefined): string => {
+  for (const text of [aweme?.article_info?.fe_data, aweme?.article_info?.article_content]) {
+    const data = parseJsonSafely<unknown>(text)
+    if (!isRecord(data) || !isRecord(data.head_poster_list)) continue
+    const urls = data.head_poster_list.url_list
+    if (!Array.isArray(urls)) continue
+    for (const url of urls) {
+      if (typeof url === 'string' && url.trim() && !isHeicOrHeifUrl(url)) return url
+    }
+  }
+  return ''
+}
+
 /**
  * 抖音图床低分辨率处理模板（如 `~tplv-dy-360p.jpeg`），命中说明该封面 URL 被 CDN 降质。
  * 详情接口没有 animated_cover，取封面会落到 cover_original_scale，而它的 url_list[0]

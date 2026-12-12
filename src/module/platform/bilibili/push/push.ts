@@ -86,30 +86,12 @@ export class Bilibilipush extends Base {
     const groupId = String(event.group_id ?? '')
     const botId = String(event.self_id ?? '')
 
-    const bilibiliDB = await getBilibiliDB()
-    const isSubscribed = await bilibiliDB.isSubscribed(host_mid, groupId)
-
     // 开关式命令：群里已订阅就取消，没订阅就添加；判断用快照够了，落盘时会拿磁盘最新值重新定位一次
     const snapshotItem = (Config.pushlist.bilibili ?? []).find(item => item.host_mid === host_mid)
     const isRemove = Boolean(snapshotItem?.group_id.some(entry => matchesGroup(entry, groupId)))
 
-    // 顺序执行数据库操作和消息发送
-    if (isRemove) {
-      if (isSubscribed) {
-        await bilibiliDB.unsubscribeBilibiliUser(groupId, host_mid)
-      }
-      await event.reply?.(`群：${event.group_name ?? ''}(${groupId})\n删除成功！${data.data.card.name}\nUID：${host_mid}`)
-    } else {
-      await bilibiliDB.subscribeBilibiliUser(groupId, botId, host_mid, data.data.card.name)
-      await event.reply?.(`群：${event.group_name ?? ''}(${groupId})\n添加成功！${data.data.card.name}\nUID：${host_mid}`)
-
-      if (Config.bilibili?.push?.switch === false) {
-        await event.reply?.('请发送「#kkk设置B站推送开启」以进行推送')
-      }
-    }
-
     // 落盘时从磁盘最新值重新定位、写成幂等（有则删 / 无则加）：别的群同时订阅同一 UP 时两边改动都能留下
-    Config.update('pushlist', 'bilibili', (current: BilibiliPushConfigItem[] | undefined) => {
+    const saved = Config.update('pushlist', 'bilibili', (current: BilibiliPushConfigItem[] | undefined) => {
       const list = Array.isArray(current) ? current : []
       const index = list.findIndex(item => item.host_mid === host_mid)
 
@@ -118,16 +100,16 @@ export class Bilibilipush extends Base {
       if (isRemove) {
         // 条目已经不在了：别处已经删过，直接认账
         if (!item) return list
-        const groupIndex = item.group_id.findIndex(entry => matchesGroup(entry, groupId))
-        if (groupIndex >= 0) item.group_id.splice(groupIndex, 1)
+        const remaining = item.group_id.filter(entry => !matchesGroup(entry, groupId))
+        if (remaining.length === item.group_id.length) return list
+        item.group_id = remaining
         if (item.group_id.length === 0) list.splice(index, 1)
         return list
       }
 
       if (item) {
-        if (!item.group_id.some(entry => matchesGroup(entry, groupId))) {
-          item.group_id.push(`${groupId}:${botId}`)
-        }
+        if (item.group_id.some(entry => matchesGroup(entry, groupId))) return list
+        item.group_id.push(`${groupId}:${botId}`)
         item.pushTypes = normalizeBilibiliPushTypes(item.pushTypes)
         return list
       }
@@ -141,6 +123,35 @@ export class Bilibilipush extends Base {
       })
       return list
     })
+    if (!saved) {
+      await event.reply?.('订阅配置保存失败，未执行本次数据库变更。')
+      return
+    }
+
+    try {
+      const bilibiliDB = await getBilibiliDB()
+      const isSubscribed = await bilibiliDB.isSubscribed(host_mid, groupId)
+      if (isRemove && isSubscribed) {
+        await bilibiliDB.unsubscribeBilibiliUser(groupId, host_mid)
+      } else if (!isRemove && !isSubscribed) {
+        await bilibiliDB.subscribeBilibiliUser(groupId, botId, host_mid, data.data.card.name)
+      }
+    } catch (error) {
+      try {
+        await event.reply?.('订阅配置已保存，数据库同步未完成。')
+      } catch {}
+      throw error
+    }
+
+    if (isRemove) {
+      await event.reply?.(`群：${event.group_name ?? ''}(${groupId})\n删除成功！${data.data.card.name}\nUID：${host_mid}`)
+    } else {
+      await event.reply?.(`群：${event.group_name ?? ''}(${groupId})\n添加成功！${data.data.card.name}\nUID：${host_mid}`)
+
+      if (Config.bilibili?.push?.switch === false) {
+        await event.reply?.('请发送「#kkk设置B站推送开启」以进行推送')
+      }
+    }
 
     await this.renderPushList()
   }

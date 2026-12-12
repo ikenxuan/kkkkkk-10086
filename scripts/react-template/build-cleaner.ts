@@ -4,13 +4,13 @@ import { resolve } from 'node:path'
 import {
   assertUnlinkedOwnedPath,
   resolveRequiredRoot
-} from './path-safety.ts'
+} from './path-safety'
 
 /**
  * 需要清理的模板构建产物。
  *
  * 第一项是当前构建真正产出的目录，`karin.template.ts` 的 `standalone.outDir`
- * 是唯一事实来源，改那边必须同步这里——否则 `pnpm clean:template` 会变成静默空转：
+ * 是唯一事实来源，改那边必须同步这里——否则 `pnpm template:clean` 会变成静默空转：
  * 六个旧路径一个都不存在，rmSync 的 force 让它安静地什么都不删、还退出 0。
  */
 export const TEMPLATE_BUILD_OUTPUTS = [

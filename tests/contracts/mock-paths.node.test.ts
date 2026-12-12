@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -151,7 +152,7 @@ const auditMockPaths = (sources: Map<string, string>, root: string, fileSystem: 
           const specifier = value.text
           call.specifier = specifier
           let reason: 'node' | 'virtual' | 'external' | undefined
-          if (specifier.startsWith('node:')) reason = 'node'
+          if (isBuiltin(specifier)) reason = 'node'
           else if (specifier.startsWith('\0') || specifier.startsWith('virtual:')) reason = 'virtual'
           else if (!specifier.startsWith('@/') && specifier !== '@kkk/richtext' &&
             !/^\.{1,2}(?:\/|$)/.test(specifier) && !isAbsolute(specifier)) reason = 'external'
@@ -361,6 +362,29 @@ test('路径门禁自测：外部包、node: 与虚拟模块分别计数而不�
   assert.equal(result.checked.length, 0)
   assert.deepEqual(result.skipped.map(call => call.reason), ['external', 'external', 'node', 'virtual', 'virtual'])
   assertMockPaths(result)
+})
+
+test('路径门禁自测：裸内置模块和 node: 入口不查外部包', () => {
+  const result = auditFixture([
+    "import { vi } from 'vitest'",
+    "vi.mock('fs')",
+    "vi.mock('fs/promises')",
+    "vi.mock('node:fs')",
+    "vi.mock('node:fs/promises')"
+  ].join('\n'), {})
+  assert.equal(result.calls.length, 4)
+  assert.equal(result.checked.length, 0)
+  assert.deepEqual(result.skipped.map(call => [call.specifier, call.reason]), [
+    ['fs', 'node'], ['fs/promises', 'node'], ['node:fs', 'node'], ['node:fs/promises', 'node']
+  ])
+  assertMockPaths(result)
+})
+
+test('路径门禁自测：拼错内置名称仍按缺失外部包报错', () => {
+  const result = auditFixture("import { vi } from 'vitest'\nvi.mock('fss')", {})
+  assert.deepEqual(result.missing.map(call => call.specifier), ['fss'])
+  assert.deepEqual(result.skipped.map(call => call.reason), ['external'])
+  assert.throws(() => assertMockPaths(result), /vi\.mock\("fss"\) 找不到外部包 fss/)
 })
 
 test('路径门禁自测：外部包按首段（scoped 取两段）逐级查 node_modules，拼错会失败', () => {
