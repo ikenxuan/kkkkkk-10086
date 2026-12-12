@@ -1,25 +1,20 @@
 > [!IMPORTANT]
 >
-> ### 该插件仅为小范围使用，暂无上架插件库意图<br>
+> ### 该插件仅为小范围使用，暂无上架插件库意图
 >
-> 主开发已跑路到 [Karin](https://github.com/KarinJS/Karin) 了，使用开发效率更高和可维护性更健壮的强类型语言 TypeScript 重写插件逻（JavaScript 没类型和注释我写不下去了）。新仓库：https://github.com/ikenxuan/karin-plugin-kkk<br>
-> 云崽版（该仓库）将由社区开发者维护。
-> 有问题及时提ISSUE
+> 原作者主开发重心已迁至 [Karin](https://github.com/KarinJS/Karin) 版本（[ikenxuan/karin-plugin-kkk](https://github.com/ikenxuan/karin-plugin-kkk)）。
+> 云崽版（本仓库）现由社区开发者维护，并已完成 TypeScript 重写；遇到问题请及时提 Issue。
 
-🦄 _**kkk插件（yunzai） 是一个 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) & [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 的自用辅助插件，提供对 Bot 的视频解析功能，更多信息请移步[文档](https://ikenxuan.github.io/kkkkkk-10086)**_<img src="https://media.giphy.com/media/mGcNjsfWAjY5AEZNw6/giphy.gif" width="50">
+🦄 _**kkk插件（yunzai） 是面向 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) 与 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 的多平台解析插件，支持抖音、B站、快手、小红书的内容解析与推送。更多信息请移步[文档](https://ikenxuan.github.io/kkkkkk-10086)**_<img src="https://media.giphy.com/media/mGcNjsfWAjY5AEZNw6/giphy.gif" width="50">
 
 ![Nodejs](https://img.shields.io/badge/-Node.js-3C873A?style=flat&logo=Node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/-TypeScript-3178C6?style=flat&logo=typescript&logoColor=ffffff)
 [![GitHub stars](https://img.shields.io/github/stars/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/network)
 
-<div>
-
 [![GitHub License](https://img.shields.io/github/license/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/blob/master/LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/releases)
 [![问题反馈](https://img.shields.io/badge/%E9%97%AE%E9%A2%98%E5%8F%8D%E9%A6%88-795874649-blue)](https://qm.qq.com/q/JqU2EbMeAu)
-
-<div>
 
 # [点击立即阅读插件文档](https://ikenxuan.github.io/kkkkkk-10086/) 📖
 
@@ -177,7 +172,7 @@ pnpm --dir ./plugins/kkkkkk-10086 build:watch
 
 ## 贡献者 🌟
 
-> 🌟 星光闪烁，你们的智慧如同璀璨的夜空。感谢所有为 **kkk插件（yunzai）** 做出贡献的人！
+感谢所有为 **kkk插件（yunzai）** 做出贡献的开发者。
 
 [![贡献者](https://contributors-img.web.app/image?repo=ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/graphs/contributors)
 
@@ -189,15 +184,15 @@ pnpm --dir ./plugins/kkkkkk-10086 build:watch
 
 > [!CAUTION]
 >
-> **未经同意，禁止将本项目的开源代码用于任何商业目的。因使用本项目产生的一切问题与后果由使用者自行承担，项目开发者不承担任何责任**
+> **未经同意，禁止将本项目的开源代码用于任何商业目的。因使用本项目产生的一切问题与后果由使用者自行承担，项目开发者不承担任何责任。**
 
-我们保留随时修改本免责声明的权利，并且这些修改将立即生效。
+我们保留随时修改本免责声明的权利，修改后立即生效。
 
 ## 鸣谢 😊
 
 **业务站点**
 
-- [wwww.douyin.com](https://www.douyin.com) & [www.bilibili.com](https://www.bilibili.com) & [www.kuaishou.com](https://www.kuaishou.com)
+- [www.douyin.com](https://www.douyin.com) & [www.bilibili.com](https://www.bilibili.com) & [www.kuaishou.com](https://www.kuaishou.com) & [www.xiaohongshu.com](https://www.xiaohongshu.com)
 
 本项目的开发参考了以下开源项目部分代码，排名不分先后
 
@@ -224,7 +219,7 @@ pnpm --dir ./plugins/kkkkkk-10086 build:watch
 
 - Miao-Yunzai ☞ [**GitHub**](https://github.com/yoimiya-kokomi/Miao-Yunzai) | [**Gitee**](https://gitee.com/yoimiya-kokomi/Miao-Yunzai)
 - TRSS-Yunzai ☞ [**GitHub**](https://github.com/TimeRainStarSky/Yunzai) | [**Gitee**](https://gitee.com/TimeRainStarSky/Yunzai)
-- Yunzai-Bot 插件库 ☞ [**Github**](https://github.com/yhArcadia/Yunzai-Bot-plugins-index) | [**Gitee**](https://gitee.com/yhArcadia/Yunzai-Bot-plugins-index)
+- Yunzai-Bot 插件库 ☞ [**GitHub**](https://github.com/yhArcadia/Yunzai-Bot-plugins-index) | [**Gitee**](https://gitee.com/yhArcadia/Yunzai-Bot-plugins-index)
 - ~~Lain-plugin ☞ [**GitHub**](https://github.com/Loli-Lain/Lain-plugin) | [**Gitee**](https://gitee.com/Zyy955/Lain-plugin)~~
 - icqq 协议 ☞ [**GitHub**](https://github.com/icqqjs/icqq)
 - Karin 框架 ☞ [**GitHub**](https://github.com/Karinjs/Karin) | [**文档**](https://karin.fun)
