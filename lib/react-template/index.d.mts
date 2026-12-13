@@ -19,6 +19,7 @@ interface TemplateRegistry {
   'douyin/favorite-list': typeof import('../../ktr/template/douyin/favorite-list/index').default
   'douyin/image-work': typeof import('../../ktr/template/douyin/image-work/index').default
   'douyin/live': typeof import('../../ktr/template/douyin/live/index').default
+  'douyin/mix': typeof import('../../ktr/template/douyin/mix/index').default
   'douyin/musicinfo': typeof import('../../ktr/template/douyin/musicinfo/index').default
   'douyin/qrcodeImg': typeof import('../../ktr/template/douyin/qrcodeImg/index').default
   'douyin/recommend-list': typeof import('../../ktr/template/douyin/recommend-list/index').default
@@ -26,17 +27,22 @@ interface TemplateRegistry {
   'douyin/userlist': typeof import('../../ktr/template/douyin/userlist/index').default
   'douyin/video-work': typeof import('../../ktr/template/douyin/video-work/index').default
   'kuaishou/comment': typeof import('../../ktr/template/kuaishou/comment/index').default
+  'kuaishou/qrcodeImg': typeof import('../../ktr/template/kuaishou/qrcodeImg/index').default
   'other/changelog': typeof import('../../ktr/template/other/changelog/index').default
   'other/handlerError': typeof import('../../ktr/template/other/handlerError/index').default
   'other/help': typeof import('../../ktr/template/other/help/index').default
   'other/live-photo-tip': typeof import('../../ktr/template/other/live-photo-tip/index').default
   'other/qrlogin': typeof import('../../ktr/template/other/qrlogin/index').default
   'other/runtime': typeof import('../../ktr/template/other/runtime/index').default
+  'other/settings': typeof import('../../ktr/template/other/settings/index').default
+  'other/updateHelp': typeof import('../../ktr/template/other/updateHelp/index').default
+  'other/verifyQr': typeof import('../../ktr/template/other/verifyQr/index').default
   'other/version_warning': typeof import('../../ktr/template/other/version_warning/index').default
   'statistics/global': typeof import('../../ktr/template/statistics/global/index').default
   'statistics/group': typeof import('../../ktr/template/statistics/group/index').default
   'xiaohongshu/comment': typeof import('../../ktr/template/xiaohongshu/comment/index').default
   'xiaohongshu/noteInfo': typeof import('../../ktr/template/xiaohongshu/noteInfo/index').default
+  'xiaohongshu/qrcodeImg': typeof import('../../ktr/template/xiaohongshu/qrcodeImg/index').default
 }
 
 export type TemplatePath = keyof TemplateRegistry & string

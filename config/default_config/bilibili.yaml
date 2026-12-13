@@ -5,19 +5,23 @@ bilibilitool: true
 switch: true
 
 # B站解析可选列表
+# 可选值：tip（提示信息）、info（简介）、comment（评论图）、video（视频）、dynamic（动态）、live（直播）
+# 旧配置里写的中文值（提示信息 / 简介 / 评论图 / 视频 / 动态）照旧生效，读取时会归一化成上面的英文值
 bilibiliTip:
-  - 提示信息
-  - 简介
-  - 评论图
-  - 视频
-  - 动态
+  - tip
+  - info
+  - comment
+  - video
+  - dynamic
+  - live
 
 # 解析时发送的内容（新项目配置名）
-# 可选值：info、comment、video
+# 可选值：info、comment、video、live
 sendContent:
   - info
   - video
   - comment
+  - live
 
 # B站评论数量，设置接口返回的评论数量，范围1~无限条
 bilibilinumcomments: 5
@@ -35,7 +39,7 @@ commentImageCollection: true
 videopriority: false
 
 # 视频画质偏好设置，0 为自动根据大小选择，其他为固定画质
-#  - 0: 自动根据大小选择
+#  - 0: 自动根据大小选择（自动档：在装得下体积上限的清晰度里挑最好的，上限见下方 maxAutoVideoSize）
 #  - 6: 240P 极速 (仅MP4格式支持)
 #  - 16: 360P 流畅
 #  - 32: 480P 清晰
@@ -48,7 +52,11 @@ videopriority: false
 #  - 127: 8K 超高清 (需大会员且支持8K)
 videoQuality: 0
 
-# 自动画质模式下可接受的最大视频大小（单位：MB），仅在 videoQuality 为 0 时生效
+# 自动画质模式（videoQuality: 0）下可接受的最大视频大小（单位：MB），仅 videoQuality 为 0 时生效
+# 与「视频拦截阈值」upload.filelimit 同时生效，谁更严谁说话：填得比 filelimit 大不会放开体积，
+# 因为超过 filelimit 的视频在上传环节会被直接拒掉（filelimit 要开着「视频上传拦截」usefilelimit 才算数）。
+# 填 0 表示这一路不设限，只受 filelimit 约束；两边都没有效值时兜底 100MB
+# 固定档位（videoQuality 非 0）时本项不生效，改由 filelimit 单独限体积。推送路径另有 pushMaxAutoVideoSize
 maxAutoVideoSize: 50
 
 # 谁可以触发扫码登录
@@ -91,7 +99,7 @@ videoCodec: h265
 
 # CDN 选择策略，可选值：auto / origin / mirror
 #
-# auto    默认。接口给的地址能用就用，只在它指到 PCDN（mcdn.bilivideo.cn / szbdyd.com）
+# auto    默认。接口给的地址能用就用，只在它指到 PCDN（mcdn.bilivideo.cn / mcdn.bilivideo.com / szbdyd.com）
 #         时才改写成公网镜像站。PCDN 的域名把节点 IP 编进了主机名，只在国内走运营商
 #         DNS 时解析得出来，挂代理或境外机器上一律 getaddrinfo ENOENT。
 # origin  完全信接口给的地址，一个字都不改。适合本来就在国内直连、PCDN 反而更快的环境。
@@ -109,9 +117,13 @@ bilibiliCdnMode: auto
 # 结果按**主机名**缓存 10 分钟：「我到这台机器有多快」跟下的是哪个视频无关，
 # 所以同一批下载、乃至接下来十分钟内的其它作品都直接复用，只有第一次付这份开销。
 #
-# 什么时候值得开：机器上经常遇到「有时候飞快有时候 0.1MB/s」。代价是碰到没测过的
-# 主机时多等最多 5 秒。默认关，因为多数环境里接口给的第一个地址就是好的。
-bilibiliCdnProbe: false
+# 默认开。关掉之后「随机撞到被限速的节点」只能靠一次真实失败换来经验，而那次失败
+# 在用户那边就是一次解析失败。代价是碰到没测过的主机时多等最多 5 秒，只付一次。
+bilibiliCdnProbe: true
+
+# 直播解析时是否另发一条拉流地址清单的转发消息，关掉只剩直播间信息卡
+# 关掉还省下一次 getRoomPlayInfo 请求（那张卡不需要它）；与下面的「直播录制」无关
+liveStreamForward: true
 
 # 直播录制相关配置
 live:
@@ -134,9 +146,9 @@ live:
 
 # B站推送相关配置
 push: 
-  # 推送开关，开启后需重启；使用「#设置B站推送 + 用户UID」配置推送列表
+  # 推送开关，使用「#设置B站推送 + 用户UID」配置推送列表
   switch: true
-  # 谁可以设置推送，all为所有人，admin为管理员，master为主人，group.owner为群主，group.admin为群管理员。修改后需重启
+  # 谁可以设置推送，all为所有人，admin为管理员，master为主人，group.owner为群主，group.admin为群管理员。
   permission: master
   # 推送定时任务的cron表达式，默认为每十分钟推送一次
   cron: '*/10 * * * *'

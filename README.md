@@ -1,31 +1,26 @@
 > [!IMPORTANT]
 >
-> ### 该插件仅为小范围使用，暂无上架插件库意图<br>
+> ### 该插件仅为小范围使用，暂无上架插件库意图
 >
-> 主开发已跑路到 [Karin](https://github.com/KarinJS/Karin) 了，使用开发效率更高和可维护性更健壮的强类型语言 TypeScript 重写插件逻（JavaScript 没类型和注释我写不下去了）。新仓库：https://github.com/ikenxuan/karin-plugin-kkk<br>
-> 云崽版（该仓库）将由社区开发者维护。
-> 有问题及时提ISSUE
+> 原作者主开发重心已迁至 [Karin](https://github.com/KarinJS/Karin) 版本（[ikenxuan/karin-plugin-kkk](https://github.com/ikenxuan/karin-plugin-kkk)）。
+> 云崽版（本仓库）现由社区开发者维护，并已完成 TypeScript 重写；遇到问题请及时提 Issue。
 
-🦄 _**kkk插件（yunzai） 是一个 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) & [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 的自用辅助插件，提供对 Bot 的视频解析功能，更多信息请移步[文档](https://ikenxuan.github.io/kkkkkk-10086)**_<img src="https://media.giphy.com/media/mGcNjsfWAjY5AEZNw6/giphy.gif" width="50">
+🦄 _**kkk插件（yunzai） 是面向 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai)、[TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 与 [JiuLi](https://github.com/HL-z7/JiuLi) 的多平台解析插件，支持抖音、B站、快手、小红书的内容解析与推送。更多信息请移步[文档](https://ikenxuan.github.io/kkkkkk-10086)**_<img src="https://media.giphy.com/media/mGcNjsfWAjY5AEZNw6/giphy.gif" width="50">
 
 ![Nodejs](https://img.shields.io/badge/-Node.js-3C873A?style=flat&logo=Node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/-TypeScript-3178C6?style=flat&logo=typescript&logoColor=ffffff)
 [![GitHub stars](https://img.shields.io/github/stars/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/network)
 
-<div>
-
 [![GitHub License](https://img.shields.io/github/license/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/blob/master/LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/releases)
 [![问题反馈](https://img.shields.io/badge/%E9%97%AE%E9%A2%98%E5%8F%8D%E9%A6%88-795874649-blue)](https://qm.qq.com/q/JqU2EbMeAu)
-
-<div>
 
 # [点击立即阅读插件文档](https://ikenxuan.github.io/kkkkkk-10086/) 📖
 
 ## 安装插件 📦
 
-请先准备 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) 或 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai)。插件要求 Node.js 22.12.0 及以上版本，推荐使用 pnpm 9.15.9。
+请先准备 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai)、[TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 或 [JiuLi](https://github.com/HL-z7/JiuLi)。插件要求 Node.js 24 及以上版本，推荐使用 pnpm 9.15.9。
 
 普通用户应安装已经编译完成的 `master` 或 `preview` 分支，不需要在本地执行构建。请在 **Yunzai 根目录**任选一个版本安装。
 
@@ -40,16 +35,12 @@ pnpm install
 
 ### 稳定版（正式发布构建产物）
 
-`master` 只在 `dev` 上的 release-please 发布 PR 合并后更新，适合希望优先保持稳定的用户。
+`master` 只在 `dev` 上正式版的发布 PR 合并后更新（beta 预发布不会推送到这里），适合希望优先保持稳定的用户。
 
 ```bash
 git clone --depth=1 --branch master https://github.com/ikenxuan/kkkkkk-10086.git ./plugins/kkkkkk-10086
 pnpm install
 ```
-
-> [!NOTE]
->
-> `master` 在首次正式发版后才会变成编译产物。在此之前它还是重写前的 JavaScript 源码，请先安装 `preview`。
 
 安装或更新依赖后重启 Yunzai。后续可使用主人命令 `#kkk更新` 更新当前安装分支；依赖发生变化时，请再次在 Yunzai 根目录执行 `pnpm install`。
 
@@ -61,14 +52,55 @@ pnpm install
 error: pathspec 'master' did not match any file(s) known to git
 ```
 
-要换分支，得先让 git 认识目标分支，再切过去。在**插件目录**执行（把三处 `master` 换成你要切的分支名）：
+先进入**插件目录**。以下以 `master` 为例；换成其他分支时，把每一处目标分支名替换为要切换的分支。按顺序手工执行，任何一步失败都停止：
 
 ```bash
 cd ./plugins/kkkkkk-10086
-git remote set-branches --add origin master
-git fetch --depth=1 origin master
-git checkout -B master origin/master
 ```
+
+先检查工作区：
+
+```bash
+git status --short
+```
+
+有修改、未跟踪文件或命令失败就停止；自行处理后重新检查，只有检查成功且无输出才能继续。
+
+检查通过后执行：
+
+```bash
+git remote set-branches --add origin master
+```
+
+上一步成功后才执行：
+
+```bash
+git fetch --depth=1 origin master
+```
+
+上一步成功后才检查本地目标分支：
+
+```bash
+git branch --list master
+```
+
+检查失败就停止；只有成功且无输出才代表本地目标不存在。
+
+以下两种情况只执行符合条件的一条，失败就停止，不能再试另一条：
+
+**本地已有 `master` 时，只切换已有分支：**
+
+```bash
+git checkout master
+```
+
+**本地没有 `master` 时，才新建跟踪分支：**
+
+```bash
+git checkout --track -b master origin/master
+```
+
+切换已有分支不等于更新到远端最新。本地提交历史和已有分支的 upstream 保持原样；upstream 未配置或指向其他分支时不自动设置或修正，需自行检查处理。
 
 然后回到 **Yunzai 根目录**装一次依赖，再重启 Yunzai：
 
@@ -82,9 +114,29 @@ pnpm install
 
 > [!TIP]
 >
-> 切完之后 `#kkk更新` 更新的就是新分支，不需要额外设置。
+> `#kkk更新` 只会更新当前安装的分支，不会自动修复已有分支缺失或错误的 upstream。
 
 切到源码分支（`dev`）用的是同一套命令，但源码分支不含 `lib/`，切过去必须自己构建才能运行，见下面的开发说明。
+
+### 各分支的版本号
+
+| 分支 | 版本号形如 | 什么时候变 |
+| --- | --- | --- |
+| `master` | `2.42.0` | 正式版发布时 |
+| `preview` | `2.42.1-rc.3` | `dev` 每次推送并通过检查后 |
+| `dev` | `2.42.0` 或 `2.43.0-beta.1` | 发布 PR 合并时 |
+
+- 核心版本号相同时：正式版 > `rc` > `beta`。例如 `2.42.0` > `2.42.0-rc.6` > `2.42.0-beta.1`。
+- `rc` 后面的数字只增不减，新的正式版发布后从头计数。
+- `beta` 只在 GitHub Releases 里标为 Pre-release，不推送到任何安装分支。
+- `#kkk更新` 只更新当前安装的分支；更新提醒默认也只看它，可在锅巴「额外提醒的渠道」里另外订阅其他分支。
+
+## WebUI
+
+- **支持宿主**：仅支持 [QQBot-Web-Adapter](https://gitcode.com/wind-trace/QQBot-Web-Adapter) 与 [guoba-plugin-next](https://github.com/cchanlan/guoba-plugin-next)。旧版 Guoba-Plugin 继续保留原有 Vue 配置页面，设置项与 WebUI 同步维护。
+- **启用方式**：首次启用需重启 bot，重启后在宿主导航栏打开「kkk 配置」。
+- **两层鉴权**：先通过宿主自身登录，再在「kkk 配置」页使用 API 服务密钥（`app.yaml` 中的 `APIServerAuthKey`）登录。登录会话保持 7 天，bot 重启不掉线；修改或重新生成 `APIServerAuthKey` 后，所有已登录页面立即失效。
+- **鉴权边界**：锅巴二级密码不覆盖本页；QQBot 关闭登录（`login.enabled: false`）时宿主侧放行，但本页仍需输入 API 服务密钥。
 
 ## 开发说明 🛠️
 
@@ -93,7 +145,7 @@ pnpm install
 | 源码分支 | 构建分支 | 用途 |
 | --- | --- | --- |
 | `dev` | `preview` | 日常开发；每次推送后由 Actions 检查、构建并发布预览版 |
-| `dev` | `master` | 正式发布；release-please 的发布 PR 合并后构建并发布稳定版 |
+| `dev` | `master` | 正式发布；release-please 的正式版发布 PR 合并后构建并发布稳定版（beta 只出 Pre-release） |
 
 `dev` 保存 TypeScript、React 模板与构建配置；`preview` 和 `master` 只保存运行所需文件及生成后的 `lib/`。请勿直接修改构建分支。
 
@@ -111,17 +163,17 @@ pnpm install
 pnpm --dir ./plugins/kkkkkk-10086 check
 ```
 
-`pnpm check` 会依次执行代码风格检查、源码类型检查、React 模板类型检查和完整构建。开发期间如需持续编译，可运行：
+`pnpm check` 会依次执行代码风格检查（oxlint + eslint）、源码 / 模板 / 渲染契约 / 测试 / WebUI 类型检查、完整构建、运行时依赖审计，最后跑单元测试（vitest）和契约测试（node --test）。开发期间如需持续编译，可运行：
 
 ```bash
 pnpm --dir ./plugins/kkkkkk-10086 build:watch
 ```
 
-提交开发改动前请再次运行 `pnpm check`。`lib/`、`.generated/` 等生成目录不会提交，由 GitHub Actions 重新构建；`tests/**` 仅保留作本地验证并已被忽略，请勿强制加入 Git。
+提交开发改动前请再次运行 `pnpm check`。`lib/` 等生成目录不会提交，由 GitHub Actions 重新构建；`tests/**` 随源码一起提交，`pnpm check` 会跑其中的单元测试与契约测试。
 
 ## 贡献者 🌟
 
-> 🌟 星光闪烁，你们的智慧如同璀璨的夜空。感谢所有为 **kkk插件（yunzai）** 做出贡献的人！
+感谢所有为 **kkk插件（yunzai）** 做出贡献的开发者。
 
 [![贡献者](https://contributors-img.web.app/image?repo=ikenxuan/kkkkkk-10086)](https://github.com/ikenxuan/kkkkkk-10086/graphs/contributors)
 
@@ -133,15 +185,15 @@ pnpm --dir ./plugins/kkkkkk-10086 build:watch
 
 > [!CAUTION]
 >
-> **未经同意，禁止将本项目的开源代码用于任何商业目的。因使用本项目产生的一切问题与后果由使用者自行承担，项目开发者不承担任何责任**
+> **未经同意，禁止将本项目的开源代码用于任何商业目的。因使用本项目产生的一切问题与后果由使用者自行承担，项目开发者不承担任何责任。**
 
-我们保留随时修改本免责声明的权利，并且这些修改将立即生效。
+我们保留随时修改本免责声明的权利，修改后立即生效。
 
 ## 鸣谢 😊
 
 **业务站点**
 
-- [wwww.douyin.com](https://www.douyin.com) & [www.bilibili.com](https://www.bilibili.com) & [www.kuaishou.com](https://www.kuaishou.com)
+- [www.douyin.com](https://www.douyin.com) & [www.bilibili.com](https://www.bilibili.com) & [www.kuaishou.com](https://www.kuaishou.com) & [www.xiaohongshu.com](https://www.xiaohongshu.com)
 
 本项目的开发参考了以下开源项目部分代码，排名不分先后
 
@@ -168,7 +220,7 @@ pnpm --dir ./plugins/kkkkkk-10086 build:watch
 
 - Miao-Yunzai ☞ [**GitHub**](https://github.com/yoimiya-kokomi/Miao-Yunzai) | [**Gitee**](https://gitee.com/yoimiya-kokomi/Miao-Yunzai)
 - TRSS-Yunzai ☞ [**GitHub**](https://github.com/TimeRainStarSky/Yunzai) | [**Gitee**](https://gitee.com/TimeRainStarSky/Yunzai)
-- Yunzai-Bot 插件库 ☞ [**Github**](https://github.com/yhArcadia/Yunzai-Bot-plugins-index) | [**Gitee**](https://gitee.com/yhArcadia/Yunzai-Bot-plugins-index)
+- Yunzai-Bot 插件库 ☞ [**GitHub**](https://github.com/yhArcadia/Yunzai-Bot-plugins-index) | [**Gitee**](https://gitee.com/yhArcadia/Yunzai-Bot-plugins-index)
 - ~~Lain-plugin ☞ [**GitHub**](https://github.com/Loli-Lain/Lain-plugin) | [**Gitee**](https://gitee.com/Zyy955/Lain-plugin)~~
 - icqq 协议 ☞ [**GitHub**](https://github.com/icqqjs/icqq)
 - Karin 框架 ☞ [**GitHub**](https://github.com/Karinjs/Karin) | [**文档**](https://karin.fun)
