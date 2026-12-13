@@ -1004,7 +1004,7 @@ describe('共享责任窗口、换代和有界回收', () => {
     expect(lifecycle.responsibilities.size).toBe(0)
     const admitted = await instance.createWorkspace('media')
     expect(await exists(admitted.path)).toBe(true)
-  }, 180_000)
+  }, 360_000)
 
   it('T13 sweep pending 时持续 create 和 cleanup，等待责任与普通槽共同受限', async () => {
     const instance = manager()

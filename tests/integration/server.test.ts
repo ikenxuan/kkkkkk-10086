@@ -420,6 +420,12 @@ describe('D05 受管 HTTP 预览', () => {
       await vi.waitFor(() => expect(item.consumers().filter(record => record.state === 'active')).toHaveLength(1))
       const remaining = item.consumers().find(record => record.state === 'active')
       if (!remaining) throw new Error('Range 消费者租约缺失')
+      const released = records.find(record => record.id !== remaining.id)
+      if (!released) throw new Error('全量消费者租约缺失')
+      await vi.waitFor(() => {
+        expectReleaseMerged(item.workspace.path, released.id, item.clock.now)
+        expect(item.lifecycle.control).toBeUndefined()
+      })
       rangeRequest.destroy()
       await rangeEntry.closing.promise
       expect(rangeEntry.handle.fd).not.toBe(-1)
