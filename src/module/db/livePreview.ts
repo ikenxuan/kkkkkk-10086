@@ -1,10 +1,6 @@
-import type { Database, RunResult as Sqlite3RunResult } from 'sqlite3'
-import sqlite3 from 'sqlite3'
-import path from 'node:path'
-import fs from 'node:fs'
-import Version from '@/module/utils/diagnostics/Version'
-import type { LivePreviewRow, RunResult } from '@/types/database'
+import type { LivePreviewRow } from '@/types/database'
 import { kkkLogger } from '@/module/utils/primitives/logger'
+import { SqliteDBBase } from './sqlite-base'
 
 /** 一条待录制的直播预览，`enqueue` 的入参 */
 export interface LivePreviewTicket {
@@ -42,21 +38,12 @@ const normalizeRowIds = (ids: readonly number[]): number[] => {
  * 一行一个订阅者，录完 `SELECT ... WHERE roomKey = ?` 就是订阅者名单；
  * 反过来把名单塞进一行的 JSON 列，会让「某个会话单独退订」变成读改写整行。
  */
-export class LivePreviewDBBase {
-  db: Database | null = null
-  dbPath: string
-
-  /**
-   * @param [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
-   */
-  constructor (dataPath?: string) {
-    this.dbPath = path.join(dataPath ?? path.join(Version.pluginPath, 'data'), 'livePreview.db')
-  }
+export class LivePreviewDBBase extends SqliteDBBase {
+  protected static readonly dbFileName = 'livePreview.db'
 
   async init (): Promise<this> {
     try {
-      await fs.promises.mkdir(path.dirname(this.dbPath), { recursive: true })
-      this.db = new sqlite3.Database(this.dbPath)
+      await this.openDatabase()
       await this.createTables()
     } catch (error) {
       kkkLogger.error('[LivePreviewDB] 数据库初始化失败:', error)
@@ -84,61 +71,6 @@ export class LivePreviewDBBase {
         UNIQUE(selfId, sessionType, sessionId, roomKey)
       )`
     )
-  }
-
-  /**
-   * 关闭连接，幂等。热重载换代前由 `db:connections` disposer 调用。
-   *
-   * 先摘 `this.db` 再 close：close 期间进来的查询要走包装器的 null 守卫快速失败，
-   * 而不是排到一个正在关的句柄上。
-   * @returns close 回调报错（未完成语句会给 SQLITE_BUSY）时 reject，不吞
-   */
-  async close (): Promise<void> {
-    const db = this.db
-    if (!db) return
-    this.db = null
-    await new Promise<void>((resolve, reject) => {
-      db.close((err: Error | null) => {
-        if (err) {
-          reject(err)
-        } else {
-          resolve()
-        }
-      })
-    })
-  }
-
-  runQuery (sql: string, params: unknown[] = []): Promise<RunResult> {
-    return new Promise((resolve, reject) => {
-      // 没有这道守卫，`this.db?.run(...)` 在连接关闭后不调 run，回调永不触发，Promise 永久挂起；`stopLivePreviewQueue()` 超时放手后 drain 回头写账本正好踩这条链
-      if (!this.db) {
-        reject(new Error('[LivePreviewDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
-        return
-      }
-      this.db.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
-        if (err) {
-          reject(err)
-        } else {
-          resolve({ lastID: this.lastID, changes: this.changes })
-        }
-      })
-    })
-  }
-
-  allQuery<T> (sql: string, params: unknown[] = []): Promise<T[]> {
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error('[LivePreviewDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
-        return
-      }
-      this.db.all<T>(sql, params, (err, rows) => {
-        if (err) {
-          reject(err)
-        } else {
-          resolve(rows)
-        }
-      })
-    })
   }
 
   /**

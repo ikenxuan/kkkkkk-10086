@@ -1,9 +1,4 @@
 import { createRequire } from 'node:module'
-import type { Database, RunResult as Sqlite3RunResult } from 'sqlite3'
-import sqlite3 from 'sqlite3'
-import path from 'node:path'
-import fs from 'node:fs'
-import Version from '@/module/utils/diagnostics/Version'
 import Config from '@/module/utils/config/Config'
 import type { BilibiliPushItem } from '@/types/config'
 import type {
@@ -17,10 +12,10 @@ import type {
   CountResult,
   DynamicCacheRow,
   FilterMode,
-  GroupRow,
-  RunResult
+  GroupRow
 } from '@/types/database'
 import { KEEP_PER_TARGET } from './retention'
+import { SqliteDBBase } from './sqlite-base'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 
 type AmagiDynamicTypes = (typeof import('@ikenxuan/amagi'))['DynamicType']
@@ -89,23 +84,14 @@ interface DynamicCacheDeleteConditions {
   dynamic_id?: string
 }
 
-export class BilibiliDBBase {
-  db: Database | null = null
-  dbPath: string
-
-  /**
-   * @param [dataPath] 数据目录，缺省时使用插件根目录下的 `data`
-   */
-  constructor (dataPath?: string) {
-    this.dbPath = path.join(dataPath ?? path.join(Version.pluginPath, 'data'), 'bilibili.db')
-  }
+export class BilibiliDBBase extends SqliteDBBase {
+  protected static readonly dbFileName = 'bilibili.db'
 
   async init (): Promise<this> {
     try {
       kkkLogger.debug(logger.green('--------------------------[BilibiliDB] 开始初始化数据库--------------------------'))
       kkkLogger.debug('[BilibiliDB] 正在连接数据库...')
-      await fs.promises.mkdir(path.dirname(this.dbPath), { recursive: true })
-      this.db = new sqlite3.Database(this.dbPath)
+      await this.openDatabase()
       await this.createTables()
       kkkLogger.debug('[BilibiliDB] 数据库模型同步成功')
       kkkLogger.debug('[BilibiliDB] 正在同步配置订阅...')
@@ -194,77 +180,6 @@ export class BilibiliDBBase {
     for (const query of queries) {
       await this.runQuery(query)
     }
-  }
-
-  /**
-   * 关闭连接，幂等。热重载换代前由 `db:connections` disposer 调用。
-   *
-   * 先摘 `this.db` 再 close：close 是异步的，这期间进来的查询要走包装器的 null 守卫
-   * 快速失败，而不是排到一个正在关的句柄上。
-   * @returns close 回调报错（未完成语句会给 SQLITE_BUSY）时 reject，不吞 —— 吞掉等于把没释放的文件锁藏起来
-   */
-  async close (): Promise<void> {
-    const db = this.db
-    if (!db) return
-    this.db = null
-    await new Promise<void>((resolve, reject) => {
-      db.close((err: Error | null) => {
-        if (err) {
-          reject(err)
-        } else {
-          resolve()
-        }
-      })
-    })
-  }
-
-  runQuery (sql: string, params: unknown[] = []): Promise<RunResult> {
-    return new Promise((resolve, reject) => {
-      // 没有这道守卫，`this.db?.run(...)` 在连接关闭后不调 run，回调永不触发，Promise 永久挂起
-      if (!this.db) {
-        reject(new Error('[BilibiliDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
-        return
-      }
-      this.db.run(sql, params, function (this: Sqlite3RunResult, err: Error | null) {
-        if (err) {
-          reject(err)
-        } else {
-          resolve({ lastID: this.lastID, changes: this.changes })
-        }
-      })
-    })
-  }
-
-  getQuery<T> (sql: string, params: unknown[] = []): Promise<T | undefined> {
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error('[BilibiliDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
-        return
-      }
-      this.db.get<T>(sql, params, (err, row) => {
-        if (err) {
-          reject(err)
-        } else {
-          resolve(row)
-        }
-      })
-    })
-  }
-
-  allQuery<T> (sql: string, params: unknown[] = []): Promise<T[]> {
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error('[BilibiliDB] 数据库连接已关闭或尚未初始化，查询被拒绝'))
-        return
-      }
-      this.db.all<T>(sql, params, (err, rows) => {
-        if (err) {
-          reject(err)
-        } else {
-          resolve(rows)
-        }
-      })
-    })
   }
 
   /**
