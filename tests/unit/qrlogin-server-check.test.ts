@@ -18,9 +18,11 @@ beforeEach(() => {
   vi.stubGlobal('plugin', PluginDouble)
   vi.stubGlobal('logger', { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), mark: vi.fn() })
 
-  vi.doMock('@/module/utils/index', () => ({
-    Config: { app: { APIServer: true, APIServerPort: 4567 } },
-    Render,
+  vi.doMock('@/module/utils/config/Config', () => ({
+    default: { app: { APIServer: true, APIServerPort: 4567 } }
+  }))
+  vi.doMock('@/module/utils/render/Render', () => ({ Render }))
+  vi.doMock('@/module/utils/primitives/send-result', () => ({
     wasMessageSent: (r: unknown) => r !== false
   }))
   vi.doMock('@/module/server/auth', () => ({ ensureAPIServerAuthKey: () => '' }))
@@ -29,7 +31,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  vi.doUnmock('@/module/utils/index')
+  vi.doUnmock('@/module/utils/config/Config')
+  vi.doUnmock('@/module/utils/render/Render')
+  vi.doUnmock('@/module/utils/primitives/send-result')
   vi.doUnmock('@/module/server/auth')
   vi.doUnmock('@/module/server/address')
   vi.doUnmock('@/module/server/index')

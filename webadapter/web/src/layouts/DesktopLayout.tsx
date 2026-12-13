@@ -105,7 +105,7 @@ const DesktopLayout = ({ activeMenu, onMenuChange }: MainLayoutProps) => {
       {/* 主体区域 */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* 顶部菜单栏 */}
-        <header className="flex h-16 shrink-0 items-center px-6">
+        <header className="flex h-15 shrink-0 items-center border-b border-default-200/60 bg-background/88 px-6 backdrop-blur-md">
           <TopBar
             onToggleSidebar={toggleSidebar}
             sidebarCollapsed={sidebarCollapsed}
@@ -114,7 +114,7 @@ const DesktopLayout = ({ activeMenu, onMenuChange }: MainLayoutProps) => {
         </header>
 
         {/* 主内容区 */}
-        <main ref={contentRef} className="scrollbar flex-1 overflow-y-auto p-6" id="main-content">
+        <main ref={contentRef} className="scrollbar flex-1 overflow-y-auto px-6 pb-6 pt-4" id="main-content">
           <div data-scrollbar="thin">
             <MainContent activeMenu={activeMenu} />
           </div>

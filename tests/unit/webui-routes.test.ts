@@ -103,10 +103,14 @@ describe('webui routes', () => {
     }
   })
 
-  it('A0: 错密钥返回 401 KKK_LOGIN，正确密钥返回 200 与令牌，空密钥或参数非法被拒', () => {
+  it('A0: 有密钥时错密钥返回 401 KKK_LOGIN、空密钥返回 400、正确密钥返回 200；未配置密钥时允许空密钥直接登录', async () => {
     const resBadParam = createMockRes()
     postWebSession(createMockReq({ body: { authKey: 123 } }), resBadParam as unknown as Response)
     expect(resBadParam.statusCode).toBe(400)
+
+    const resEmptyWithKey = createMockRes()
+    postWebSession(createMockReq({ body: { authKey: '' } }), resEmptyWithKey as unknown as Response)
+    expect(resEmptyWithKey.statusCode).toBe(400)
 
     const resWrong = createMockRes()
     postWebSession(createMockReq({ body: { authKey: 'wrong-key' } }), resWrong as unknown as Response)
@@ -121,10 +125,29 @@ describe('webui routes', () => {
     expect(verifyWebSession(okBody.data.token)).toBe(true)
 
     mockState.authKey = ''
-    const resEmptyKey = createMockRes()
-    postWebSession(createMockReq({ body: { authKey: 'any-non-empty-key' } }), resEmptyKey as unknown as Response)
-    expect(resEmptyKey.statusCode).toBe(401)
-    expect(resEmptyKey.body).toMatchObject({ ok: false, code: 'KKK_LOGIN' })
+    const resOpenLogin = createMockRes()
+    postWebSession(createMockReq({ body: { authKey: '' } }), resOpenLogin as unknown as Response)
+    expect(resOpenLogin.statusCode).toBe(200)
+    const openBody = resOpenLogin.body as { ok: boolean; data: { token: string; expiresAt: number } }
+    expect(openBody.ok).toBe(true)
+    expect(openBody.data.token).toBe('open')
+    expect(verifyWebSession(openBody.data.token)).toBe(true)
+
+    mockState.buildConfigView.mockResolvedValue({ app: { priority: 100 }, meta: { authKeySet: false } })
+    const resOpenConfig = createMockRes()
+    await getWebConfig(createMockReq(), resOpenConfig as unknown as Response)
+    expect(resOpenConfig.statusCode).toBe(200)
+
+    // 后续配置了真实密钥后，旧的 open 令牌必须立刻失效
+    mockState.authKey = 'newly-configured-key'
+    expect(verifyWebSession(openBody.data.token)).toBe(false)
+    const resLockedConfig = createMockRes()
+    await getWebConfig(
+      createMockReq({ headers: { authorization: `Bearer ${openBody.data.token}` } }),
+      resLockedConfig as unknown as Response
+    )
+    expect(resLockedConfig.statusCode).toBe(401)
+    expect(resLockedConfig.body).toMatchObject({ ok: false, code: 'KKK_SESSION' })
   })
 
   it('会话守卫：缺令牌返回 401 KKK_SESSION，原始密钥不可当 Bearer，有效令牌放行', async () => {

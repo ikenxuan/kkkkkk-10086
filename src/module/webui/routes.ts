@@ -25,7 +25,7 @@ const extractBearerToken = (req: Request): string => {
 
 const withWebSession = (handler: WebRouteHandler): WebRouteHandler => async (req, res) => {
   const token = extractBearerToken(req)
-  if (!token || !verifyWebSession(token)) {
+  if (!verifyWebSession(token)) {
     res.status(401).json({ ok: false, code: 'KKK_SESSION', message: '会话已失效，请重新登录' })
     return
   }
@@ -84,15 +84,20 @@ const resolveBotName = (bot: Record<string, unknown>, botId: string): string =>
  * @param res Express 响应对象
  */
 export const postWebSession = (req: Request, res: Response): void => {
-  const authKey = isRecord(req.body) && typeof req.body.authKey === 'string' ? req.body.authKey.trim() : ''
-  if (!authKey) {
-    res.status(400).json({ ok: false, message: '参数错误：authKey 必须是非空字符串' })
+  const rawAuthKey = isRecord(req.body) ? req.body.authKey : undefined
+  if (rawAuthKey !== undefined && typeof rawAuthKey !== 'string') {
+    res.status(400).json({ ok: false, message: '参数错误：authKey 必须是字符串' })
     return
   }
 
+  const authKey = typeof rawAuthKey === 'string' ? rawAuthKey.trim() : ''
   if (!checkAPIServerAuthKey(authKey)) {
+    if (!authKey) {
+      res.status(400).json({ ok: false, message: '参数错误：authKey 必须是非空字符串' })
+      return
+    }
     kkkLogger.warn('[WebUI] POST /kkk/v1/session 登录失败：鉴权密钥校验未通过')
-    res.status(401).json({ ok: false, code: 'KKK_LOGIN', message: '鉴权密钥错误或未配置' })
+    res.status(401).json({ ok: false, code: 'KKK_LOGIN', message: '鉴权密钥错误' })
     return
   }
 

@@ -74,14 +74,13 @@ export const ensureAPIServerAuthKey = (): string => {
 /**
  * 逐请求读密钥，好让锅巴里改完立即生效。
  *
- * 读不到密钥时一律拒绝：密钥由 #kkk登录 生成或用户手填，两者都没有就是空，空密钥放行等于把接口敞开
+ * 未配置密钥时直接放行；配置了密钥时校验 Authorization Bearer 头。
  * @returns 可直接 `app.use` 的守卫
  */
 export const createApiAuthGuard = (): RequestHandler => (req, res, next) => {
   const expected = resolveAPIServerAuthKey()
   if (!expected) {
-    res.setHeader('WWW-Authenticate', 'Bearer')
-    sendUnauthorized(res, 'API 服务未配置鉴权密钥，已拒绝访问')
+    next()
     return
   }
 
@@ -122,13 +121,14 @@ export const rotateAPIServerAuthKey = (): boolean => {
 /**
  * 校验调用方提交的密钥是否与当前生效的 API 服务密钥一致。
  *
- * 当前无生效密钥时一律返回 false，与 `createApiAuthGuard` 保持同一安全口径。
+ * 当前无生效密钥时直接放行，与 `createApiAuthGuard` 保持同一口径。
  * @param provided 调用方提交的密钥
  * @returns 校验通过时为 true
  */
 export const checkAPIServerAuthKey = (provided: string): boolean => {
   const expected = resolveAPIServerAuthKey()
-  if (!expected || !provided) return false
+  if (!expected) return true
+  if (!provided) return false
   return isSameKey(provided, expected)
 }
 
@@ -136,25 +136,26 @@ export const checkAPIServerAuthKey = (provided: string): boolean => {
  * 基于当前生效密钥签发 7 天有效期的无状态 WebUI 会话令牌。
  *
  * @returns 含令牌与过期时间戳（毫秒）的对象
- * @throws 当前未配置有效 API 服务密钥时抛出错误
+ * @throws 无（未配置密钥时返回无密钥会话标识 `open`，后续一旦设置密钥即自动失效）
  */
 export const issueWebSession = (): { token: string; expiresAt: number } => {
   const key = resolveAPIServerAuthKey()
-  if (!key) throw new Error('API 服务未配置鉴权密钥，无法签发会话令牌')
   const expiresAt = Date.now() + WEB_SESSION_TTL_MS
+  if (!key) return { token: 'open', expiresAt }
   const sig = signWebSession(expiresAt, key)
   return { token: `${expiresAt}.${sig}`, expiresAt }
 }
 
 /**
- * 校验无状态 WebUI 会话令牌：格式、过期时间与基于当前密钥的 HMAC 签名须同时通过。
+ * 校验无状态 WebUI 会话令牌：未配置密钥时直接放行；已配置时校验格式、过期时间与 HMAC 签名。
  *
  * @param token 待校验的令牌字符串
  * @returns 有效时为 true
  */
 export const verifyWebSession = (token: string): boolean => {
   const key = resolveAPIServerAuthKey()
-  if (!key || !token) return false
+  if (!key) return true
+  if (!token) return false
 
   const dotIndex = token.indexOf('.')
   if (dotIndex <= 0 || dotIndex !== token.lastIndexOf('.')) return false

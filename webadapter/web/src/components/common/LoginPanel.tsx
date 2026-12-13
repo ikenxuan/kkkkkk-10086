@@ -27,10 +27,6 @@ const LoginPanel = ({ onLogin }: LoginPanelProps) => {
   const handleSubmit = useMemoizedFn(async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const value = formState.authKey.trim()
-    if (!value) {
-      setFormState({ error: '请输入 API 服务密钥' })
-      return
-    }
 
     try {
       setFormState({ loading: true, error: '' })
@@ -78,7 +74,7 @@ const LoginPanel = ({ onLogin }: LoginPanelProps) => {
                   {showKey ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
                 </Button>
               </div>
-              <Description>{formState.error || '可在锅巴「API 服务密钥」或 config/config/app.yaml 中查看。'}</Description>
+              <Description>{formState.error || '未配置密钥时可直接留空登录；已配置时可在锅巴「API 服务密钥」或 config/config/app.yaml 中查看。'}</Description>
             </TextField>
 
             <Button fullWidth isPending={formState.loading} type="submit">

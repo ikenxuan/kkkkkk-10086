@@ -165,17 +165,17 @@ const ConfigPanel = ({ device = 'desktop' }: ConfigPanelProps) => {
     if (!container) return
 
     const handleTabsWheel = (event: WheelEvent) => {
-      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+      const scrollTarget = container.querySelector<HTMLElement>('.tabs__list-container__scroller') ?? container
+      if (scrollTarget.scrollWidth <= scrollTarget.clientWidth) return
 
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
       if (!delta) return
 
       event.preventDefault()
       event.stopPropagation()
       event.stopImmediatePropagation()
 
-      if (container.scrollWidth <= container.clientWidth) return
-
-      container.scrollLeft += delta
+      scrollTarget.scrollLeft += delta
     }
 
     container.addEventListener('wheel', handleTabsWheel, { passive: false })
@@ -229,35 +229,54 @@ const ConfigPanel = ({ device = 'desktop' }: ConfigPanelProps) => {
   }
 
   const actionControls = (
-    <div className={classes.floatingActions}>
-      <div className={classes.actionControls}>
-        <Tooltip delay={0}>
-          <Tooltip.Trigger aria-label="重新读取配置">
-            <Button isIconOnly size={controlSize} variant="secondary" isDisabled={loading || saving} onPress={handleReset}>
-              <RotateCcw size={16} aria-hidden="true" />
-            </Button>
-          </Tooltip.Trigger>
-          <Tooltip.Content showArrow placement="bottom">
-            <Tooltip.Arrow />
-            重新读取
-          </Tooltip.Content>
-        </Tooltip>
-        <Tooltip delay={0}>
-          <Tooltip.Trigger aria-label="查看配置变更">
-            <Button isIconOnly size={controlSize} variant="secondary" isDisabled={!hasChanges} onPress={diffState.open}>
-              <GitCompare size={16} aria-hidden="true" />
-            </Button>
-          </Tooltip.Trigger>
-          <Tooltip.Content showArrow placement="bottom">
-            <Tooltip.Arrow />
-            查看变更
-          </Tooltip.Content>
-        </Tooltip>
-        <Button size={controlSize} isDisabled={!saveActionActive} isPending={saving} onPress={handleSave} variant="primary">
-          <Save size={16} aria-hidden="true" />
-          <span>保存</span>
-        </Button>
-      </div>
+    <div className={classes.actionControls}>
+      <Tooltip delay={0}>
+        <Tooltip.Trigger aria-label="重新读取配置">
+          <Button
+            isIconOnly
+            size={controlSize}
+            variant="ghost"
+            className="kkk-pressable rounded-lg"
+            isDisabled={loading || saving}
+            onPress={handleReset}
+          >
+            <RotateCcw size={15} aria-hidden="true" />
+          </Button>
+        </Tooltip.Trigger>
+        <Tooltip.Content showArrow placement="bottom">
+          <Tooltip.Arrow />
+          重新读取
+        </Tooltip.Content>
+      </Tooltip>
+      <Tooltip delay={0}>
+        <Tooltip.Trigger aria-label="查看配置变更">
+          <Button
+            isIconOnly
+            size={controlSize}
+            variant="ghost"
+            className="kkk-pressable rounded-lg"
+            isDisabled={!hasChanges}
+            onPress={diffState.open}
+          >
+            <GitCompare size={15} aria-hidden="true" />
+          </Button>
+        </Tooltip.Trigger>
+        <Tooltip.Content showArrow placement="bottom">
+          <Tooltip.Arrow />
+          查看变更
+        </Tooltip.Content>
+      </Tooltip>
+      <Button
+        size={controlSize}
+        className="kkk-pressable rounded-lg px-3.5 font-medium"
+        isDisabled={!saveActionActive}
+        isPending={saving}
+        onPress={handleSave}
+        variant="primary"
+      >
+        <Save size={15} aria-hidden="true" />
+        <span>保存</span>
+      </Button>
     </div>
   )
 
@@ -270,29 +289,33 @@ const ConfigPanel = ({ device = 'desktop' }: ConfigPanelProps) => {
         isOpen={diffState.isOpen}
         onOpenChange={diffState.setOpen}
       />
-      {/* <div className={classes.header}>
-        <div className={classes.headerCopy}>
-          <h2 className="text-2xl font-bold">配置管理</h2>
-          <Description>用户偏好设置</Description>
-        </div>
-      </div> */}
       <Form className={classes.form} onSubmit={handleFormSubmit}>
-        <Tabs className="w-full min-w-0 max-w-full" selectedKey={activeFile} onSelectionChange={handleTabChange}>
-          <Tabs.ListContainer className={classes.tabsListContainer} data-config-tabs-scroll="true" data-scrollbar="none">
-            <Tabs.List aria-label="配置文件选择" className={classes.tabsList}>
-              {configFiles.map((item, index) => (
-                <Tabs.Tab key={item.key} id={item.key}>
-                  {index > 0 ? <Tabs.Separator /> : null}
-                  <span className="whitespace-nowrap">{item.label}</span>
-                  <Tabs.Indicator />
-                </Tabs.Tab>
-              ))}
-            </Tabs.List>
-          </Tabs.ListContainer>
-        </Tabs>
+        <div className={classes.toolbar}>
+          <Tabs className={classes.tabsRoot} selectedKey={activeFile} onSelectionChange={handleTabChange}>
+            <Tabs.ListContainer className={classes.tabsListContainer} data-config-tabs-scroll="true" data-scrollbar="none">
+              <Tabs.List aria-label="配置文件选择" className={classes.tabsList}>
+                {configFiles.map((item) => (
+                  <Tabs.Tab key={item.key} id={item.key}>
+                    <span className="whitespace-nowrap">{item.label}</span>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                ))}
+              </Tabs.List>
+            </Tabs.ListContainer>
+          </Tabs>
+
+          <div className="flex items-center justify-end gap-3">
+            {hasChanges ? (
+              <div className={classes.toolbarMeta}>
+                <span className="inline-block size-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                <span className="truncate">有未保存修改</span>
+              </div>
+            ) : null}
+            {actionControls}
+          </div>
+        </div>
 
         <div className="relative min-w-0 max-w-full">
-          {actionControls}
           <ActiveConfigPage
             key={activeFile}
             activeFile={activeFile}

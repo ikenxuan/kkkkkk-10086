@@ -55,7 +55,7 @@ const MobileLayout = ({ activeMenu, onMenuChange }: MainLayoutProps) => {
   return (
     <Surface ref={rootRef} data-scrollbar="thin" className="flex min-h-screen flex-col">
       {/* 顶部栏 */}
-      <header className="sticky top-0 z-50 h-14 shrink-0 backdrop-blur-xs mask-[linear-gradient(to_bottom,black_40%,transparent_100%)]">
+      <header className="sticky top-0 z-50 h-14 shrink-0 border-b border-default-200/60 bg-background/88 backdrop-blur-md">
         <MobileTopBar onOpenDrawer={openDrawer} />
       </header>
 
@@ -63,7 +63,7 @@ const MobileLayout = ({ activeMenu, onMenuChange }: MainLayoutProps) => {
       <MobileDrawer open={drawerOpen} onClose={closeDrawer} activeMenu={activeMenu} onMenuChange={handleMenuChange} />
 
       {/* 主内容区 */}
-      <main className="scrollbar flex-1 overflow-y-auto p-4" id="main-content">
+      <main className="flex-1 overflow-x-clip px-3 pb-5 pt-0" id="main-content">
         <MobileContent activeMenu={activeMenu} />
       </main>
     </Surface>

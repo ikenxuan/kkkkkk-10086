@@ -29,7 +29,7 @@ export const detectDeviceByPageWidth = (pageWidth: number = getPageWidth()): Dev
  */
 export const hasMobileUserAgent = (): boolean => {
   const userAgent = navigator.userAgent.toLowerCase()
-  const mobileKeywords = ['android', 'webos', 'iphone', 'ipad', 'ipod', 'blackberry', 'windows phone', 'mobile']
+  const mobileKeywords = ['android', 'webos', 'iphone', 'ipad', 'ipod', 'blackberry', 'windows phone', 'harmonyos', 'openharmony', 'mobile']
 
   return mobileKeywords.some((keyword) => userAgent.includes(keyword))
 }

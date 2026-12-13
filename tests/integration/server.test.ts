@@ -1341,17 +1341,14 @@ describe('API 鉴权守卫', () => {
     })
   })
 
-  it('配置里没有密钥时拒绝访问，而不是放行', async () => {
-    // 空密钥放行是最坏的失效方式：用户清掉配置后端口就对全网敞开，而且没有任何征兆
+  it('配置里没有密钥时直接放行，无需 Authorization 头', async () => {
     const saved = configMock.app.APIServerAuthKey
     configMock.app.APIServerAuthKey = ''
     try {
       await withServer(async port => {
-        const response = await fetch(`http://127.0.0.1:${port}/api/bilibili/ping`, {
-          headers: { Authorization: 'Bearer anything' }
-        })
+        const response = await fetch(`http://127.0.0.1:${port}/api/bilibili/ping`)
 
-        expect(response.status).toBe(401)
+        expect(response.status).toBe(200)
       })
     } finally {
       configMock.app.APIServerAuthKey = saved
@@ -1473,13 +1470,13 @@ describe('API 鉴权守卫', () => {
       })
     })
 
-    it('T0 新实例无有效配置时两前缀均拒绝，且不生成、不写入、不取数', async () => {
+    it('T0 新实例无有效配置时两前缀均放行，且不生成、不写入密钥', async () => {
       await withAuthInstance(async ({ auth, app, generated, handler, routes }) => {
         expect(auth.resolveAPIServerAuthKey()).toBe('')
         await withServer(async port => {
-          await expectKeyAccess(port, 'unconfigured-test-key', 401)
-          expect(handler).not.toHaveBeenCalled()
-          for (const factory of Object.values(routes)) expect(factory).not.toHaveBeenCalled()
+          await expectKeyAccess(port, 'unconfigured-test-key', 200)
+          expect(handler).toHaveBeenCalledTimes(2)
+          expect(routes.createBilibiliRoutes).toHaveBeenCalledTimes(1)
           expect(generated).not.toHaveBeenCalled()
           expect(configMock.modify).not.toHaveBeenCalled()
           expect(configMock.app.APIServerAuthKey).toBe('')
@@ -1514,9 +1511,10 @@ describe('API 鉴权守卫', () => {
             expect(configMock.modify).toHaveBeenCalledTimes(1)
 
             configMock.app.APIServerAuthKey = cleared
-            await expectKeyAccess(port, oldKey, 401)
-            expect(handler).not.toHaveBeenCalled()
-            for (const factory of Object.values(routes)) expect(factory).not.toHaveBeenCalled()
+            expect(auth.resolveAPIServerAuthKey()).toBe('')
+            await expectKeyAccess(port, oldKey, 200)
+            expect(handler).toHaveBeenCalledTimes(2)
+            expect(routes.createBilibiliRoutes).toHaveBeenCalledTimes(1)
             expect(generated).toHaveBeenCalledTimes(1)
             expect(configMock.modify).toHaveBeenCalledTimes(1)
             expect(configMock.app.APIServerAuthKey).toBe(cleared)
@@ -1540,9 +1538,10 @@ describe('API 鉴权守卫', () => {
           expect(configMock.modify).toHaveBeenCalledWith('app', 'APIServerAuthKey', key)
 
           await withServer(async port => {
-            await expectKeyAccess(port, key, 401)
-            expect(handler).not.toHaveBeenCalled()
-            for (const factory of Object.values(routes)) expect(factory).not.toHaveBeenCalled()
+            expect(auth.resolveAPIServerAuthKey()).toBe('')
+            await expectKeyAccess(port, key, 200)
+            expect(handler).toHaveBeenCalledTimes(2)
+            expect(routes.createBilibiliRoutes).toHaveBeenCalledTimes(1)
             expect(generated).toHaveBeenCalledTimes(1)
             expect(configMock.modify).toHaveBeenCalledTimes(1)
             expect(configMock.app.APIServerAuthKey).toBe(cleared)
@@ -1635,14 +1634,16 @@ describe('API 鉴权守卫', () => {
         configMock.app.APIServerAuthKey = configured
         expect(auth.resolveAPIServerAuthKey()).toBe(configured)
         await withServer(async port => {
-          await expectKeyAccess(port, oldKey, 401)
-          expect(handler).not.toHaveBeenCalled()
-          for (const factory of Object.values(routes)) expect(factory).not.toHaveBeenCalled()
           if (configured) {
+            await expectKeyAccess(port, oldKey, 401)
+            expect(handler).not.toHaveBeenCalled()
+            for (const factory of Object.values(routes)) expect(factory).not.toHaveBeenCalled()
             await expectKeyAccess(port, configured, 200)
-            expect(handler).toHaveBeenCalledTimes(2)
-            expect(routes.createBilibiliRoutes).toHaveBeenCalledTimes(1)
+          } else {
+            await expectKeyAccess(port, oldKey, 200)
           }
+          expect(handler).toHaveBeenCalledTimes(2)
+          expect(routes.createBilibiliRoutes).toHaveBeenCalledTimes(1)
           expect(generated).not.toHaveBeenCalled()
           expect(configMock.modify).not.toHaveBeenCalled()
           expect(configMock.app.APIServerAuthKey).toBe(configured)

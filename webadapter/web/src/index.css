@@ -14,6 +14,128 @@
   }
 }
 
+/*
+ * 页头选项分段胶囊与交互按钮动效（仅过渡具体属性，使用强 ease-out 曲线）
+ */
+:root {
+  --kkk-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.kkk-pressable {
+  transition:
+    transform 150ms var(--kkk-ease-out),
+    background-color 150ms var(--kkk-ease-out),
+    color 150ms var(--kkk-ease-out),
+    opacity 150ms var(--kkk-ease-out);
+}
+
+.kkk-pressable:active:not([data-disabled='true']):not(:disabled) {
+  transform: scale(0.97);
+}
+
+.kkk-config-tabs .tabs__list-container {
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--border) 82%, transparent);
+  background: color-mix(in oklab, var(--default) 52%, var(--surface));
+  padding: 3px;
+  box-shadow: inset 0 1px 1px rgb(15 23 42 / 0.03);
+}
+
+html.dark .kkk-config-tabs .tabs__list-container {
+  border-color: color-mix(in oklab, var(--border) 90%, rgb(255 255 255 / 0.06));
+  background: color-mix(in oklab, var(--surface) 78%, rgb(0 0 0));
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.32);
+}
+
+.kkk-config-tabs .tabs__list {
+  padding: 0;
+  gap: 2px;
+}
+
+.kkk-config-tabs .tabs__tab {
+  height: 32px;
+  padding-inline: 13px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--muted);
+  transition:
+    transform 150ms var(--kkk-ease-out),
+    color 160ms var(--kkk-ease-out),
+    background-color 160ms var(--kkk-ease-out);
+}
+
+.kkk-config-tabs .tabs__tab:hover:not([data-selected='true']):not([aria-selected='true']) {
+  color: var(--foreground);
+  background-color: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.kkk-config-tabs .tabs__tab:active {
+  transform: scale(0.97);
+}
+
+.kkk-config-tabs .tabs__tab[data-selected='true'],
+.kkk-config-tabs .tabs__tab[aria-selected='true'] {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.kkk-config-tabs .tabs__indicator {
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 0.08),
+    0 0 0 1px rgb(15 23 42 / 0.05);
+  transition:
+    transform 200ms var(--kkk-ease-out),
+    width 200ms var(--kkk-ease-out),
+    height 200ms var(--kkk-ease-out);
+}
+
+html.dark .kkk-config-tabs .tabs__indicator {
+  background: color-mix(in oklab, var(--default) 84%, rgb(255 255 255));
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 0.45),
+    inset 0 1px 0 rgb(255 255 255 / 0.09);
+}
+
+.kkk-config-tabs .tabs__list-container__scroll-prev,
+.kkk-config-tabs .tabs__list-container__scroll-next {
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.1);
+  backdrop-filter: blur(6px);
+  transition:
+    transform 150ms var(--kkk-ease-out),
+    background-color 150ms var(--kkk-ease-out);
+}
+
+html.dark .kkk-config-tabs .tabs__list-container__scroll-prev,
+html.dark .kkk-config-tabs .tabs__list-container__scroll-next {
+  background: color-mix(in oklab, var(--default) 92%, rgb(0 0 0));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.45);
+}
+
+.kkk-config-tabs .tabs__list-container__scroll-prev:active,
+.kkk-config-tabs .tabs__list-container__scroll-next:active {
+  transform: scale(0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kkk-pressable,
+  .kkk-config-tabs .tabs__tab,
+  .kkk-config-tabs .tabs__indicator {
+    transition-duration: 0ms;
+  }
+}
+
 @media (max-width: 767px) {
   .drawer__dialog[data-placement='bottom'] {
     height: var(--visual-viewport-height, 100dvh);

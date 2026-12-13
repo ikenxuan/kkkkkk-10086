@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { CLI_TASKS } from '../../scripts/cli.ts'
 
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const webadapterDir = join(repositoryRoot, 'webadapter')
@@ -34,25 +35,26 @@ test('gitignore 忽略构建产物 webadapter/kkk.html 但跟踪入口 webadapte
   assert.equal(isIgnoredByGit('webadapter/index.js'), false, 'webadapter/index.js 必须被 git 跟踪')
 })
 
-test('第五、六套 tsconfig 与 WebUI 构建脚本契约完整', () => {
-  const webTsconfigPath = join(repositoryRoot, 'tsconfig.web.json')
-  const webNodeTsconfigPath = join(repositoryRoot, 'tsconfig.web.node.json')
-  assert.equal(existsSync(webTsconfigPath), true, 'tsconfig.web.json 必须存在')
-  assert.equal(existsSync(webNodeTsconfigPath), true, 'tsconfig.web.node.json 必须存在')
+test('WebUI tsconfig 与构建脚本契约完整', () => {
+  const webTsconfigPath = join(webadapterDir, 'web', 'tsconfig.json')
+  assert.equal(existsSync(webTsconfigPath), true, 'webadapter/web/tsconfig.json 必须存在')
 
   const webTsconfig = JSON.parse(readFileSync(webTsconfigPath, 'utf8'))
-  const webNodeTsconfig = JSON.parse(readFileSync(webNodeTsconfigPath, 'utf8'))
   assert.equal(webTsconfig.compilerOptions?.noEmit, true)
   assert.equal(webTsconfig.compilerOptions?.strict, true)
-  assert.equal(webNodeTsconfig.compilerOptions?.noEmit, true)
-  assert.equal(webNodeTsconfig.compilerOptions?.strict, true)
 
-  assert.equal(packageJson.scripts?.['web:dev'], 'pnpm exec vite --config webadapter/web/vite.config.ts')
-  assert.equal(packageJson.scripts?.['web:build'], 'pnpm exec vite build --config webadapter/web/vite.config.ts')
-  assert.equal(
-    packageJson.scripts?.['typecheck:web'],
-    'node ./node_modules/typescript7/bin/tsc -p tsconfig.web.json --noEmit && node ./node_modules/typescript7/bin/tsc -p tsconfig.web.node.json --noEmit'
-  )
+  assert.equal(packageJson.scripts?.['web:dev'], 'node scripts/cli.ts web:dev')
+  assert.equal(packageJson.scripts?.['web:build'], 'node scripts/cli.ts web:build')
+  assert.equal(packageJson.scripts?.['typecheck:web'], 'node scripts/cli.ts typecheck:web')
+  assert.deepStrictEqual(CLI_TASKS['web:dev'], [
+    { kind: 'bin', pkg: 'vite', args: ['--config', 'webadapter/web/vite.config.ts'] }
+  ])
+  assert.deepStrictEqual(CLI_TASKS['web:build'], [
+    { kind: 'bin', pkg: 'vite', args: ['build', '--config', 'webadapter/web/vite.config.ts'] }
+  ])
+  assert.deepStrictEqual(CLI_TASKS['typecheck:web'], [
+    { kind: 'bin', pkg: 'typescript7', bin: 'tsc', args: ['-p', 'webadapter/web/tsconfig.json', '--noEmit'] }
+  ])
 })
 
 test('WebUI 发布接线与构建防清空契约', () => {

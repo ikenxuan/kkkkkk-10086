@@ -5,6 +5,7 @@ import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 
 
 import { authChangedEventName, hasAuthToken } from './auth/token'
 import LoginPanel from './components/common/LoginPanel'
+import { loginWithAuthKey } from './host/request'
 import { useTheme } from './hooks/useTheme'
 import type { MainLayoutProps, MainMenuKey } from './types/navigation'
 import { detectDevice, type DeviceLayout } from './utils/device'
@@ -21,6 +22,7 @@ const MobileApp = () => import('./layouts/MobileLayout')
 
 type RootState = {
   authenticated: boolean
+  checkingAuth: boolean
   device: DeviceLayout
   LayoutComponent: ComponentType<MainLayoutProps> | null
 }
@@ -71,12 +73,31 @@ const MainAppRoutes = ({ LayoutComponent }: { LayoutComponent: ComponentType<Mai
 const AuthenticatedApp = () => {
   useTheme()
 
+  const initialAuthenticated = hasAuthToken()
   const [state, setState] = useSetState<RootState>({
-    authenticated: hasAuthToken(),
+    authenticated: initialAuthenticated,
+    checkingAuth: !initialAuthenticated,
     device: detectDevice(),
     LayoutComponent: null as ComponentType<MainLayoutProps> | null
   })
-  const { authenticated, device, LayoutComponent } = state
+  const { authenticated, checkingAuth, device, LayoutComponent } = state
+
+  useEffect(() => {
+    if (!checkingAuth) return
+    let cancelled = false
+
+    loginWithAuthKey('')
+      .then(() => {
+        if (!cancelled) setState({ authenticated: true, checkingAuth: false })
+      })
+      .catch(() => {
+        if (!cancelled) setState({ authenticated: false, checkingAuth: false })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [checkingAuth, setState])
 
   useEffect(() => {
     /**
@@ -169,6 +190,15 @@ const AuthenticatedApp = () => {
   const handleLogin = useMemoizedFn(() => {
     setState({ authenticated: true })
   })
+
+  if (checkingAuth) {
+    return (
+      <Surface className="flex min-h-screen items-center justify-center gap-4">
+        <Spinner size="sm" aria-label="正在检查登录状态" />
+        <Description>正在连接</Description>
+      </Surface>
+    )
+  }
 
   if (!authenticated) {
     return (

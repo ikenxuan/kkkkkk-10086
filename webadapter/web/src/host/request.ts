@@ -139,11 +139,8 @@ export const hostRequest = async <T>(
  * @param authKey 用户输入的 API 服务密钥
  * @returns 登录成功的会话令牌与过期时间戳
  */
-export const loginWithAuthKey = async (authKey: string): Promise<SessionTokenData> => {
+export const loginWithAuthKey = async (authKey = ''): Promise<SessionTokenData> => {
   const trimmed = authKey.trim()
-  if (!trimmed) {
-    throw buildError('请输入 API 服务密钥')
-  }
 
   const data = await hostRequest<SessionTokenData>(
     'POST',
