@@ -5,7 +5,7 @@
 > 原作者主开发重心已迁至 [Karin](https://github.com/KarinJS/Karin) 版本（[ikenxuan/karin-plugin-kkk](https://github.com/ikenxuan/karin-plugin-kkk)）。
 > 云崽版（本仓库）现由社区开发者维护，并已完成 TypeScript 重写；遇到问题请及时提 Issue。
 
-🦄 _**kkk插件（yunzai） 是面向 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) 与 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 的多平台解析插件，支持抖音、B站、快手、小红书的内容解析与推送。更多信息请移步[文档](https://ikenxuan.github.io/kkkkkk-10086)**_<img src="https://media.giphy.com/media/mGcNjsfWAjY5AEZNw6/giphy.gif" width="50">
+🦄 _**kkk插件（yunzai） 是面向 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai)、[TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 与 [JiuLi](https://github.com/HL-z7/JiuLi) 的多平台解析插件，支持抖音、B站、快手、小红书的内容解析与推送。更多信息请移步[文档](https://ikenxuan.github.io/kkkkkk-10086)**_<img src="https://media.giphy.com/media/mGcNjsfWAjY5AEZNw6/giphy.gif" width="50">
 
 ![Nodejs](https://img.shields.io/badge/-Node.js-3C873A?style=flat&logo=Node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/-TypeScript-3178C6?style=flat&logo=typescript&logoColor=ffffff)
@@ -20,7 +20,7 @@
 
 ## 安装插件 📦
 
-请先准备 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai) 或 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai)。插件要求 Node.js 24 及以上版本，推荐使用 pnpm 9.15.9。
+请先准备 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai)、[TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 或 [JiuLi](https://github.com/HL-z7/JiuLi)。插件要求 Node.js 24 及以上版本，推荐使用 pnpm 9.15.9。
 
 普通用户应安装已经编译完成的 `master` 或 `preview` 分支，不需要在本地执行构建。请在 **Yunzai 根目录**任选一个版本安装。
 
