@@ -134,7 +134,7 @@ describe.skipIf(!hasHostLoader)('real host loader supported-link cooldown dispat
   })
 })
 
-describe('real host loader episode-selection button cooldown', () => {
+describe.skipIf(!hasHostLoader)('real host loader episode-selection button cooldown', () => {
   const SCOPE = 'integration-bot:group:integration-group'
   const config = { singleCD: 60_000, groupCD: 60_000 }
 
