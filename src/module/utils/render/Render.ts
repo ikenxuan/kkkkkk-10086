@@ -4,7 +4,7 @@ import { getBuildMetadata } from '@/module/tooling/build-metadata'
 import { sliceTallImage } from './image-slicer'
 import { getInstallState, getReleaseChannel } from '@/module/tooling/release-channel'
 import { getCacheManager, resolveProductionCacheOptions } from '@/module/utils/cache/runtime'
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import { resolveRenderTheme } from './cover-theme'
 import { renderReactTemplate, resolveReactTemplateRoute } from '@/module/utils/react-template/index'
 import type { ReactTemplateRoute, TemplateParams } from '@/module/utils/react-template/types'
@@ -12,7 +12,7 @@ import Version from '@/module/utils/diagnostics/Version'
 import { readImageBytes, type ImageMessage } from './image-payload'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { readImageSize } from '@/module/utils/media/sharp-loader'
+import { readImageSize } from '@/module/utils/media/image-header'
 import { getUpdateState } from '@/module/utils/diagnostics/update-check'
 // 只为副作用：import 即给 richtext 注册 Unicode emoji 图源解析器，见 ./emojiAssets
 import './emoji-assets'
@@ -41,7 +41,7 @@ const getMultiPageHeight = (): number => {
  * rgba(255,255,255,255)，也就是成图四角的白三角。而它的分片路径还会从截元素改成截视口，
  * 把卡片没盖住的区域一起拍进去。
  *
- * 所以分片改成自己做：拿单张 png，再按 `multiPageHeight` 用 sharp 纵向切，
+ * 所以分片改成自己做：拿单张 png，再按 `multiPageHeight` 用 zlib 纵向切，
  * alpha 全程留得住，圆角在首片和末片上照常成立。
  * `multiPageRender: false` 的语义不变 —— 那是「不要分片」，此时整张发出去。
  */
@@ -57,26 +57,23 @@ const captureImages = async (
 }
 
 /**
- * 尺寸先读 PNG 头，非 PNG 或头校验不过才回落 sharp：每次渲染都走这里，PNG 成图读 33 字节头就不用加载 sharp；
- * 换了编码也不会静默读成 unknown，因为非 PNG 交给 sharp 去认。
+ * 只读图片头记录成图的格式、大小与尺寸，不解像素。
  *
- * 一条日志不值一次渲染失败：读不到字节或 sharp 不可用时跳过那一片，sharp 抛错则整条日志不打。
+ * 一条日志不值一次渲染失败：读不到字节时跳过那一片，认不出头时格式与尺寸记为 unknown，异常时整条日志不打。
  *
  * @param images 成图消息段；`false`（截图失败）时什么都不打
  */
-const logImageStats = async (images: ImageMessage[] | false): Promise<void> => {
+const logImageStats = (images: ImageMessage[] | false): void => {
   if (!images) return
   try {
     const lines: string[] = []
     for (const [index, image] of images.entries()) {
       const bytes = readImageBytes(image)
       if (!bytes) continue
-      const size = await readImageSize(bytes)
-      if (!size) continue
-      const { format, width, height } = size
+      const size = readImageSize(bytes)
       const sizeMb = (bytes.length / (1024 * 1024)).toFixed(3)
-      const dimensions = width && height ? `${width}x${height}` : 'unknown'
-      lines.push(`  [${index + 1}] 类型: ${format ?? 'unknown'}, 大小: ${sizeMb}MB, 尺寸: ${dimensions}`)
+      const dimensions = size ? `${size.width}x${size.height}` : 'unknown'
+      lines.push(`  [${index + 1}] 类型: ${size?.format ?? 'unknown'}, 大小: ${sizeMb}MB, 尺寸: ${dimensions}`)
     }
     if (!lines.length) return
     kkkLogger.debug(`[Render] 图片处理完成，准备入队发送:\n共 ${images.length} 张图片:\n${lines.join('\n')}`)
@@ -146,7 +143,7 @@ export const Render = async <R extends ReactTemplateRoute> (
     saveId: `${saveStem}-${randomUUID()}`,
     imgType: 'png',
     omitBackground: true,
-    // 一定要是 false：宿主见到它为真就把 imgType 覆盖成 jpeg，alpha 就没了；分片由 captureImages 自己用 sharp 做，宿主的 multiPageHeight 因此也不需要
+    // 一定要是 false：宿主见到它为真就把 imgType 覆盖成 jpeg，alpha 就没了；分片由 captureImages 自己用 zlib 做，宿主的 multiPageHeight 因此也不需要
     multiPage: false,
     pageGotoParams: {
       waitUntil: 'load',
@@ -168,7 +165,7 @@ export const Render = async <R extends ReactTemplateRoute> (
     })
   }
 
-  await logImageStats(images)
+  logImageStats(images)
 
   // 成图原样返回：`captureImages` 拿到的就是带 alpha 的 png，圆角外那圈透明像素到这里为止没有任何再编码的环节。以后要在这条线上加后处理，先确认它保得住 alpha，否则四角会变成白三角（`image-slicer.ts` 开头记了宿主分片是怎么把它弄没的）
   return images

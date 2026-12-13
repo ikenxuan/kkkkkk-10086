@@ -10,8 +10,8 @@ interface JsonFiles {
   '.release-please-config.json': typeof import('../../.release-please-config.json')
   '.release-please-manifest.json': typeof import('../../.release-please-manifest.json')
   'tsconfig.json': typeof import('../../tsconfig.json')
-  'tsconfig.test.json': typeof import('../../tsconfig.test.json')
-  'tsconfig.template.json': typeof import('../../tsconfig.template.json')
+  'tests/tsconfig.json': typeof import('../tsconfig.json')
+  'contracts/tsconfig.json': typeof import('../../contracts/tsconfig.json')
 }
 
 interface WorkflowStep {
@@ -75,6 +75,18 @@ const assertNoPublishVersion = (step: WorkflowStep, label: string) => assert.equ
   Object.hasOwn(step.env ?? {}, 'KKK_PUBLISH_VERSION'), false, `${label}: 正式版构建不许传 KKK_PUBLISH_VERSION`
 )
 
+/** 提取发布步骤的目标分支：支持 actions-gh-pages 的 with.publish_branch 与原生 git push origin <branch>。 */
+const publishBranchOf = (step: WorkflowStep | undefined): string | undefined => {
+  if (step?.with?.publish_branch) return step.with.publish_branch
+  return step?.run?.match(/\bgit push origin (\S+)/)?.[1]
+}
+
+/** 提取发布步骤的待推产物目录：支持 actions-gh-pages 的 with.publish_dir 与原生脚本传入的 $(pwd)/<dir>。 */
+const publishDirOf = (step: WorkflowStep | undefined): string | undefined => {
+  if (step?.with?.publish_dir) return step.with.publish_dir
+  return step?.run?.match(/\$\(pwd\)\/([^\s"']+)/)?.[1]
+}
+
 test('B9 CI checkout 读取完整历史', () => {
   const checkout = findStep(readWorkflow(ciPath), 'check', step => step.uses === 'actions/checkout@v7')
   assert.equal(checkout.with?.['fetch-depth'], 0, 'CI checkout 必须设置数值 fetch-depth: 0')
@@ -130,12 +142,12 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
     release.jobs['release-please'].steps[0].uses,
     'googleapis/release-please-action@v4'
   )
-  // 构建产物推到 master：远端只有 dev / docs / master / preview 四条线，没有 release 分支
-  // （核对方式：`git ls-remote --heads origin`）。dev 走 preview，master 是稳定线。
-  assert.equal(
-    release.jobs['release-please'].steps.at(-1)?.with?.publish_branch,
-    'master'
-  )
+  // 构建产物推到 master：远端只有 dev / docs / master / preview 四条线，dev 走 preview、master 是稳定线。
+  const releasePublish = release.jobs['release-please'].steps.at(-1)
+  assert.equal(publishBranchOf(releasePublish), 'master')
+  // master 推送前必须清空 .git/.github 之外的过期产物，防止旧版删除的文件永久残留在 master
+  assert.doesNotMatch(releasePublish?.uses ?? '', /^peaceiris\/actions-gh-pages/, 'master 推送不能复用 keep_files: true 的 actions-gh-pages，会累积历史残留文件')
+  assert.match(releasePublish?.run ?? '', /entry === '\.git' \|\| entry === '\.github'/, 'master 推送前必须只保留 .git 与 .github 并清掉其余过期产物')
 
   assert.equal(stale.jobs.stale.steps[0].uses, 'actions/stale@v10')
   assert.equal(stale.permissions.issues, 'write')
@@ -144,28 +156,34 @@ test('dev publishes preview builds and owns the v4 release-please line', () => {
 
 test('master 的产物提交信息自带上下文，不是 dev 那条 squash 信息', () => {
   const release = readWorkflow(releasePath)
-  const message = release.jobs['release-please'].steps.at(-1)?.with?.full_commit_message
-  assert.ok(message)
+  const publish = release.jobs['release-please'].steps.at(-1)
+  assert.ok(publish?.run)
+  assert.ok(publish.env)
+  assert.doesNotMatch(publish.run, /\$\{\{/, 'master 推送步骤的 run 里不许直接内插表达式，应经 env 传入')
+  const envSummary = JSON.stringify(publish.env)
 
   // 这一步只在 release_created 时执行，那一刻 dev 的 head 必然是 release-please
   // 的「chore(dev): release X.Y.Z (#N)」。直接搬它等于让 master 上每条产物提交都
   // 只写「版本号 PR 被合并了」—— 而 master 上除了产物什么都没有，提交信息是唯一线索。
   assert.doesNotMatch(
-    message,
+    envSummary,
     /github\.event\.head_commit\.message/,
     'master 的产物提交信息不能直接搬 dev 的 head_commit.message'
   )
 
   // tag / 版本 / 源提交三者都得在：翻 master 历史时要能一眼对上是哪个 tag、
   // 由哪个 dev 提交构建出来的。
-  assert.match(message, /steps\.release\.outputs\.tag_name/)
-  assert.match(message, /steps\.release\.outputs\.version/)
-  assert.match(message, /github\.sha/)
+  assert.match(envSummary, /steps\.release\.outputs\.tag_name/)
+  assert.match(envSummary, /steps\.release\.outputs\.version/)
+  assert.match(envSummary, /github\.sha/)
+  assert.match(publish.run, /RELEASE_TAG/)
+  assert.match(publish.run, /RELEASE_VERSION/)
+  assert.match(publish.run, /SOURCE_SHA/)
 
   // 不许把 changelog 正文塞进提交信息：那是由提交信息/PR 标题拼出来的自由文本，
   // 几十行且内容不可控，而它已经随产物里的 CHANGELOG.md 和 Release 页发出去了。
   assert.doesNotMatch(
-    message,
+    envSummary,
     /steps\.release\.outputs\.body/,
     '不要把 changelog 正文塞进提交信息'
   )
@@ -221,7 +239,7 @@ test('published artifacts are stamped with the branch they ship to, not the bran
   for (const [path, jobName] of [[previewPath, 'build-and-push'], [releasePath, 'release-please']]) {
     const workflow = readWorkflow(path)
     const job = workflow.jobs[jobName]
-    const publishBranch = job.steps.at(-1)?.with?.publish_branch
+    const publishBranch = publishBranchOf(job.steps.at(-1))
     assert.ok(publishBranch)
     const buildStep = findStep(workflow, jobName, step => (step.run ?? '').includes('pnpm verify'))
 
@@ -244,8 +262,9 @@ test('发布 workflow 删完 devDependencies 后、推送前，对要发的那�
   ] satisfies [string, Workflow['jobs'][string]][]) {
     const steps = job.steps
     const publish = steps.at(-1)
-    assert.ok(publish?.with)
-    const publishDir = publish.with.publish_dir
+    assert.ok(publish)
+    const publishDir = publishDirOf(publish)
+    assert.ok(publishDir, `${label}: 找不到待推送产物目录`)
     const pruneIndex = steps.findIndex(step => step.run === 'pnpm pkg delete devDependencies')
     assert.ok(pruneIndex > 0, `${label}: 找不到删 devDependencies 的步骤`)
     assert.equal(steps[pruneIndex]['working-directory'], publishDir, `${label}: 删 devDependencies 的必须是要推送的那个目录`)
@@ -320,7 +339,7 @@ test('待发版时 release-gate 先跑 verify、依赖 pin 硬检查与 files �
   assert.ok(install >= 0 && verify > install, 'gate 里要先装依赖再跑 pnpm verify')
   // lib 由 verify 构建出来，files 清单里有它，所以存在性检查只能排在 verify 之后
   assert.ok(files > verify, 'files 清单存在性检查必须排在 pnpm verify 之后')
-  const publishBranch = releaseJob.steps.at(-1)?.with?.publish_branch
+  const publishBranch = publishBranchOf(releaseJob.steps.at(-1))
   assert.ok(publishBranch)
   assert.equal(checks[verify].env?.KKK_PUBLISH_BRANCH, publishBranch, 'gate 构建的必须是发布 job 要推的同一份产物')
   assertNoPublishVersion(checks[verify], 'release-gate')
@@ -340,8 +359,9 @@ test('release job 只在正式版时构建并推 master，beta 只留 release-pl
     assert.equal(expr(step.if), stableOnly, `${step.name}: 只许在正式版发布时执行`)
   }
   const publish = steps.at(-1)
-  assert.ok(publish?.with)
-  assert.equal(publish.with.tag_name, undefined, 'tag 归 release-please 管，推 master 时不许再打')
+  assert.ok(publish)
+  assert.equal(publish.with?.tag_name, undefined, 'tag 归 release-please 管，推 master 时不许再打')
+  assert.doesNotMatch(publish.run ?? '', /\bgit tag\b/, 'tag 归 release-please 管，推 master 时不许再打')
 })
 
 test('preview 由 CI 现算 -rc.N，只盖在推送产物上，并随推送打同名 tag', () => {
@@ -686,7 +706,8 @@ test('release configuration and package file contract are present', () => {
   })
   assert.equal(tsconfig.compilerOptions.moduleDetection, 'force')
   assert.equal(tsconfig['tsc-alias'].resolveFullPaths, true)
-  assert.match(packageJson.scripts.build, /tsc-alias/)
+  assert.equal(packageJson.scripts.build, 'node scripts/cli.ts build')
+  assert.match(readFileSync('scripts/cli.ts', 'utf8'), /'tsc-alias'/)
   assert.ok(packageJson.devDependencies['tsc-alias'])
 
   // vitest.config.ts 明确把 tests/contracts/**/*.test.mjs、*.node.test.ts 与 *.node.test.mts 排除掉交给 node --test，
@@ -701,15 +722,12 @@ test('@kkk/richtext resolves to the react-free core on the src side and to the k
   // 本仓库不能开自己的 workspace root（宿主 Yunzai 工作区里的单包插件，bare `pnpm install`
   // 会动到正在运行的 bot 的 node_modules），于是改成：核心留在 rootDir(./src) 内，同一个
   // 说明符按 tsconfig / bundler 分别解析。两边的 import 写法因此和上游完全一致。
-  const corePath = './src/richtext/index.ts'
-  const barrelPath = './ktr/richtext/index.ts'
-
   // 编译期：src 侧（会 emit，受 rootDir 约束）指核心，模板侧指 barrel。
-  assert.equal(readJson('tsconfig.json').compilerOptions.paths['@kkk/richtext'][0], corePath)
-  assert.equal(readJson('tsconfig.template.json').compilerOptions.paths['@kkk/richtext'][0], barrelPath)
-  // tsconfig.test.json 只 include src/ 和 tests/，必须和 vitest 的运行期解析一致，
+  assert.equal(readJson('tsconfig.json').compilerOptions.paths['@kkk/richtext'][0], './src/richtext/index.ts')
+  assert.equal(readJson('contracts/tsconfig.json').compilerOptions.paths['@kkk/richtext'][0], '../ktr/richtext/index.ts')
+  // tests/tsconfig.json 覆盖 src/ 和 tests/，必须和 vitest 的运行期解析一致，
   // 否则测试里 import React 渲染器会「类型通过、运行期报错」。
-  assert.equal(readJson('tsconfig.test.json').compilerOptions.paths['@kkk/richtext'][0], corePath)
+  assert.equal(readJson('tests/tsconfig.json').compilerOptions.paths['@kkk/richtext'][0], '../src/richtext/index.ts')
 
   // 运行期：vitest 解析到核心，ktr 的 vite 构建解析到 barrel。
   assert.match(

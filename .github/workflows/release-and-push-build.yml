@@ -182,57 +182,53 @@ jobs:
         if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
         run: node scripts/check-dependency-pins.ts temp_lib_content/package.json
 
-      # keep_files: true 是必需的，不是偷懒。
-      #
-      # master 是默认分支，`.github/workflows/issue_*.yml` 和 `.github/ISSUE_TEMPLATE/`
-      # 都得留在它上面：issues / schedule 事件的工作流和 issue 表单都是从**默认分支的副本**
-      # 读取的，删掉就等于关掉那几个 issue 机器人和两个 issue 模板。
-      #
-      # 而默认的 keep_files: false 是全量替换分支内容，推送里就会包含对
-      # .github/workflows 的删除 —— GITHUB_TOKEN 没有 workflows 权限，增删改 workflow
-      # 文件一律被拒（refusing to allow a GitHub App to create or update workflow file）。
-      # 而 release-please 是先打 tag 发 Release 再走到这一步，被拒就会留下一个
-      # 没有可安装分支的 Release。
-      #
-      # 所以：不删任何东西 -> 推送不含 workflow 文件 -> GITHUB_TOKEN 就够，不需要 PAT。
-      # 代价是以后从 files 里去掉的文件会残留在 master 上，需要时手动清一次。
+      # 不用 peaceiris/actions-gh-pages 的 keep_files: false（会删掉 master 上的 .github/workflows/*，
+      # 而 GITHUB_TOKEN 没有 workflows 权限会被拒），也不用 keep_files: true（历史旧文件会越积越多）。
+      # 直接签出 origin/master 到临时目录，清空 .git 与 .github 之外的全部文件，再拷入 temp_lib_content 提交推送：
+      # 既保住默认分支的 issue 工作流与模板，又在每次正式发布时清干净所有过期产物。
       - name: 📤 推送到 master 分支
         if: ${{ steps.release.outputs.release_created && !contains(steps.release.outputs.version, '-') }}
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_branch: master
-          publish_dir: temp_lib_content
-          force_orphan: false
-          keep_files: true
-          # 必须显式清空。这个 action 的 exclude_assets 默认值是 '.github'，
-          # 它在把产物拷进目标分支之后单独 rm 掉目标分支里的 .github，
-          # 和 keep_files 是两条独立逻辑 —— v2.37.0 那次发布日志里
-          # `[INFO] Keep existing files` 正常打出来了，master 上的 6 个
-          # issue 工作流与 issue 模板照样被这条默认规则删掉（已在 24568d0 恢复）。
-          exclude_assets: ''
-          # 提交信息不再直接搬 dev 那条 squash 信息。
-          #
-          # 原来是 `github.event.head_commit.message`，而这一步只在 release_created
-          # 时执行 —— 那一刻 dev 的 head 永远是 release-please 那条「chore(dev):
-          # release X.Y.Z (#N)」。它描述的是「版本号 PR 被合并」，不是「这条提交里
-          # 装的是什么」。于是在 master 上翻历史时，看不出这是构建产物、对应哪个 tag、
-          # 由哪个源提交构建出来 —— 而 master 上除了产物什么都没有，提交信息是唯一线索。
-          #
-          # 用 YAML 块标量直接写多行，不走 $GITHUB_ENV 的 heredoc：后者一旦正文里
-          # 出现和分隔符同名的一行就能越界写环境变量。这里每个字段都来自
-          # release-please 的输出或 github 上下文，没有一处是能被提交信息 / PR 标题
-          # 影响的自由文本，所以块标量是安全的。
-          #
-          # 刻意不塞 changelog 正文（steps.release.outputs.body）：那是由提交信息
-          # 拼出来的自由文本，长度几十行且内容不可控；它已经随产物里的 CHANGELOG.md
-          # 和 GitHub Release 页一起发出去了，没必要在提交信息里再抄一份。
-          full_commit_message: |
-            chore(release): ${{ steps.release.outputs.tag_name }} 构建产物
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_URL: ${{ steps.release.outputs.html_url }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
 
-            版本: ${{ steps.release.outputs.version }}
-            源提交: ${{ github.sha }}
-            通道: Stable（构建时 KKK_PUBLISH_BRANCH=master）
-            Release: ${{ steps.release.outputs.html_url }}
-          user_name: github-actions[bot]
-          user_email: github-actions[bot]@users.noreply.github.com
+          git clone --depth 1 --branch master "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$STAGE_DIR"
+
+          node - "$STAGE_DIR" "$(pwd)/temp_lib_content" <<'NODE'
+          const { cpSync, readdirSync, rmSync } = require('node:fs')
+          const { join } = require('node:path')
+          const [stageDir, publishDir] = process.argv.slice(2)
+
+          for (const entry of readdirSync(stageDir)) {
+            if (entry === '.git' || entry === '.github') continue
+            rmSync(join(stageDir, entry), { recursive: true, force: true })
+          }
+          for (const entry of readdirSync(publishDir)) {
+            cpSync(join(publishDir, entry), join(stageDir, entry), { recursive: true })
+          }
+          NODE
+
+          cd "$STAGE_DIR"
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if git diff --cached --quiet; then
+            echo 'master 分支内容无变化，跳过推送'
+            exit 0
+          fi
+
+          # 不塞 changelog 正文（自由文本不可控）；仅写入来自 release-please 输出与 github 上下文的固定字段。
+          git commit -m "chore(release): ${RELEASE_TAG} 构建产物" \
+            -m "版本: ${RELEASE_VERSION}" \
+            -m "源提交: ${SOURCE_SHA}" \
+            -m "通道: Stable（构建时 KKK_PUBLISH_BRANCH=master）" \
+            -m "Release: ${RELEASE_URL}"
+          git push origin master

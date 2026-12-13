@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { CLI_TASKS } from '../../scripts/cli'
 
 interface PackageJson {
   scripts?: Record<string, string>
@@ -44,15 +45,27 @@ afterEach(() => {
 
 describe('template tooling CLI contract', () => {
   it('通过 tsx 运行四个 TypeScript 脚本入口', () => {
-    expect(packageJson.scripts?.['template:clean']).toBe(
-      'pnpm exec tsx scripts/react-template/build-cleaner-cli.ts'
-    )
-    expect(packageJson.scripts?.['template:build']).toBe('pnpm exec tsx scripts/template-build.ts')
-    expect(packageJson.scripts?.['audit:runtime-deps']).toBe('pnpm exec tsx scripts/audit-runtime-deps.ts')
-    expect(packageJson.scripts?.['gen:emoji']).toBe('pnpm exec tsx scripts/gen-emoji-assets.ts')
+    expect(packageJson.scripts?.['template:clean']).toBe('node scripts/cli.ts template:clean')
+    expect(packageJson.scripts?.['template:build']).toBe('node scripts/cli.ts template:build')
+    expect(packageJson.scripts?.['audit:runtime-deps']).toBe('node scripts/cli.ts audit:runtime-deps')
+    expect(packageJson.scripts?.['gen:emoji']).toBe('node scripts/cli.ts gen:emoji')
+    expect(CLI_TASKS['template:clean']).toEqual([
+      { kind: 'bin', pkg: 'tsx', args: ['scripts/react-template/build-cleaner-cli.ts'] }
+    ])
+    expect(CLI_TASKS['template:build']).toEqual([
+      { kind: 'bin', pkg: 'tsx', args: ['scripts/template-build.ts'] }
+    ])
+    expect(CLI_TASKS['audit:runtime-deps']).toEqual([
+      { kind: 'bin', pkg: 'tsx', args: ['scripts/audit-runtime-deps.ts'] }
+    ])
+    expect(CLI_TASKS['gen:emoji']).toEqual([
+      { kind: 'bin', pkg: 'tsx', args: ['scripts/gen-emoji-assets.ts'] }
+    ])
     // scripts/ 必须留在 lint:es / lint:ox 的路径列表里：本仓判门禁覆盖面只认这份列表，漏了就是静默脱靶。
-    expect(packageJson.scripts?.['lint:es']).toContain(' scripts ')
-    expect(packageJson.scripts?.['lint:ox']).toContain(' scripts ')
+    const lintEsStep = CLI_TASKS['lint:es'][0]
+    const lintOxStep = CLI_TASKS['lint:ox'][0]
+    expect(lintEsStep?.kind === 'bin' && lintEsStep.args.includes('scripts')).toBe(true)
+    expect(lintOxStep?.kind === 'bin' && lintOxStep.args.includes('scripts')).toBe(true)
     expect(existsSync(join(repositoryRoot, 'scripts', 'generate-template-registry.mjs'))).toBe(false)
     expect(existsSync(join(repositoryRoot, 'scripts', 'clean-template-build.mjs'))).toBe(false)
   })

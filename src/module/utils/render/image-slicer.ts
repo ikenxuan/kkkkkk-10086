@@ -6,7 +6,7 @@ import zlib from 'node:zlib'
 import { readImageBytes, replaceImageBytes, type ImageMessage } from './image-payload'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
-import { pngChunk, readPngSize } from '@/module/utils/media/sharp-loader'
+import { pngChunk, readPngSize } from '@/module/utils/media/image-header'
 
 /**
  * 超高成图的分片。

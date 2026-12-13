@@ -2,6 +2,7 @@ import { constants } from 'node:buffer'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
+import os from 'node:os'
 import type { CacheManager } from '@/module/utils/cache/workspace'
 import { registerDisposer } from '@/module/hot-reload/index'
 import path, { join, sep } from 'node:path'
@@ -18,7 +19,12 @@ import { SUPPORTED_PLATFORM_REGISTRY, buildPlatformRoutePattern } from '@/module
 import { isRecord } from '@/module/utils/primitives/record'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { resolveBotAdapter } from '@/module/utils/ErrorHandler/adapter'
-import { QR_SCAN_MAX_EDGE, loadSharp, readImageSize } from '@/module/utils/media/sharp-loader'
+import { readImageSize } from '@/module/utils/media/image-header'
+
+/** 扫码每像素的峰值字节数，按格式取 v3 实测最大值（JPEG 16.58、PNG 31.93、WebP 30.45 向上取整）；是实测值不是证明过的上界 */
+const QR_SCAN_BYTES_PER_PIXEL: Record<NonNullable<ReturnType<typeof readImageSize>>['format'], number> = { png: 32, jpeg: 17, webp: 32 }
+/** 扫码排队上限，不含正在扫的那一次：最多 8 个排队 + 1 个在扫，同时到 10 份时第 10 份不识别 */
+const QR_SCAN_MAX_WAITING = 8
 
 type VideoFileIdentity = Pick<fs.BigIntStats, 'dev' | 'ino' | 'birthtimeNs' | 'ctimeNs' | 'mtimeNs' | 'size'>
 
@@ -135,6 +141,10 @@ const isSafePublicHttpUrl = (url: string): boolean => {
 class Tools {
   private readonly traditionalDirectories: { default: string; video: string; images: string }
   readonly videoPreviews = new Map<string, VideoPreview>()
+  /** 串行扫码的队尾；`undefined` 表示此刻没有扫码在跑 */
+  private qrScanTail: Promise<unknown> | undefined
+  /** 排队中、尚未开始扫的份数，满 `QR_SCAN_MAX_WAITING` 时新来的不扫 */
+  private qrScanWaiting = 0
 
   constructor () {
     const defaultPath = join(TempPath, Version.pluginName)
@@ -290,11 +300,34 @@ class Tools {
       kkkLogger.debug(`检测到${source}，尝试识别二维码`)
       const buffer = await this.getImageBuffer(image)
       if (!buffer) return null
-      const scanInput = await this.shrinkForQrScan(buffer, source)
-      if (!scanInput) return null
+      const size = readImageSize(buffer)
+      if (size) {
+        const peak = size.width * size.height * QR_SCAN_BYTES_PER_PIXEL[size.format]
+        const limit = os.totalmem() / 2
+        if (peak > limit) {
+          kkkLogger.warn(`${source}尺寸 ${size.width}×${size.height}，识别二维码预计占用 ${Math.round(peak / 1048576)}MB，超过本机内存的一半（${Math.round(limit / 1048576)}MB），跳过识别`)
+          return null
+        }
+      }
       // 只在真要扫码时才加载，常驻要占十几 MB
       const { scan } = await import('@ikenxuan/qrcode')
-      const qrContent = await scan(scanInput)
+      if (this.qrScanWaiting >= QR_SCAN_MAX_WAITING) {
+        kkkLogger.debug(`${source}二维码识别排队已满（${QR_SCAN_MAX_WAITING} 个在等），跳过识别`)
+        return null
+      }
+      const prev = this.qrScanTail
+      if (prev) this.qrScanWaiting++
+      const run = prev
+        ? prev.then(() => { this.qrScanWaiting--; return scan(buffer) })
+        : scan(buffer)
+      const tail = run.catch(() => undefined)
+      this.qrScanTail = tail
+      let qrContent: Awaited<ReturnType<typeof scan>>
+      try {
+        qrContent = await run
+      } finally {
+        if (this.qrScanTail === tail) this.qrScanTail = undefined
+      }
       if (qrContent && hasSupportedLink(qrContent)) {
         kkkLogger.debug(`从${source}二维码中识别到支持的平台链接: ${qrContent}`)
         return qrContent
@@ -304,28 +337,6 @@ class Tools {
       kkkLogger.warn(`识别${source}二维码失败: ${getErrorMessage(error)}`)
     }
     return null
-  }
-
-  /**
-   * 原图直接解码扫码要吃掉两三百 MB，先把长边缩到 `QR_SCAN_MAX_EDGE`；不回退扫原图，否则低配机器照样被大图压垮。
-   * @param buffer 原图
-   * @param source 日志里的来源描述
-   * @returns 可交给扫码的图片：头校验通过且不超上限时原样返回；要缩图时 sharp 不可用或解不了这张图为 `null`，调用方应跳过识别
-   */
-  private async shrinkForQrScan (buffer: Buffer, source: string): Promise<Buffer | null> {
-    try {
-      const size = await readImageSize(buffer)
-      if (!size) return null
-      // 不超上限就原样交出去，省掉一次约 200 ms 的转码
-      if (Math.max(size.width ?? 0, size.height ?? 0) <= QR_SCAN_MAX_EDGE) return buffer
-      const sharp = await loadSharp()
-      if (!sharp) return null
-      // png 无损，避免对已压缩过的图再做一次有损压缩
-      return await sharp(buffer).resize(QR_SCAN_MAX_EDGE, QR_SCAN_MAX_EDGE, { fit: 'inside' }).png().toBuffer()
-    } catch (error: unknown) {
-      kkkLogger.warn(`${source}缩图失败，跳过二维码识别: ${getErrorMessage(error)}`)
-      return null
-    }
   }
 
   async getImageBuffer (image: MessageMedia): Promise<Buffer | null> {

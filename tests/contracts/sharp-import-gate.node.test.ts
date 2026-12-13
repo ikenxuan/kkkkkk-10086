@@ -1,8 +1,8 @@
 /**
- * sharp 的值引用只许出现在 `utils/media/sharp-loader.ts` 的 `import()` 里。
+ * `src/` 里不得有任何 sharp 的值引用。
  *
- * Windows 上各版 sharp 的 libvips DLL 同名、同一进程里先载者赢：任何一条静态值导入都会把 sharp 拉回插件加载期，
- * 要么本仓在与别的插件并行加载时抛 ERR_DLOPEN_FAILED、8 个 app 全部载入失败，要么本仓先载、让旧版 sharp 的插件压图时段错误。
+ * Windows 上各版 sharp 的 libvips DLL 同名、同一进程里先载者赢：运行时依赖已移除 sharp，
+ * 任何值引用都会把 sharp 重新拉进运行时，引发跨插件 DLL 冲突。
  * `verbatimModuleSyntax` 下只有声明级的 `import type` / `export type` 会被擦掉，`import { type X }` 编译后仍是 `import {} from 'sharp'`。
  */
 import assert from 'node:assert/strict'
@@ -12,9 +12,9 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
+import { parse as parseYaml } from 'yaml'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
-const LOADER = 'src/module/utils/media/sharp-loader.ts'
 
 interface SharpReference {
   kind: 'import' | 'export' | 'import-equals' | 'dynamic-import' | 'require'
@@ -82,16 +82,40 @@ test('扫描函数自测：只有声明级 type-only 与类型位置的 import()
   assert.deepEqual(actual, cases.map(([source, expected]) => `${source} -> ${expected}`))
 })
 
-test('sharp 的值引用只在 sharp-loader.ts 里，且只用 import()', t => {
+test('src 里没有任何 sharp 值引用', t => {
   const files = collectSources(join(repositoryRoot, 'src'))
   assert.ok(files.length > 0, '扫描不能在没有找到任何 src 文件时空通过')
   const hits = files.flatMap(file => {
     const path = relative(repositoryRoot, file).split(sep).join('/')
-    return scanSharpReferences(file, readFileSync(file, 'utf8')).map(reference => ({ path, ...reference }))
+    return scanSharpReferences(file, readFileSync(file, 'utf8')).map(reference => `${path}:${reference.line} ${reference.kind}`)
   })
   t.diagnostic(`扫描 src 文件 ${files.length}，sharp 值引用 ${hits.length}`)
 
-  const outside = hits.filter(hit => hit.path !== LOADER || hit.kind !== 'dynamic-import').map(hit => `${hit.path}:${hit.line} ${hit.kind}`)
-  assert.deepEqual(outside, [], 'sharp 只许经 loadSharp 懒加载，别处的值引用会把它拉回插件加载期')
-  assert.deepEqual([...new Set(hits.map(hit => hit.path))], [LOADER], 'sharp-loader.ts 里必须有那条 import()，否则门禁在空集上通过')
+  assert.deepEqual(hits, [], 'src/ 运行时代码不得存在任何 sharp 值引用')
+})
+
+test('manifest 与 lockfile 不把 sharp 列为运行时依赖，仅在 devDependencies 钉精确版本', () => {
+  const manifest = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>
+    optionalDependencies?: Record<string, string>
+    peerDependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+  assert.equal(manifest.dependencies?.sharp, undefined, 'dependencies 不得包含 sharp')
+  assert.equal(manifest.optionalDependencies?.sharp, undefined, 'optionalDependencies 不得包含 sharp')
+  assert.equal(manifest.peerDependencies?.sharp, undefined, 'peerDependencies 不得包含 sharp')
+  assert.match(manifest.devDependencies?.sharp ?? '', /^\d+\.\d+\.\d+$/, 'devDependencies.sharp 必须钉精确版本')
+
+  const lockfile = parseYaml(readFileSync(join(repositoryRoot, 'pnpm-lock.yaml'), 'utf8')) as {
+    importers?: Record<string, {
+      dependencies?: Record<string, { specifier?: string, version?: string }>
+      optionalDependencies?: Record<string, { specifier?: string, version?: string }>
+      devDependencies?: Record<string, { specifier?: string, version?: string }>
+    }>
+  }
+  const rootImporter = lockfile.importers?.['.']
+  assert.ok(rootImporter, 'pnpm-lock.yaml 缺少 importers["."]')
+  assert.equal(rootImporter.dependencies?.sharp, undefined, 'pnpm-lock.yaml 的运行时 dependencies 不得包含 sharp')
+  assert.equal(rootImporter.optionalDependencies?.sharp, undefined, 'pnpm-lock.yaml 的 optionalDependencies 不得包含 sharp')
+  assert.equal(rootImporter.devDependencies?.sharp?.specifier, manifest.devDependencies?.sharp, 'lockfile 与 package.json 的 devDependencies.sharp 必须一致')
 })

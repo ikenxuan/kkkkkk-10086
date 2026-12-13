@@ -7,10 +7,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import type { ESLint as ESLintApi, Linter } from 'eslint'
 
+import { CLI_TASKS } from '../../scripts/cli.ts'
 import { isInside, localPackage, type OxlintReport } from '../helpers/local-package.ts'
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
-const scripts: Record<string, string> = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8')).scripts ?? {}
 const toPosix = (path: string): string => path.replaceAll('\\', '/')
 const FIXTURE_PREFIX = 'tests/fixtures/oxlint-guards/'
 
@@ -36,19 +36,21 @@ const OXLINT_WARNINGS: Record<string, number> = {
 }
 
 /**
- * 从生产脚本里取某一步 lint 的实参：受检路径以 package.json 为唯一事实来源，不在这里另抄一份子集。
- * @param scriptName package.json 里的脚本名
- * @param command 这一步的命令前缀，如 `pnpm exec eslint`
- * @returns 去掉命令前缀后的实参
+ * 从 `scripts/cli.ts` 的生产任务表里取某一步 lint 的实参：以 CLI_TASKS 为唯一事实来源，不在这里另抄一份子集。
+ * @param taskName `CLI_TASKS` 里的任务名
+ * @param pkg 期望调用的本地包名，如 `eslint` / `oxlint`
+ * @returns 实参数组
  */
-const productionArgs = (scriptName: string, command: string): string[] => {
-  const steps = (scripts[scriptName] ?? '').split('&&').map(step => step.trim()).filter(step => step.startsWith(`${command} `))
-  assert.equal(steps.length, 1, `${scriptName} 里必须恰好有一步 ${command}`)
-  const args = steps[0].slice(command.length).trim().split(/\s+/)
-  // 这里按空白切词、不经 shell，带引号的实参会被切歪，所以先拦下来。
-  assert.deepEqual(args.filter(arg => /['"]/.test(arg)), [], `${scriptName} 的实参里有引号，按空白切词不再可靠`)
+const productionArgs = (taskName: string, pkg: string): string[] => {
+  const steps = CLI_TASKS[taskName] ?? []
+  const matches = steps.filter(
+    (step): step is Extract<(typeof steps)[number], { kind: 'bin' }> => step.kind === 'bin' && step.pkg === pkg
+  )
+  assert.equal(matches.length, 1, `${taskName} 里必须恰好有一步 ${pkg}`)
+  const args = [...matches[0]!.args]
+  assert.deepEqual(args.filter(arg => /['"]/.test(arg)), [], `${taskName} 的实参里有引号`)
   for (const path of ['src', 'scripts', 'tests', 'contracts', 'eslint.config.ts', 'oxlint.config.ts']) {
-    assert.ok(args.includes(path), `${scriptName} 的受检路径漏了 ${path}`)
+    assert.ok(args.includes(path), `${taskName} 的受检路径漏了 ${path}`)
   }
   return args
 }
@@ -92,8 +94,8 @@ test('isInside 按 win32 语义判包含：盘符大小写不同仍在内，同�
 })
 
 test('eslint 跑生产受检路径：零 error，warning 恰好是基线的文件 × 规则 × 条数', t => {
-  assert.ok(scripts.lint?.split('&&').map(step => step.trim()).includes('pnpm lint:ox'), 'pnpm lint 必须同时跑 lint:ox，否则 oxlint 侧不算生产门禁')
-  const { report, status, version } = runCli<ESLintApi.LintResult[]>('eslint', [...productionArgs('lint:es', 'pnpm exec eslint'), '--format', 'json'])
+  assert.ok((CLI_TASKS.lint ?? []).some(step => step.kind === 'task' && step.task === 'lint:ox'), 'pnpm lint 必须同时跑 lint:ox，否则 oxlint 侧不算生产门禁')
+  const { report, status, version } = runCli<ESLintApi.LintResult[]>('eslint', [...productionArgs('lint:es', 'eslint'), '--format', 'json'])
   const tally: Record<string, number> = {}
   let errors = 0
   for (const result of report) {
@@ -113,7 +115,7 @@ test('eslint 跑生产受检路径：零 error，warning 恰好是基线的文�
 })
 
 test('oxlint 跑生产受检路径：零 error，warning 恰好是基线的文件 × 规则 × 条数', t => {
-  const { report, status, version } = runCli<OxlintReport>('oxlint', [...productionArgs('lint:ox', 'pnpm exec oxlint'), '--format', 'json'])
+  const { report, status, version } = runCli<OxlintReport>('oxlint', [...productionArgs('lint:ox', 'oxlint'), '--format', 'json'])
   const tally: Record<string, number> = {}
   const others: string[] = []
   for (const item of report.diagnostics) {

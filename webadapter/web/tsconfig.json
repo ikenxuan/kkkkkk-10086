@@ -13,16 +13,16 @@
     "resolveJsonModule": true,
     "types": ["vite/client"],
     "paths": {
-      "@web/*": ["./webadapter/web/src/*"],
-      "@/*": ["./src/*"]
+      "@web/*": ["./src/*"],
+      "@/*": ["../../src/*"]
     }
   },
   "include": [
-    "webadapter/web/src/**/*.ts",
-    "webadapter/web/src/**/*.tsx"
+    "src/**/*.ts",
+    "src/**/*.tsx"
   ],
   "exclude": [
-    "node_modules",
-    "lib"
+    "../../node_modules",
+    "../../lib"
   ]
 }

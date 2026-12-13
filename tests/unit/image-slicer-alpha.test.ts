@@ -2,12 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import zlib from 'node:zlib'
 import sharp from 'sharp'
 
-import { loadSharp, readImageSize, readPngSize } from '../../src/module/utils/media/sharp-loader'
+import { readImageSize, readPngSize } from '../../src/module/utils/media/image-header'
 import { sliceTallImage } from '../../src/module/utils/render/image-slicer'
 
-vi.mock(import('../../src/module/utils/media/sharp-loader'), async original => ({
+vi.mock(import('../../src/module/utils/media/image-header'), async original => ({
   ...await original(),
-  loadSharp: vi.fn(),
   readImageSize: vi.fn()
 }))
 
@@ -328,7 +327,6 @@ describe('早退和损坏的 PNG', () => {
     expectFour(await sliceFiles(sample))
     expect(create).toHaveBeenCalledOnce()
     expect(readImageSize).not.toHaveBeenCalled()
-    expect(loadSharp).not.toHaveBeenCalled()
   })
 
   it.each([

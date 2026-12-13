@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, extname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { CLI_TASKS, listDistContractFiles, resolveLocalBin, type CliStep } from '../../scripts/cli.ts'
 
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const packageJson = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
@@ -24,15 +25,14 @@ const scriptSteps = (name: string): string[] => String(packageJson.scripts?.[nam
   .filter(Boolean)
 
 /**
- * 摘出一条 lint 脚本真正受检的路径：跳过 `pnpm exec <bin>`、选项，以及 `-c` 后面那个配置文件。
- * @param step 单条 `pnpm exec eslint|oxlint …` 命令
+ * 摘出一条 lint 实参列表里的受检路径：跳过选项以及 `-c` / `--flag` 后面紧跟的值。
+ * @param args lint 工具的实参数组
  * @returns 受检路径，按命令行里的顺序
  */
-const lintTargets = (step: string): string[] => {
-  const tokens = step.split(/\s+/).slice(3)
+const lintTargets = (args: readonly string[]): string[] => {
   const targets: string[] = []
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index] ?? ''
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index] ?? ''
     if (token.startsWith('-')) {
       // 带值的选项连同值一起跳过，否则 eslint 的 `--flag <名>` 会把 flag 名当成受检路径
       if (token === '-c' || token === '--flag') index++
@@ -43,36 +43,56 @@ const lintTargets = (step: string): string[] => {
   return targets
 }
 
+const binStep = (taskName: string): Extract<CliStep, { kind: 'bin' }> => {
+  const steps = CLI_TASKS[taskName] ?? []
+  assert.equal(steps.length, 1, `${taskName} 应恰好包含一步 bin 调用`)
+  const step = steps[0]
+  assert.equal(step?.kind, 'bin', `${taskName} 第一步必须是 bin`)
+  return step
+}
+
 test('default checks run the committed test tree', () => {
-  // tsc 按路径直调，不走裸命令：宿主 Yunzai 是 pnpm workspace 根，本插件的
-  // node_modules/.bin 一旦缺失，裸命令会穿透到宿主根 .bin 拿到别的版本。
-  // 这里只断言「查的是 tsconfig.test.json 且 --noEmit」，不锁 tsc 的调用拼写。
-  assert.match(packageJson.scripts?.['typecheck:test'] ?? '', /\btsc\b/)
-  assert.match(packageJson.scripts?.['typecheck:test'] ?? '', /-p tsconfig\.test\.json --noEmit$/)
+  assert.equal(packageJson.scripts?.['typecheck:test'], 'node scripts/cli.ts typecheck:test')
+  assert.deepStrictEqual(CLI_TASKS['typecheck:test'], [
+    { kind: 'bin', pkg: 'typescript7', bin: 'tsc', args: ['-p', 'tests/tsconfig.json', '--noEmit'] }
+  ])
   assert.equal(packageJson.scripts?.['test:baseline'], undefined)
   // test:dist 单独存在的理由：vitest.config.ts 把 tests/contracts/ 下的 *.test.mjs、*.node.test.ts 与 *.node.test.mts
   // 排除给 node --test，没有这个脚本，整批契约测试（含本文件）没有任何
   // 东西会运行——standalone 迁移那次就是这样让四个测试文件悄悄烂掉的。
   assert.equal(packageJson.scripts?.['test:dist'], 'node --test tests/contracts/*.test.mjs tests/contracts/*.node.test.ts tests/contracts/*.node.test.mts')
+  // check 链里的 test:dist 由 cli.ts 枚举文件并传给 node --test，必须与上述三类后缀逐文件一致。
+  const expectedDistFiles = readdirSync(join(repositoryRoot, 'tests', 'contracts'))
+    .filter(name => /\.(?:test\.mjs|node\.test\.ts|node\.test\.mts)$/.test(name))
+    .sort()
+    .map(name => `tests/contracts/${name}`)
+  const actualDistFiles = listDistContractFiles()
+  assert.deepStrictEqual(actualDistFiles, expectedDistFiles)
+  assert.ok(actualDistFiles.includes('tests/contracts/migration-tooling.node.test.ts'))
+  assert.ok(actualDistFiles.includes('tests/contracts/workflow-alignment.node.test.mts'))
   // test 不带 --passWithNoTests：tests/ 已经进仓库，「一个测试都没找到」
   // 不再是 CI 的正常状态，而是解析或 glob 出了问题，必须让它红。
-  assert.doesNotMatch(packageJson.scripts?.test ?? '', /--passWithNoTests/)
+  assert.equal(packageJson.scripts?.test, 'node scripts/cli.ts test')
+  assert.equal(binStep('test').args.includes('--passWithNoTests'), false)
   // 这份清单是冻结基线，作用是让 check 链的增删必须显式改测试、不能悄悄漂移。
   // 改这里之前先确认新步骤真该进默认校验：CI 只跑 pnpm check，进了就是每次 PR 都跑。
   // test 和 test:dist 必须排在 build 之后：react-template-dist.node.test.ts 断言的是
   // lib/react-template/ 里的产物，build 之前那些文件还不存在。
-  assert.deepStrictEqual(scriptSteps('check'), [
-    'pnpm lint',
-    'pnpm typecheck',
-    'pnpm typecheck:template',
-    'pnpm typecheck:render',
-    'pnpm typecheck:test',
-    'pnpm typecheck:web',
-    'pnpm build',
-    'pnpm audit:runtime-deps',
-    'pnpm test',
-    'pnpm test:dist'
-  ])
+  assert.equal(packageJson.scripts?.check, 'node scripts/cli.ts check')
+  assert.deepStrictEqual(
+    (CLI_TASKS.check ?? []).map(step => step.kind === 'task' ? step.task : ''),
+    [
+      'lint',
+      'typecheck',
+      'typecheck:render',
+      'typecheck:test',
+      'typecheck:web',
+      'build',
+      'audit:runtime-deps',
+      'test',
+      'test:dist'
+    ]
+  )
 })
 
 test('project verification runs standard checks without generated output enforcement', () => {
@@ -89,44 +109,43 @@ test('TS6/TS7 显式接线 C02：别名开发依赖固定为 npm:typescript@7.0.
 })
 
 test('TS6/TS7 显式接线 C03：四套类型检查使用 TS7 且保留配置与 noEmit', () => {
-  assert.equal(
-    packageJson.scripts?.typecheck,
-    'node ./node_modules/typescript7/bin/tsc -p tsconfig.json --noEmit'
-  )
-  assert.equal(
-    packageJson.scripts?.['typecheck:test'],
-    'node ./node_modules/typescript7/bin/tsc -p tsconfig.test.json --noEmit'
-  )
-  assert.equal(
-    packageJson.scripts?.['typecheck:render'],
-    'node ./node_modules/typescript7/bin/tsc -p tsconfig.render.json --noEmit'
-  )
-  assert.equal(
-    packageJson.scripts?.['typecheck:template'],
-    'node ./node_modules/typescript7/bin/tsc -p tsconfig.template.json --noEmit'
-  )
-  assert.equal(
-    packageJson.scripts?.['typecheck:web'],
-    'node ./node_modules/typescript7/bin/tsc -p tsconfig.web.json --noEmit && node ./node_modules/typescript7/bin/tsc -p tsconfig.web.node.json --noEmit'
-  )
+  for (const [taskName, configs] of [
+    ['typecheck', ['tsconfig.json']],
+    ['typecheck:test', ['tests/tsconfig.json']],
+    ['typecheck:render', ['contracts/tsconfig.json']],
+    ['typecheck:web', ['webadapter/web/tsconfig.json']]
+  ] as const) {
+    assert.equal(packageJson.scripts?.[taskName], `node scripts/cli.ts ${taskName}`)
+    assert.deepStrictEqual(
+      CLI_TASKS[taskName],
+      configs.map(config => ({ kind: 'bin', pkg: 'typescript7', bin: 'tsc', args: ['-p', config, '--noEmit'] }))
+    )
+  }
 })
 
 test('TS6/TS7 显式接线 C04：build 仅用一个 TS7 编译入口且保留原步骤顺序', () => {
-  assert.deepStrictEqual(scriptSteps('build'), [
-    'pnpm exec rimraf lib',
-    'node ./node_modules/typescript7/bin/tsc -p tsconfig.json',
-    'pnpm exec tsc-alias -p tsconfig.json',
-    'node lib/module/tooling/build-metadata.js',
-    'pnpm template:build',
-    'pnpm web:build'
+  assert.equal(packageJson.scripts?.build, 'node scripts/cli.ts build')
+  assert.deepStrictEqual(CLI_TASKS.build, [
+    { kind: 'bin', pkg: 'rimraf', args: ['lib'] },
+    { kind: 'bin', pkg: 'typescript7', bin: 'tsc', args: ['-p', 'tsconfig.json'] },
+    { kind: 'bin', pkg: 'tsc-alias', args: ['-p', 'tsconfig.json'] },
+    { kind: 'node', args: ['lib/module/tooling/build-metadata.js'] },
+    { kind: 'task', task: 'template:build' },
+    { kind: 'task', task: 'web:build' }
   ])
 })
 
 test('TS6/TS7 显式接线 C05：watch 使用 TS7 且保留并行终止参数与其它步骤', () => {
-  assert.equal(
-    packageJson.scripts?.['build:watch'],
-    'pnpm exec rimraf lib && pnpm template:build && pnpm exec concurrently --kill-others-on-fail "node ./node_modules/typescript7/bin/tsc -p tsconfig.json --watch" "pnpm exec tsc-alias -p tsconfig.json --watch"'
-  )
+  assert.equal(packageJson.scripts?.['build:watch'], 'node scripts/cli.ts build:watch')
+  assert.deepStrictEqual(CLI_TASKS['build:watch'], [
+    { kind: 'bin', pkg: 'rimraf', args: ['lib'] },
+    { kind: 'task', task: 'template:build' },
+    { kind: 'watch-build' }
+  ])
+  const cliSource = readFileSync(join(repositoryRoot, 'scripts/cli.ts'), 'utf8')
+  assert.match(cliSource, /--kill-others-on-fail/)
+  assert.match(cliSource, /resolveLocalBin\('typescript7', 'tsc'\)/)
+  assert.match(cliSource, /resolveLocalBin\('tsc-alias', 'tsc-alias'\)/)
 })
 
 test('TS6/TS7 显式接线 C06：根项目普通 API 保持 TS6 且别名实际包为 TS7', () => {
@@ -221,48 +240,49 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
     }
   }
 
+  // 所有本地工具链通过 scripts/cli.ts 直调当前仓库 node_modules 下的二进制入口，不走 PATH / 宿主根 .bin
+  for (const steps of Object.values(CLI_TASKS)) {
+    for (const step of steps) {
+      if (step.kind === 'bin') {
+        const resolved = resolveLocalBin(step.pkg, step.bin)
+        assert.ok(resolved.startsWith(join(repositoryRoot, 'node_modules')), `${step.pkg} 必须解析到当前仓库 node_modules`)
+      }
+    }
+  }
+
   // lint 在 check 链的最前面，拿到错版本会让后面所有步骤的失败都指向错误的方向。
   // ox 排在 eslint 前面：导入护栏在它那边几百毫秒就报出来，不用等 eslint 跑完全量
+  assert.equal(packageJson.scripts?.lint, 'node scripts/cli.ts lint')
   assert.deepStrictEqual(
-    scriptSteps('lint'),
-    ['pnpm lint:ox', 'pnpm lint:es'],
+    (CLI_TASKS.lint ?? []).map(step => step.kind === 'task' ? step.task : ''),
+    ['lint:ox', 'lint:es'],
     'lint 必须先跑 oxlint 再跑本地 eslint'
   )
-  assert.equal(
-    packageJson.scripts?.fix,
-    'pnpm lint:es --fix',
+  assert.equal(packageJson.scripts?.fix, 'node scripts/cli.ts fix')
+  assert.deepStrictEqual(
+    CLI_TASKS.fix,
+    [{ kind: 'task', task: 'lint:es', extraArgs: ['--fix'] }],
     'fix 必须和 lint 用同一个 eslint'
   )
-  assert.match(
-    scriptSteps('lint:es')[0] ?? '',
-    /^pnpm exec eslint\s/,
-    'lint:es 必须使用 pnpm exec eslint'
-  )
+  const eslintStep = binStep('lint:es')
+  const oxlintStep = binStep('lint:ox')
+  assert.equal(eslintStep.pkg, 'eslint', 'lint:es 必须调用本地 eslint')
+  assert.equal(oxlintStep.pkg, 'oxlint', 'lint:ox 必须调用本地 oxlint')
   // eslint.config.ts 只许走 Node 原生类型擦除：不带 flag 时 eslint 会静默改用 jiti，而 jiti 只是别的包顺带装进来的
-  for (const name of ['lint:es']) {
-    assert.match(
-      scriptSteps(name).find(step => step.startsWith('pnpm exec eslint ')) ?? '',
-      /\s--flag unstable_native_nodejs_ts_config\s/,
-      `${name} 的 eslint 必须带 --flag unstable_native_nodejs_ts_config`
-    )
-  }
+  assert.ok(
+    eslintStep.args.includes('--flag') && eslintStep.args[eslintStep.args.indexOf('--flag') + 1] === 'unstable_native_nodejs_ts_config',
+    'lint:es 的 eslint 必须带 --flag unstable_native_nodejs_ts_config'
+  )
   // 两条 lint 的受检路径必须逐字一致：给 eslint 加了目录却忘了 oxlint，那批文件会静默漏掉三条导入护栏
   assert.deepStrictEqual(
-    lintTargets(scriptSteps('lint:es')[0] ?? ''),
-    lintTargets(packageJson.scripts?.['lint:ox'] ?? ''),
+    lintTargets(eslintStep.args),
+    lintTargets(oxlintStep.args),
     'lint:es 与 lint:ox 必须检查同一批路径'
   )
-  // tsc 的拼写不锁，钉住查的是哪份 tsconfig 就够了
-  assert.match(
-    packageJson.scripts?.typecheck ?? '',
-    /\btsc\b/,
-    'typecheck 必须调 tsc'
-  )
-  assert.match(
-    packageJson.scripts?.typecheck ?? '',
-    /-p tsconfig\.json --noEmit$/,
-    'typecheck 必须查 tsconfig.json 且 --noEmit'
-  )
+  assert.equal(packageJson.scripts?.typecheck, 'node scripts/cli.ts typecheck')
+  assert.deepStrictEqual(CLI_TASKS.typecheck, [
+    { kind: 'bin', pkg: 'typescript7', bin: 'tsc', args: ['-p', 'tsconfig.json', '--noEmit'] }
+  ])
 
   // 主版本必须钉在 10（升级前那 33 条已在 eslint.config.ts 里解掉，见下面 neostandard 那条）。
   // 补丁位放开无碍，但不许放行 latest / * / 跨大版本范围。
@@ -290,30 +310,28 @@ test('工具链脚本按风险分级调用本地二进制，不穿透到宿主�
 })
 
 test('test TypeScript project covers source, tests, and Vitest configuration', () => {
-  const configPath = join(repositoryRoot, 'tsconfig.test.json')
-  assert.equal(existsSync(configPath), true, 'tsconfig.test.json must exist')
+  const configPath = join(repositoryRoot, 'tests/tsconfig.json')
+  assert.equal(existsSync(configPath), true, 'tests/tsconfig.json must exist')
 
   const config = readJson(configPath)
-  assert.equal(config.extends, './tsconfig.json')
-  assert.equal(config.compilerOptions?.rootDir, '.')
+  assert.equal(config.extends, '../tsconfig.json')
+  assert.equal(config.compilerOptions?.rootDir, '..')
   assert.equal(config.compilerOptions?.noEmit, true)
   assert.deepStrictEqual(config.include, [
-    'src/**/*.ts',
-    'tests/**/*.ts',
-    'tests/**/*.mts',
-    'vitest.config.ts',
-    // tsx 跑的构建脚本在根 tsconfig 的 include 之外，这里不纳进来就没有任何 tsc 看着它们
-    'scripts/**/*.ts',
-    // 仓库根的 karin.template.ts 没有别的 tsconfig 覆盖，编辑器打开它会报假错
-    'karin.template.ts',
-    // 这份配置承载导入护栏，不能游离于类型检查之外。
-    'oxlint.config.ts',
-    // eslint 配置靠原生类型擦除加载，类型错误只有这套 tsc 看得到
-    'eslint.config.ts'
+    '../src/**/*.ts',
+    './**/*.ts',
+    './**/*.mts',
+    '../vitest.config.ts',
+    '../scripts/**/*.ts',
+    '../karin.template.ts',
+    '../oxlint.config.ts',
+    '../eslint.config.ts',
+    '../webadapter/web/vite.config.ts',
+    '../webadapter/web/dev/**/*.ts'
   ])
   assert.deepStrictEqual(config.exclude, [
-    'node_modules',
-    'lib'
+    '../node_modules',
+    '../lib'
   ])
 })
 

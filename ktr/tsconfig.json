@@ -1,10 +1,4 @@
 {
-  // 只为 IDE 存在：根 tsconfig.json 的 include 是 src/**/*，编辑器打开 ktr/ 下的文件时
-  // 找不到覆盖它的配置，@kkk/richtext 与 @/ 别名都会报「找不到模块」的假错。
-  // 输入集合与 tsconfig.render.json 完全一致（include/exclude 的相对路径按被继承的配置
-  // 所在目录解析，也就是仓库根），所以 ktr/template/_preview 同样排除在外 —— 那批文件是
-  // 上游 packages/template 的镜像，引用的 HtmlWrapper / resolveTemplateStyle 在本仓的
-  // template-react 里已不存在，纳进来只会多两条报错。
-  // 四套 typecheck 都用 -p 指定根配置，不会读到这个文件，CI 结果不受影响。
-  "extends": "../tsconfig.render.json"
+  // IDE 代理：让编辑器打开 ktr/ 下文件时直接命中 contracts/tsconfig.json（含 @kkk/richtext 与 ktr/template/_preview 排除）。
+  "extends": "../contracts/tsconfig.json"
 }

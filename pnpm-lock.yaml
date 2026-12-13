@@ -59,9 +59,6 @@ importers:
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
-      sharp:
-        specifier: ^0.35.5
-        version: 0.35.5(@types/node@24.19.2)
       silk-wasm:
         specifier: ^3.7.1
         version: 3.7.1
@@ -180,6 +177,9 @@ importers:
       rimraf:
         specifier: ^6.1.4
         version: 6.1.4
+      sharp:
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@24.19.2)
       tailwind-merge:
         specifier: 3.7.1
         version: 3.7.1

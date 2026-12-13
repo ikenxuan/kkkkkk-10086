@@ -72,7 +72,8 @@
     { "from": "tests/contracts/source-baseline.test.mjs", "to": "tests/contracts/source-baseline.node.test.ts", "reason": "非 TS 改 TS：整文件改名并补类型标注，声明 key 不变" },
     { "from": "tests/contracts/template-contracts-imports.test.mjs", "to": "tests/contracts/template-contracts-imports.node.test.ts", "reason": "非 TS 改 TS：整文件改名并补类型标注，声明 key 不变" },
     { "from": "tests/contracts/version-gated-imports.test.mjs", "to": "tests/contracts/version-gated-imports.node.test.ts", "reason": "非 TS 改 TS：整文件改名并补类型标注，声明 key 不变" },
-    { "from": "tests/contracts/yunzai-renderer-dispatcher.test.mjs", "to": "tests/contracts/yunzai-renderer-dispatcher.node.test.ts", "reason": "非 TS 改 TS：整文件改名并补类型标注，声明 key 不变" }
+    { "from": "tests/contracts/yunzai-renderer-dispatcher.test.mjs", "to": "tests/contracts/yunzai-renderer-dispatcher.node.test.ts", "reason": "非 TS 改 TS：整文件改名并补类型标注，声明 key 不变" },
+    { "from": "src/module/utils/media/sharp-loader.ts", "to": "src/module/utils/media/image-header.ts", "reason": "S3 去运行时 sharp：移除 sharp 加载逻辑，保留图片头解析并改名" }
   ],
   "declarationMoves": [
     { "from": { "file": "src/module/platform/bilibili/risk-voucher.ts", "key": "VariableDeclaration:readPath#1" }, "to": { "file": "src/module/utils/primitives/record.ts", "key": "VariableDeclaration:readPath#1" }, "reason": "风控字段读取原语归入零依赖共用模块，原单行 JSDoc 随声明保留" },

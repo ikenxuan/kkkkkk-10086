@@ -24,13 +24,15 @@ const renderConfig = vi.hoisted(() => ({
 vi.mock('../../src/runtime/puppeteer', () => ({
   default: { screenshotFile: screenshotFileMock, screenshotsFile: vi.fn() }
 }))
-// Render 经 barrel 取 Config；Common 直接引 utils/config/Config，两份替身按路径各自保留
-vi.mock('../../src/module/utils/index', () => ({
-  Config: renderConfig,
-  Common: { useDarkTheme: () => true }
-}))
+vi.mock('../../src/module/utils/host/Common', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/host/Common')>()
+  return {
+    ...actual,
+    default: Object.assign(Object.create(Object.getPrototypeOf(actual.default)), actual.default, { useDarkTheme: () => true })
+  }
+})
 vi.mock('../../src/module/utils/config/Config', () => ({
-  default: { app: { removeCache: false, Theme: 0 } }
+  default: { app: { removeCache: false, Theme: 0, ...renderConfig.app } }
 }))
 vi.mock('@/module/utils/cache/runtime', async importOriginal => ({
   ...await importOriginal<typeof import('@/module/utils/cache/runtime')>(),
@@ -207,20 +209,18 @@ describe('sharp 加载失败时降级', () => {
     }
   })
 
-  it('JPEG 引用图跳过二维码识别，warn 来自 loader 且只打一次', async () => {
+  it('JPEG 引用图照常交扫码，零条 [sharp] warn', async () => {
     const { default: Common } = await import('../../src/module/utils/host/Common')
     const input = `base64://${JPEG.toString('base64')}`
 
     await expect(Common.tryScanImageQrCode(input, '引用图片')).resolves.toBeNull()
-    expect(scanMock).not.toHaveBeenCalled()
-    expect(loggerSpies.warn).toHaveBeenCalledTimes(1)
-    expect(String(loggerSpies.warn.mock.calls[0]?.[0])).toContain('[sharp]')
-
-    await Common.tryScanImageQrCode(input, '引用图片')
-    expect(loggerSpies.warn).toHaveBeenCalledTimes(1)
+    expect(scanMock).toHaveBeenCalledTimes(1)
+    expect(scanMock.mock.calls[0]?.[0]).toEqual(JPEG)
+    expect(sharpWarnings()).toHaveLength(0)
+    expect(loggerSpies.warn).not.toHaveBeenCalled()
   })
 
-  it('不超上限的 PNG 引用图照常识别，不加载 sharp', async () => {
+  it('不超上限的 PNG 引用图照常识别', async () => {
     const { default: Common } = await import('../../src/module/utils/host/Common')
 
     await expect(Common.tryScanImageQrCode(`base64://${SHORT_PNG.toString('base64')}`, '引用图片')).resolves.toBeNull()
@@ -229,13 +229,13 @@ describe('sharp 加载失败时降级', () => {
     expect(loggerSpies.warn).not.toHaveBeenCalled()
   })
 
-  it('长边超过 1600 的 PNG 要缩图，sharp 不可用时跳过识别', async () => {
+  it('长边超过 1600 的 PNG 原样交扫码，零条 warn', async () => {
     const { default: Common } = await import('../../src/module/utils/host/Common')
 
     await expect(Common.tryScanImageQrCode(`base64://${OVERSIZED_PNG.toString('base64')}`, '引用图片')).resolves.toBeNull()
-    expect(scanMock).not.toHaveBeenCalled()
-    expect(loggerSpies.warn).toHaveBeenCalledTimes(1)
-    expect(String(loggerSpies.warn.mock.calls[0]?.[0])).toContain('[sharp]')
+    expect(scanMock).toHaveBeenCalledTimes(1)
+    expect(scanMock.mock.calls[0]?.[0]).toEqual(OVERSIZED_PNG)
+    expect(loggerSpies.warn).not.toHaveBeenCalled()
   })
 
   it('不超高的 PNG 读头判断，不加载 sharp', async () => {
