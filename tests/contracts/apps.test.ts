@@ -73,16 +73,13 @@ const config = vi.hoisted(() => ({
   pushlist: {}
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: config,
-  Render: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-  Common: { tempDri: { images: '', video: '' } },
-  UploadRecord: vi.fn(),
-  wrapWithErrorHandler: (fn: unknown) => fn,
-  downloadVideo: vi.fn(),
-  baseHeaders: {}
-}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { tempDri: { images: '', video: '' } } }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: vi.fn() }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: unknown) => fn }))
+vi.mock('../../src/module/utils/host/upload', () => ({ downloadVideo: vi.fn() }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
 
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }

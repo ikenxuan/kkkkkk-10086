@@ -36,31 +36,26 @@ const mocks = vi.hoisted(() => ({
   } satisfies Partial<Record<BilibiliApiMethod, Mock>>
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Base: class {},
-  baseHeaders: {},
-  Common: {
+vi.mock('../../src/module/utils/host/Base', () => ({ Base: class {} }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     tempDri: { images: '', video: '' },
     useDarkTheme: () => false,
     count: (value: unknown) => String(value ?? 0),
     convertTimestampToDateTime: () => '2026-08-18 08:00:00',
     getCurrentTime: () => '2026-08-18 08:01:00',
     removeFile: vi.fn()
-  },
-  Config: {
-    cookies: { bilibili: 'SESSDATA=test' },
-    bilibili: { push: { parsedynamic: false } },
-    pushlist: { bilibili: [] },
-    get app () { return mocks.disk?.app ?? mocks.app },
-    upload: {}
-  },
-  downloadFile: vi.fn(),
-  mergeFile: vi.fn(),
-  Render: mocks.render,
-  uploadFile: vi.fn(),
-  Version: mocks.version,
-  processImageUrl: mocks.processImageUrl
+  }
 }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: mocks.version }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: mocks.processImageUrl }))
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),

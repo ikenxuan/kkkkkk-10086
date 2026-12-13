@@ -98,30 +98,32 @@ const mocks = vi.hoisted(() => ({
   } satisfies Partial<Record<BilibiliApiMethod, Mock>>
 }))
 
-vi.mock('../../src/module/utils/index', async () => ({
-  withVideoWait: (await import('../../src/module/utils/parse/ParseScheduler')).withVideoWait,
-  getSharedParseCoordinator: () => ({ submitMedia: mocks.submitMedia }),
-  Base: class { amagi = { bilibili: mocks.bilibiliApi } },
-  wrapWithErrorHandler: (fn: unknown) => fn,
+vi.mock('../../src/module/utils/parse/ParseCoordinator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/parse/ParseCoordinator')>()),
+  getSharedParseCoordinator: () => ({ submitMedia: mocks.submitMedia })
+}))
+vi.mock('../../src/module/utils/host/Base', () => ({ Base: class { amagi = { bilibili: mocks.bilibiliApi } } }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: unknown) => fn }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
-  Common: commonMock,
-  Config: configMock,
-  Networks: class {},
-  Render: mocks.render,
+  Networks: class {}
+}))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: commonMock }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadFile: mocks.downloadFile,
-  mergeFile: mocks.mergeFile,
   uploadFile: mocks.uploadFile,
-  processImageUrl: vi.fn(async (url: string) => url),
-  // 镜像 host/upload.ts 的 readMessageId（真实语义由 upload-send-result.test.ts 直接测）；漏掉它，超限提示那条会在 runPushBatch 的 catch 里静默变成一条 error
   readMessageId: (value: unknown): string | number | undefined => {
     const result = Array.isArray(value) ? value[0] : value
     const messageId = typeof result === 'object' && result !== null ? (result as { message_id?: unknown }).message_id : undefined
     const id = Array.isArray(messageId) ? messageId[0] : messageId
     return (typeof id === 'string' && id !== '') || typeof id === 'number' ? id : undefined
-  },
-  sanitizeFilenameSegment: (value: string) => value,
-  Version: versionMock
+  }
 }))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: mocks.mergeFile }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn(async (url: string) => url) }))
+vi.mock('../../src/module/utils/media/filename', () => ({ sanitizeFilenameSegment: (value: string) => value }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: versionMock }))
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
@@ -495,7 +497,7 @@ describe('Q8 推送共享准入', () => {
     const runtime = getRuntime()
     const previous = { admittingNewTasks: runtime.admittingNewTasks, deactivated: runtime.deactivated, switchPhase: runtime.switchPhase }
     Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
-    const { getSharedParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
+    const { getSharedParseCoordinator } = await vi.importActual<typeof import('../../src/module/utils/parse/ParseCoordinator')>('../../src/module/utils/parse/ParseCoordinator')
     const { parseSucceeded } = await import('../../src/module/utils/parse/parse-outcome')
     const coordinator = getSharedParseCoordinator()
     const pending = Promise.withResolvers<void>()

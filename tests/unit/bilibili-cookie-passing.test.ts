@@ -69,48 +69,49 @@ const requestConfig = vi.hoisted(() => ({ timeout: 15_000 }))
 /** 三处匿名调用点该拿到的单次请求配置：空串 Cookie 头把实例那份顶掉 */
 const anonymousRequestConfig = { ...requestConfig, headers: { Cookie: '' } }
 
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } =
-    await import('../../src/module/utils/media/filename')
-
-  return {
-    Base: class {
-      e: unknown
-      headers: Record<string, string> = {}
-    },
-    baseHeaders: {},
-    Render: handles.render,
-    Config: configMock,
-    Common: {
-      tempDri: { images: '', video: '' },
-      useDarkTheme: () => false,
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: (value: number) => String(value),
-      getCurrentTime: () => 'now',
-      removeFile: vi.fn()
-    },
-    Networks: class {},
-    downloadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    mergeFile: vi.fn(),
-    uploadFile: vi.fn(),
-    processImageUrl: handles.processImageUrl,
-    sanitizeFilename,
-    sanitizeFilenameSegment,
-    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
-    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
-    wasMessageSent: (status: unknown): boolean => {
-      if (typeof status !== 'object' || status === null) return false
-      const { message_id, data, error } = status as Record<string, unknown>
-      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
-      if (Array.isArray(message_id) && message_id.length > 0) return true
-      if (Array.isArray(data) && data.length > 0) return true
-      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
-      return true
-    }
+vi.mock('../../src/module/utils/host/Base', () => ({
+  Base: class {
+    e: unknown
+    headers: Record<string, string> = {}
   }
-})
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  baseHeaders: {},
+  Networks: class {}
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: handles.render }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
+    tempDri: { images: '', video: '' },
+    useDarkTheme: () => false,
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: (value: number) => String(value),
+    getCurrentTime: () => 'now',
+    removeFile: vi.fn()
+  }
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  downloadVideo: vi.fn(),
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: handles.processImageUrl }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+}))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({
+  wasMessageSent: (status: unknown): boolean => {
+    if (typeof status !== 'object' || status === null) return false
+    const { message_id, data, error } = status as Record<string, unknown>
+    if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+    if (Array.isArray(message_id) && message_id.length > 0) return true
+    if (Array.isArray(data) && data.length > 0) return true
+    if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+    return true
+  }
+}))
 
 // 真 amagi 绝不能被加载：vitest 下 `require('@ikenxuan/amagi')` 会走 exports map 的
 // development 条件，解析到未发布的 src/index.ts，一加载就是 MODULE_NOT_FOUND。

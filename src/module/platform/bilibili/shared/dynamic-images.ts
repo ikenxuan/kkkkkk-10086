@@ -1,8 +1,8 @@
-import { processImageUrl } from '@/module/utils/index'
+import { processImageUrl } from '@/module/utils/media/image-helper'
+import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 import { buildLivePhotoMessagesBatch, buildLivePhotoTipMessage } from '@/module/platform/common/live-photo'
 import type { LivePhotoBatchItem } from '@/module/platform/common/types'
 import type { AxiosRequestConfig } from 'axios'
-import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 
 /** 动态图片条目，只声明本模块读取的字段 */
 interface DynamicImageItem {

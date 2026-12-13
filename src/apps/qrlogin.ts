@@ -3,7 +3,9 @@
  *
  * 二维码里带的是密钥本身，所以群里触发也只走私聊 —— 发在群里等于把 API 服务的凭据公开出去。
  */
-import { Config, Render, wasMessageSent } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
+import { Render } from '@/module/utils/render/Render'
+import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import { resolveQrLoginHost } from '@/module/server/address'
 import { ensureAPIServerAuthKey } from '@/module/server/auth'
 import { resolveTriggerAvatarUrl } from '@/module/utils/primitives/avatar'

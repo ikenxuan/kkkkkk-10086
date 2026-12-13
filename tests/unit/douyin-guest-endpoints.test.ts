@@ -21,12 +21,10 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // 只有 music-work 经 content-guard 引它；本文件其余被测模块都不碰这个 barrel
-vi.mock('../../src/module/utils/index', () => ({
-  Common: { count: (value: unknown) => String(value ?? 0) },
-  Config: { douyin: { sendHDrecord: true } },
-  Render: vi.fn(),
-  UploadRecord: vi.fn()
-}))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { count: (value: unknown) => String(value ?? 0) } }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: { douyin: { sendHDrecord: true } } }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: vi.fn() }))
 
 // 写成具名替身而不是 Proxy：Proxy 每次属性访问都是一个新 `vi.fn()`，断言永远拿不到收到调用的那一份
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
@@ -178,7 +176,8 @@ describe('原声走 fetchGuestMusicInfo / fetchGuestMusicAwemeList', () => {
   })
 
   it('原声无音频时先发卡片再引用说明且不上传语音', async () => {
-    const { Render, UploadRecord } = await import('../../src/module/utils/index')
+    const { Render } = await import('../../src/module/utils/render/Render')
+    const { default: UploadRecord } = await import('../../src/module/utils/media/UploadRecord')
     mocks.fetchMusicInfo.mockResolvedValueOnce({ data: { music_info: { mid: '762', title: '歌', sec_uid: 'sec-1' } } })
     mocks.fetchMusicAwemeList.mockResolvedValueOnce({ data: { aweme_list: [] } })
     vi.mocked(Render).mockResolvedValueOnce([{ type: 'image', file: Buffer.from('music-card') }])

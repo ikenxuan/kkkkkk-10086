@@ -37,10 +37,8 @@ vi.mock('../../src/runtime/puppeteer', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: configMock,
-  Common: { useDarkTheme: () => true }
-}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { useDarkTheme: () => true } }))
 
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({
   default: {
@@ -331,17 +329,19 @@ describe('Render React template routing', () => {
     }
     const bothCapturing = makeDeferred()
     const gates = [makeDeferred(), makeDeferred()]
-    const htmlPaths: string[] = []
+    const htmlPaths: Array<string | undefined> = [undefined, undefined]
 
     resolveReactTemplateRouteMock.mockReturnValue('other/help')
     getCacheManagerMock.mockReturnValue(realManager)
     renderReactTemplateMock.mockImplementation(renderReactTemplate)
     screenshotFileMock.mockImplementation(async (_name: string, htmlPath: string) => {
-      const index = htmlPaths.push(htmlPath) - 1
-      if (htmlPaths.length === 2) bothCapturing.resolve()
-      await gates[index]!.promise
+      // 按内容绑定 gate 序号，避免两个并发渲染完成倒序导致 gates[0] 解锁 second 而死锁
       const html = readFileSync(htmlPath, 'utf8')
-      return { type: 'image', file: html.includes('Concurrent-Help-A') ? 'rendered-A' : 'rendered-B' }
+      const index = html.includes('Concurrent-Help-A') ? 0 : 1
+      htmlPaths[index] = htmlPath
+      if (htmlPaths[0] && htmlPaths[1]) bothCapturing.resolve()
+      await gates[index]!.promise
+      return { type: 'image', file: index === 0 ? 'rendered-A' : 'rendered-B' }
     })
 
     try {

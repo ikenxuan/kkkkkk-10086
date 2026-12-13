@@ -24,10 +24,12 @@ const doubles = vi.hoisted(() => ({
 
 const MINUTE = 60 * 1000
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: new Proxy({}, { get: (_target, prop) => prop === 'app' ? doubles.app : {} }),
-  Render: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+vi.mock('../../src/module/utils/config/Config', () => ({
+  default: new Proxy({}, { get: (_target, prop) => prop === 'app' ? doubles.app : {} })
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 vi.mock('../../src/module/utils/media/cache-sweep', () => ({ sweepDirectory: doubles.sweepDirectory }))
 vi.mock('../../src/module/utils/react-template/registry', () => ({ sweepStaleRenderDirs: doubles.sweepStaleRenderDirs }))

@@ -26,8 +26,8 @@ vi.stubGlobal('logger', hostLogger)
 const fetchUserProfileMock = vi.hoisted(() => vi.fn())
 const fetchCommentRepliesMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: { douyin: { subCommentLimit: 3 }, cookies: { douyin: '' } },
+vi.mock('../../src/module/utils/config/Config', () => ({ default: { douyin: { subCommentLimit: 3 }, cookies: { douyin: '' } } }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class Networks {
     getHeaders = vi.fn()

@@ -19,8 +19,6 @@ vi.stubGlobal('logger', {
 vi.mock('@ikenxuan/qrcode', () => ({
   scan: vi.fn(async () => 'https://v.douyin.com/qr-code-link/')
 }))
-// 假图解不出尺寸，真 sharp 会抛错让扫码被跳过；报个小尺寸让原 buffer 直达扫码
-vi.mock('sharp', () => ({ default: () => ({ metadata: async () => ({ width: 100, height: 100 }) }) }))
 // 适配器怎么判另有用例（error-handler-context），这里只要它答 QQBot
 vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({
   resolveBotAdapter: () => 'QQBot'

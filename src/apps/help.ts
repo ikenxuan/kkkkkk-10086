@@ -1,4 +1,4 @@
-import { Render } from '@/module/utils/index'
+import { Render } from '@/module/utils/render/Render'
 import { buildHelpGroups, type HelpItem, type HelpRole } from '@/module/help/content'
 import { collectRuntimeReport } from '@/module/utils/diagnostics/runtime-report'
 import { checkYunzaiVersion } from '@/module/utils/diagnostics/yunzai-version'

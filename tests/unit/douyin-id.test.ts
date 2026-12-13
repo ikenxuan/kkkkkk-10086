@@ -4,7 +4,7 @@ import type { ParseAttempt } from '@/module/utils/parse/parse-outcome'
 
 const getLongLink = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class {
     getLongLink = getLongLink

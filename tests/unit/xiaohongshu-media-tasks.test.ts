@@ -52,11 +52,6 @@ const streamTarget = vi.hoisted(() => ({ filepath: 'q8-v-xiaohongshu.mp4' }))
 const imageDirectories = vi.hoisted(() => ({ images: '', video: 'q8-v-video' }))
 
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock, resolveProxy: () => false }))
-// common/comment-limit 经 utils barrel 取 Config，不桩会连带加载宿主配置；必须共用上面那份 configMock，否则两条路读到不同配置
-vi.mock('../../src/module/utils/index', async () => ({
-  Config: configMock,
-  ...(await import('../../src/module/utils/host/event-forward'))
-}))
 vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class {

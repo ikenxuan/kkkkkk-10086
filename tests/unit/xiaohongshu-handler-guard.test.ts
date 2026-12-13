@@ -50,9 +50,6 @@ vi.mock('../../src/module/utils/config/Config', () => ({
 }))
 
 // common/comment-limit 经 utils barrel 取 Config，不桩会连带加载宿主配置；必须共用上面那份 configMock，否则两条路读到不同配置、用例绿得莫名其妙
-vi.mock('../../src/module/utils/index', () => ({
-  Config: configMock
-}))
 
 vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {}

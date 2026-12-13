@@ -161,9 +161,9 @@ describe('B8E 真实包类型与 CommonJS 加载', () => {
       { source: "const badCommandTrans: Promise<string> = client.douyin.apiUrls.getCommandTrans({ command: 'SampleShareCode123', clipboard_timestamp: 1234567890000 })", code: 2322 }
     ]
     const source = [...lines, ...invalid.map(sample => sample.source)].join('\n')
-    const config = ts.readConfigFile(join(repoRoot, 'tsconfig.test.json'), ts.sys.readFile)
+    const config = ts.readConfigFile(join(repoRoot, 'tests', 'tsconfig.json'), ts.sys.readFile)
     expect(config.error).toBeUndefined()
-    const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, repoRoot)
+    const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, join(repoRoot, 'tests'))
     expect(parsed.errors).toEqual([])
     const options = { ...parsed.options, noEmit: true, incremental: false, noUnusedLocals: false, noUnusedParameters: false }
     const host = ts.createCompilerHost(options)

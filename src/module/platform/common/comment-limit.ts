@@ -1,5 +1,5 @@
 // 从 utils barrel 取 Config 而不直连 './Config.js'：调用方和单测 mock 都走这个入口，运行时同一单例且不成环
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 
 /**
  * 键不存在时的回落条数；取 0 会让用户手动删键后静默变成「不出评论图」。

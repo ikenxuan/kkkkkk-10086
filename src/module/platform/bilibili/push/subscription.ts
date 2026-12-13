@@ -1,4 +1,4 @@
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import { getBilibiliDB } from '@/module/db/index'
 import type { BilibiliPushItem as BilibiliPushConfigItem } from '@/types/config'
 

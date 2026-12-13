@@ -20,10 +20,10 @@ const buildLiveStreamForwardMock = vi.hoisted(() => vi.fn())
 const listBilibiliLiveStreamsMock = vi.hoisted(() => vi.fn())
 const enqueueLivePreviewMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: configMock,
-  Render: renderMock,
-  Common: {
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     count: (value: unknown) => String(value),
     getCurrentTime: () => '2026-01-01 00:00:00'
   }

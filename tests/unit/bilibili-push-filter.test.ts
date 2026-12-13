@@ -3,21 +3,27 @@ import { loadRealAmagiEnums } from '../helpers/amagi-enums'
 
 const shouldFilterMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
-  },
+  }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
-  Networks: class {},
-  Render: vi.fn(),
-  Config: { cookies: {}, bilibili: {}, pushlist: {}, app: {}, upload: {} },
-  Common: { tempDri: { images: '', video: '' }, useDarkTheme: () => false },
+  Networks: class {}
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: { cookies: {}, bilibili: {}, pushlist: {}, app: {}, upload: {} } }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { tempDri: { images: '', video: '' }, useDarkTheme: () => false } }))
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadFile: vi.fn(),
-  mergeFile: vi.fn(),
-  uploadFile: vi.fn(),
-  processImageUrl: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
 vi.mock('../../src/module/db/index', () => ({

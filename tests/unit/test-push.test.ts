@@ -9,10 +9,8 @@ const config = vi.hoisted(() => ({
 }))
 const DouyinPushPreviewMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: config,
-  wrapWithErrorHandler: (fn: () => unknown) => async () => await fn()
-}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: () => unknown) => async () => await fn() }))
 
 // 真实模块会顺着 Base / Render / amagi 去要宿主 lib/config；本文件只测开关判断，不该走到渲染
 vi.mock('../../src/module/platform/douyin/push/push-preview', () => ({

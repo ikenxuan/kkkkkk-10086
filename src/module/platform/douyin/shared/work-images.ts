@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { Common, downloadFile, Networks, processImageUrl } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
+import { downloadFile } from '@/module/utils/host/upload'
+import { Networks } from '@/module/utils/Network/index'
+import { processImageUrl } from '@/module/utils/media/image-helper'
+import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 import { getErrorMessage } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { isHeicImageUrl, pickChromiumImageUrl } from '@/module/utils/template-contracts/image-url'
@@ -11,7 +15,6 @@ import { getDouyinLiveVideoUrl, getWorkCoverCandidates, type DouyinAweme, type D
 import { at } from '@/module/utils/primitives/record'
 import type { FileInfo } from '@/types/platform'
 import type { AxiosRequestConfig } from 'axios'
-import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 
 /** 图集 / 合辑 / 推送三条路共用的图片形状，只声明这里真正读到的字段 */
 export interface DouyinWorkImage {

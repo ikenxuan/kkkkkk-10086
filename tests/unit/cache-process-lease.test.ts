@@ -259,7 +259,9 @@ const assertExclusiveClaims = (location: Location, reapers: Worker[]): void => {
 
 beforeEach(async () => {
   token = randomUUID()
-  root = await mkdtemp(join(tmpdir(), 'kkk-cache-process-'))
+  // Windows runner 的 tmpdir() 可能返回 8.3 短路径，需先规范化为 realpath
+  const baseTmp = await realpath(tmpdir())
+  root = await realpath(await mkdtemp(join(baseTmp, 'kkk-cache-process-')))
   await writeFile(join(root, '.test-owner'), token)
   time = Date.now()
 })
@@ -269,7 +271,8 @@ afterEach(async () => {
   await Promise.allSettled([...pending])
   ownedPids.clear()
   const absolute = resolve(root)
-  const part = relative(resolve(tmpdir()), absolute)
+  const baseTmp = await realpath(tmpdir())
+  const part = relative(resolve(baseTmp), absolute)
   expect(part !== '' && part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part)).toBe(true)
   expect(await realpath(absolute)).toBe(absolute)
   expect((await lstat(absolute)).isSymbolicLink()).toBe(false)

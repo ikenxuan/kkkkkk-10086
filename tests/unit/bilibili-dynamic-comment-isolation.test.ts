@@ -5,8 +5,6 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import axios from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadRealAmagiEnums } from '../helpers/amagi-enums'
-import { wasMessageSent } from '../../src/module/utils/primitives/send-result'
-import { sanitizeFilenameSegment } from '../../src/module/utils/media/filename'
 import type { ParseExecutionContext } from '../../src/module/utils/parse/ParseScheduler'
 
 const videoWaitSpy = vi.hoisted(() => vi.fn())
@@ -88,36 +86,32 @@ vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     tempDri: mocks.imageDirectories,
     mkdir: async (directory: string) => fs.mkdir(directory, { recursive: true }),
-    removeFile: mocks.removeFile
+    removeFile: mocks.removeFile,
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: () => '2026-08-18 08:00:00',
+    getCurrentTime: () => '2026-08-18 08:01:00',
+    useDarkTheme: () => false
   }
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {}
-
   return {
-    Base,
-    ...(await import('../../src/module/utils/host/event-forward')),
-    Render: mocks.render,
-    Config: mocks.config,
-    Networks: class { getData = mocks.networkData },
-    mergeFile: vi.fn(),
-    Common: {
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: () => '2026-08-18 08:00:00',
-      getCurrentTime: () => '2026-08-18 08:01:00',
-      useDarkTheme: () => false,
-      removeFile: mocks.removeFile
-    },
-    baseHeaders: {},
-    downloadFile: vi.fn(),
-    uploadFile: vi.fn(),
-    downloadVideo: mocks.downloadVideo,
-    processImageUrl: mocks.processImageUrl,
-    sanitizeFilenameSegment,
-    wasMessageSent
+    Base
   }
 })
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  Networks: class { getData = mocks.networkData },
+  baseHeaders: {}
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn(),
+  downloadVideo: mocks.downloadVideo
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: mocks.processImageUrl }))
 
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   loadAmagiEnums: loadRealAmagiEnums,

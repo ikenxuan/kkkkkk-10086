@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { ResourcePath } from '@/dir'
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import { bilibiliLogin, bilibiliRefreshLogin } from '@/module/platform/bilibili/login'
 import { dylogin } from '@/module/platform/douyin/login'
 import { kuaishouLogin } from '@/module/platform/kuaishou/login'

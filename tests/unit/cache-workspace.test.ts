@@ -218,7 +218,9 @@ beforeEach(async () => {
   io.after = undefined
   io.events.length = 0
   ownerToken = randomUUID()
-  root = await disk.mkdtemp(join(tmpdir(), 'kkk-cache-unit-'))
+  // Windows runner 的 tmpdir() 可能返回 8.3 短路径，需先规范化为 realpath
+  const baseTmp = await disk.realpath(tmpdir())
+  root = await disk.realpath(await disk.mkdtemp(join(baseTmp, 'kkk-cache-unit-')))
   await disk.writeFile(join(root, '.test-owner'), ownerToken)
   time = Date.now()
   delete globalState[cacheKey]
@@ -241,7 +243,8 @@ afterEach(async () => {
   delete globalState[hotKey]
   vi.restoreAllMocks()
   const absolute = resolve(root)
-  const part = relative(resolve(tmpdir()), absolute)
+  const baseTmp = await disk.realpath(tmpdir())
+  const part = relative(resolve(baseTmp), absolute)
   expect(part !== '' && part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part)).toBe(true)
   expect(await disk.realpath(absolute)).toBe(absolute)
   expect((await disk.lstat(absolute)).isSymbolicLink()).toBe(false)

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Alias } from 'vite'
 import { describe, expect, it, vi } from 'vitest'
+import { CLI_TASKS } from '../../scripts/cli'
 
 interface PackageJson {
   files?: string[]
@@ -29,13 +30,6 @@ const isIgnoredByGit = (path: string): boolean => spawnSync(
   { cwd: root }
 ).status === 0
 
-// 调用拼写按宿主根 .bin 有无同名副本分级（归 migration-tooling.node.test.ts 管），这里只断言「哪一步在做什么」
-const stepsOf = (script: string): string[] => script
-  .split('&&')
-  .map((step) => step.trim())
-  .filter(Boolean)
-const isRimrafLib = (step: string): boolean => /\brimraf\b/.test(step) && /(^|[/\s])lib(\s|$)/.test(step)
-
 describe('React template distribution contract', () => {
   it('ignores root-level generated build directories but tracks the test tree', () => {
     expect(isIgnoredByGit('lib/__gitignore_contract__.js')).toBe(true)
@@ -56,30 +50,33 @@ describe('React template distribution contract', () => {
   })
 
   it('has deterministic typecheck and production build commands', () => {
-    expect(packageJson.scripts?.['typecheck:template']).toBeTruthy()
-    expect(packageJson.scripts?.build).toContain('pnpm template:build')
+    expect(packageJson.scripts?.['typecheck:render']).toBe('node scripts/cli.ts typecheck:render')
+    expect(CLI_TASKS.build).toContainEqual({ kind: 'task', task: 'template:build' })
 
     // 模板构建早已从「两份 Vite 配置」换成 ktr standalone，这两个文件必须不存在，
     // 否则说明有人把旧管线又拖回来了。
     expect(existsSync(resolve(root, 'vite.template.config.ts'))).toBe(false)
     expect(existsSync(resolve(root, 'vite.template-style.config.ts'))).toBe(false)
-    expect(packageJson.scripts?.['template:build'] ?? '').not.toContain('vite.template')
+    expect(JSON.stringify(CLI_TASKS['template:build'] ?? [])).not.toContain('vite.template')
   })
 
   it('按固定六步先生成元数据再构建模板与 WebUI', () => {
-    expect(stepsOf(packageJson.scripts?.build ?? '')).toEqual([
-      'pnpm exec rimraf lib',
-      'node ./node_modules/typescript7/bin/tsc -p tsconfig.json',
-      'pnpm exec tsc-alias -p tsconfig.json',
-      'node lib/module/tooling/build-metadata.js',
-      'pnpm template:build',
-      'pnpm web:build'
+    expect(packageJson.scripts?.build).toBe('node scripts/cli.ts build')
+    expect(CLI_TASKS.build).toEqual([
+      { kind: 'bin', pkg: 'rimraf', args: ['lib'] },
+      { kind: 'bin', pkg: 'typescript7', bin: 'tsc', args: ['-p', 'tsconfig.json'] },
+      { kind: 'bin', pkg: 'tsc-alias', args: ['-p', 'tsconfig.json'] },
+      { kind: 'node', args: ['lib/module/tooling/build-metadata.js'] },
+      { kind: 'task', task: 'template:build' },
+      { kind: 'task', task: 'web:build' }
     ])
   })
 
   it('drives the standalone template build through the tsconfig-shimming wrapper', () => {
     expect(packageJson.scripts?.['build:template']).toBeUndefined()
-    expect(packageJson.scripts?.['template:build']).toContain('scripts/template-build.ts')
+    expect(CLI_TASKS['template:build']).toEqual([
+      { kind: 'bin', pkg: 'tsx', args: ['scripts/template-build.ts'] }
+    ])
 
     // 真正的构建器是 ktr。包一层脚本只为在构建期间临时摘掉两个只描述 src/ 产出边界的
     // 选项——ktr 会用根 tsconfig 去类型检查它自己生成的入口文件，带着 rootDir 会失败。
@@ -115,24 +112,24 @@ describe('React template distribution contract', () => {
   })
 
   it('restores and watches all template artifacts in build:watch', () => {
-    const buildWatch = packageJson.scripts?.['build:watch'] ?? ''
-    const steps = stepsOf(buildWatch)
-
-    expect(steps.findIndex(isRimrafLib)).toBe(0)
-    expect(steps.indexOf('pnpm template:build')).toBeGreaterThan(steps.findIndex(isRimrafLib))
-    expect(steps.indexOf('pnpm template:build'))
-      .toBeLessThan(steps.findIndex((step) => step.includes('concurrently')))
-    expect(buildWatch).not.toContain('vite build --watch')
+    expect(packageJson.scripts?.['build:watch']).toBe('node scripts/cli.ts build:watch')
+    expect(CLI_TASKS['build:watch']).toEqual([
+      { kind: 'bin', pkg: 'rimraf', args: ['lib'] },
+      { kind: 'task', task: 'template:build' },
+      { kind: 'watch-build' }
+    ])
   })
 
   it('cleans stale template-owned outputs without touching unrelated lib output', () => {
     const cleanerCli = resolve(root, 'scripts', 'react-template', 'build-cleaner-cli.ts')
     expect(existsSync(cleanerCli)).toBe(true)
-    expect(packageJson.scripts?.['template:clean']).toContain('build-cleaner-cli.ts')
+    expect(CLI_TASKS['template:clean']).toEqual([
+      { kind: 'bin', pkg: 'tsx', args: ['scripts/react-template/build-cleaner-cli.ts'] }
+    ])
 
     // 完整 build 由开头的 rimraf lib 负责清场，所以 template:build 不再自己调
     // template:clean；后者留给「只重建模板」和从旧 checkout 升级的场景。
-    expect(isRimrafLib(stepsOf(packageJson.scripts?.build ?? '')[0] ?? '')).toBe(true)
+    expect(CLI_TASKS.build?.[0]).toEqual({ kind: 'bin', pkg: 'rimraf', args: ['lib'] })
 
     const temporaryRoot = mkdtempSync(join(tmpdir(), 'kkkkkk-template-clean-'))
     const staleFiles = [
@@ -259,7 +256,8 @@ describe('React template distribution contract', () => {
       'THIRD_PARTY_NOTICES.md'
     ]))
     expect(existsSync(resolve(root, 'karin.template.ts'))).toBe(true)
-    expect(existsSync(resolve(root, 'tsconfig.template.json'))).toBe(true)
+    expect(existsSync(resolve(root, 'contracts', 'tsconfig.json'))).toBe(true)
+    expect(existsSync(resolve(root, 'ktr', 'tsconfig.json'))).toBe(true)
     expect(existsSync(resolve(root, 'scripts', 'react-template', 'registry-cli.ts'))).toBe(false)
     expect(existsSync(resolve(root, 'ktr', 'template', 'other', 'help', 'index.tsx'))).toBe(true)
   })

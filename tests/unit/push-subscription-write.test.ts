@@ -29,16 +29,15 @@ vi.mock('../../src/module/utils/config/Config', async importOriginal => {
   const { Cfg } = await importOriginal<typeof import('../../src/module/utils/config/Config')>()
   return { Cfg, get default () { return external.cfg } }
 })
-vi.mock('../../src/module/utils/index', () => ({
-  get Config () { return external.cfg },
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: MessageEvent | undefined
     amagi = { bilibili: { fetchUserCard: external.card }, douyin: { fetchUserProfile: external.profile } }
     constructor (event?: MessageEvent) { this.e = event }
-  },
-  Common: { count: String },
-  Render: external.render
+  }
 }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { count: String } }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: external.render }))
 vi.mock('../../src/module/db/index', () => ({
   getBilibiliDB: external.getBilibiliDB,
   getDouyinDB: external.getDouyinDB,

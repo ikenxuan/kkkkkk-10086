@@ -36,20 +36,19 @@ const config = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
+vi.mock('../../src/module/utils/host/Base', async () => {
   const { douyinFetcher, bilibiliFetcher } = await import('../../src/module/utils/amagi/amagi-client')
   return {
-    Config: config,
     Base: class {
       e: MessageEvent | undefined
       amagi = { douyin: douyinFetcher, bilibili: bilibiliFetcher }
       constructor (event?: MessageEvent) { this.e = event }
-    },
-    Common: { count: String },
-    Render: vi.fn(),
-    wrapWithErrorHandler: (fn: unknown) => fn
+    }
   }
 })
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { count: String } }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: unknown) => fn }))
 vi.mock('../../src/module/platform/douyin/index', async () => ({
   DouYinpush: (await import('../../src/module/platform/douyin/push/push')).DouYinpush,
   getDouyinID: mocks.getDouyinID

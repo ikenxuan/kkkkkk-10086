@@ -16,10 +16,8 @@ const config = vi.hoisted(() => ({
   pushlist: { douyin: [], bilibili: [] }
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: config,
-  wrapWithErrorHandler: (fn: unknown) => fn
-}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: unknown) => fn }))
 vi.mock('../../src/module/platform/douyin/index', () => ({
   DouYinpush: class {
     action = mocks.douyinAction

@@ -17,5 +17,5 @@ export { descendantValue, aliasValue }
 export type { AliasType }
 export const dynamicSibling = await import('./dynamic-sibling')
 export const dynamicEscape = await import('../dynamic-escape')
-export const dynamicAlias = await import('@/module/utils/index')
+export const dynamicAlias = await import('@/module/utils/config/Config')
 const lintControl = 0

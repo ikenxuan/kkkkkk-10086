@@ -1,4 +1,4 @@
-import { Common } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
 import { loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { cover, generateDecorationCard, replacetext } from './dynamic-card'
 import { getUsernameMetadata } from './dynamic-text'

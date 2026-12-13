@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { reloadPlugin } from '@/module/hot-reload/index'
 import type { CommandEvent } from '@/types/message'
 
-vi.mock('@/module/utils/index', () => ({
-  Config: new Proxy({}, { get: (_target, prop) => prop === 'app' ? { removeCache: true } : {} }),
-  Render: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-  Common: { tempDri: { images: 'C:/cache/images', video: 'C:/cache/video' } }
+vi.mock('@/module/utils/config/Config', () => ({
+  default: new Proxy({}, { get: (_target, prop) => prop === 'app' ? { removeCache: true } : {} })
 }))
+vi.mock('@/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('@/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+}))
+vi.mock('@/module/utils/host/Common', () => ({ default: { tempDri: { images: 'C:/cache/images', video: 'C:/cache/video' } } }))
 vi.mock('@/module/utils/media/image-helper', () => ({ resolveImageSendMode: vi.fn(() => 'url') }))
 vi.mock('@/module/platform/douyin/parse/danmaku-ass', () => ({ DEFAULT_DANMAKU_TEMP_DIR: 'C:/cache/danmaku' }))
 

@@ -96,14 +96,12 @@ vi.mock('../../src/module/utils/parse/parse-reaction-adapter', () => ({
   })
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: config,
-  Common: { getReplyMessage: getReplyMessageMock, hasQuoteSignal: hasQuoteSignalMock },
-  UploadRecord: uploadRecordMock,
-  wrapWithErrorHandler: (fn: () => unknown) => async () => await fn(),
-  downloadVideo: downloadVideoMock,
-  baseHeaders: {}
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: { getReplyMessage: getReplyMessageMock, hasQuoteSignal: hasQuoteSignalMock }
 }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: uploadRecordMock }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: () => unknown) => async () => await fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({ downloadVideo: downloadVideoMock }))
 
 // 链接识别（supported-links）直接引 Config 模块，不走上面那个 barrel 替身；
 // 不挡住它就会去读宿主的真实配置，平台开关一关本文件的用例全体失联。
@@ -111,9 +109,8 @@ vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 
 // 只有「#解析」带图那组用的真 Common 会走到这两个：它直接引这两处，不经上面的 barrel 替身
 vi.mock('@ikenxuan/qrcode', () => ({ scan: qrScanMock }))
-// 假图解不出尺寸，真 sharp 会抛错让扫码被跳过；报个小尺寸让原 buffer 直达扫码
-vi.mock('sharp', () => ({ default: () => ({ metadata: async () => ({ width: 100, height: 100 }) }) }))
 vi.mock('../../src/module/utils/Network/index', () => ({
+  baseHeaders: {},
   Networks: vi.fn(function () { return { getData: imageFetchMock } })
 }))
 
@@ -175,7 +172,7 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { kkkTools: ToolsApp } = await import('../../src/apps/tools')
-const { default: hostCommon } = await import('../../src/module/utils/host/Common')
+const { default: hostCommon } = await vi.importActual<typeof import('../../src/module/utils/host/Common')>('../../src/module/utils/host/Common')
 const { createEpisodeSession, endEpisodeSession, episodeSelectionOwner, episodeSelectionScope, getEpisodeSession } = await import('../../src/module/platform/common/episode-selection')
 const { ParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
 const parserConstructors = {

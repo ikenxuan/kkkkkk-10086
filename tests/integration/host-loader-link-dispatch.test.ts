@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { installHostLoaderPatch, type HostLoaderPatchResult } from '../../src/module/loader/host-loader-patch'
 import { createEpisodeSession, endEpisodeSession, type EpisodeSession } from '../../src/module/platform/common/episode-selection'
@@ -27,12 +29,15 @@ interface GroupConfig {
   groupCD?: number
 }
 
-const loaderUrl = new URL('../../../../lib/plugins/loader.js', import.meta.url).href
+const loaderUrl = new URL('../../../../lib/plugins/loader.js', import.meta.url)
+// 独立仓库 CI 下没有宿主 Yunzai 根目录，缺少真实 loader 时跳过集成用例
+const hasHostLoader = existsSync(fileURLToPath(loaderUrl))
 const descriptors = new Map<PropertyKey, PropertyDescriptor | undefined>()
 let loader: HostLoader
 let patchResult: HostLoaderPatchResult | undefined
 
 beforeAll(async () => {
+  if (!hasHostLoader) return
   const noOp = (): void => {}
   globalThis.Bot = {
     makeLog: noOp,
@@ -58,7 +63,7 @@ beforeAll(async () => {
   const previousCwd = process.cwd()
   process.chdir(new URL('../../../..', import.meta.url).pathname.replace(/^\/(?:([A-Za-z]:))/, '$1'))
   try {
-    loader = (await import(loaderUrl)).default as HostLoader
+    loader = (await import(loaderUrl.href)).default as HostLoader
   } finally {
     process.chdir(previousCwd)
   }
@@ -75,6 +80,7 @@ const clearBucket = (bucket: Record<string, unknown>): void => {
 }
 
 afterEach(() => {
+  if (!hasHostLoader) return
   patchResult?.restore()
   patchResult = undefined
   restoreDescriptor('checkLimit')
@@ -96,7 +102,7 @@ const makeEvent = (msg: string, rawMessage = msg): HostEvent => ({
   msg
 })
 
-describe('real host loader supported-link cooldown dispatch', () => {
+describe.skipIf(!hasHostLoader)('real host loader supported-link cooldown dispatch', () => {
   it('does not read or write singleCD for supported links, but keeps it for ordinary commands', () => {
     descriptors.set('checkLimit', Object.getOwnPropertyDescriptor(loader, 'checkLimit'))
     descriptors.set('setLimit', Object.getOwnPropertyDescriptor(loader, 'setLimit'))

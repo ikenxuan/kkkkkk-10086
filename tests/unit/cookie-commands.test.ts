@@ -32,12 +32,12 @@ const doubles = vi.hoisted(() => {
   }
 })
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: doubles.config,
-  Render: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-  Common: { tempDri: { images: '', video: '' } }
+vi.mock('../../src/module/utils/config/Config', () => ({ default: doubles.config }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { tempDri: { images: '', video: '' } } }))
 vi.mock('../../src/module/platform/bilibili/login', () => ({
   bilibiliLogin: doubles.bilibiliLogin,
   bilibiliRefreshLogin: doubles.bilibiliRefreshLogin

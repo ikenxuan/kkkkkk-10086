@@ -30,35 +30,42 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index', () => {
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {
     e: unknown
     headers: Record<string, string> = {}
   }
-
   return {
-    Base,
-    Render: mocks.render,
-    Config: mocks.config,
-    Networks: class {},
-    mergeFile: vi.fn(),
-    Common: {
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: () => '2026-08-18 08:00:00',
-      getCurrentTime: () => '2026-08-18 08:01:00',
-      useDarkTheme: () => false,
-      removeFile: vi.fn(),
-      tempDri: { images: '', video: '' }
-    },
-    baseHeaders: {},
-    downloadFile: vi.fn(),
-    uploadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    processImageUrl: mocks.processImageUrl,
-    sanitizeFilenameSegment: (value: string) => value,
-    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+    Base
   }
 })
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: mocks.config }))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  Networks: class {},
+  baseHeaders: {}
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: () => '2026-08-18 08:00:00',
+    getCurrentTime: () => '2026-08-18 08:01:00',
+    useDarkTheme: () => false,
+    removeFile: vi.fn(),
+    tempDri: { images: '', video: '' }
+  }
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn(),
+  downloadVideo: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: mocks.processImageUrl }))
+vi.mock('../../src/module/utils/media/filename', () => ({ sanitizeFilenameSegment: (value: string) => value }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+}))
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),

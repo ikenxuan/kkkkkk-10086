@@ -1,4 +1,4 @@
-import { Render } from '@/module/utils/index'
+import { Render } from '@/module/utils/render/Render'
 import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { type ParseAttempt, parseSucceeded } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'

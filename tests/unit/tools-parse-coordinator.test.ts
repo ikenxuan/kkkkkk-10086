@@ -60,7 +60,12 @@ const removeVideoMock = vi.hoisted(() => vi.fn())
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { BotName: 'TRSS-Yunzai' } }))
 vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({ resolveBotAdapter: () => 'ICQQ' }))
 vi.mock('../../src/module/utils/host/Common', () => ({
-  default: { tempDri: uploadTempDir, removeFile: removeVideoMock, registerVideoPreview: () => undefined }
+  default: {
+    tempDri: uploadTempDir,
+    removeFile: removeVideoMock,
+    registerVideoPreview: () => undefined,
+    getReplyMessage: getReplyMessageMock
+  }
 }))
 vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
@@ -97,14 +102,12 @@ vi.mock('../../src/module/platform/xiaohongshu/index', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: configMock,
-  Common: { getReplyMessage: getReplyMessageMock },
-  UploadRecord: vi.fn(),
-  downloadVideo: downloadVideoMock,
-  baseHeaders: {},
-  wrapWithErrorHandler: wrapWithErrorHandlerMock
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/host/upload')>()),
+  downloadVideo: downloadVideoMock
 }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: wrapWithErrorHandlerMock }))
 
 vi.mock('../../src/module/db/index', () => ({
   getStatisticsDB: async () => ({ recordParse: recordParseMock }),
@@ -472,7 +475,7 @@ describe('kkkTools parse coordination', () => {
   })
 
   it('coordinates duplicate raw Douyin media URLs before downloading', async () => {
-    const { downloadVideo } = await import('../../src/module/utils/host/upload')
+    const { downloadVideo } = await vi.importActual<typeof import('../../src/module/utils/host/upload')>('../../src/module/utils/host/upload')
     const concurrency = configMock.app.parseConcurrency
     const removeCache = configMock.app.removeCache
     const directory = fs.mkdtempSync(join(tmpdir(), 'q8-tools-raw-'))

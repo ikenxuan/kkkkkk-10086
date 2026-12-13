@@ -1,7 +1,7 @@
 import './sibling.ts'
 import './sibling-js.js'
 import './sibling.css'
-import '@/module/utils/index'
+import '@/module/utils/config/Config'
 import './sibling'
 import '../template-build'
 import 'node:path'

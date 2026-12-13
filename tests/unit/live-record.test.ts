@@ -57,27 +57,20 @@ const config = vi.hoisted(() => ({
 vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { BotName: 'TRSS-Yunzai' } }))
 vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({ resolveBotAdapter: () => 'ICQQ' }))
-vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: { 'User-Agent': 'test-ua' } }))
 vi.mock('../../src/module/utils/host/Common', () => ({
-  default: { registerVideoPreview: () => undefined, removeFile: doubles.removeFile }
-}))
-
-vi.mock('../../src/module/utils/index', async () => ({
-  Config: config,
-  Base: doubles.Base,
-  Common: {
+  default: {
+    registerVideoPreview: () => undefined,
     tempDri: { video: '/tmp/kkk/video/' },
     mkdir: doubles.mkdir,
     getVideoFileSize: doubles.getVideoFileSize,
     removeFile: doubles.removeFile,
     count: (value: unknown) => String(value)
-  },
-  baseHeaders: { 'User-Agent': 'test-ua' },
-  // 文件名清洗用真的：这一步会真的改文件名（`「」` 之外还有一堆元字符），
-  // 自己手写一个 identity 替身等于把「名字到底长什么样」这件事从断言里抹掉。
-  sanitizeFilenameSegment: (await import('../../src/module/utils/media/filename')).sanitizeFilenameSegment,
-  uploadFile: doubles.uploadFile
+  }
 }))
+
+vi.mock('../../src/module/utils/host/Base', () => ({ Base: doubles.Base }))
+vi.mock('../../src/module/utils/host/upload', () => ({ uploadFile: doubles.uploadFile }))
 
 vi.mock('../../src/module/utils/media/ffmpeg', () => ({
   recordLiveStream: doubles.recordLiveStream
@@ -218,7 +211,7 @@ describe('录制等待处理预算', () => {
 
 describe('录制后实际发送责任', () => {
   it.each(['douyin', 'bilibili'] as const)('%s 首条视频 reply pending 时只发送一次，结算后释放槽并清理', async platform => {
-    const { uploadFile } = await import('../../src/module/utils/host/upload')
+    const { uploadFile } = await vi.importActual<typeof import('../../src/module/utils/host/upload')>('../../src/module/utils/host/upload')
     const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
     const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
     const pending = Promise.withResolvers<{ message_id: number }>()

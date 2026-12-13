@@ -1,4 +1,7 @@
-import { Base, Common, Config, Render } from '@/module/utils/index'
+import { Base } from '@/module/utils/host/Base'
+import Common from '@/module/utils/host/Common'
+import Config from '@/module/utils/config/Config'
+import { Render } from '@/module/utils/render/Render'
 import { asAmagiResponse, runBilibiliDynamicPush } from './deliver'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { withDownloadBucket } from '@/module/utils/Network/DownloadBudget'

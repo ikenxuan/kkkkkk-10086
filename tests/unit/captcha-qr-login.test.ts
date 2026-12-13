@@ -29,14 +29,14 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: { modify: doubles.modify },
-  Common: {
+vi.mock('../../src/module/utils/config/Config', () => ({ default: { modify: doubles.modify } }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     tempDri: { default: '/tmp/kkk' },
     mkdir: doubles.mkdir
-  },
-  Render: doubles.Render
+  }
 }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: doubles.Render }))
 
 vi.mock('../../src/module/utils/render/image-payload', () => ({
   readImageBytes: doubles.readImageBytes

@@ -39,10 +39,8 @@ const doubles = vi.hoisted(() => ({
   loggerError: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: config,
-  Render: doubles.render
-}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: doubles.render }))
 
 // 结论里 lagVersionCount / crossChannel / channel 是必填的：各用例只摆自己关心的字段，其余在这里补默认值
 vi.mock('../../src/module/utils/diagnostics/update-check', () => ({

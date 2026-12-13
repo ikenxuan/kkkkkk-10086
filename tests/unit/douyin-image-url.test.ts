@@ -8,10 +8,10 @@ const mocks = vi.hoisted(() => ({
   warn: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Common: {},
-  downloadFile: vi.fn(),
-  processImageUrl: vi.fn(),
+vi.mock('../../src/module/utils/host/Common', () => ({ default: {} }))
+vi.mock('../../src/module/utils/host/upload', () => ({ downloadFile: vi.fn() }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class {
     constructor (options: unknown) {
       mocks.networksArgs.push(options)

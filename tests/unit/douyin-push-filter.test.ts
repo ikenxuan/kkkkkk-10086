@@ -6,21 +6,27 @@ import { parseUnresolved } from '../../src/module/utils/parse/parse-outcome'
 const shouldFilterMock = vi.hoisted(() => vi.fn())
 const getDouyinIdMock = vi.hoisted(() => vi.fn<typeof getDouyinID>())
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
-  },
-  baseHeaders: {},
-  Networks: class {},
-  Render: vi.fn(),
-  Config: { cookies: {}, douyin: {}, pushlist: {}, app: {}, upload: {} },
-  Common: { tempDri: { images: '', video: '' } },
-  downloadFile: vi.fn(),
-  downloadVideo: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-  processImageUrl: vi.fn()
+  }
 }))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  baseHeaders: {},
+  Networks: class {}
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: { cookies: {}, douyin: {}, pushlist: {}, app: {}, upload: {} } }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { tempDri: { images: '', video: '' } } }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  downloadVideo: vi.fn()
+}))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),

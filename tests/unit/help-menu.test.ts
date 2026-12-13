@@ -44,10 +44,8 @@ const doubles = vi.hoisted(() => ({ render: vi.fn() }))
 
 // help.ts 从 utils 的 barrel 里取 Render 与 Config，而真 Config 在求值时就去读宿主
 // 的 lib/config —— 本文件只关心菜单数据，不需要真配置。
-vi.mock('../../src/module/utils/index', () => ({
-  Config: config,
-  Render: doubles.render
-}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: doubles.render }))
 // 这两个只被 `#kkk版本` 用到，但都在模块作用域被 import，且各自会真的摸文件系统。
 vi.mock('../../src/module/utils/diagnostics/runtime-report', () => ({ collectRuntimeReport: vi.fn() }))
 vi.mock('../../src/module/utils/diagnostics/yunzai-version', () => ({ checkYunzaiVersion: vi.fn(() => null) }))

@@ -7,7 +7,8 @@
  */
 import { currentGeneration, isNewTaskAdmitted } from '@/module/hot-reload/index'
 import { resolveForwardAuthor } from '@/module/utils/config/app-config'
-import { Config, Version } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
+import Version from '@/module/utils/diagnostics/Version'
 import { getErrorCode } from '@/module/utils/primitives/error-message'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { isRecord, readPath } from '@/module/utils/primitives/record'

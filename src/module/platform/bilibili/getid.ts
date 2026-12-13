@@ -1,4 +1,4 @@
-import { baseHeaders, Networks } from '@/module/utils/index'
+import { baseHeaders, Networks } from '@/module/utils/Network/index'
 import { bilibiliFetcher, buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'

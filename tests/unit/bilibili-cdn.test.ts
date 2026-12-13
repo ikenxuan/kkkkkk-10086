@@ -11,11 +11,7 @@ import {
   rewriteToUpstreamSource
 } from '../../src/module/platform/bilibili/shared/cdn'
 
-// ---------------------------------------------------------------------------
-// bilibili.ts 的 import 链会拖进 puppeteer / sharp / amagi，单测里全部替掉。
-// 这套 mock 抄自 bilibili-quality.test.ts，只保留本文件真正会碰到的部分。
-// cdn.ts 自身没有任何 import，所以上面那组是普通的静态 import。
-// ---------------------------------------------------------------------------
+// bilibili.ts 的 import 链会拖进 puppeteer / amagi，以下 mock 沿用 bilibili-quality.test.ts 只替掉本文件会碰到的部分；cdn.ts 无依赖故直接静态 import
 
 const configMock = vi.hoisted(() => ({
   bilibili: {} as Record<string, unknown>,
@@ -26,15 +22,14 @@ const configMock = vi.hoisted(() => ({
   getConfig: () => ({})
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
-  },
+  }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
-  Config: configMock,
-  Common: { tempDri: { images: '', video: '', default: '' }, useDarkTheme: () => false },
-  Render: vi.fn(),
   Networks: class {
     url: string
     constructor (options: { url: string }) {
@@ -44,13 +39,22 @@ vi.mock('../../src/module/utils/index', () => ({
     async getHeaders (): Promise<Record<string, string>> {
       return {}
     }
-  },
-  mergeFile: vi.fn(),
+  }
+}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: { tempDri: { images: '', video: '', default: '' }, useDarkTheme: () => false }
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadFile: vi.fn(),
   downloadVideo: vi.fn(),
-  uploadFile: vi.fn(),
-  processImageUrl: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
 vi.mock('../../src/module/platform/bilibili/gen-params', () => ({

@@ -1,4 +1,6 @@
-import { Common, Config, Render } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
+import Config from '@/module/utils/config/Config'
+import { Render } from '@/module/utils/render/Render'
 import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { getUsernameMetadata } from '@/module/platform/bilibili/shared/dynamic-text'
 import { replacetext } from '@/module/platform/bilibili/shared/dynamic-card'

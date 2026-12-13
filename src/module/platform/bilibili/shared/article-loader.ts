@@ -1,9 +1,10 @@
-import { Common, processImageUrl } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
+import { processImageUrl } from '@/module/utils/media/image-helper'
+import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 import { bilibiliCdnHeaders } from './cdn'
 import { buildBilibiliArticleCategories, buildBilibiliArticleRichText, buildBilibiliRichTextForwardNodes } from './dynamic-text'
 import type { buildDynamicAuthorFields } from './dynamic-info'
 import type { ArticleData } from '@/module/platform/bilibili/types'
-import type { ImageProcessingContext } from '@/module/utils/media/image-helper'
 
 /**
  * 专栏正文响应体。取 `buildBilibiliArticleRichText` 的入参类型而不是复用 `ArticleContent`：

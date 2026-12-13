@@ -38,8 +38,7 @@ vi.mock('../../src/module/db/index', () => ({
   getStatisticsDB: doubles.getStatisticsDB
 }))
 
-vi.mock('../../src/module/utils/index', async () => ({
-  ...await import('../../src/module/utils/statistics/statistics-aggregate'),
+vi.mock('../../src/module/utils/render/Render', () => ({
   Render: doubles.render
 }))
 

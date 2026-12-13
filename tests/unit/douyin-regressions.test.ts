@@ -75,7 +75,7 @@ const failedSend = (): Record<string, unknown> => ({ message_id: [], data: [], e
 /** 适配器汇报发送成功的形状，见 tests/unit/upload-send-result.test.ts */
 const sentOk = (): Record<string, unknown> => ({ message_id: ['msg-1'], data: [{ id: 'msg-1' }], error: [] })
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: Record<string, unknown>
     headers: Record<string, string> = {}
@@ -84,23 +84,31 @@ vi.mock('../../src/module/utils/index', () => ({
     constructor (event: Record<string, unknown>) {
       this.e = event
     }
-  },
-  Config: configMock,
-  wasMessageSent: wasMessageSentStub,
-  Common: {
+  }
+}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({ wasMessageSent: wasMessageSentStub }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     count: (value: unknown) => String(value ?? 0),
     convertTimestampToDateTime: () => 'now',
     tempDri: { images: '', video: '' }
-  },
+  }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class {},
-  Render: renderMock,
-  UploadRecord: uploadRecordMock,
-  baseHeaders: {},
+  baseHeaders: {}
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: uploadRecordMock }))
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadFile: vi.fn(),
   downloadVideo: downloadVideoMock,
-  processImageUrl: vi.fn(),
-  sanitizeFilenameSegment: vi.fn((value: string | undefined, _max: number, fallback: string) => value || fallback),
   uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/media/filename', () => ({
+  sanitizeFilenameSegment: vi.fn((value: string | undefined, _max: number, fallback: string) => value || fallback)
 }))
 
 vi.mock('../../src/runtime/common', () => ({

@@ -1,4 +1,5 @@
-import { baseHeaders, Config, Networks } from '@/module/utils/index'
+import { baseHeaders, Networks } from '@/module/utils/Network/index'
+import Config from '@/module/utils/config/Config'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { bilibiliCdnHeaders } from './cdn'
 import { pickBilibiliStreamUrl } from './stream'

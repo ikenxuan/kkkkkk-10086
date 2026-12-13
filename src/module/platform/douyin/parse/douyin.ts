@@ -1,4 +1,7 @@
-import { Base, Config, Render, wasMessageSent } from '@/module/utils/index'
+import { Base } from '@/module/utils/host/Base'
+import Config from '@/module/utils/config/Config'
+import { Render } from '@/module/utils/render/Render'
+import { wasMessageSent } from '@/module/utils/primitives/send-result'
 import { buildAmagiRequestConfig } from '@/module/utils/amagi/amagi-client'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import { hasDouyinContent, narrowApiResponse } from './content-guard'

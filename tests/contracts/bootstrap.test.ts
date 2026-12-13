@@ -30,7 +30,7 @@ const state = vi.hoisted(() => ({
   calls: [] as string[],
   /** 含缓存管理器与清扫调度的两段式生命周期顺序 */
   lifecycleCalls: [] as string[],
-  /** 直播预览模块求值期抛错，模拟它闭包里的 sharp 等原生依赖加载失败 */
+  /** 直播预览模块求值期抛错，模拟它闭包里的原生依赖加载失败 */
   livePreviewImportFails: false,
   /** server 模块求值期抛错 */
   serverImportFails: false,

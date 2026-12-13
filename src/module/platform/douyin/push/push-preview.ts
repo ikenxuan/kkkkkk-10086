@@ -1,4 +1,7 @@
-import { Base, Common, Config, Render } from '@/module/utils/index'
+import { Base } from '@/module/utils/host/Base'
+import Common from '@/module/utils/host/Common'
+import Config from '@/module/utils/config/Config'
+import { Render } from '@/module/utils/render/Render'
 import { getDouyinID } from '@/module/platform/douyin/getid'
 import { buildDouyinLivePayload } from '@/module/platform/douyin/shared/live'
 import { buildDouyinWorkShareUrl, toDouyinShortUrl } from '@/module/platform/douyin/shared/share-url'

@@ -8,7 +8,6 @@ const configMock = vi.hoisted(() => ({
 
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 // 只测 selectVideoStream 也得桩：parse/xiaohongshu 连带 common/comment-limit 经 utils barrel 取 Config，不桩会加载宿主配置；须共用上面那份 configMock
-vi.mock('../../src/module/utils/index', () => ({ Config: configMock }))
 vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
 vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
 vi.mock('../../src/module/utils/host/Common', () => ({ default: { removeFile: vi.fn() } }))

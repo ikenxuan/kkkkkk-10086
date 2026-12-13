@@ -10,9 +10,9 @@ const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: configMock,
-  Common: { useDarkTheme: () => true },
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { useDarkTheme: () => true } }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class NetworksMock {
     constructor (options: unknown) { networksMock.construct(options) }
     getData () { return networksMock.getData() }

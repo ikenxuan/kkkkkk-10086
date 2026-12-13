@@ -34,14 +34,13 @@ const configMock = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/index', () => ({
-  Config: configMock,
-  Common: { getReplyMessage: doubles.getReplyMessage, hasQuoteSignal: doubles.hasQuoteSignal },
-  UploadRecord: vi.fn(),
-  wrapWithErrorHandler: (fn: (event: unknown) => unknown) => fn,
-  downloadVideo: vi.fn(),
-  baseHeaders: {}
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: { getReplyMessage: doubles.getReplyMessage, hasQuoteSignal: doubles.hasQuoteSignal }
 }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: vi.fn() }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: (event: unknown) => unknown) => fn }))
+vi.mock('../../src/module/utils/host/upload', () => ({ downloadVideo: vi.fn() }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
 
 vi.mock('../../src/module/db/index', () => ({
   getStatisticsDB: vi.fn().mockResolvedValue({ recordParse: doubles.recordParse, recordMediaMetrics: vi.fn() })

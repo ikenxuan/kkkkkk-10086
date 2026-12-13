@@ -1,4 +1,4 @@
-import { Common } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
 import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import { buildBilibiliLiveSessionId, parseBilibiliLiveStartedAt } from './live-status'
 import { asAmagiResponse } from './deliver'

@@ -11,7 +11,7 @@ import {
 } from '@kkk/richtext'
 import type { DouyinCommentsPayload, RawDouyinComment } from '@/module/platform/douyin/types'
 import { processDouyinImageUrl } from '@/module/platform/douyin/shared/work-images'
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import { firstUrl } from '@/module/utils/primitives/record'
 import { buildAmagiRequestConfig, douyinFetcher } from '@/module/utils/amagi/amagi-client'
 import { runWithRiskChallengeHandler } from '@/module/utils/amagi/soft-error'

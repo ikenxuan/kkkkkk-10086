@@ -47,45 +47,43 @@ vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
     tempDri: mocks.imageDirectories,
     mkdir: async (directory: string) => fs.mkdir(directory, { recursive: true }),
-    removeFile: mocks.removeFile
+    removeFile: mocks.removeFile,
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: () => '2026-08-18 08:00:00',
+    getCurrentTime: () => '2026-08-18 08:01:00',
+    useDarkTheme: () => false
   }
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {}
-
   return {
-    Base,
-    ...(await import('../../src/module/utils/host/event-forward')),
-    Render: mocks.render,
-    Config: mocks.config,
-    Networks: class {},
-    mergeFile: vi.fn(),
-    Common: {
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: () => '2026-08-18 08:00:00',
-      getCurrentTime: () => '2026-08-18 08:01:00',
-      removeFile: mocks.removeFile,
-      useDarkTheme: () => false
-    },
-    baseHeaders: {},
-    downloadFile: vi.fn(),
-    uploadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    processImageUrl: mocks.processImageUrl,
-    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
-    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
-    wasMessageSent: (status: unknown): boolean => {
-      if (typeof status !== 'object' || status === null) return false
-      const { message_id, data, error } = status as Record<string, unknown>
-      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
-      if (Array.isArray(message_id) && message_id.length > 0) return true
-      if (Array.isArray(data) && data.length > 0) return true
-      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
-      return true
-    }
+    Base
   }
 })
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  Networks: class {},
+  baseHeaders: {}
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn(),
+  downloadVideo: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: mocks.processImageUrl }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({
+  wasMessageSent: (status: unknown): boolean => {
+    if (typeof status !== 'object' || status === null) return false
+    const { message_id, data, error } = status as Record<string, unknown>
+    if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+    if (Array.isArray(message_id) && message_id.length > 0) return true
+    if (Array.isArray(data) && data.length > 0) return true
+    if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+    return true
+  }
+}))
 
 // 取数一律走注入的 this.amagi.bilibili；模块级 fetcher 被碰到就是接线错了，所以让它直接抛
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
@@ -382,7 +380,7 @@ describe('Bilibili article dynamic integration', () => {
               }
             }
           })
-          const { processImageUrl } = await import('../../src/module/utils/media/image-helper')
+          const { processImageUrl } = await vi.importActual<typeof import('../../src/module/utils/media/image-helper')>('../../src/module/utils/media/image-helper')
           mocks.processImageUrl.mockImplementationOnce(processImageUrl)
           messages[1] = { type: 'image', file }
         }

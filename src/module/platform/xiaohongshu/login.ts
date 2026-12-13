@@ -9,7 +9,9 @@ import {
 } from '@/module/platform/common/login-session'
 import { readImageBytes } from '@/module/utils/render/image-payload'
 import { resolveTriggerAvatarUrl } from '@/module/utils/primitives/avatar'
-import { Common, Config, Render } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
+import Config from '@/module/utils/config/Config'
+import { Render } from '@/module/utils/render/Render'
 
 // 上游 43958528
 const REQUIRED_COOKIES = ['web_session']

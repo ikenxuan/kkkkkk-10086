@@ -23,7 +23,8 @@ import {
 } from '@kkk/richtext'
 import { format, fromUnixTime } from 'date-fns'
 
-import { Common, Render } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
+import { Render } from '@/module/utils/render/Render'
 import { at } from '@/module/utils/primitives/record'
 import type { ImageMessage } from '@/module/utils/render/image-payload'
 

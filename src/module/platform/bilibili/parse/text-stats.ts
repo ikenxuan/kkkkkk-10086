@@ -1,4 +1,4 @@
-import { Common } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
 
 /**
  * 考虑到不同字符的显示宽度不同（如中文、emoji等）

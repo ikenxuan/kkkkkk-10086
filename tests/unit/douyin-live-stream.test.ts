@@ -3,9 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 // live.ts 从 utils 的 barrel 取 `Common`，而那个 barrel 会把 Render -> puppeteer
 // 一路拉进来，未构建 lib/ 时直接 ERR_MODULE_NOT_FOUND。挡掉它，只留本文件用到的面。
 // `pickDouyinLiveStream` 本身不碰 Common，这个 mock 纯粹是为了让模块能加载。
-vi.mock('../../src/module/utils/index', () => ({
-  Common: { count: (value: unknown) => String(value ?? 0) }
-}))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { count: (value: unknown) => String(value ?? 0) } }))
 
 const {
   buildDouyinLiveHeadline,

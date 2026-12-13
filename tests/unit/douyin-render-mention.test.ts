@@ -5,10 +5,8 @@ const mocks = vi.hoisted(() => ({
   render: vi.fn(async () => ['rendered'])
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Common: { count: (value: unknown) => String(value ?? 0) },
-  Render: mocks.render
-}))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { count: (value: unknown) => String(value ?? 0) } }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
 
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: () => ({}),

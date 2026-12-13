@@ -3,7 +3,7 @@ import '@/module/platform/bilibili/index'
 import '@/module/platform/bilibili/parse/bilibili'
 import './components/card'
 import './sibling-view'
-import '@/module/utils/index'
+import '@/module/utils/config/Config'
 export const GuardView = () => <div />
 export const dynamicCross = await import('@/module/platform/kuaishou/getid')
 const lintControl = 0

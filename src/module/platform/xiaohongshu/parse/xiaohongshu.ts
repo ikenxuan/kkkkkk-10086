@@ -8,7 +8,7 @@ import Config from '@/module/utils/config/Config'
 import Common from '@/module/utils/host/Common'
 import { resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
 import { processImageUrl } from '@/module/utils/media/image-helper'
-import { sendEventForward } from '@/module/utils/index'
+import { sendEventForward } from '@/module/utils/host/event-forward'
 import {
   buildLivePhotoMessagesBatch,
   buildLivePhotoTipMessage,

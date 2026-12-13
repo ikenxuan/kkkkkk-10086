@@ -45,15 +45,20 @@ vi.mock('chokidar', () => {
   return { default: { watch }, watch }
 })
 
-vi.mock('../../src/module/utils/index', () => ({
-  // 与真 Config 同形：方法是实例上的，`Config.app` 这类按文件名现读
-  Config: new Proxy({ modify: doubles.modify, ModifyPro: doubles.modifyPro }, {
-    get: (target, prop) => typeof prop === 'string' && !(prop in target) ? doubles.read(prop) : Reflect.get(target, prop)
-  }),
-  Render: doubles.render,
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-  Common: { tempDri: { images: '', video: '' } }
+vi.mock('../../src/module/utils/config/Config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/module/utils/config/Config')>()
+  return {
+    ...actual,
+    default: new Proxy({ modify: doubles.modify, ModifyPro: doubles.modifyPro }, {
+      get: (target, prop) => typeof prop === 'string' && !(prop in target) ? doubles.read(prop) : Reflect.get(target, prop)
+    })
+  }
+})
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: doubles.render }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: { tempDri: { images: '', video: '' } } }))
 vi.mock('../../src/module/utils/media/image-helper', () => ({ resolveImageSendMode: vi.fn(() => 'url') }))
 vi.mock('../../src/module/platform/douyin/parse/danmaku-ass', () => ({ DEFAULT_DANMAKU_TEMP_DIR: '' }))
 

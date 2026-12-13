@@ -1,4 +1,4 @@
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import { isRecord } from '@/module/utils/primitives/record'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { expandBilibiliCdnCandidates, isBilibiliPcdnUrl, isUposMirrorUrl } from './cdn'

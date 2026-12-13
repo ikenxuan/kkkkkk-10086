@@ -26,8 +26,6 @@ vi.mock('@ikenxuan/qrcode', () => ({
     return QR_TABLE.get(url) ?? null
   })
 }))
-// 假图解不出尺寸，真 sharp 会抛错让扫码被跳过；报个小尺寸让原 buffer 直达扫码
-vi.mock('sharp', () => ({ default: () => ({ metadata: async () => ({ width: 100, height: 100 }) }) }))
 vi.mock('../../src/module/utils/config/Config', () => ({
   default: { app: { removeCache: false, Theme: 0 } }
 }))

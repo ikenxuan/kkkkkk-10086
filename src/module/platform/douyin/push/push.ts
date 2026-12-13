@@ -1,4 +1,7 @@
-import { Base, Render, Config, Common } from '@/module/utils/index'
+import { Base } from '@/module/utils/host/Base'
+import { Render } from '@/module/utils/render/Render'
+import Config from '@/module/utils/config/Config'
+import Common from '@/module/utils/host/Common'
 import type { BaseEvent } from '@/module/utils/primitives/types'
 import { cleanOldDynamicCache, getDouyinDB } from '@/module/db/index'
 import type { DouyinPushItem as DouyinPushConfigItem } from '@/types/config'

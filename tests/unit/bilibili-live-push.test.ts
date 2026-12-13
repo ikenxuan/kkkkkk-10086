@@ -16,34 +16,44 @@ const bilibiliFetcherStub = vi.hoisted(() => new Proxy({}, {
     async (options: unknown) => await getBilibiliDataMock(method, options)
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
-  },
+  }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
-  Render: renderMock,
-  Config: {
+  Networks: class {}
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({
+  default: {
     cookies: { bilibili: '' },
     bilibili: { push: { parsedynamic: false } },
     pushlist: { bilibili: [] },
     app: {},
     upload: {}
-  },
-  Common: {
+  }
+}))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     tempDri: { images: '', video: '' },
     useDarkTheme: () => false,
     count: (value: unknown) => String(value ?? 0),
     convertTimestampToDateTime: (value: number) => String(value),
     getCurrentTime: () => 'now',
     removeFile: vi.fn()
-  },
-  Networks: class {},
+  }
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadFile: vi.fn(),
-  mergeFile: vi.fn(),
-  uploadFile: vi.fn(),
-  processImageUrl: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
 vi.mock('../../src/module/db/index', () => ({

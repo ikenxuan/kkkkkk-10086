@@ -1,4 +1,5 @@
-import { Config, Render } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
+import { Render } from '@/module/utils/render/Render'
 import { buildSettingsPayload, parseSettingCommand, SETTING_COMMAND_REGEX, SETTING_FALLBACK_REGEX } from '@/module/settings/command'
 import { validateCustomForwardAuthor } from '@/module/utils/config/app-config'
 import type { ConfigReader } from '@/module/settings/command'

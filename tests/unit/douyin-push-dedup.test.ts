@@ -96,7 +96,7 @@ const createLiveDb = () => {
 }
 let liveDb: ReturnType<typeof createLiveDb>
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
@@ -105,22 +105,30 @@ vi.mock('../../src/module/utils/index', () => ({
     constructor (event: unknown) {
       this.e = event
     }
-  },
+  }
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
-  Networks: class { getLocation = getLocationMock },
-  Render: renderMock,
-  Config: configMock,
-  wrapWithErrorHandler: (handler: unknown) => handler,
-  Common: {
+  Networks: class { getLocation = getLocationMock }
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (handler: unknown) => handler }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     count: (value: unknown) => String(value ?? 0),
     convertTimestampToDateTime: () => 'now',
     tempDri: { images: '', video: '' },
     removeFile: vi.fn()
-  },
+  }
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
   downloadFile: vi.fn(),
-  downloadVideo: vi.fn(),
-  processImageUrl: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+  downloadVideo: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
 }))
 
 vi.mock('../../src/module/db/index', () => ({

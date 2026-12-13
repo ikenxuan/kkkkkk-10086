@@ -1,5 +1,5 @@
 import { DOUYIN_HOST_SUFFIXES } from '@/module/platform/link-hosts'
-import { baseHeaders, Networks } from '@/module/utils/index'
+import { baseHeaders, Networks } from '@/module/utils/Network/index'
 import { type ParseAttempt, parseSucceeded, parseUnresolved } from '@/module/utils/parse/parse-outcome'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 

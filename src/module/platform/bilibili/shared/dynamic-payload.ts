@@ -1,4 +1,4 @@
-import { Common } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
 import { generateDecorationCard, replacetext } from './dynamic-card'
 import { getUsernameMetadata } from './dynamic-text'
 import type { buildDynamicAuthorFields } from './dynamic-info'

@@ -26,8 +26,8 @@ vi.mock('../../src/module/utils/Network/client', () => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: { douyin: { subCommentLimit: 3 }, cookies: { douyin: '' } },
+vi.mock('../../src/module/utils/config/Config', () => ({ default: { douyin: { subCommentLimit: 3 }, cookies: { douyin: '' } } }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class Networks {
     constructor (options: Record<string, unknown>) { networksOptions.push(options) }

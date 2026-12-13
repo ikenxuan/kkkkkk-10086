@@ -27,24 +27,31 @@ interface GuardCase {
   allowed: string[]
 }
 
+import { CLI_TASKS } from '../../scripts/cli.ts'
+
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
-const packageJson: { type?: string, scripts?: Record<string, string> } = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
+const packageJson: { type?: string } = JSON.parse(readFileSync(join(repositoryRoot, 'package.json'), 'utf8'))
 const toPosix = (path: string): string => path.replaceAll('\\', '/')
+
+const oxlintProductionArgs = (): readonly string[] => {
+  const step = CLI_TASKS['lint:ox']?.[0]
+  assert.ok(step && step.kind === 'bin' && step.pkg === 'oxlint', 'CLI_TASKS["lint:ox"] 必须调用本地 oxlint')
+  return step.args
+}
 
 /**
  * 取 lint:ox 里 `-c` 指定的配置：自检必须跑生产实际加载的那一份，不能自己挑副本。
- * @param script lint:ox 的完整命令
+ * @param args lint:ox 的完整实参
  * @returns 仓库根下的配置文件名
  */
-const configArgument = (script: string): string => {
-  const tokens = script.split(/\s+/)
-  const value = tokens[tokens.indexOf('-c') + 1]
-  assert.ok(tokens.includes('-c') && value !== undefined && value !== '', `lint:ox 必须用 -c 显式指定配置：${script}`)
+const configArgument = (args: readonly string[]): string => {
+  const value = args[args.indexOf('-c') + 1]
+  assert.ok(args.includes('-c') && value !== undefined && value !== '', `lint:ox 必须用 -c 显式指定配置：${args.join(' ')}`)
   assert.equal(basename(value), value, 'oxlint 配置必须在仓库根：overrides 的 glob 锚在 cwd 上，探针要原样复刻这个布局')
   return value
 }
 
-const oxlintConfigName = configArgument(packageJson.scripts?.['lint:ox'] ?? '')
+const oxlintConfigName = configArgument(oxlintProductionArgs())
 const oxlintConfigSource = join(repositoryRoot, oxlintConfigName)
 const fixtureRoot = join(repositoryRoot, 'tests/fixtures/oxlint-guards')
 const PROBE_PREFIX = 'kkk-oxlint-guards-'
@@ -79,7 +86,7 @@ const CASES: GuardCase[] = [
       ['./dynamic-sibling', '相对动态 import()'],
       ['../dynamic-escape', '相对动态 import() + ALIAS']
     ],
-    allowed: ['./sibling', './data-file.json', './helper.mjs', './helper.cjs', '@/module/utils/primitives/logger', '@/module/utils/config/types', 'node:path', '@/module/utils/index']
+    allowed: ['./sibling', './data-file.json', './helper.mjs', './helper.cjs', '@/module/utils/primitives/logger', '@/module/utils/config/types', 'node:path', '@/module/utils/config/Config']
   },
   {
     target: 'src/module/platform/douyin/parse/guard-sample.ts',
@@ -173,7 +180,7 @@ const CASES: GuardCase[] = [
       ['./components/card', '平台根 tsx DESCENDANT'],
       ['@/module/platform/kuaishou/getid', '平台根 tsx 动态跨平台']
     ],
-    allowed: ['./sibling-view', '@/module/utils/index']
+    allowed: ['./sibling-view', '@/module/utils/config/Config']
   },
   {
     target: 'src/module/platform/douyin/parse/guard-view.tsx',
@@ -191,7 +198,7 @@ const CASES: GuardCase[] = [
       ['./sibling.ts', 'scripts EXTENSION .ts'],
       ['./sibling-js.js', 'scripts EXTENSION .js'],
       ['./sibling.css', 'scripts EXTENSION .css'],
-      ['@/module/utils/index', 'scripts 禁 @/'],
+      ['@/module/utils/config/Config', 'scripts 禁 @/'],
       ['./dyn.ts', 'scripts 相对动态 import()']
     ],
     allowed: ['./sibling', '../template-build', 'node:path', './data.json']
@@ -431,7 +438,7 @@ test('fixture 清单与样本逐条对得上', () => {
     .sort()
   assert.deepEqual(onDisk, CASES.map(({ target }) => `${target}.fixture`).sort(), 'fixture 目录与 CASES 必须一一对应，散落的样本不会被任何人判')
 
-  const lintedRoots = new Set((packageJson.scripts?.['lint:ox'] ?? '').split(/\s+/))
+  const lintedRoots = new Set(oxlintProductionArgs())
   for (const entry of CASES) {
     assert.ok(lintedRoots.has(entry.target.split('/')[0]), `${entry.target} 不在 lint:ox 的受检路径里，样本守的是一块没人 lint 的地方`)
     const { lines } = readSample(entry)

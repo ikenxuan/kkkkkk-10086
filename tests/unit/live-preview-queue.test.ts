@@ -97,18 +97,23 @@ vi.mock('../../src/module/utils/media/ffmpeg', () => ({ recordLiveStream }))
 const submitMedia = vi.hoisted(() => vi.fn<(platform: string, workKey: string, owner: string, task: () => Promise<unknown>) => Promise<unknown>>())
 const withVideoSend = vi.hoisted(() => vi.fn(async (_target: unknown, _kind: 'video' | 'video-file', operation: () => unknown) => await operation()))
 const uploadFile = vi.hoisted(() => vi.fn<(e: unknown, options: unknown, caption: string) => Promise<boolean>>(async () => true))
-vi.mock('../../src/module/utils/index', () => ({
-  getSharedParseCoordinator: () => ({ submitMedia }),
+vi.mock('../../src/module/utils/parse/ParseCoordinator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/parse/ParseCoordinator')>()),
+  getSharedParseCoordinator: () => ({ submitMedia })
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
   withVideoSend,
-  Common: {
+  uploadFile
+}))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     mkdir: vi.fn(async () => true),
     get tempDri () { return currentMediaDirectories() ?? { video: '/tmp/video/' } },
     getVideoFileSize: vi.fn(async () => 3.2),
     removeFile: vi.fn(async () => true)
-  },
-  sanitizeFilenameSegment: (value: string) => value,
-  uploadFile
+  }
 }))
+vi.mock('../../src/module/utils/media/filename', () => ({ sanitizeFilenameSegment: (value: string) => value }))
 
 vi.mock('../../src/module/utils/statistics/media-metrics', () => ({
   fromMilliseconds: (value: number) => value,
@@ -124,7 +129,7 @@ const {
   restoreLivePreviewQueue
 } = await import('../../src/module/platform/live/preview')
 const { currentRiskChallengeHandler, runWithRiskChallengeHandler } = await import('../../src/module/utils/amagi/soft-error')
-const { Common } = await import('../../src/module/utils/index')
+const { default: Common } = await import('../../src/module/utils/host/Common')
 const { reportMedia } = await import('../../src/module/utils/statistics/media-metrics')
 
 /** 一个够用的事件替身：会话三件套 + reply */
@@ -236,7 +241,7 @@ describe('CE04 后台预览媒体作用域', () => {
   })
 
   it.each([true, false])('CE04-T01 共享槽开工才快照 removeCache=%s，后续任务不复用工作区', async snapshot => {
-    const { getSharedParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
+    const { getSharedParseCoordinator } = await vi.importActual<typeof import('../../src/module/utils/parse/ParseCoordinator')>('../../src/module/utils/parse/ParseCoordinator')
     const coordinator = getSharedParseCoordinator()
     const occupied = gate()
     const fetching = gate()
@@ -450,7 +455,7 @@ describe('CE04 后台预览媒体作用域', () => {
 
   it('CE04-T06 恢复发送等待时真实文件可读，releaseRows 脱离 scope，真实 release 完成才归还共享槽', async () => {
     config.app.removeCache = true
-    const { getSharedParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
+    const { getSharedParseCoordinator } = await vi.importActual<typeof import('../../src/module/utils/parse/ParseCoordinator')>('../../src/module/utils/parse/ParseCoordinator')
     const coordinator = getSharedParseCoordinator()
     const sending = gate()
     const releasing = gate()
@@ -517,7 +522,7 @@ describe('Q8 预览准入与真实发送责任', () => {
     const runtime = getRuntime()
     const previous = { admittingNewTasks: runtime.admittingNewTasks, deactivated: runtime.deactivated, switchPhase: runtime.switchPhase }
     Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
-    const { getSharedParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
+    const { getSharedParseCoordinator } = await vi.importActual<typeof import('../../src/module/utils/parse/ParseCoordinator')>('../../src/module/utils/parse/ParseCoordinator')
     const { parseSucceeded } = await import('../../src/module/utils/parse/parse-outcome')
     const coordinator = getSharedParseCoordinator()
     const pending = Promise.withResolvers<void>()
@@ -568,7 +573,7 @@ describe('Q8 预览准入与真实发送责任', () => {
   })
 
   it('旧代停队后仍在录制，同房间新身份经真实共享准入独立进入并各自清账', async () => {
-    const { getSharedParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
+    const { getSharedParseCoordinator } = await vi.importActual<typeof import('../../src/module/utils/parse/ParseCoordinator')>('../../src/module/utils/parse/ParseCoordinator')
     const { registerDisposer } = await import('../../src/module/hot-reload/index')
     const coordinator = getSharedParseCoordinator()
     const oldRecording = gate()
@@ -591,7 +596,7 @@ describe('Q8 预览准入与真实发送责任', () => {
       expect(coordinator.getSnapshot()).toMatchObject({ running: 1, queued: 0, pending: 1 })
       vi.resetModules()
       nextGeneration = await import('../../src/module/platform/live/preview')
-      expect((await import('../../src/module/utils/parse/ParseCoordinator')).getSharedParseCoordinator()).toBe(coordinator)
+      expect((await vi.importActual<typeof import('../../src/module/utils/parse/ParseCoordinator')>('../../src/module/utils/parse/ParseCoordinator')).getSharedParseCoordinator()).toBe(coordinator)
       await nextGeneration.enqueueLivePreview(second as never, 'douyin', 'q8-generation-overlap', 'https://live.douyin.com/q8-generation-overlap')
       await vi.waitFor(() => expect(recordLiveStream).toHaveBeenCalledTimes(2))
       await newRecording.entered

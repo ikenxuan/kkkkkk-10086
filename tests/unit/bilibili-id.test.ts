@@ -8,7 +8,7 @@ const convertAvToBvFetcher = vi.hoisted(() => vi.fn())
 /** 记录 Networks 实际收到的 url，用来断言协议补全发生在发请求之前 */
 const networksUrls = vi.hoisted(() => [] as string[])
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class {
     constructor (options: { url: string }) {

@@ -23,10 +23,7 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
-  const { wasMessageSent } = await import('../../src/module/utils/primitives/send-result')
-
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {
     e: Record<string, unknown>
     headers: Record<string, string> = {}
@@ -45,30 +42,32 @@ vi.mock('../../src/module/utils/index', async () => {
       return [{ type: 'composed', msg, btns }]
     }
   }
-
   return {
-    sanitizeFilename,
-    sanitizeFilenameSegment,
-    Base,
-    Common: {
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: () => '2026-08-18 12:00:00',
-      mkdir: vi.fn(),
-      removeFile: vi.fn(async () => undefined),
-      tempDri: { images: '', video: 'tmp/' }
-    },
-    Config: mocks.config,
-    Networks: class {},
-    Render: mocks.render,
-    UploadRecord: vi.fn(),
-    baseHeaders: {},
-    downloadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    processImageUrl: vi.fn(),
-    uploadFile: vi.fn(),
-    wasMessageSent
+    Base
   }
 })
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: () => '2026-08-18 12:00:00',
+    mkdir: vi.fn(),
+    removeFile: vi.fn(async () => undefined),
+    tempDri: { images: '', video: 'tmp/' }
+  }
+}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: mocks.config }))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  Networks: class {},
+  baseHeaders: {}
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  downloadVideo: vi.fn(),
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
 
 // 具名替身而不是 Proxy：Proxy 每次取属性都是新的 vi.fn()，断言拿不到收到调用的那一份
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({

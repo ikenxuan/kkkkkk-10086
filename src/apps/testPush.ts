@@ -1,5 +1,6 @@
 import { DouyinPushPreview } from '@/module/platform/douyin/push/push-preview'
-import { Config, wrapWithErrorHandler } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
+import { wrapWithErrorHandler } from '@/module/utils/ErrorHandler/index'
 import { getConfigValue, isDefaultTool } from '@/module/utils/config/app-config'
 import type { CommandEvent } from '@/types/message'
 import { kkkLogger } from '@/module/utils/primitives/logger'

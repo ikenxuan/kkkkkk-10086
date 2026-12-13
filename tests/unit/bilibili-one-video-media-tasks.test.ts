@@ -51,50 +51,44 @@ const mocks = vi.hoisted(() => ({
 
 // 工厂是 async 的、并且引真实的 filename.js：它零依赖纯函数，塞个假的反而会和
 // 真实清洗行为漂移（那套清洗是安全边界，见 utils/media/filename.ts 的说明）。
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
-  const { getVideoBudgetRemainingMs, withVideoWait } = await import('../../src/module/utils/parse/ParseScheduler')
-
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {}
-
   return {
-    getVideoBudgetRemainingMs,
-    withVideoWait,
-    sanitizeFilename,
-    sanitizeFilenameSegment,
-    Base,
-    Render: mocks.render,
-    Config: mocks.config,
-    Networks: class {},
-    mergeFile: vi.fn(),
-    Common: {
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: () => '2026-08-17 12:00:00',
-      getCurrentTime: () => '2026-08-17 12:00:00',
-      useDarkTheme: () => false,
-      // 下面三项只有走真实 getvideo 的超时用例会碰
-      tempDri: { video: 'tmp/', images: 'tmp/' },
-      removeFile: vi.fn(async () => true),
-      getVideoFileSize: vi.fn(async () => 1)
-    },
-    baseHeaders: {},
-    downloadFile: vi.fn(),
-    uploadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    processImageUrl: mocks.processImageUrl,
-    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
-    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
-    wasMessageSent: (status: unknown): boolean => {
-      if (typeof status !== 'object' || status === null) return false
-      const { message_id, data, error } = status as Record<string, unknown>
-      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
-      if (Array.isArray(message_id) && message_id.length > 0) return true
-      if (Array.isArray(data) && data.length > 0) return true
-      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
-      return true
-    }
+    Base
   }
 })
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: () => '2026-08-17 12:00:00',
+    getCurrentTime: () => '2026-08-17 12:00:00',
+    useDarkTheme: () => false,
+    // 下面三项只有走真实 getvideo 的超时用例会碰
+    tempDri: { video: 'tmp/', images: 'tmp/' },
+    registerVideoPreview: vi.fn(() => undefined),
+    removeFile: vi.fn(async () => true),
+    getVideoFileSize: vi.fn(async () => 1)
+  }
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn(),
+  downloadVideo: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: mocks.processImageUrl }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({
+  wasMessageSent: (status: unknown): boolean => {
+    if (typeof status !== 'object' || status === null) return false
+    const { message_id, data, error } = status as Record<string, unknown>
+    if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+    if (Array.isArray(message_id) && message_id.length > 0) return true
+    if (Array.isArray(data) && data.length > 0) return true
+    if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+    return true
+  }
+}))
 
 // 任何方法都返回 undefined，与旧的 `getBilibiliData: vi.fn()` 同义：这些用例不该走到取数
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
@@ -145,7 +139,8 @@ vi.mock('../../src/runtime/common', () => ({
 
 import { Bilibili } from '../../src/module/platform/bilibili/parse/bilibili'
 import { burnDanmaku } from '../../src/module/platform/common/danmaku'
-import { Common, downloadFile, downloadVideo, uploadFile } from '../../src/module/utils/index'
+import Common from '../../src/module/utils/host/Common'
+import { downloadFile, downloadVideo, uploadFile } from '../../src/module/utils/host/upload'
 import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS } from '../../src/module/utils/parse/media-tasks'
 
 const createDeferred = <T>(): Deferred<T> => {
@@ -304,7 +299,7 @@ describe('Bilibili one_video media tasks', () => {
   })
 
   it('Q8 普通视频实际 reply pending 时只发送一次，保留作业槽并在结算后清理', async () => {
-    const actual = await import('../../src/module/utils/host/upload')
+    const actual = await vi.importActual<typeof import('../../src/module/utils/host/upload')>('../../src/module/utils/host/upload')
     const { default: uploadCommon } = await import('../../src/module/utils/host/Common')
     const { Networks } = await import('../../src/module/utils/Network/index')
     const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')

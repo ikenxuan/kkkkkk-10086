@@ -1,4 +1,4 @@
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import { isRecord } from '@/module/utils/primitives/record'
 import type { DouyinRuntimeEvent, LegacyContent, ModernContent, UploadRecordEvent } from '@/module/platform/douyin/types'
 

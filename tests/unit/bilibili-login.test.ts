@@ -42,8 +42,8 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Config: {
+vi.mock('../../src/module/utils/config/Config', () => ({
+  default: {
     ModifyPro: doubles.modifyPro,
     saveBilibiliCredentialsIfCurrent: doubles.saveBilibiliCredentialsIfCurrent,
     get cookies () {
@@ -54,13 +54,15 @@ vi.mock('../../src/module/utils/index', () => ({
       doubles.readRefreshToken()
       return stored.refreshToken
     }
-  },
-  Common: {
+  }
+}))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     tempDri: { default: '/tmp/kkk' },
     mkdir: doubles.mkdir
-  },
-  Render: doubles.Render
+  }
 }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: doubles.Render }))
 
 vi.mock('qrcode', () => ({ toDataURL: doubles.toDataURL }))
 

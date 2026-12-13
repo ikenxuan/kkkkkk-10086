@@ -13,7 +13,6 @@ const amagiMock = vi.hoisted(() => ({
 
 // comments.ts 不读 Config；这些桩是给 parse/xiaohongshu（楼中楼取数与闸门）的，Config 两条路径须共用同一份 configMock
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/index', () => ({ Config: configMock }))
 vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: {} }))
 vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
 vi.mock('../../src/module/utils/host/Common', () => ({ default: { removeFile: vi.fn() } }))

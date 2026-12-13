@@ -74,24 +74,24 @@ vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   buildAmagiRequestConfig: doubles.buildAmagiRequestConfig
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  // 真 Base 的构造函数会 require amagi 建 Client，一引就是 MODULE_NOT_FOUND
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = { Accept: '*/*' }
-  },
-  Config: config,
-  Render: doubles.Render,
+  }
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: doubles.Render }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class {
     constructor (options: { url: string, headers: Record<string, string> }) {
       networksOptions.push(options)
     }
 
     getHeaders = doubles.getHeaders
-  },
-  downloadVideo: doubles.downloadVideo,
-  wasMessageSent: wasMessageSentStub
+  }
 }))
+vi.mock('../../src/module/utils/host/upload', () => ({ downloadVideo: doubles.downloadVideo }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({ wasMessageSent: wasMessageSentStub }))
 
 // getdata.ts 与 comments.ts 引的是这个模块本身，不是上面那个 barrel
 vi.mock('../../src/module/utils/config/Config', () => ({

@@ -6,25 +6,24 @@ const mocks = vi.hoisted(() => ({
   requestConfig: { timeout: 1234, headers: {}, proxy: false }
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {}
   return {
-    sanitizeFilename,
-    sanitizeFilenameSegment,
-    Base,
-    Render: vi.fn(),
-    Config: { bilibili: {}, cookies: { bilibili: '' }, upload: {} },
-    Networks: class {},
-    mergeFile: vi.fn(),
-    Common: {},
-    downloadFile: vi.fn(),
-    uploadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    processImageUrl: vi.fn(),
-    wasMessageSent: vi.fn()
+    Base
   }
 })
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: { bilibili: {}, cookies: { bilibili: '' }, upload: {} } }))
+vi.mock('../../src/module/utils/Network/index', () => ({ Networks: class {} }))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: {} }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn(),
+  downloadVideo: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({ wasMessageSent: vi.fn() }))
 
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
   loadAmagiEnums: loadRealAmagiEnums,

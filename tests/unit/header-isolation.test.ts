@@ -88,28 +88,19 @@ vi.mock('../../src/module/utils/Network/index', async () => ({
   baseHeaders: (await import('../../src/module/utils/Network/user-agent')).baseHeaders
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
-  return {
-    sanitizeFilename,
-    sanitizeFilenameSegment,
-    Base: (await import('../../src/module/utils/host/Base')).Base,
-    baseHeaders: (await import('../../src/module/utils/Network/user-agent')).baseHeaders,
-    Config: configMock,
-    Common: stubs.common,
-    Networks: stubs.Networks,
-    Render: spies.render,
-    UploadRecord: vi.fn(),
-    Version: stubs.version,
-    downloadFile: spies.downloadFile,
-    downloadVideo: spies.downloadVideo,
-    mergeFile: spies.mergeFile,
-    processImageUrl: spies.processImageUrl,
-    uploadFile: spies.uploadFile,
-    withVideoWait: async <T> (operation: () => T | PromiseLike<T>): Promise<T> => await operation(),
-    wasMessageSent: stubs.wasMessageSent
-  }
-})
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: spies.downloadFile,
+  downloadVideo: spies.downloadVideo,
+  uploadFile: spies.uploadFile
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: spies.mergeFile }))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: spies.processImageUrl }))
+vi.mock('../../src/module/utils/parse/ParseScheduler', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/parse/ParseScheduler')>()),
+  withVideoWait: async <T> (operation: () => T | PromiseLike<T>): Promise<T> => await operation()
+}))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({ wasMessageSent: stubs.wasMessageSent }))
 
 // 绝不 importOriginal 真 Config：initCfg 会改写用户 yaml
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
@@ -184,7 +175,6 @@ vi.stubGlobal('segment', {
 // 全局替身就位后再加载被测模块
 const { baseHeaders } = await import('../../src/module/utils/Network/user-agent')
 const { Base } = await import('../../src/module/utils/host/Base')
-const utilsBarrel = await import('../../src/module/utils/index')
 const networkBarrel = await import('../../src/module/utils/Network/index')
 const { Bilibili } = await import('../../src/module/platform/bilibili/parse/bilibili')
 const { parseDynamicInfo } = await import('../../src/module/platform/bilibili/parse/dynamic-parse')
@@ -315,10 +305,9 @@ beforeEach(() => {
 })
 
 describe('替身自检', () => {
-  it('barrel 与 Network/index 转出的 baseHeaders、Base 都是真实模块里的同一个', () => {
-    expect(utilsBarrel.baseHeaders).toBe(baseHeaders)
+  it('Network/index 转出的 baseHeaders 与真实模块是同一个，且 Base 为真实类', () => {
     expect(networkBarrel.baseHeaders).toBe(baseHeaders)
-    expect(utilsBarrel.Base).toBe(Base)
+    expect(typeof Base).toBe('function')
   })
 })
 

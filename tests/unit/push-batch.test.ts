@@ -4,7 +4,7 @@ import { getHotReloadRuntime } from '../../src/module/hot-reload/index'
 import { PUSH_HANDLED_WITHOUT_SEND, type PushBatchHooks, type PushBatchTarget, runPushBatch, sendToGroup } from '../../src/module/platform/common/push-send'
 
 // pushSend 顶层引的这两个模块会连到宿主 lib/，批处理骨架本身用不到它们
-vi.mock('../../src/module/utils/index', () => ({ Version: { BotName: 'TRSS-Yunzai' } }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { BotName: 'TRSS-Yunzai' } }))
 vi.mock('../../src/runtime/common', () => ({ default: { makeForwardMsg: vi.fn() } }))
 
 interface TestItem {

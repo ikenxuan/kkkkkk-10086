@@ -1,4 +1,4 @@
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import type { LegacyBilibiliContent, ModernBilibiliContent } from '@/module/platform/bilibili/types'
 
 const hasBilibiliConfigKey = (key: 'sendContent'): boolean => Object.prototype.hasOwnProperty.call(Config.getConfig?.('bilibili') || {}, key)

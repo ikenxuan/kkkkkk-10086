@@ -1,5 +1,16 @@
 /* eslint-disable indent */
-import { Base, Render, Config, Networks, mergeFile, Common, downloadFile, uploadFile, downloadVideo, processImageUrl, sanitizeFilenameSegment, wasMessageSent, withVideoWait, getVideoBudgetRemainingMs } from '@/module/utils/index'
+import { Base } from '@/module/utils/host/Base'
+import { Render } from '@/module/utils/render/Render'
+import Config from '@/module/utils/config/Config'
+import { Networks } from '@/module/utils/Network/index'
+import { mergeFile } from '@/module/utils/media/ffmpeg'
+import Common from '@/module/utils/host/Common'
+import { downloadFile, uploadFile, downloadVideo } from '@/module/utils/host/upload'
+import { processImageUrl } from '@/module/utils/media/image-helper'
+import { sanitizeFilenameSegment } from '@/module/utils/media/filename'
+import { wasMessageSent, getSentMessageIds } from '@/module/utils/primitives/send-result'
+import { withVideoWait, getVideoBudgetRemainingMs } from '@/module/utils/parse/ParseScheduler'
+import type { ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
 import { resolveEffectiveRemoveCache } from '@/module/utils/cache/media-scope'
 import { buildAmagiRequestConfig, loadAmagiEnums } from '@/module/utils/amagi/amagi-client'
 import { burnDanmaku } from '@/module/platform/common/danmaku'
@@ -15,7 +26,6 @@ import {
   resolveSelectionMode,
   type EpisodeSession
 } from '@/module/platform/common/episode-selection'
-import { getSentMessageIds } from '@/module/utils/primitives/send-result'
 import { checkCk, genParams } from '@/module/platform/bilibili/gen-params'
 import { bilibiliComments } from './comments'
 import {
@@ -27,7 +37,6 @@ import { parseLiveRoomDetail } from './live-parse'
 import { hasBilibiliContent } from './content-guard'
 import { bilibiliCommentLimit } from '@/module/platform/common/comment-limit'
 import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS, runMediaTasks, type StagedMediaTask } from '@/module/utils/parse/media-tasks'
-import type { ParseExecutionContext } from '@/module/utils/parse/ParseScheduler'
 import { parseSucceeded, parseUnresolved, type ParseAttempt } from '@/module/utils/parse/parse-outcome'
 import { isSoftFailure, softFetch, SOFT_ERROR_CODES } from '@/module/utils/amagi/soft-error'
 import { fromSeconds, reportMedia } from '@/module/utils/statistics/media-metrics'

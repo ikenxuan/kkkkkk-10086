@@ -1,5 +1,7 @@
 import { inflateSync } from 'node:zlib'
-import { Common, Config, Networks } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
+import Config from '@/module/utils/config/Config'
+import { Networks } from '@/module/utils/Network/index'
 import { kkkLogger } from '@/module/utils/primitives/logger'
 import { decideCoverTheme } from './theme-decision'
 

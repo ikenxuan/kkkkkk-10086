@@ -28,63 +28,65 @@ const headerRequests = vi.hoisted(() => [] as string[])
 const networksData = vi.hoisted(() => ({ value: {} as unknown }))
 
 // 文件名清洗透传真实实现：零依赖纯函数，塞假的只会和真实清洗行为漂移
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
-  const { withVideoWait, getVideoBudgetRemainingMs } = await import('../../src/module/utils/parse/ParseScheduler')
-  return {
-    withVideoWait,
-    getVideoBudgetRemainingMs,
-    sanitizeFilenameSegment,
-    Base: class {
-      e: unknown
-      headers: Record<string, string> = {}
-    },
-    baseHeaders: {},
-    Config: configMock,
-    Common: {
-      tempDri: { images: '', video: '', default: '' },
-      useDarkTheme: () => false,
-      count: (value: unknown) => String(value ?? 0),
-      getCurrentTime: () => '2026-09-10 12:00:00',
-      removeFile: vi.fn(),
-      getVideoFileSize: vi.fn(async () => 1)
-    },
-    Render: vi.fn(),
-    Networks: class {
-      url: string
-      constructor (options: { url: string }) {
-        this.url = options.url
-      }
-
-      async getHeaders (): Promise<Record<string, string>> {
-        headerRequests.push(this.url)
-        if (failingUrls.has(this.url)) throw new Error(`headers unavailable for ${this.url}`)
-        return headersByUrl.get(this.url) ?? {}
-      }
-
-      async getData (): Promise<unknown> {
-        return networksData.value
-      }
-    },
-    // 镜像 Base.ts 的判据：非对象不算发出；标量 message_id 看真假；
-    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
-    wasMessageSent: (status: unknown): boolean => {
-      if (typeof status !== 'object' || status === null) return false
-      const { message_id, data, error } = status as Record<string, unknown>
-      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
-      if (Array.isArray(message_id) && message_id.length > 0) return true
-      if (Array.isArray(data) && data.length > 0) return true
-      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
-      return true
-    },
-    mergeFile: vi.fn(),
-    downloadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    uploadFile: vi.fn(),
-    processImageUrl: vi.fn(),
-    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+vi.mock('../../src/module/utils/host/Base', () => ({
+  Base: class {
+    e: unknown
+    headers: Record<string, string> = {}
   }
-})
+}))
+vi.mock('../../src/module/utils/Network/index', () => ({
+  baseHeaders: {},
+  Networks: class {
+    url: string
+    constructor (options: { url: string }) {
+      this.url = options.url
+    }
+
+    async getHeaders (): Promise<Record<string, string>> {
+      headerRequests.push(this.url)
+      if (failingUrls.has(this.url)) throw new Error(`headers unavailable for ${this.url}`)
+      return headersByUrl.get(this.url) ?? {}
+    }
+
+    async getData (): Promise<unknown> {
+      return networksData.value
+    }
+  }
+}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
+    tempDri: { images: '', video: '', default: '' },
+    useDarkTheme: () => false,
+    count: (value: unknown) => String(value ?? 0),
+    getCurrentTime: () => '2026-09-10 12:00:00',
+    removeFile: vi.fn(),
+    getVideoFileSize: vi.fn(async () => 1)
+  }
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/primitives/send-result', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/primitives/send-result')>()),
+  wasMessageSent: (status: unknown): boolean => {
+    if (typeof status !== 'object' || status === null) return false
+    const { message_id, data, error } = status as Record<string, unknown>
+    if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+    if (Array.isArray(message_id) && message_id.length > 0) return true
+    if (Array.isArray(data) && data.length > 0) return true
+    if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+    return true
+  }
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  downloadVideo: vi.fn(),
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+}))
 
 vi.mock('../../src/module/platform/bilibili/gen-params', () => ({
   checkCk: vi.fn(),
@@ -133,7 +135,8 @@ const {
   bilibiliProcessVideos,
   getvideosize
 } = await import('../../src/module/platform/bilibili/shared/video-quality')
-const { Render, downloadVideo } = await import('../../src/module/utils/index')
+const { Render } = await import('../../src/module/utils/render/Render')
+const { downloadVideo } = await import('../../src/module/utils/host/upload')
 const { checkCk } = await import('../../src/module/platform/bilibili/gen-params')
 const { EpisodeSession } = await import('../../src/module/platform/common/episode-selection')
 
@@ -473,7 +476,8 @@ describe('getvideo 未登录分支的流兜底', () => {
   }
 
   it('响应只有 dash 时走合流，不再误报「请配置CooKie后重试」', async () => {
-    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(mergeFile).mockResolvedValue(undefined as never)
 
@@ -502,7 +506,8 @@ describe('getvideo 未登录分支的流兜底', () => {
   })
 
   it('响应有 durl 时仍走单文件直链，不多下一次音频', async () => {
-    const { downloadVideo, mergeFile } = await import('../../src/module/utils/index')
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     vi.mocked(downloadVideo).mockResolvedValue(undefined as never)
 
     const instance = noLoginInstance()
@@ -559,7 +564,8 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
   })
 
   it('只有视频流时走单流下载，不再误报「请配置CooKie后重试」', async () => {
-    const { downloadVideo, mergeFile } = await import('../../src/module/utils/index')
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     vi.mocked(downloadVideo).mockResolvedValue(true as never)
 
     const instance = loginInstance()
@@ -580,7 +586,8 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
 
   it('无音频且要烧弹幕时先下载再烧，走上传而不是合流', async () => {
     configMock.bilibili = { burnDanmaku: true }
-    const { downloadFile, mergeFile, uploadFile } = await import('../../src/module/utils/index')
+    const { downloadFile, uploadFile } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(burnDanmaku).mockResolvedValue(true as never)
@@ -602,7 +609,8 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
 
   /** 单流烧录路径的共用替身；返回 burnDanmaku 与上传两侧的 mock */
   const prepareSingleStreamBurn = async (burn: (options: DanmakuOptions) => Promise<boolean>) => {
-    const { Common, downloadFile, downloadVideo, uploadFile } = await import('../../src/module/utils/index')
+    const { default: Common } = await import('../../src/module/utils/host/Common')
+    const { downloadFile, downloadVideo, uploadFile } = await import('../../src/module/utils/host/upload')
     const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(burnDanmaku).mockImplementation(async (_source, _video, _list, _output, options) => await burn(options ?? {}))
@@ -728,7 +736,8 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
   })
 
   it('有音频时仍然走合流，视频和音频各下一次', async () => {
-    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(mergeFile).mockResolvedValue(undefined as never)
 
@@ -747,7 +756,8 @@ describe('getvideo 已登录分支的无音频流稿件', () => {
   })
 
   it('dash 完全为空时仍然报错返回 false，守卫没有被放松', async () => {
-    const { downloadVideo, mergeFile } = await import('../../src/module/utils/index')
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
 
     const instance = loginInstance()
     const sent = await instance.getvideo({
@@ -788,7 +798,8 @@ describe('getvideo 合流的临时文件名', () => {
 
   /** 跑一次 dash 合流，返回视频、音频两次 downloadFile 的文件名；已登录与未登录两条路各有一处 tag */
   const mergeTitles = async (islogin: boolean, infoData?: unknown): Promise<string[]> => {
-    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     vi.mocked(downloadFile).mockClear()
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(mergeFile).mockResolvedValue(undefined as never)
@@ -828,7 +839,8 @@ describe('getvideo 合流的临时文件名', () => {
   it('Q8 合流路径把截止线与回话交给 burnDanmaku', async () => {
     configMock.bilibili = { burnDanmaku: true }
     try {
-      const { downloadFile, mergeFile, uploadFile } = await import('../../src/module/utils/index')
+      const { downloadFile, uploadFile } = await import('../../src/module/utils/host/upload')
+      const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
       const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
       vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
       vi.mocked(mergeFile).mockImplementationOnce((async (_type: string, options: { resultPath: string, callback: (success: boolean, resultPath: string) => Promise<boolean> }) => {
@@ -905,7 +917,7 @@ describe('parseOneVideo 无音轨稿件的画质选择', () => {
     ['缺失', undefined],
     ['为空数组', []]
   ])('dash.audio %s 时仍按配置的画质挑流，且不对空音频地址发 HEAD', async (_label, audio) => {
-    const { mergeFile } = await import('../../src/module/utils/index')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     const reply = vi.fn(async () => ({ message_id: 1 }))
     const instance = audiolessSubject(reply, audio)
 
@@ -948,7 +960,8 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   /** 跑未登录的 dash 合流分支：那条路要下两次（视频 + 音频），正好看得出两者的差别 */
   const runDashMerge = async (): Promise<void> => {
-    const { downloadFile, mergeFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake' } as never)
     vi.mocked(mergeFile).mockResolvedValue(undefined as never)
 
@@ -977,7 +990,7 @@ describe('CDN 选路配置到下载层的交接', () => {
    * @param danmakuList 需要烧进画面的弹幕；非空才会走烧弹幕那条支路
    */
   const runSingleStream = async (streams: unknown, danmakuList: unknown[] = []): Promise<void> => {
-    const { downloadVideo } = await import('../../src/module/utils/index')
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
     vi.mocked(downloadVideo).mockResolvedValue(true as never)
 
     const instance = new Bilibili({ reply: vi.fn() } as never, { type: 'one_video' })
@@ -998,7 +1011,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('开着测速时视频流和音频流都带 probeCdn', async () => {
     configMock.bilibili = { bilibiliCdnProbe: true }
-    const { downloadFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
 
     await runDashMerge()
 
@@ -1013,7 +1026,7 @@ describe('CDN 选路配置到下载层的交接', () => {
   // 这两条路以前只传了 candidates + resource，开关开着也静默不测速
   it('durl 单文件直链也带 probeCdn', async () => {
     configMock.bilibili = { bilibiliCdnProbe: true }
-    const { downloadVideo } = await import('../../src/module/utils/index')
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
 
     await runSingleStream(DURL_STREAMS)
 
@@ -1025,7 +1038,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('无音轨的 dash 也带 probeCdn', async () => {
     configMock.bilibili = { bilibiliCdnProbe: true }
-    const { downloadVideo } = await import('../../src/module/utils/index')
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
 
     await runSingleStream(AUDIOLESS_DASH_STREAMS)
 
@@ -1037,7 +1050,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('单文件流那条路也烧弹幕时，先下原片那一次同样带 probeCdn', async () => {
     configMock.bilibili = { bilibiliCdnProbe: true, burnDanmaku: true }
-    const { downloadFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
     vi.mocked(downloadFile).mockResolvedValue({ filepath: '/tmp/fake.mp4' } as never)
 
     await runSingleStream(DURL_STREAMS, [{ text: '前方高能' }])
@@ -1047,7 +1060,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('单文件流关掉测速时传的是 false，而不是把键漏掉', async () => {
     configMock.bilibili = {}
-    const { downloadVideo } = await import('../../src/module/utils/index')
+    const { downloadVideo } = await import('../../src/module/utils/host/upload')
 
     await runSingleStream(DURL_STREAMS)
 
@@ -1056,7 +1069,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('键缺失时不测速 —— 默认值写在 yaml 里，读取侧只认布尔真值', async () => {
     configMock.bilibili = {}
-    const { downloadFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
 
     await runDashMerge()
 
@@ -1066,7 +1079,7 @@ describe('CDN 选路配置到下载层的交接', () => {
   // 读的是 `=== true`，所以 YAML 里被写成字符串 'false' 之类的脏值不会被当成开启。
   it('只认布尔真值，字符串不算开', async () => {
     configMock.bilibili = { bilibiliCdnProbe: 'true' }
-    const { downloadFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
 
     await runDashMerge()
 
@@ -1075,7 +1088,7 @@ describe('CDN 选路配置到下载层的交接', () => {
 
   it('视频与音频用不同的地址簿键，候选清单不会互相污染', async () => {
     configMock.bilibili = {}
-    const { downloadFile } = await import('../../src/module/utils/index')
+    const { downloadFile } = await import('../../src/module/utils/host/upload')
 
     await runDashMerge()
 
@@ -1090,7 +1103,8 @@ describe('Q8 长下载后的烧录预算', () => {
     vi.useFakeTimers()
     const { runWithProcessingBudget } = await import('../../src/module/utils/parse/ParseScheduler')
     const { BURN_UPLOAD_RESERVE_MS } = await import('../../src/module/utils/media/ffmpeg-budget')
-    const { downloadFile, mergeFile, uploadFile } = await import('../../src/module/utils/index')
+    const { downloadFile, uploadFile } = await import('../../src/module/utils/host/upload')
+    const { mergeFile } = await import('../../src/module/utils/media/ffmpeg')
     const { burnDanmaku } = await import('../../src/module/platform/common/danmaku')
     const pending = Promise.withResolvers<{ filepath: string, totalBytes: number }>()
     const started = Promise.withResolvers<void>()

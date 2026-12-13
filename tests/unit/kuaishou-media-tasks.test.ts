@@ -52,19 +52,15 @@ const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
   return true
 })
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
-  },
-  Config: configMock,
-  Render: renderMock,
-  Networks: class {
-    getHeaders = getHeadersMock
-  },
-  downloadVideo: downloadVideoMock,
-  wasMessageSent: wasMessageSentStub
+  }
 }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/host/upload', () => ({ downloadVideo: downloadVideoMock }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({ wasMessageSent: wasMessageSentStub }))
 
 vi.mock('../../src/module/platform/kuaishou/parse/comments', () => ({
   default: commentsMock
@@ -196,7 +192,7 @@ beforeEach(() => {
 
 describe('KuaiShou.parse media tasks', () => {
   it('首条视频实际 reply pending 时只发送一次，并保留作业槽与文件清理', async () => {
-    const { downloadVideo } = await import('../../src/module/utils/host/upload')
+    const { downloadVideo } = await vi.importActual<typeof import('../../src/module/utils/host/upload')>('../../src/module/utils/host/upload')
     const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
     const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
     const pending = createDeferred<{ message_id: number }>()

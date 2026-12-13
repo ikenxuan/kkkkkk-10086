@@ -16,33 +16,41 @@ const mocks = vi.hoisted(() => ({
   fetchEmojiList: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
-  Base: class {},
+vi.mock('../../src/module/utils/host/Base', () => ({ Base: class {} }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
-  Common: {
+  Networks: class {}
+}))
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
     tempDri: { images: '', video: '' },
     useDarkTheme: () => false,
     count: (value: unknown) => String(value ?? 0),
     convertTimestampToDateTime: () => '2026-08-18 08:00:00',
     getCurrentTime: () => '2026-08-18 08:01:00',
     removeFile: vi.fn()
-  },
-  Config: {
+  }
+}))
+vi.mock('../../src/module/utils/config/Config', () => ({
+  default: {
     cookies: { bilibili: 'SESSDATA=test' },
     bilibili: { push: { parsedynamic: false, parseDynamicTypes: undefined } },
     pushlist: { bilibili: [] },
     app: {},
     upload: {}
-  },
-  Networks: class {},
-  downloadFile: vi.fn(),
-  mergeFile: vi.fn(),
-  Render: mocks.render,
-  uploadFile: vi.fn(),
-  Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' },
-  processImageUrl: vi.fn(),
-  sanitizeFilenameSegment: (value: string) => value
+  }
 }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
+vi.mock('../../src/module/utils/media/filename', () => ({ sanitizeFilenameSegment: (value: string) => value }))
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),

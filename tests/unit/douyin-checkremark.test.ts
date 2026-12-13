@@ -16,7 +16,7 @@ const config = vi.hoisted(() => ({
 }))
 const loggerMock = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }))
 
-vi.mock('../../src/module/utils/index', () => ({ Config: config }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 vi.mock('../../src/module/db/index', () => ({ getDouyinDB: vi.fn() }))
 vi.mock('../../src/module/utils/primitives/logger', () => ({ kkkLogger: loggerMock }))
 // 真 amagi 在 vitest 下解析到不存在的 src/，取数全部由用例里的替身提供；形状守卫留真身，替身漏了它，checkremark 每条都会被 catch 吞成「本轮跳过」

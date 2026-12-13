@@ -58,10 +58,7 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
-  const { wasMessageSent } = await import('../../src/module/utils/primitives/send-result')
-
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {
     e: Record<string, unknown>
     headers: Record<string, string> = {}
@@ -78,38 +75,39 @@ vi.mock('../../src/module/utils/index', async () => {
       this.e = event
     }
   }
-
   return {
-    ...(await import('../../src/module/utils/host/event-forward')),
-    sanitizeFilename,
-    sanitizeFilenameSegment,
-    Base,
-    Common: {
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: () => '2026-08-18 12:00:00',
-      mkdir: mocks.mkdir,
-      removeFile: mocks.removeFile,
-      tempDri: mocks.imageDirectories
-    },
-    Config: mocks.config,
-    Networks: class {
-      constructor (options: unknown) { mocks.order.push('networks'); mocks.networkData(options) }
-      getData = async () => mocks.networkBuffer()
-    },
-    Render: mocks.render,
-    UploadRecord: mocks.uploadRecord,
-    baseHeaders: {},
-    downloadFile: mocks.downloadFile,
-    downloadVideo: mocks.downloadVideo,
-    processImageUrl: mocks.processImageUrl,
-    uploadFile: vi.fn(),
-    wasMessageSent: vi.fn(wasMessageSent)
+    Base
   }
+})
+vi.mock('../../src/module/utils/Network/index', () => ({
+  Networks: class {
+    constructor (options: unknown) { mocks.order.push('networks'); mocks.networkData(options) }
+    getData = async () => mocks.networkBuffer()
+  },
+  baseHeaders: {}
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: mocks.uploadRecord }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: mocks.downloadFile,
+  downloadVideo: mocks.downloadVideo,
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: mocks.processImageUrl }))
+vi.mock('../../src/module/utils/primitives/send-result', async importOriginal => {
+  const { wasMessageSent } = await importOriginal<typeof import('../../src/module/utils/primitives/send-result')>()
+  return { wasMessageSent: vi.fn(wasMessageSent) }
 })
 
 vi.mock('../../src/module/utils/config/Config', () => ({ default: mocks.config, resolveProxy: () => false }))
 vi.mock('../../src/module/utils/host/Common', () => ({
-  default: { tempDri: mocks.imageDirectories, mkdir: mocks.mkdir, removeFile: mocks.removeFile }
+  default: {
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: () => '2026-08-18 12:00:00',
+    tempDri: mocks.imageDirectories,
+    mkdir: mocks.mkdir,
+    removeFile: mocks.removeFile
+  }
 }))
 
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
@@ -165,7 +163,7 @@ import * as oneWork from '../../src/module/platform/douyin/parse/one-work'
 import * as musicUrls from '../../src/module/platform/douyin/shared/music-url'
 import { buildDouyinWorkImageMessages } from '../../src/module/platform/douyin/shared/work-images'
 import { getDouyinWorkCoverUrl, normalizeArticleImages, parseJsonSafely } from '../../src/module/platform/douyin/work-type'
-import { wasMessageSent } from '../../src/module/utils/index'
+import { wasMessageSent } from '../../src/module/utils/primitives/send-result'
 import * as mediaTasks from '../../src/module/utils/parse/media-tasks'
 
 /**

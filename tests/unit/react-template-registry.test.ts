@@ -497,12 +497,15 @@ test('isolates concurrent same-route renders across pending CacheManager sweeps 
   }
   const bothAllocated = makeDeferred()
   const gates = [makeDeferred(), makeDeferred()]
-  const allocatedDirs: string[] = []
+  const allocatedDirs: Array<string | undefined> = [undefined, undefined]
+  let callSeq = 0
   const gatedManager = {
     createWorkspace: async (kind: 'render' | 'debug') => {
+      // 同步按调用次序绑定 gate，避免两个并发 createWorkspace 完成倒序导致 gates[0] 解锁 second 而死锁
+      const index = callSeq++
       const workspace = await manager.createWorkspace(kind)
-      const index = allocatedDirs.push(workspace.path) - 1
-      if (allocatedDirs.length === 2) bothAllocated.resolve()
+      allocatedDirs[index] = workspace.path
+      if (allocatedDirs[0] && allocatedDirs[1]) bothAllocated.resolve()
       await gates[index]!.promise
       return workspace
     }

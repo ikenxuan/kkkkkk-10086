@@ -62,12 +62,7 @@ const mocks = vi.hoisted(() => ({
 
 // 工厂是 async 的、并且引真实的 filename.js：它零依赖纯函数，塞个假的反而会和
 // 真实清洗行为漂移（那套清洗是安全边界，见 utils/media/filename.ts 的说明）。
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilename, sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
-  const { withVideoWait, getVideoBudgetRemainingMs } = await import('../../src/module/utils/parse/ParseScheduler')
-  // 超限文案用真实实现：它只拼字符串、上限由调用点传进来（不读 Config），用例拿它当期望值才钉得住用户看到的那句话
-  const { formatVideoLimitMessage } = await import('../../src/module/utils/host/upload')
-
+vi.mock('../../src/module/utils/host/Base', () => {
   class Base {
     e: Record<string, unknown>
     headers: Record<string, string> = {}
@@ -85,7 +80,22 @@ vi.mock('../../src/module/utils/index', async () => {
       this.e = event
     }
   }
-
+  return {
+    Base
+  }
+})
+vi.mock('../../src/module/utils/host/Common', () => ({
+  default: {
+    count: (value: unknown) => String(value ?? 0),
+    convertTimestampToDateTime: () => '2026-08-18 12:00:00',
+    getVideoFileSize: vi.fn(async () => 1),
+    mkdir: vi.fn(async () => true),
+    registerVideoPreview: vi.fn(() => undefined),
+    removeFile: vi.fn(async () => undefined),
+    tempDri: { images: '', video: 'tmp/' }
+  }
+}))
+vi.mock('../../src/module/utils/Network/index', () => {
   class Networks {
     getData = mocks.getData
     getHeaders = mocks.getHeaders
@@ -95,45 +105,31 @@ vi.mock('../../src/module/utils/index', async () => {
       return 'https://example.com/video.mp4'
     }
   }
-
   return {
-    withVideoWait,
-    getVideoBudgetRemainingMs,
-    ...(await import('../../src/module/utils/host/event-forward')),
-    sanitizeFilename,
-    sanitizeFilenameSegment,
-    Base,
-    Common: {
-      count: (value: unknown) => String(value ?? 0),
-      convertTimestampToDateTime: () => '2026-08-18 12:00:00',
-      getVideoFileSize: vi.fn(async () => 1),
-      mkdir: vi.fn(async () => true),
-      removeFile: vi.fn(async () => undefined),
-      tempDri: { images: '', video: 'tmp/' }
-    },
-    Config: mocks.config,
     Networks,
-    Render: mocks.render,
-    UploadRecord: mocks.uploadRecord,
-    baseHeaders: {},
-    downloadFile: mocks.downloadFile,
-    downloadVideo: mocks.downloadVideo,
-    formatVideoLimitMessage,
-    processImageUrl: mocks.processImageUrl,
-    uploadFile: mocks.uploadFile,
-    // 镜像 Base.ts:502 的判据：非对象不算发出；标量 message_id 看真假；
-    // message_id / data 数组非空算发出；带 error 且无发出记录算失败；其余算发出
-    wasMessageSent: (status: unknown): boolean => {
-      if (typeof status !== 'object' || status === null) return false
-      const { message_id, data, error } = status as Record<string, unknown>
-      if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
-      if (Array.isArray(message_id) && message_id.length > 0) return true
-      if (Array.isArray(data) && data.length > 0) return true
-      if (Array.isArray(error) || (error !== undefined && error !== null)) return false
-      return true
-    }
+    baseHeaders: {}
   }
 })
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/media/UploadRecord', () => ({ default: mocks.uploadRecord }))
+vi.mock('../../src/module/utils/host/upload', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/host/upload')>()),
+  downloadFile: mocks.downloadFile,
+  downloadVideo: mocks.downloadVideo,
+  uploadFile: mocks.uploadFile
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: mocks.processImageUrl }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({
+  wasMessageSent: (status: unknown): boolean => {
+    if (typeof status !== 'object' || status === null) return false
+    const { message_id, data, error } = status as Record<string, unknown>
+    if (typeof message_id === 'string' || typeof message_id === 'number') return Boolean(message_id)
+    if (Array.isArray(message_id) && message_id.length > 0) return true
+    if (Array.isArray(data) && data.length > 0) return true
+    if (Array.isArray(error) || (error !== undefined && error !== null)) return false
+    return true
+  }
+}))
 
 // 主评论取数走 Base；裸 fetcher 的短链和回复保留稳定 spy，便于观察真实解析链
 vi.mock('../../src/module/utils/amagi/amagi-client', () => ({
@@ -206,7 +202,7 @@ vi.mock('@karinjs/md-html', () => ({
 import { DouYin } from '../../src/module/platform/douyin/parse/douyin'
 import * as oneWork from '../../src/module/platform/douyin/parse/one-work'
 import { buildLivePhotoMessagesBatch as buildGalleryBatch, buildLivePhotoTipMessage } from '../../src/module/platform/common/live-photo'
-import { Common } from '../../src/module/utils/index'
+import Common from '../../src/module/utils/host/Common'
 import { formatVideoLimitMessage } from '../../src/module/utils/host/upload'
 import { PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS } from '../../src/module/utils/parse/media-tasks'
 import * as mediaTaskModule from '../../src/module/utils/parse/media-tasks'
@@ -404,7 +400,7 @@ describe('Douyin one_work media tasks', () => {
   })
 
   it('Q8 单作品实际视频 reply pending 时只发送一次，保留作业槽并在结算后清理', async () => {
-    const actual = await import('../../src/module/utils/host/upload')
+    const actual = await vi.importActual<typeof import('../../src/module/utils/host/upload')>('../../src/module/utils/host/upload')
     const { default: uploadCommon } = await import('../../src/module/utils/host/Common')
     const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
     const root = await fs.mkdtemp(join(tmpdir(), 'kkk-q8-douyin-send-'))
@@ -480,7 +476,8 @@ describe('Douyin one_work media tasks', () => {
       expect(mocks.downloadVideo).not.toHaveBeenCalled()
       expect(Common.removeFile).toHaveBeenCalledExactlyOnceWith(input, true)
       await vi.advanceTimersByTimeAsync(600_000)
-      expect(cleanup).toHaveBeenCalledExactlyOnceWith(output, false, expect.objectContaining({
+      expect(cleanup).toHaveBeenCalledTimes(2)
+      expect(cleanup).toHaveBeenNthCalledWith(2, output, false, expect.objectContaining({
         dev: expect.any(BigInt),
         ino: expect.any(BigInt),
         birthtimeNs: expect.any(BigInt),

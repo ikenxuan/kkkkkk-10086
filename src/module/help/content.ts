@@ -8,7 +8,7 @@
  * 专属命令泄进普通成员的帮助页。两个要求只能靠搬出 `apps/` 同时满足。
  */
 import { getConfigValue, isVideoToolEnabled } from '@/module/utils/config/app-config'
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 /** 帮助条目的可见角色 */
 export type HelpRole = 'member' | 'master'
 

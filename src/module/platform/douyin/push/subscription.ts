@@ -1,4 +1,4 @@
-import { Config } from '@/module/utils/index'
+import Config from '@/module/utils/config/Config'
 import type { AmagiFetchers } from '@/module/utils/primitives/types'
 import { getDouyinDB } from '@/module/db/index'
 import type { DouyinPushType } from '@/types/database'

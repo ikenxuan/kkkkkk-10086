@@ -1,4 +1,4 @@
-import { Common } from '@/module/utils/index'
+import Common from '@/module/utils/host/Common'
 import type { DouyinLiveItem } from '@/module/platform/douyin/types'
 
 /**

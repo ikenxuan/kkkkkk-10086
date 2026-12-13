@@ -8,9 +8,7 @@ const configMock = vi.hoisted(() => ({
 }))
 
 // comment-limit 经 utils barrel 取 Config；不桩它会顺着 barrel 走到宿主 lib/config/config.js 的顶层 await
-vi.mock('../../src/module/utils/index', () => ({
-  Config: configMock
-}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
 
 import {
   bilibiliCommentLimit,

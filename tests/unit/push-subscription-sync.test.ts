@@ -19,7 +19,7 @@ const getters = vi.hoisted(() => ({
   getBilibiliDB: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/index', () => ({ Config: config }))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: config }))
 vi.mock('../../src/module/db/index', () => getters)
 // 抖音那份静态引了 amagi 取数器；真 amagi 在 vitest 下解析到不存在的 src/，这些用例也不该走到取数；其余导出留真身，只替一个时 subscription 调形状守卫会抛「No export defined on the mock」
 vi.mock('../../src/module/platform/douyin/push/resolve-user', async (importOriginal) => ({

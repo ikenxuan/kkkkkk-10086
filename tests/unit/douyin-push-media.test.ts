@@ -78,7 +78,7 @@ const mocks = vi.hoisted(() => ({
   fetchShortUrl: vi.fn()
 }))
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     amagi = { douyin: { fetchUserProfile: mocks.fetchUserProfile, fetchUserVideoList: mocks.fetchUserVideoList } }
@@ -86,18 +86,22 @@ vi.mock('../../src/module/utils/index', () => ({
     constructor (event: unknown) {
       this.e = event
     }
-  },
-  wrapWithErrorHandler: (fn: unknown) => fn,
-  baseHeaders: baseHeadersMock,
-  Render: mocks.render,
-  Config: configMock,
-  Common: commonMock,
-  getSharedParseCoordinator: () => ({ submitMedia: mocks.submitMedia }),
-  downloadVideo: mocks.downloadVideo,
-  downloadFile: vi.fn(),
-  processImageUrl: vi.fn(async (url: string) => url),
-  Version: versionMock
+  }
 }))
+vi.mock('../../src/module/utils/ErrorHandler/index', () => ({ wrapWithErrorHandler: (fn: unknown) => fn }))
+vi.mock('../../src/module/utils/Network/index', () => ({ baseHeaders: baseHeadersMock }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: mocks.render }))
+vi.mock('../../src/module/utils/host/Common', () => ({ default: commonMock }))
+vi.mock('../../src/module/utils/parse/ParseCoordinator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/module/utils/parse/ParseCoordinator')>()),
+  getSharedParseCoordinator: () => ({ submitMedia: mocks.submitMedia })
+}))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadVideo: mocks.downloadVideo,
+  downloadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn(async (url: string) => url) }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: versionMock }))
 
 vi.mock('../../src/module/db/index', () => ({
   cleanOldDynamicCache: vi.fn(),
@@ -373,7 +377,7 @@ describe('Q8 推送共享准入', () => {
     const runtime = getRuntime()
     const previous = { admittingNewTasks: runtime.admittingNewTasks, deactivated: runtime.deactivated, switchPhase: runtime.switchPhase }
     Object.assign(runtime, { admittingNewTasks: true, deactivated: false, switchPhase: 'idle' })
-    const { getSharedParseCoordinator } = await import('../../src/module/utils/parse/ParseCoordinator')
+    const { getSharedParseCoordinator } = await vi.importActual<typeof import('../../src/module/utils/parse/ParseCoordinator')>('../../src/module/utils/parse/ParseCoordinator')
     const { parseSucceeded } = await import('../../src/module/utils/parse/parse-outcome')
     const coordinator = getSharedParseCoordinator()
     const pending = Promise.withResolvers<void>()

@@ -30,19 +30,21 @@ const wasMessageSentStub = vi.hoisted(() => (status: unknown): boolean => {
   return true
 })
 
-vi.mock('../../src/module/utils/index', () => ({
+vi.mock('../../src/module/utils/host/Base', () => ({
   Base: class {
     e: unknown
     headers: Record<string, string> = {}
-  },
-  Config: configMock,
-  Render: renderMock,
+  }
+}))
+vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: renderMock }))
+vi.mock('../../src/module/utils/Network/index', () => ({
   Networks: class {
     getHeaders = getHeadersMock
-  },
-  downloadVideo: downloadVideoMock,
-  wasMessageSent: wasMessageSentStub
+  }
 }))
+vi.mock('../../src/module/utils/host/upload', () => ({ downloadVideo: downloadVideoMock }))
+vi.mock('../../src/module/utils/primitives/send-result', () => ({ wasMessageSent: wasMessageSentStub }))
 
 vi.mock('../../src/module/platform/kuaishou/parse/comments', () => ({
   default: commentsMock

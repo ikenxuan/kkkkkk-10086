@@ -17,61 +17,44 @@ const networksData = vi.hoisted(() => ({ value: {} as unknown }))
 const removeVideoMock = vi.hoisted(() => vi.fn())
 const streamTarget = vi.hoisted(() => ({ filepath: 'q8-v-bangumi.mp4' }))
 vi.mock('../../src/module/utils/config/Config', () => ({ default: configMock }))
-vi.mock('../../src/module/utils/diagnostics/Version', () => ({ default: { BotName: 'TRSS-Yunzai' } }))
+vi.mock('../../src/module/utils/diagnostics/Version', () => ({
+  default: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+}))
 vi.mock('../../src/module/utils/ErrorHandler/adapter', () => ({ resolveBotAdapter: () => 'ICQQ' }))
 vi.mock('../../src/module/utils/host/Common', () => ({
   default: {
-    tempDri: { video: 'q8-v-video' },
+    tempDri: { images: '', video: 'q8-v-video', default: '' },
     registerVideoPreview: () => undefined,
-    removeFile: removeVideoMock
+    removeFile: removeVideoMock,
+    useDarkTheme: () => false,
+    count: (value: unknown) => String(value ?? 0),
+    getCurrentTime: () => '2026-09-10 12:00:00',
+    getVideoFileSize: vi.fn(async () => 1)
   }
 }))
 vi.mock('../../src/module/utils/Network/index', () => ({
   baseHeaders: {},
   Networks: class {
     async getHeaders () { return {} }
+    async getData (): Promise<unknown> { return networksData.value }
     async downloadStream () { return { filepath: streamTarget.filepath, totalBytes: 1048576 } }
   }
 }))
 
-vi.mock('../../src/module/utils/index', async () => {
-  const { sanitizeFilenameSegment } = await import('../../src/module/utils/media/filename')
-  const { wasMessageSent } = await import('../../src/module/utils/primitives/send-result')
-  return {
-    sanitizeFilenameSegment,
-    wasMessageSent,
-    Base: class {
-      e: unknown
-      headers: Record<string, string> = {}
-    },
-    baseHeaders: {},
-    Config: configMock,
-    Common: {
-      tempDri: { images: '', video: '', default: '' },
-      useDarkTheme: () => false,
-      count: (value: unknown) => String(value ?? 0),
-      getCurrentTime: () => '2026-09-10 12:00:00',
-      removeFile: vi.fn(),
-      getVideoFileSize: vi.fn(async () => 1)
-    },
-    Render: vi.fn(),
-    Networks: class {
-      async getHeaders (): Promise<Record<string, string>> {
-        return {}
-      }
-
-      async getData (): Promise<unknown> {
-        return networksData.value
-      }
-    },
-    mergeFile: vi.fn(),
-    downloadFile: vi.fn(),
-    downloadVideo: vi.fn(),
-    uploadFile: vi.fn(),
-    processImageUrl: vi.fn(),
-    Version: { BotName: 'TRSS-Yunzai', version: 'test', pluginName: 'kkkkkk-10086' }
+vi.mock('../../src/module/utils/host/Base', () => ({
+  Base: class {
+    e: unknown
+    headers: Record<string, string> = {}
   }
-})
+}))
+vi.mock('../../src/module/utils/render/Render', () => ({ Render: vi.fn() }))
+vi.mock('../../src/module/utils/media/ffmpeg', () => ({ mergeFile: vi.fn() }))
+vi.mock('../../src/module/utils/host/upload', () => ({
+  downloadFile: vi.fn(),
+  downloadVideo: vi.fn(),
+  uploadFile: vi.fn()
+}))
+vi.mock('../../src/module/utils/media/image-helper', () => ({ processImageUrl: vi.fn() }))
 
 vi.mock('../../src/module/platform/bilibili/gen-params', () => ({
   checkCk: vi.fn(),
@@ -112,7 +95,8 @@ globalThis.logger = {
 } as unknown as typeof logger
 
 const { Bilibili } = await import('../../src/module/platform/bilibili/parse/bilibili')
-const { Render, downloadVideo } = await import('../../src/module/utils/index')
+const { Render } = await import('../../src/module/utils/render/Render')
+const { downloadVideo } = await import('../../src/module/utils/host/upload')
 const { checkCk, genParams } = await import('../../src/module/platform/bilibili/gen-params')
 const { EpisodeSession, episodeSelectionScope, getEpisodeSession } = await import('../../src/module/platform/common/episode-selection')
 const { getSentMessageIds } = await import('../../src/module/utils/primitives/send-result')
@@ -302,7 +286,7 @@ describe('海报发送失败', () => {
 
 describe('带集号（选集进来的）', () => {
   it('获准所选一集的视频实际 reply pending 时不重复发送，结算后释放作业槽并清理', async () => {
-    const actual = await import('../../src/module/utils/host/upload')
+    const actual = await vi.importActual<typeof import('../../src/module/utils/host/upload')>('../../src/module/utils/host/upload')
     const { ParseScheduler } = await import('../../src/module/utils/parse/ParseScheduler')
     const scheduler = new ParseScheduler({ concurrency: 1, timeoutMs: 100 })
     const pending = Promise.withResolvers<{ message_id: string }>()

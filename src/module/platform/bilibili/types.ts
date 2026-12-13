@@ -9,7 +9,7 @@
 import type { RichTextInlineStyle } from '@kkk/richtext'
 import type { BilibiliFilterPushItem } from '@/module/db/bilibili'
 import type { EpisodeSelectionEventIds } from '@/module/platform/common/episode-selection'
-import type { Render } from '@/module/utils/index'
+import type { Render } from '@/module/utils/render/Render'
 import type { BaseEvent } from '@/module/utils/primitives/types'
 import type { MessageEvent } from '@/types/message'
 import type { Client } from 'trss-yunzai'
