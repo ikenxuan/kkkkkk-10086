@@ -47,6 +47,12 @@ const MEDIA_TASK_LABELS: Record<MediaTaskName, string> = {
   audio: '独立背景音乐发送'
 }
 
+const safeCommentFailure = (error: unknown): string => {
+  const message = error && typeof error === 'object' && 'message' in error ? error.message : error
+  const reason = typeof message === 'string' && message.split(/(?:\w+:\/\/|\/\/|[?&]|authorization|cookie|token|bearer|password|api[_-]?key|[\r\n])/i, 1)[0]?.trim()
+  return reason || '未提供可公开的错误信息'
+}
+
 /**
  * 评论图页头「分辨率」，形如 `1080 x 1920`
  * @param playAddr - 选中那一路的 play_addr，每个档位宽高不同
@@ -112,11 +118,11 @@ export interface DouyinOneWorkIo {
 const sendWorkForward = async (
   io: DouyinOneWorkIo, task: 'image' | 'comment', messages: unknown[], legacyTitle: string,
   title: string, summary: string, prompt: string, signal: AbortSignal, deadlineAt: number
-): Promise<void> => {
+): Promise<unknown> => {
   const result = await sendEventForward(io.e, messages, legacyTitle, { title, preview: ['点击查看解析结果'], summary, prompt }, signal, deadlineAt)
   if (result.kind === 'failed') throw result.error
   if (result.kind === 'confirmed') io.countOutput(task)
-  if (result.kind === 'legacy') await io.sendMedia(task, signal, result.message, deadlineAt)
+  if (result.kind === 'legacy') return await io.sendMedia(task, signal, result.message, deadlineAt)
 }
 
 /**
@@ -773,32 +779,59 @@ const buildVideoTask = (
  * @param data - getid 的解析结果，只读 aweme_id
  * @param ctx - 本次解析的可变上下文
  * @param io - 发送与判型标记
+ * @param progress - 记录评论支线失败时的阶段和用时
  * @returns 关掉开关、或评论条数不大于 0 时返回 undefined
  */
 const buildCommentTask = (
   data: DouyinConstructorData,
   ctx: DouyinOneWorkContext,
-  io: DouyinOneWorkIo
+  io: DouyinOneWorkIo,
+  progress: { detail: string }
 ): ((signal: AbortSignal, deadlineAt: number) => Promise<void>) | undefined => {
   // 闸门与取数共用这一次读取；0 必须在这里挡掉，端点的 `int().min(1)` 会把它打成 PARAM_INVALID
   const commentLimit = douyinCommentLimit()
   return hasDouyinContent('comment', 'comment') && commentLimit > 0
     ? async (signal, deadlineAt): Promise<void> => {
       // 取数留在闭包里：评论接口挂掉只记一条支线错误，视频照发；排在表情表之前省掉一次没用的请求
-      const CommentsData = narrowApiResponse<CommentsPayload>(await io.amagi.douyin.fetchWorkComments({
-        aweme_id: data.aweme_id ?? '',
-        // 面板写的是新键 numcomment，helper 统一「新键优先、旧键 numcomments 兜底」
-        number: commentLimit
-      }, buildAmagiRequestConfig()), '评论数据')
-      if (signal.aborted) return
-      const list = await ctx.getEmojiList()
-      const commentsResult = await douyinComments(CommentsData, list)
-      if (!commentsResult.CommentsData.length) {
-        await io.sendMedia('comment', signal, '这个作品没有评论 ~')
-        return
+      const startedAt = Date.now()
+      let stage = '取数'
+      const detail = (stage: string, error: unknown): string => `阶段：${stage}，耗时${Date.now() - startedAt}ms，原因：${safeCommentFailure(error)}`
+      // 普通回复返回失败回执，直连转发则把同一形状的回执作为异常抛出。
+      const receiptFailure = (receipt: unknown): unknown => {
+        if (receipt === false) return '宿主返回 false'
+        if (receipt && typeof receipt === 'object' && 'error' in receipt && Array.isArray(receipt.error) && receipt.error.length) {
+          return receipt.error[0] ?? '宿主返回错误回执'
+        }
+        return undefined
       }
-      if (signal.aborted) return
+      const logReceipt = (action: string, stage: string, receipt: unknown): void => {
+        const failure = receiptFailure(receipt)
+        if (failure !== undefined) kkkLogger.error(`[抖音] ${action}失败`, detail(stage, failure))
+      }
+      let commentsResult: Awaited<ReturnType<typeof douyinComments>>
+      try {
+        const CommentsData = narrowApiResponse<CommentsPayload>(await io.amagi.douyin.fetchWorkComments({
+          aweme_id: data.aweme_id ?? '',
+          // 面板写的是新键 numcomment，helper 统一「新键优先、旧键 numcomments 兜底」
+          number: commentLimit
+        }, buildAmagiRequestConfig()), '评论数据')
+        if (signal.aborted) return
+        stage = '表情取数'
+        const list = await ctx.getEmojiList()
+        stage = '评论整理'
+        commentsResult = await douyinComments(CommentsData, list)
+        if (signal.aborted) return
+        if (!commentsResult.CommentsData.length) {
+          stage = '空评论提示发送'
+          logReceipt('评论图渲染与发送任务', stage, await io.sendMedia('comment', signal, '这个作品没有评论 ~'))
+          return
+        }
+      } catch (error) {
+        progress.detail = detail(stage, error)
+        throw error
+      }
       const aweme = ctx.VideoData.data.aweme_detail
+      let posterStage = '短链取数'
       const sendPoster = async (): Promise<void> => {
         // 「大家都在搜」：只取评论区顶部那一组，其余场景（搜索页等）不是这张图要的
         const suggest: string[] = []
@@ -811,6 +844,7 @@ const buildCommentTask = (
 
         const shareUrl = await workShortUrl(ctx)
         if (signal.aborted) return
+        posterStage = '渲染'
         const img = await Render('douyin/comment',
           {
             Type: ctx.isArticle ? '文章' : ctx.isVideo ? '视频' : io.flags.is_slides ? '合辑' : '图集',
@@ -828,7 +862,7 @@ const buildCommentTask = (
             suggestWrod: suggest,
             // 宽高取选中那一路；契约 `string | null`，缺一边给 null 而不是印「undefined x undefined」
             Resolution: ctx.isVideo ? formatResolution(ctx.selectedVideo?.play_addr ?? at(ctx.video?.bit_rate)?.play_addr) : null,
-            maxDepth: 6,
+            maxDepth: Config.douyin.subCommentDepth ?? 6,
             Author: aweme.author.nickname ?? '',
             AuthorAvatar: firstUrl(aweme.author.avatar_thumb),
             // 必填：VideoInfoHeader 直接解 props.Statistics.digg_count，缺了 SSR 当场抛
@@ -841,16 +875,20 @@ const buildCommentTask = (
             CreateTime: aweme.create_time
           }
         )
-        await io.sendMedia('comment', signal, img)
+        posterStage = '发送'
+        logReceipt('评论海报', posterStage, await io.sendMedia('comment', signal, img))
       }
 
       const errors: unknown[] = []
-      const recordFailure = (action: string, error: unknown): void => {
+      const recordFailure = (action: string, stage: string, error: unknown): void => {
         errors.push(error)
-        kkkLogger.error(`[抖音] ${action}失败`, error)
+        const reason = detail(stage, receiptFailure(error) ?? error)
+        progress.detail = progress.detail ? progress.detail + '；' + reason : reason
+        kkkLogger.error(`[抖音] ${action}失败`, reason)
       }
-      const actions = [sendPoster().catch(error => recordFailure('评论海报', error))]
+      const actions = [sendPoster().catch(error => recordFailure('评论海报', posterStage, error))]
       if (Config.douyin.commentImageCollection && commentsResult.image_url.length > 0) {
+        let collectionStage = '素材处理'
         const sendCollection = async (): Promise<void> => {
           const imageMessages = await Promise.all(
             commentsResult.image_url.map(async (url, index) =>
@@ -861,9 +899,11 @@ const buildCommentTask = (
             )
           )
           if (signal.aborted) return
-          await sendWorkForward(io, 'comment', imageMessages, '评论图片收集', '评论图片收集', `查看${imageMessages.length}张图片`, '抖音评论解析结果', signal, deadlineAt)
+          collectionStage = '转发构造与发送'
+          const receipt = await sendWorkForward(io, 'comment', imageMessages, '评论图片收集', '评论图片收集', `查看${imageMessages.length}张图片`, '抖音评论解析结果', signal, deadlineAt)
+          logReceipt('评论图片收集', '转发发送', receipt)
         }
-        actions.push(sendCollection().catch(error => recordFailure('评论图片收集', error)))
+        actions.push(sendCollection().catch(error => recordFailure('评论图片收集', collectionStage, error)))
       }
 
       await Promise.all(actions)
@@ -891,7 +931,8 @@ export const runDouyinOneWork = async (
   pickWorkVideoSource(ctx)
   const sendVideoInfo = buildVideoInfoTask(ctx, io)
   const sendVideo = buildVideoTask(data, ctx, io)
-  const sendComment = buildCommentTask(data, ctx, io)
+  const commentProgress = { detail: '' }
+  const sendComment = buildCommentTask(data, ctx, io, commentProgress)
 
   const mediaResult = await runMediaTasks({
     poster: sendVideoInfo,
@@ -904,10 +945,12 @@ export const runDouyinOneWork = async (
     // 图文支线按图数放宽（下载 + ffmpeg 逐张转码，线性于图数）；视频支线 180s：三次低速判定后末次尝试约剩 95s，低于地板速的线路只够下「线速 × 95s」以内的文件，超预算会中止下载
     taskTimeoutMs: {
       image: livePhotoBatchTimeoutMs(ctx.imagenum),
+      // 评论取数各自有网络超时，宿主发送耗时不计入整支预算。
+      comment: Infinity,
       video: PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS
     },
     onTaskFailure: ({ task, error }) => {
-      kkkLogger.error(`[抖音] ${MEDIA_TASK_LABELS[task]}任务失败`, error)
+      kkkLogger.error(`[抖音] ${MEDIA_TASK_LABELS[task]}任务失败`, task === 'comment' ? commentProgress.detail || safeCommentFailure(error) : error)
     }
   }).catch((error: unknown) => {
     if (Object.values(io.confirmed).some(Boolean) && error instanceof AggregateError && error.message === 'All enabled media tasks failed') return undefined

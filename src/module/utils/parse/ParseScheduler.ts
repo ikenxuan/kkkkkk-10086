@@ -199,6 +199,7 @@ class ProcessingBudget {
 
   private arm (): void {
     clearTimeout(this.timer)
+    if (this.duration === Infinity) return
     this.timer = setTimeout(() => this.controller.abort(new RequestTimeoutError(this.duration)), this.remaining())
   }
 }
@@ -259,7 +260,8 @@ export const runWithProcessingBudget = <T> (
   const scope: TaskScope = kind === 'total'
     ? { ...current, totalBudget: budget }
     : { ...current, videoBudget: kind === 'video' ? budget : undefined }
-  return taskStorage.run(scope, () => budget.run(() => operation(budget.controller.signal, Date.now() + budget.remaining()), parentSignal))
+  const resume = timeoutMs === Infinity ? current?.totalBudget?.exclude() : undefined
+  return taskStorage.run(scope, () => budget.run(() => operation(budget.controller.signal, Date.now() + budget.remaining()), parentSignal)).finally(resume)
 }
 
 export class ParseScheduler {

@@ -966,6 +966,18 @@ describe('Douyin one_work media tasks', () => {
     expect(payload.suggestWrod).toEqual(['相关搜索一', '相关搜索二'])
   })
 
+  it.each([0, 3, 10])('评论海报按配置展示 %i 层回复', async depth => {
+    const config = Object.assign(mocks.config.douyin, { subCommentDepth: depth })
+    try {
+      const work = { type: 'one_work', aweme_id: 'work-1', is_mp4: true } as const
+      const parser = new DouYin({ reply: vi.fn().mockResolvedValue(sentOk()) }, work, {})
+      await parser.parse(work)
+      expect(mocks.render).toHaveBeenCalledWith('douyin/comment', expect.objectContaining({ maxDepth: depth }))
+    } finally {
+      Reflect.deleteProperty(config, 'subCommentDepth')
+    }
+  })
+
   it('T3 评论海报和图片转发各交付一次，转发标题和两张图片的位置不变', async () => {
     mocks.config.douyin.commentImageCollection = true
     const urls = ['https://example.com/comment-image.jpg', 'base64://AAAA']
@@ -1655,7 +1667,7 @@ describe('Douyin one_work media tasks', () => {
 
       afterEach(() => { vi.restoreAllMocks() })
 
-      it('A8 T4 评论素材在打包前到达绝对截止，零打包零投递', async () => {
+      it('A8 T4 评论素材第 60 秒就绪，打包和投递各一次', async () => {
         vi.useFakeTimers({ toFake: ['Date'] })
         const event = icqqCommentEvent(reply)
         const image = gate(commentPage.image_url[0])
@@ -1673,8 +1685,8 @@ describe('Douyin one_work media tasks', () => {
           await run.done
           expect(run.outcome()).toBe('succeeded')
           expect(outputs()).toMatchObject({ count: 1, comment: true })
-          expect(event.friend.raw.makeForwardMsg).not.toHaveBeenCalled()
-          expect(event.friend.sendMsg).not.toHaveBeenCalled()
+          expect(event.friend.raw.makeForwardMsg).toHaveBeenCalledOnce()
+          expect(event.friend.sendMsg).toHaveBeenCalledOnce()
           expect(event.friend.raw.sendMsg).not.toHaveBeenCalled()
           expect(makeForward).not.toHaveBeenCalled()
           expect(reply.mock.calls).toStrictEqual([[poster]])
@@ -1726,7 +1738,7 @@ describe('Douyin one_work media tasks', () => {
           } else expect(run.outcome()).toBe(outcome)
           expect(outputs()).toMatchObject({ count, comment: count > 0 })
           if (stage !== '回执' || receipt === failed) {
-            expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图片收集失败', stage === '回执' ? expect.anything() : error)
+            expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图片收集失败', expect.stringContaining(stage === '回执' ? '转发' : error.message))
           }
           expect(raw.makeForwardMsg).toHaveBeenCalledExactlyOnceWith([
             expect.objectContaining({ user_id: 2854196310, nickname: 'Q群管家', message: { type: 'image', file: commentPage.image_url[0] } })
@@ -1841,7 +1853,7 @@ describe('Douyin one_work media tasks', () => {
         else if (state === '失败' || state === '拒绝') expect(run.outcome()).toMatchObject({ errors: [state === '失败' ? failure : rejection] })
         else expect(run.outcome()).toBe('unresolved')
         const errors = mocks.loggerError.mock.calls.filter(([label]) => label === '[抖音] 评论图片收集失败')
-        expect(errors.map(([, error]) => error)).toEqual(state === '失败' ? [failure] : state === '拒绝' ? [rejection] : [])
+        expect(errors.map(([, error]) => error)).toEqual(state === '失败' ? [expect.stringContaining(failure.message)] : state === '拒绝' ? [expect.stringContaining(rejection.message)] : [])
         expect(reply.mock.calls).toEqual([[poster]])
         expect(event.bot.sendApi).toHaveBeenCalledTimes(2)
         expect(makeForward).not.toHaveBeenCalled()
@@ -1853,7 +1865,7 @@ describe('Douyin one_work media tasks', () => {
       }
     })
 
-    it('S03-T5 评论收图取数和素材处理共用开始时的截止，海报可先确认', async () => {
+    it('S03-T5 评论收图取数和素材处理允许跨过开始时的 60 秒，海报可先确认', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       const fetch = gate({ data: { comments: [] } })
       mocks.fetchWorkComments.mockImplementationOnce(fetch.wait)
@@ -1872,7 +1884,7 @@ describe('Douyin one_work media tasks', () => {
         image.open()
         await run.done
         expect(run.outcome()).toBe('succeeded')
-        expect(event.bot.sendApi).not.toHaveBeenCalled()
+        expect(event.bot.sendApi).toHaveBeenCalledTimes(2)
         expect(makeForward).not.toHaveBeenCalled()
       } finally {
         fetch.open()
@@ -1944,12 +1956,61 @@ describe('Douyin one_work media tasks', () => {
       expect(mocks.processImageUrl).toHaveBeenCalledOnce()
       expect(mocks.render).toHaveBeenCalledOnce()
       expect(makeForward).toHaveBeenCalledTimes(stage === '收集素材' ? 0 : 1)
+      const detail = format(...mocks.loggerError.mock.calls[0])
+      expect(detail).toMatch(/耗时\d+ms/)
+      expect(detail).toContain(stage === '海报渲染' ? '渲染' : stage === '收集素材' ? '素材处理' : stage === '海报回执' ? '发送' : '转发')
       const collectionAction = /转发|图片收集|收集图片/
       const posterAction = /海报|评论图(?!片)|评论卡/
       const logs = [...mocks.loggerError.mock.calls, ...vi.mocked(logger.warn).mock.calls]
       const labels = logs.filter(args => format(...args).includes(error.message)).map(([message]) => String(message))
       expect(labels).toContainEqual(expect.stringMatching(failed === forward ? collectionAction : posterAction))
       expect(labels).not.toContainEqual(expect.stringMatching(failed === forward ? posterAction : collectionAction))
+    })
+
+    it.each(['Milky', 'ICQQ'])('%s 直连转发失败保留原回执，日志只记录脱敏原因', async protocol => {
+      reply.mockResolvedValue(false)
+      vi.stubGlobal('segment', { image: (file: string) => ({ type: 'image', file }) })
+      mocks.processImageUrl.mockResolvedValueOnce(commentPage.image_url[0])
+      const receipt = protocol === 'Milky' ? false : { error: [new Error('ECONNRESET https://example.org/path Authorization')] }
+      const event = protocol === 'Milky' ? commentEvent(reply, async () => receipt) : icqqCommentEvent(reply)
+      if ('friend' in event) event.friend.sendMsg.mockResolvedValueOnce(receipt)
+      const run = observe(parse(['comment'], true, event))
+      await run.done
+      expect(run.outcome()).toBeInstanceOf(AggregateError)
+      expect((run.outcome() as AggregateError).errors[0]).toBe(receipt)
+      const reason = protocol === 'Milky' ? '宿主返回 false' : 'ECONNRESET'
+      expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图片收集失败', expect.stringMatching(new RegExp(`转发.*耗时\\d+ms.*${reason}`)))
+      expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图渲染与发送任务失败', expect.stringContaining(reason))
+      expect(mocks.loggerError.mock.calls.map(args => format(...args)).join('\n')).not.toMatch(/example.org|Authorization|https?:/)
+    })
+
+    it.each(['false', 'error'])('评论海报收到宿主失败回执 %s 时记录原因，仍按未产出归账', async mode => {
+      mocks.config.douyin.commentImageCollection = false
+      reply.mockResolvedValue(mode === 'false' ? false : { error: [new Error('ECONNRESET https://example.org/path Authorization')] })
+      await expect(parse()).resolves.toMatchObject({ outcome: 'unresolved' })
+      expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论海报失败', expect.stringMatching(/发送.*耗时\d+ms/))
+      const logs = mocks.loggerError.mock.calls.map(args => format(...args)).join('\n')
+      expect(logs).toContain(mode === 'false' ? 'false' : 'ECONNRESET')
+      expect(logs).not.toMatch(/example.org|Authorization|https?:/)
+    })
+
+    it('评论取数失败保留阶段与耗时，不打印 URL、认证信息或请求配置', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const failure = Object.assign(new Error('ECONNRESET https://example.org/path Authorization'), { config: { url: 'https://example.org/config' } })
+      mocks.fetchWorkComments.mockImplementation(async () => {
+        vi.setSystemTime(Date.now() + 1234)
+        throw failure
+      })
+      const execution = parse()
+      await expect(execution).rejects.toBeInstanceOf(AggregateError)
+      await expect(execution.catch((error: AggregateError) => error.errors[0])).resolves.toBe(failure)
+      expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] one_work 解析失败', 'All enabled media tasks failed')
+      const logs = mocks.loggerError.mock.calls.map(args => format(...args)).join('\n')
+      expect(logs).toContain('[抖音] 评论图渲染与发送任务失败')
+      expect(logs).toContain('取数')
+      expect(logs).toContain('耗时1234ms')
+      expect(logs).toContain('ECONNRESET')
+      expect(logs).not.toMatch(/example.org|Authorization|https?:/)
     })
 
     it('T2 共享取数抛错时作品海报和视频照发，评论两路都不启动', async () => {
@@ -1962,7 +2023,7 @@ describe('Douyin one_work media tasks', () => {
       expect(mocks.douyinComments).not.toHaveBeenCalled()
       expect(mocks.render).not.toHaveBeenCalled()
       expect(makeForward).not.toHaveBeenCalled()
-      expect(mocks.loggerError).toHaveBeenCalledWith(expect.stringContaining('评论图渲染与发送'), expect.objectContaining({ message: 'fixture-E18' }))
+      expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图渲染与发送任务失败', expect.stringMatching(/取数.*耗时\d+ms.*fixture-E18/))
     })
 
     it.each(['没有评论', '关闭收集', '没有图片地址'])('T3 %s时只提交对应内容', async mode => {
@@ -2029,7 +2090,7 @@ describe('Douyin one_work media tasks', () => {
       expect(reply).not.toHaveBeenCalled()
     })
 
-    it.each([poster, forward])('T4 扣住 %s 回执，另一条已确认时第 60 秒按成功收尾', async slow => {
+    it.each([poster, forward])('T4 扣住 %s 回执，另一条已确认也等待超过 60 秒的回执', async slow => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       const held = gate(sentOk())
       reply.mockImplementation((message: unknown) => message === slow ? held.wait() : sentOk())
@@ -2038,14 +2099,15 @@ describe('Douyin one_work media tasks', () => {
         await held.entered
         await vi.advanceTimersByTimeAsync(59_999)
         expect(run.outcome()).toBe('pending')
-        await vi.advanceTimersByTimeAsync(1)
-        expect(run.outcome()).toBe('succeeded')
+        await vi.advanceTimersByTimeAsync(2)
+        expect(run.outcome()).toBe('pending')
         expect(reply).toHaveBeenCalledWith(slow === poster ? forward : poster)
       } finally {
         held.open()
         await run.done
         await nextTurn()
       }
+      expect(run.outcome()).toBe('succeeded')
       expect(reply).toHaveBeenCalledTimes(2)
     })
 
@@ -2109,7 +2171,7 @@ describe('Douyin one_work media tasks', () => {
         }
       })
 
-      it.each(['海报渲染', '转发构造', '空评论提示'])('T5 %s跨过 60 秒才就绪，已结束的解析不补发', async action => {
+      it.each(['海报渲染', '转发构造', '空评论提示'])('T5 %s跨过 60 秒才就绪，照常提交并核对回执', async action => {
         const fetch = gate({ data: { comments: [] } })
         const ready = gate(action === '转发构造' ? forward : poster)
         const empty = gate({ CommentsData: [], image_url: [] })
@@ -2127,13 +2189,14 @@ describe('Douyin one_work media tasks', () => {
           await vi.advanceTimersByTimeAsync(999)
           expect(run.outcome()).toBe('pending')
           await vi.advanceTimersByTimeAsync(1)
-          expect(run.outcome()).toBeInstanceOf(AggregateError)
+          expect(run.outcome()).toBe('pending')
           const submitted = [...reply.mock.calls]
           await vi.advanceTimersByTimeAsync(1)
           ready.open()
           empty.open()
           await nextTurn()
-          expect(reply.mock.calls).toEqual(submitted)
+          expect(reply.mock.calls).toEqual([...submitted, [action === '转发构造' ? forward : action === '海报渲染' ? poster : '这个作品没有评论 ~']])
+          expect(run.outcome()).toBe('unresolved')
         } finally {
           fetch.open()
           ready.open()
@@ -2143,7 +2206,7 @@ describe('Douyin one_work media tasks', () => {
         }
       })
 
-      it.each(['成功', '拒绝'])('T5 只开评论，解析收尾后才收到%s回执，不重试也不补发', async late => {
+      it.each(['成功', '拒绝'])('T5 只开评论，第 60 秒收到%s回执，不重试也不补发', async late => {
         mocks.config.douyin.commentImageCollection = false
         const receipt = gate(sentOk())
         reply.mockImplementation(receipt.wait)
@@ -2152,12 +2215,13 @@ describe('Douyin one_work media tasks', () => {
           await receipt.entered
           expect(reply.mock.calls).toEqual([[poster]])
           await vi.advanceTimersByTimeAsync(60_000)
-          expect(run.outcome()).toBeInstanceOf(AggregateError)
+          expect(run.outcome()).toBe('pending')
           if (late === '成功') receipt.open()
           else receipt.reject(new Error('宿主迟到的拒绝'))
           await nextTurn()
           expect(reply.mock.calls).toEqual([[poster]])
-          expect(run.outcome()).toBeInstanceOf(AggregateError)
+          if (late === '成功') expect(run.outcome()).toBe('succeeded')
+          else expect(run.outcome()).toBeInstanceOf(AggregateError)
         } finally {
           receipt.open()
           await run.done
@@ -2165,7 +2229,7 @@ describe('Douyin one_work media tasks', () => {
         }
       })
 
-      it('T5/M4 先处理迟到的评论成功回执，再结束无产出的视频，解析仍为 unresolved', async () => {
+      it('T5/M4 先处理第 60 秒的评论成功回执，再结束无产出的视频，解析成功', async () => {
         mocks.config.douyin.commentImageCollection = false
         const receipt = gate(sentOk())
         const video = gate(false)
@@ -2182,7 +2246,7 @@ describe('Douyin one_work media tasks', () => {
           expect(run.outcome()).toBe('pending')
           video.open()
           await nextTurn()
-          expect(run.outcome()).toBe('unresolved')
+          expect(run.outcome()).toBe('succeeded')
           expect(reply.mock.calls).toEqual([[poster]])
           expect(mocks.downloadVideo).toHaveBeenCalledOnce()
         } finally {
@@ -2195,7 +2259,7 @@ describe('Douyin one_work media tasks', () => {
       it.each([
         { media: '烧录视频', deadline: 180_000 },
         { media: '三张图集', deadline: 90_000 }
-      ])('T6 评论截止不删除仍在交付的$media，媒体在 $deadline ms 收口', async ({ media, deadline }) => {
+      ])('T6 评论等待不删除仍在交付的$media，媒体在 $deadline ms 收口', async ({ media, deadline }) => {
         mocks.config.douyin.commentImageCollection = false
         const comment = gate(sentOk())
         const delivery = gate(true)
@@ -2271,6 +2335,9 @@ describe('Douyin one_work media tasks', () => {
           expect(mediaSignal?.aborted).toBe(false)
           await vi.advanceTimersByTimeAsync(1)
           expect(mediaSignal?.aborted).toBe(true)
+          expect(run.outcome()).toBe('pending')
+          comment.reject(new Error('评论发送失败'))
+          await run.done
           expect(run.outcome()).toBeInstanceOf(AggregateError)
           expect(run.outcome()).toMatchObject({
             errors: expect.arrayContaining([expect.objectContaining({ code: 'ERR_REQUEST_TIMEOUT', timeoutMs: isVideo ? 180_000 : 60_000 })])

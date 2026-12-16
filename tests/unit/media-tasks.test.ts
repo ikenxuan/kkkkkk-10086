@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'node:path'
 import { currentMediaDirectories, withMediaScope } from '@/module/utils/cache/media-scope'
 import { CacheManager, createCacheLifecycle } from '@/module/utils/cache/workspace'
 
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../src/module/utils/Network/request-guard'
+import { DEFAULT_REQUEST_TIMEOUT_MS, RequestTimeoutError } from '../../src/module/utils/Network/request-guard'
 import {
   livePhotoBatchTimeoutMs,
   MAX_MEDIA_TASK_TIMEOUT_MS,
@@ -24,6 +24,72 @@ import { DEFAULT_PARSE_TIMEOUT_MS } from '../../src/module/utils/parse/ParseCoor
 import { ParseScheduler, withVideoWait, getVideoBudgetRemainingMs } from '../../src/module/utils/parse/ParseScheduler'
 
 describe('Q8 媒体预算与责任', () => {
+  it('评论等待超过默认时限与外层处理预算，视频和海报仍按各自预算超时', async () => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ timeoutMs: 100_000 })
+    const execution = scheduler.submit('slow-comment', signal => runMediaTasks({
+      poster: async () => await new Promise(resolve => setTimeout(resolve, 61_000)),
+      video: async () => await new Promise(resolve => setTimeout(resolve, 110_000)),
+      comment: async (signal, deadlineAt) => {
+        await new Promise(resolve => setTimeout(resolve, 120_000))
+        signal.throwIfAborted()
+        expect(deadlineAt).toBe(Infinity)
+      }
+    }, { context: { signal }, taskTimeoutMs: { video: 105_000, comment: Infinity } })).catch(error => error)
+    try {
+      await vi.advanceTimersByTimeAsync(110_000)
+      expect(scheduler.getSnapshot().pending).toBe(1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await execution).toMatchObject({
+        succeeded: ['comment'],
+        failures: [
+          { task: 'poster', error: { timeoutMs: 60_000 } },
+          { task: 'video', error: { timeoutMs: 105_000 } }
+        ]
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('只开评论时等待不占登记预算，评论返回后外层恢复计时', async () => {
+    vi.useFakeTimers()
+    const scheduler = new ParseScheduler({ timeoutMs: 100_000, allowDeadlineRegistration: true })
+    const execution = scheduler.submit('comment-only', async (signal, registerDeadline) => {
+      await runMediaTasks({
+        comment: async () => { await new Promise(resolve => setTimeout(resolve, 240_000)) }
+      }, { context: { signal, registerDeadline }, taskTimeoutMs: { comment: Infinity } })
+      await new Promise(resolve => setTimeout(resolve, 130_000))
+    }).catch(error => error)
+    try {
+      await vi.advanceTimersByTimeAsync(240_000)
+      expect(scheduler.getSnapshot().pending).toBe(1)
+      await vi.advanceTimersByTimeAsync(130_000)
+      expect(await execution).toBeInstanceOf(RequestTimeoutError)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('评论响应外部取消，底层任务结束前保留调度槽位', async () => {
+    const scheduler = new ParseScheduler({ concurrency: 1 })
+    const controller = new AbortController()
+    const entered = createDeferred<void>()
+    const send = createDeferred<void>()
+    const execution = scheduler.submit('cancel-comment', () => runMediaTasks({
+      comment: async () => { entered.resolve(); await send.promise }
+    }, { context: { signal: controller.signal }, taskTimeoutMs: { comment: Infinity } }))
+    try {
+      await entered.promise
+      controller.abort(new Error('取消评论'))
+      await expect(execution).rejects.toMatchObject({ errors: [expect.any(Error)] })
+      expect(scheduler.getSnapshot().running).toBe(1)
+    } finally {
+      send.resolve()
+    }
+    await expect.poll(() => scheduler.getSnapshot().running).toBe(0)
+  })
+
   it('视频等待暂停所属预算，兄弟评论仍按60秒独立超时', async () => {
     vi.useFakeTimers()
     const scheduler = new ParseScheduler({ timeoutMs: 100_000 })
@@ -40,8 +106,8 @@ describe('Q8 媒体预算与责任', () => {
         await new Promise(resolve => setTimeout(resolve, 79_000))
         remaining.push(getVideoBudgetRemainingMs())
       },
-      comment: async commentSignal => await new Promise<void>((_resolve, reject) => {
-        commentSignal.addEventListener('abort', () => reject(commentSignal.reason), { once: true })
+      comment: async signal => await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
       })
     }, { context: { signal }, taskTimeoutMs: { video: 100_000 } }))
     const observed = execution.catch(error => error)
@@ -899,7 +965,7 @@ describe('resolveMediaTaskTimeoutMs', () => {
    */
   it('times out an un-widened branch at the guard default while its widened peer keeps running', async () => {
     vi.useFakeTimers()
-    const commentGate = createDeferred<void>()
+    const posterGate = createDeferred<void>()
     const videoGate = createDeferred<void>()
     const failures: MediaTaskFailure[] = []
     let videoFinished = false
@@ -910,7 +976,7 @@ describe('resolveMediaTaskTimeoutMs', () => {
         await videoGate.promise
         videoFinished = true
       },
-      comment: async () => { await commentGate.promise }
+      poster: async () => { await posterGate.promise }
     }, {
       taskTimeoutMs: { video: VIDEO_DOWNLOAD_TIMEOUT_MS },
       onTaskFailure: failure => failures.push(failure)
@@ -921,7 +987,7 @@ describe('resolveMediaTaskTimeoutMs', () => {
     )
 
     try {
-      // 走过默认的 60s，再多走 2 分钟：没被放宽的 comment 早该被 guard 释放，
+      // 走过默认的 60s，再多走 2 分钟：没被放宽的 poster 早该被 guard 释放，
       // 而 video 的预算是 10 分钟，此刻必须还活着。
       await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MS + 120_000)
       await flushMicrotasks()
@@ -937,7 +1003,7 @@ describe('resolveMediaTaskTimeoutMs', () => {
       expect(videoFinished).toBe(true)
       expect(result.succeeded).toEqual(['video'])
       expect(result.failures).toEqual([{
-        task: 'comment',
+        task: 'poster',
         error: expect.objectContaining({
           name: 'RequestTimeoutError',
           code: 'ERR_REQUEST_TIMEOUT',
@@ -946,7 +1012,7 @@ describe('resolveMediaTaskTimeoutMs', () => {
       }])
       expect(failures).toEqual(result.failures)
     } finally {
-      commentGate.resolve()
+      posterGate.resolve()
       videoGate.resolve()
       await Promise.allSettled([execution, settleObserver])
       vi.useRealTimers()
@@ -959,15 +1025,13 @@ describe('resolveMediaTaskTimeoutMs', () => {
    * 这条原来是「整个文件里不许出现 timeout_?ms」的一刀切，那是因为当时两个调用点
    * 一个覆盖都没有。三个调用点现在都按支线放宽了，判据因此收紧到它真正保护的东西上：
    *
-   * - 全局 `timeoutMs` 一律禁止 —— 它会把 poster、comment 一起放宽，而那两条就是取数
-   *   加一次渲染，卡死时多挂几分钟没有任何收益。用负向后视排除 `taskTimeoutMs`，
-   *   这样写在同一行里也躲不过。
+   * - 全局 `timeoutMs` 会连带放宽海报和其他平台的评论。只有抖音单作品评论不限整支时长。
    * - `taskTimeoutMs` 里出现的支线名必须和白名单**逐字相等**，多一个少一个都报。
    * - 视频支线拿到的是 `PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS`，不是随手写的数字：180s 是
    *   「低速看守三次判定跑完还有时间把文件下完」推出来的，改数字要连推导一起改。
    */
   it.each([
-    ['douyin/parse/one-work.ts', ['image', 'video'], 'PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS'],
+    ['douyin/parse/one-work.ts', ['image', 'comment', 'video'], 'PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS'],
     ['bilibili/parse/bilibili.ts', ['video'], 'PARSE_VIDEO_DOWNLOAD_TIMEOUT_MS'],
     ['bilibili/parse/dynamic-parse.ts', ['image'], null]
   ] as const)('widens only the whitelisted branches of %s', (file, allowedOverrides, videoTimeout) => {
@@ -980,6 +1044,7 @@ describe('resolveMediaTaskTimeoutMs', () => {
     const overrides = [...source.matchAll(/taskTimeoutMs:\s*\{([^}]*)\}/g)]
       .flatMap(([, body]) => [...body.matchAll(/\b(poster|video|image|comment)\s*:/g)].map(([, name]) => name))
     expect(overrides).toEqual([...allowedOverrides])
+    if (file === 'douyin/parse/one-work.ts') expect(source).toMatch(/\bcomment:\s*Infinity\b/)
 
     if (videoTimeout) {
       expect(source).toMatch(new RegExp(`\\bvideo:\\s*${videoTimeout}\\b`))

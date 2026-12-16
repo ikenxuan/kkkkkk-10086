@@ -68,9 +68,9 @@ export const livePhotoBatchTimeoutMs = (imageCount: number): number => {
 }
 
 export interface MediaTaskOptions {
-  /** 函数任务不传则退到 60s 默认值；阶段任务使用自己的准备与发送预算。 */
+  /** 函数任务默认 60s；阶段任务使用自己的准备与发送预算。 */
   timeoutMs?: number
-  /** 按函数支线覆盖 `timeoutMs`，实现「评论卡 60s、视频下载 10 分钟」的混搭。 */
+  /** 按函数支线覆盖 `timeoutMs`，Infinity 只响应主动取消。 */
   taskTimeoutMs?: Partial<Record<MediaTaskName, number>>
   onTaskFailure?: (failure: MediaTaskFailure) => void
   context?: ParseExecutionContext
@@ -96,6 +96,7 @@ const runMediaStage = async <T> (
   parentSignal?: AbortSignal,
   video = false
 ): Promise<T> => {
+  if (timeoutMs === Infinity) return await runWithProcessingBudget(task, timeoutMs, parentSignal)
   if (video) return await runWithProcessingBudget(task, timeoutMs, parentSignal, 'video')
   const deadlineAt = Date.now() + timeoutMs
   return await runWithRequestGuard(signal => Promise.resolve()
@@ -189,8 +190,8 @@ export const runMediaTasks = async (
   if (entries.length > 0 && options.context?.registerDeadline) {
     const budget = Math.max(...entries.map(([name, task]) => typeof task === 'function'
       ? resolveMediaTaskTimeoutMs(name, options) ?? DEFAULT_REQUEST_TIMEOUT_MS
-      : task.prepareTimeoutMs + DEFAULT_REQUEST_TIMEOUT_MS))
-    options.context.registerDeadline(Date.now() + budget + PARSE_DISPATCH_HEADROOM_MS)
+      : task.prepareTimeoutMs + DEFAULT_REQUEST_TIMEOUT_MS).filter(Number.isFinite))
+    if (budget > 0) options.context.registerDeadline(Date.now() + budget + PARSE_DISPATCH_HEADROOM_MS)
   }
 
   const settled = await Promise.allSettled(entries.map(([name, task]) => typeof task === 'function'
