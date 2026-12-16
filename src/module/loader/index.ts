@@ -108,7 +108,9 @@ export function wrapAppClass (OriginalApp: PluginConstructor, options?: WrapAppO
 
     const isExecutionBlocked = (): boolean => {
       const runtime = getHotReloadRuntime()
-      return runtime.deactivated || classGeneration <= runtime.lastUnloadedGeneration
+      if (classGeneration <= runtime.lastUnloadedGeneration) return true
+      if (runtime.deactivated) runtime.stagedActivation?.retryColdStart?.()
+      return runtime.deactivated
     }
 
     if (Array.isArray(instance.rule)) {

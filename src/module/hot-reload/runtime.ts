@@ -38,6 +38,7 @@ export type SwitchPhase = 'idle' | 'preflight' | 'closing_admission' | 'revoking
 export interface StagedActivation {
   generation: number
   activate: () => Promise<void>
+  retryColdStart?: () => void
 }
 
 interface HotReloadRuntime {

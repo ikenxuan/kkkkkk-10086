@@ -37,7 +37,7 @@ installGenerationHooks()
 // 静态 import 在模块体之前就求值完了，所以这里量的是模块体自身那段：建目录、补丁、loadApps、初始化数据库 —— 也就是能优化的那一半
 const loadStart = process.hrtime.bigint()
 
-const stagePluginInternal = async (): Promise<{ staged: StagedPluginRuntime, patch: HostLoaderPatchResult }> => {
+const stagePluginInternal = async (): Promise<{ staged: StagedPluginRuntime, patch: HostLoaderPatchResult, appsLoaded: boolean }> => {
   installGenerationHooks()
 
   // 库文件被锁或损坏时只放弃数据库功能：这里是插件模块图的根，不包就连 #kkk帮助 和能改配置的 admin app 一起没了
@@ -149,13 +149,14 @@ const stagePluginInternal = async (): Promise<{ staged: StagedPluginRuntime, pat
   registerStagedActivation({ generation, activate })
   return {
     staged: { apps, manager, generation, activate },
+    appsLoaded: failedFiles.length === 0,
     patch
   }
 }
 
 export const stagePlugin = async (): Promise<StagedPluginRuntime> => (await stagePluginInternal()).staged
 
-const { staged, patch } = await stagePluginInternal()
+const { staged, patch, appsLoaded } = await stagePluginInternal()
 const { apps } = staged
 
 export { apps }
@@ -177,6 +178,40 @@ if (runtime.switchPhase !== 'idle' && runtime.switchPhase !== 'partial_stopped')
   runtime.deactivationReason = patch.changePluginInstalled
     ? 'JiuLi 冷启动缺少全注册完成信号，等待 #kkk重载 或原生 #重载 激活'
     : 'JiuLi 冷启动缺少全注册完成信号且 changePlugin 跳板不可修补，等待 #kkk重载 激活'
+
+  const bot = globalThis.Bot
+  const { isRegistrationComplete } = patch
+  if (staged.generation === 0 && appsLoaded && patch.changePluginInstalled && isRegistrationComplete &&
+    typeof bot?.once === 'function' && typeof bot.off === 'function') {
+    const activation = runtime.stagedActivation
+    const tryActivate = (): void => {
+      if (runtime.generation !== staged.generation || runtime.lastUnloadedGeneration >= staged.generation ||
+        runtime.switchPhase !== 'idle' || runtime.nativeUnloadPending || !isRegistrationComplete(apps)) return
+      if (activation) activation.retryColdStart = undefined
+      staged.activate().catch(error => {
+        if (runtime.generation !== staged.generation) return
+        runtime.switchPhase = 'partial_stopped'
+        runtime.admittingNewTasks = false
+        runtime.deactivated = true
+        runtime.deactivationReason = 'JiuLi 冷启动激活失败，等待 #kkk重载 恢复'
+        kkkLogger.error(runtime.deactivationReason, error)
+      })
+    }
+    // JiuLi 超时后会先上线再补注册，迟到的插件只能在首次分发时复核注册表。
+    const onOnline = (): void => {
+      if (activation) activation.retryColdStart = tryActivate
+      tryActivate()
+    }
+    if (bot.stat?.online === 2) {
+      if (activation) activation.retryColdStart = tryActivate
+    } else {
+      bot.once('online', onOnline)
+    }
+    registerDisposer('jiuLiOnline', () => {
+      bot.off('online', onOnline)
+      if (activation) activation.retryColdStart = undefined
+    })
+  }
 } else {
   await staged.activate()
   // 横幅只在进程首次加载时打。热重载每换一代都重打一遍五行，刷屏且会让人误以为 Bot 重启了

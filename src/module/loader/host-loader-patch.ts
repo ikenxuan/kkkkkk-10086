@@ -15,6 +15,7 @@ export interface HostLoaderPatchResult {
   installed: boolean
   readonly isJiuLi?: boolean
   readonly changePluginInstalled?: boolean
+  readonly isRegistrationComplete?: (apps: Record<string, new (...args: never[]) => object>) => boolean
   restore: () => HostLoaderRestoreStatus
 }
 
@@ -411,6 +412,17 @@ const installOnLoader = (value: unknown, warn?: WarnFn, pluginKey = basename(Plu
     installed: cooldown.installed || changePlugin.installed,
     isJiuLi: true,
     changePluginInstalled: changePlugin.installed,
+    isRegistrationComplete: apps => {
+      // online 可能早于超时插件收尾，注册失败也会写 load_time，但会先清掉该 key 的 priority。
+      const { load_time: times, priority } = value
+      if (!isRecord(times) || !Object.hasOwn(times, pluginKey) || !Number.isFinite(times[pluginKey]) || !Array.isArray(priority)) return false
+      const pending = new Set<unknown>(Object.values(apps))
+      if (!pending.size) return false
+      for (const entry of priority) {
+        if (isRecord(entry) && entry.key === pluginKey && !pending.delete(entry.class)) return false
+      }
+      return pending.size === 0
+    },
     restore: () => {
       if (restored) return 'noop'
       restored = true

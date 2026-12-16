@@ -567,6 +567,39 @@ describe('JiuLi changePlugin trampoline', () => {
     runtime.disposers.clear()
   })
 
+  it('冷启动只认本 key 已收尾且逐项匹配导出类的注册表', () => {
+    const key = 'kkk'
+    const apps = { admin: class {}, help: class {} }
+    const admin = { key, class: apps.admin }
+    const help = { key, class: apps.help }
+    const other = { key: 'other', class: apps.help }
+    const loader = {
+      taskMap: new Map(),
+      loadKey: vi.fn(),
+      unloadPlugin: vi.fn(),
+      importPlugin: vi.fn(),
+      loadPlugin: vi.fn(),
+      changePlugin: vi.fn(),
+      priority: [admin, help],
+      load_time: { other: 1 } as Record<string, number>
+    }
+    const patch = installHostLoaderPatch({ loader, pluginKey: key })
+    expect(patch.isRegistrationComplete?.(apps)).toBe(false)
+    loader.load_time[key] = 0
+    loader.priority = []
+    expect(patch.isRegistrationComplete?.({})).toBe(false)
+    expect(patch.isRegistrationComplete?.(apps)).toBe(false)
+    loader.priority = [admin, other]
+    expect(patch.isRegistrationComplete?.(apps)).toBe(false)
+    loader.priority = [admin, { key, class: class {} }]
+    expect(patch.isRegistrationComplete?.(apps)).toBe(false)
+    loader.priority = [admin, admin]
+    expect(patch.isRegistrationComplete?.(apps)).toBe(false)
+    loader.priority = [help, other, admin]
+    expect(patch.isRegistrationComplete?.(apps)).toBe(true)
+    patch.restore()
+  })
+
   it('activates only after the matching native changePlugin resolves true', async () => {
     let finishChange!: (success: boolean) => void
     let forwarded: unknown[] = []

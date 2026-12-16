@@ -10,7 +10,9 @@
  * 目录之后，这里补的是完整顺序、可选 server 的两种分支，以及单个 app 载入失败时
  * 的日志行为。
  */
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { HostLoaderPatchResult } from '../../src/module/loader/host-loader-patch'
 import { listDisposers } from '../../src/module/hot-reload/disposers'
 import { getRuntime } from '../../src/module/hot-reload/runtime'
 
@@ -39,12 +41,7 @@ const state = vi.hoisted(() => ({
   cacheOptions: undefined as unknown,
   schedulerOptions: undefined as unknown,
   serverOptions: undefined as unknown,
-  loaderPatchResult: { installed: false, restore: () => 'noop' as const } as {
-    installed: boolean
-    isJiuLi?: boolean
-    changePluginInstalled?: boolean
-    restore: () => 'restored' | 'noop' | 'conflict'
-  },
+  loaderPatchResult: { installed: false, restore: () => 'noop' as const } as HostLoaderPatchResult,
   livePreviewModuleLoaded: false,
   events: [] as string[]
 }))
@@ -469,6 +466,139 @@ describe('plugin bootstrap', () => {
     await runtime.stagedActivation?.activate()
     expect(spies.startPluginServer).not.toHaveBeenCalled()
     expect(spies.restoreLivePreviewQueue).not.toHaveBeenCalled()
+  })
+
+  describe('JiuLi 冷启动上线确认', () => {
+    let bot: EventEmitter
+    const complete = vi.fn(() => true)
+
+    beforeEach(() => {
+      bot = new EventEmitter()
+      complete.mockReturnValue(true)
+      vi.stubGlobal('Bot', bot)
+      state.loaderPatchResult = {
+        installed: true,
+        isJiuLi: true,
+        changePluginInstalled: true,
+        isRegistrationComplete: complete,
+        restore: () => 'restored'
+      }
+    })
+
+    afterEach(() => { vi.unstubAllGlobals() })
+
+    it('已注册的普通规则在上线前被拦截，全注册后只激活一次', async () => {
+      const { getPluginConstructor, wrapAppClass } = await vi.importActual<typeof import('../../src/module/loader/index')>('../../src/module/loader/index')
+      class Admin {
+        rule = [{ fnc: 'run' }]
+        run () { return true }
+      }
+      const App = wrapAppClass(getPluginConstructor({ Admin }, 'admin.js'))
+      state.apps = { admin: App }
+      state.apiServer = true
+      const { apps } = await import('../../src/index')
+      const instance = Reflect.construct(App, [])
+      if (!(instance instanceof Admin)) throw new Error('包装后的实例未保留 Admin 原型')
+      expect(instance.run()).toBe(false)
+      expect(complete).not.toHaveBeenCalled()
+      bot.emit('online', bot)
+      bot.emit('online', bot)
+      expect(complete).toHaveBeenCalledExactlyOnceWith(apps)
+      expect(bot.listenerCount('online')).toBe(0)
+      await vi.waitFor(() => expect(spies.runProductionCacheSweep).toHaveBeenCalledOnce())
+      expect(instance.run()).toBe(true)
+      expect(spies.startPluginServer).toHaveBeenCalledOnce()
+      expect(spies.restoreLivePreviewQueue).toHaveBeenCalledOnce()
+    })
+
+    it.each(['入口导入前已上线', '注册未完成时上线'])('%s，迟到注册后首条指令即可执行', async timing => {
+      const { getPluginConstructor, wrapAppClass } = await vi.importActual<typeof import('../../src/module/loader/index')>('../../src/module/loader/index')
+      class LateApp {
+        rule = [{ fnc: 'run' }]
+        run () { return true }
+      }
+      const App = wrapAppClass(getPluginConstructor({ LateApp }, 'late.js'))
+      state.apps = { late: App }
+      const stat = { online: timing === '入口导入前已上线' ? 2 : 1 }
+      Object.assign(bot, { stat })
+      let registered = false
+      complete.mockImplementation(() => registered)
+      await import('../../src/index')
+      const instance = Reflect.construct(App, [])
+      if (!(instance instanceof LateApp)) throw new Error('包装后的实例未保留 LateApp 原型')
+      if (stat.online === 1) {
+        stat.online = 2
+        bot.emit('online', bot)
+      }
+      expect(instance.run()).toBe(false)
+      expect(getRuntime().admittingNewTasks).toBe(false)
+      registered = true
+      expect(instance.run()).toBe(true)
+      expect(bot.listenerCount('online')).toBe(0)
+      expect(instance.run()).toBe(true)
+      await vi.waitFor(() => expect(spies.restoreLivePreviewQueue).toHaveBeenCalledOnce())
+    })
+
+    it.each([false, true])('定时任务先于指令触发时复核迟到注册，已卸载=%s', async unloaded => {
+      const { getPluginConstructor, wrapAppClass } = await vi.importActual<typeof import('../../src/module/loader/index')>('../../src/module/loader/index')
+      const run = vi.fn(() => 'ran')
+      class ScheduledApp {
+        task = { fnc: run }
+      }
+      const App = wrapAppClass(getPluginConstructor({ ScheduledApp }, 'scheduled.js'))
+      state.apps = { scheduled: App }
+      await import('../../src/index')
+      const instance = Reflect.construct(App, [])
+      if (!(instance instanceof ScheduledApp)) throw new Error('包装后的实例未保留 ScheduledApp 原型')
+      complete.mockReturnValueOnce(false)
+      bot.emit('online', bot)
+      if (unloaded) await getRuntime().disposers.get('jiuLiOnline')?.dispose()
+      expect(instance.task.fnc()).toBe(unloaded ? undefined : 'ran')
+      expect(run).toHaveBeenCalledTimes(unloaded ? 0 : 1)
+      expect(getRuntime().stagedActivation?.retryColdStart).toBeUndefined()
+      if (!unloaded) await vi.waitFor(() => expect(spies.restoreLivePreviewQueue).toHaveBeenCalledOnce())
+    })
+
+    it('卸载时移除还未触发的监听', async () => {
+      await import('../../src/index')
+      expect(bot.listenerCount('online')).toBe(1)
+      await getRuntime().disposers.get('jiuLiOnline')?.dispose()
+      expect(bot.listenerCount('online')).toBe(0)
+    })
+
+    it.each(['缺跳板', '加载失败', '缺事件能力', '非初代'])('%s 时不挂监听', async reason => {
+      if (reason === '缺跳板') state.loaderPatchResult = { ...state.loaderPatchResult, changePluginInstalled: false }
+      if (reason === '加载失败') state.failedFiles = [{ file: 'broken.js', error: new Error() }]
+      if (reason === '缺事件能力') vi.stubGlobal('Bot', { once: bot.once.bind(bot) })
+      if (reason === '非初代') getRuntime().generation = 1
+      await import('../../src/index')
+      expect(bot.listenerCount('online')).toBe(0)
+      expect(getRuntime().deactivated).toBe(true)
+    })
+
+    it.each([
+      { generation: 1 }, { lastUnloadedGeneration: 0 }, { nativeUnloadPending: true },
+      { switchPhase: 'partial_stopped' }, { switchPhase: 'activating' }, { registered: false }
+    ])('上线时 %j 继续停用', async condition => {
+      await import('../../src/index')
+      const runtime = getRuntime()
+      if ('registered' in condition) complete.mockReturnValueOnce(false)
+      else Object.assign(runtime, condition)
+      bot.emit('online', bot)
+      expect(runtime.admittingNewTasks).toBe(false)
+      expect(runtime.deactivated).toBe(true)
+      expect(bot.listenerCount('online')).toBe(0)
+    })
+
+    it('激活失败时关闭业务并进入 partial_stopped', async () => {
+      spies.startProductionCacheSweepScheduler.mockImplementationOnce(() => { throw new Error('scheduler failed') })
+      await import('../../src/index')
+      bot.emit('online', bot)
+      const runtime = getRuntime()
+      await vi.waitFor(() => expect(runtime.switchPhase).toBe('partial_stopped'))
+      expect(runtime.admittingNewTasks).toBe(false)
+      expect(runtime.deactivated).toBe(true)
+    })
   })
 
   it('分支 C：JiuLi 第 0 代冷启动只准备并进入停用态，不自激活且保留刚登记的 disposers', async () => {
