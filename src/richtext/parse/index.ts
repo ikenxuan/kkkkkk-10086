@@ -1,5 +1,6 @@
 import type {
   RichTextDocument,
+  RichTextEmojiDefinition,
   RichTextEmojiNode,
   RichTextHashtagNode,
   RichTextLineBreakNode,
@@ -119,6 +120,20 @@ export interface RichTextMatch {
  * 节点里只留 `@昵称`，括号那段原文不进输出。
  */
 export type RichTextMatcher = (text: string, index: number) => RichTextMatch | null
+
+export const createEmojiMatcher = (emojiData: RichTextEmojiDefinition[]): RichTextMatcher => {
+  // 长名优先，避免同一前缀的短名先命中。
+  const emojiTokens = emojiData
+    .filter(item => Boolean(item?.name) && Boolean(item?.url))
+    .sort((a, b) => b.name.length - a.name.length)
+
+  return (source, index) => {
+    const emoji = emojiTokens.find(item => source.startsWith(item.name, index))
+    if (!emoji) return null
+
+    return { consumed: emoji.name.length, node: createEmojiNode(emoji.name, emoji.url) }
+  }
+}
 
 /**
  * 换行 matcher。平台把它插进自己的 matcher 顺序里，CRLF 合并就只有这一处实现。

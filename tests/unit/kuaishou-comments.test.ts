@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { trackedEmojiTable } from '../helpers/comment-emoji'
 import type { RawKuaishouComment } from '../../src/module/platform/kuaishou/parse/comments'
 
 /*
@@ -100,6 +101,17 @@ describe('kuaishou comments payload', () => {
     expect(result[0].create_time).toBe(now)
     expect(result[0].reply_comment_total).toBe(7)
     expect(result[0].nickname).toBe('一号')
+  })
+
+  it('同批评论只过滤、排序一次表情表，长名优先', () => {
+    const { table, counts } = trackedEmojiTable()
+    const result = comments(wrap([{ content: '大笑' }, { content: '大' }]), table, NO_TRUNCATION)
+
+    expect(result.map(item => item.text.nodes)).toMatchObject([
+      [{ type: 'emoji', name: '大笑', src: 'long.png' }],
+      [{ type: 'emoji', name: '大', src: 'short.png' }]
+    ])
+    expect(counts).toEqual({ filters: 1, sorts: 1 })
   })
 
   it('falls back to 0 when likedCount is a display string', () => {

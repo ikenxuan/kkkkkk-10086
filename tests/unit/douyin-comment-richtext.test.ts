@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RichTextDocument, RichTextEmojiDefinition } from '@kkk/richtext'
+import { trackedEmojiTable } from '../helpers/comment-emoji'
 
 /**
  * 抖音评论富文本扫描器的现状快照（内核合并前的安全网）。
@@ -597,6 +598,17 @@ describe('抖音评论富文本 - 子评论走同一套扫描', () => {
 
     return result.CommentsData[0].replyComment?.[0].text
   }
+
+  it('同批主评论和子评论只过滤、排序一次表情表，长名优先', async () => {
+    const { table, counts } = trackedEmojiTable()
+    const root = { user: { nickname: '甲' }, text: '大笑', create_time: 1, digg_count: 1, aweme_id: 'a1', cid: 'c1' }
+    fetchCommentRepliesMock.mockResolvedValue({ data: { comments: [{ ...root, text: '大' }] } })
+    const result = await douyinComments({ data: { comments: [root] } }, table)
+
+    expect(result.CommentsData[0].text.nodes).toEqual([createEmojiNode('大笑', 'long.png')])
+    expect(result.CommentsData[0].replyComment?.[0].text.nodes).toEqual([createEmojiNode('大', 'short.png')])
+    expect(counts).toEqual({ filters: 1, sorts: 1 })
+  })
 
   it('子评论的换行与表情与主评论结论一致', async () => {
     const doc = await parseWithReply('abc\n[哭]')

@@ -1,5 +1,5 @@
 import {
-  createEmojiNode,
+  createEmojiMatcher,
   createMentionNode,
   createRichTextDocument,
   matchRichTextLineBreak,
@@ -101,15 +101,13 @@ const collectMentionTokens = (text: string): MentionToken[] => {
 export const buildKuaishouRichText = (
   text: string | undefined,
   emojiData: KuaishouEmoji[] = []
-): RichTextDocument => {
+): RichTextDocument => parseCommentText(text, createEmojiMatcher(emojiData))
+
+const parseCommentText = (text: RawKuaishouComment['content'], matchEmoji: RichTextMatcher): RichTextDocument => {
   const raw = String(text || '')
   const toDocument = (nodes: RichTextNode[]): RichTextDocument => createRichTextDocument(nodes, { platform: 'kuaishou' })
   if (!raw) return toDocument([])
 
-  // 长的排前面，避免 `[大笑]` 被 `[大]` 之类的短名抢先匹配
-  const emojiTokens = emojiData
-    .filter(item => Boolean(item?.name) && Boolean(item?.url))
-    .sort((a, b) => b.name.length - a.name.length)
   const mentionTokens = collectMentionTokens(raw)
 
   // 位置型匹配：前进整段 `@昵称(用户ID)`，节点只留 `@昵称`，括号那段原文不进输出
@@ -118,13 +116,6 @@ export const buildKuaishouRichText = (
     if (!mention) return null
 
     return { consumed: mention.end - index, node: createMentionNode(mention.text, mention.userId) }
-  }
-
-  const matchEmoji: RichTextMatcher = (source, index) => {
-    const emoji = emojiTokens.find(item => source.startsWith(item.name, index))
-    if (!emoji) return null
-
-    return { consumed: emoji.name.length, node: createEmojiNode(emoji.name, emoji.url) }
   }
 
   // 数组顺序就是同一下标上的优先级：@ > 换行 > 表情（抖音是换行排在 @ 前，两边刻意不统一）
@@ -146,6 +137,7 @@ export default function comments (
   const rootComments = data?.rootComments
   if (!Array.isArray(rootComments) || rootComments.length === 0) return []
 
+  const matchEmoji = createEmojiMatcher(emojidata)
   const jsonArray: KuaishouComment[] = rootComments
     .filter((item): item is RawKuaishouComment => Boolean(item))
     .map((item, index) => ({
@@ -154,7 +146,7 @@ export default function comments (
       aweme_id: item.comment_id || '',
       nickname: item.author_name || '',
       userimageurl: item.headurl || '',
-      text: buildKuaishouRichText(item.content, emojidata),
+      text: parseCommentText(item.content, matchEmoji),
       // H5 这条没有 PC GraphQL 独有的 realLikedCount，只剩展示用的 likedCount：解不出数字（「1.2万」这类）就沿用兜底 0，别拿字符串去喂模板的 formatKuaishouLikeCount(count: number)
       digg_count: Number(item.likedCount) || 0,
       // 快手给的是毫秒，模板 formatKuaishouCommentTime 要的也是毫秒；塞 '3分钟前' 这类文本会穿过模板的 `if (!timestamp)` 一路走到 date-fns 抛 RangeError

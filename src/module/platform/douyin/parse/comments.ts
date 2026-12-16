@@ -1,5 +1,5 @@
 import {
-  createEmojiNode,
+  createEmojiMatcher,
   createMentionNode,
   createRichTextDocument,
   createSearchKeywordNode,
@@ -136,14 +136,11 @@ const resolveMentionTokens = async (userIds: string[] | null): Promise<DouyinMen
 /** 把评论原始文本解析成共享富文本 JSON，刻意不拼 HTML：文本节点由 React 转义，换行 / 表情 / @ / 搜索词各转成对应节点，模板侧只套样式 */
 const buildDouyinRichText = async (
   text: string,
-  emojiData: RichTextEmojiDefinition[],
+  matchEmoji: RichTextMatcher,
   mentionUserIds: string[] | null,
   searchTokens: DouyinSearchToken[] = []
 ): Promise<RichTextDocument> => {
   const mentionTokens = await resolveMentionTokens(mentionUserIds)
-  const emojiTokens = emojiData
-    .filter(item => Boolean(item?.name) && Boolean(item?.url))
-    .sort((a, b) => b.name.length - a.name.length)
 
   // 游标单调：越过某个 token 的 start 之后它就再也命中不了，起点落在前一个 token 内部的搜索词因此被静默丢掉
   let searchTokenIndex = 0
@@ -164,13 +161,6 @@ const buildDouyinRichText = async (
     if (!matched) return null
 
     return { consumed: matched.text.length, node: createMentionNode(matched.text, matched.userId) }
-  }
-
-  const matchEmoji: RichTextMatcher = (source, index) => {
-    const matched = emojiTokens.find(item => source.startsWith(item.name, index))
-    if (!matched) return null
-
-    return { consumed: matched.name.length, node: createEmojiNode(matched.name, matched.url) }
   }
 
   // 数组顺序就是同一下标上的优先级：搜索词 > 换行 > @ > 表情
@@ -209,7 +199,7 @@ interface CommentRepliesResponse {
 const fetchReplyComments = async (
   awemeId: string | undefined,
   commentId: string | undefined,
-  emojiData: RichTextEmojiDefinition[],
+  matchEmoji: RichTextMatcher,
   imageUrls: string[]
 ): Promise<DouyinSubComment[]> => {
   if (!awemeId || !commentId) return []
@@ -234,7 +224,7 @@ const fetchReplyComments = async (
   for (const reply of replies) {
     const replyUserintextlongid = extractMentionSecUids(reply.text_extra)
     const replySearchTokens = extractSearchTokens(reply.text_extra, reply.text)
-    const replyRichText = await buildDouyinRichText(reply.text, emojiData, replyUserintextlongid, replySearchTokens)
+    const replyRichText = await buildDouyinRichText(reply.text, matchEmoji, replyUserintextlongid, replySearchTokens)
 
     const { images: replyImages, livePhotos: replyLivePhotos } = await processCommentImages(reply.image_list)
     const replyStickerUrl = reply.sticker?.animate_url?.url_list?.[0]
@@ -282,6 +272,7 @@ export async function douyinComments (
   const imageUrls: string[] = []
   if (data.data.comments === null) return { CommentsData: [], image_url: [] }
 
+  const matchEmoji = createEmojiMatcher(emojidata)
   let id = 1
   for (const comment of data.data.comments) {
     const text = comment.text
@@ -290,7 +281,7 @@ export async function douyinComments (
     const userintextlongid = extractMentionSecUids(comment.text_extra)
     const search_text = extractSearchText(comment.text_extra)
     const searchTokens = extractSearchTokens(comment.text_extra, text)
-    const richText = await buildDouyinRichText(text, emojidata, userintextlongid, searchTokens)
+    const richText = await buildDouyinRichText(text, matchEmoji, userintextlongid, searchTokens)
 
     const { images: processedImages, livePhotos: commentImageLivePhotos } = await processCommentImages(comment.image_list)
 
@@ -298,7 +289,7 @@ export async function douyinComments (
     imageUrls.push(...processedImages.map(toSendableImage))
     if (sticker) imageUrls.push(sticker)
 
-    const replyComments = await fetchReplyComments(comment.aweme_id, comment.cid, emojidata, imageUrls)
+    const replyComments = await fetchReplyComments(comment.aweme_id, comment.cid, matchEmoji, imageUrls)
 
     commentsData.push({
       id: id++,
