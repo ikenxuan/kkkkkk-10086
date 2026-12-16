@@ -1337,11 +1337,12 @@ describe('普通图集与独立语音的提交和回执', () => {
     await expect(execution).resolves.toMatchObject({ outcome: 'succeeded' })
     expect(reply.mock.calls).toHaveLength(3)
     expect(reply.mock.calls).toEqual(expect.arrayContaining([[galleryForward], ['rendered-comment'], [collection]]))
-    expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论海报失败', posterError)
-    expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图片收集失败', collectionError)
-    expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图渲染与发送任务失败', expect.objectContaining({
-      message: '评论海报与图片收集均失败', errors: expect.arrayContaining([posterError, collectionError])
-    }))
+    const posterDetail = expect.stringMatching(/发送.*耗时\d+ms.*评论海报被拒绝/)
+    const collectionDetail = expect.stringMatching(/转发.*耗时\d+ms.*评论图片被拒绝/)
+    expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论海报失败', posterDetail)
+    expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图片收集失败', collectionDetail)
+    expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图渲染与发送任务失败', posterDetail)
+    expect(mocks.loggerError).toHaveBeenCalledWith('[抖音] 评论图渲染与发送任务失败', collectionDetail)
     expect(mocks.loggerError).toHaveBeenCalledTimes(3)
   })
 })
@@ -1411,7 +1412,7 @@ describe('抖音图文作品的三条支线各自进行', () => {
     expect(replies).toContainEqual({ type: 'forward', label: '图集' })
     expect(mocks.loggerError).toHaveBeenCalledWith(
       expect.stringContaining('[抖音] 评论图渲染与发送任务失败'),
-      commentError
+      expect.stringMatching(/渲染.*耗时\d+ms.*评论图渲染失败/)
     )
   })
 
