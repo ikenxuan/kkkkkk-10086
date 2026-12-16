@@ -1,5 +1,287 @@
 # Changelog
 
+## [2.42.0-beta.0](https://github.com/ikenxuan/kkkkkk-10086/compare/v2.41.0...v2.42.0-beta.0) (2026-12-16)
+
+
+### ✨ 新功能
+
+* **admin:** ck 录入与扫码登录拆到 cookie.ts，loginPerm 改配置即生效，新增 B站登录态续期，#kkk设置 认不出的项回一句提示 ([003267e](https://github.com/ikenxuan/kkkkkk-10086/commit/003267e3ebe696db3a3ed0ef3e5b1be1c32de6cc))
+* **admin:** 复活 #kkk设置，可设置项从锅巴 schema 现取并出设置总览图 ([fde0970](https://github.com/ikenxuan/kkkkkk-10086/commit/fde0970a94f4a8e794926864d654ef557e31f3fb))
+* **bilibili:** opus 正文支持站内图文链接节点 ([109356c](https://github.com/ikenxuan/kkkkkk-10086/commit/109356c61c5792b12dd4dfe7f777578b942c1f92))
+* **bilibili:** 弹幕改走 amagi 分段接口，按时长取全部分段 ([1136a04](https://github.com/ikenxuan/kkkkkk-10086/commit/1136a0456e61e61a09d235cdb4fc6043a4d77939))
+* **bilibili:** 番剧支持分页选集，选集只许发起人回复 ([b6b3d57](https://github.com/ikenxuan/kkkkkk-10086/commit/b6b3d57384627f58180d447fab02ddb7d0d5d50c))
+* **bilibili:** 私聊或引用 QQ 里的 B站小程序卡片时按标题反查 BV 并解析 ([8ce45d5](https://github.com/ikenxuan/kkkkkk-10086/commit/8ce45d564349f57344d249c8d263f8cb8d685080))
+* **config:** 渲染主题默认改为 3 智能场景 ([f7a0440](https://github.com/ikenxuan/kkkkkk-10086/commit/f7a0440006e1c2ca8d3c7adb76b3abf623407079))
+* **config:** 解析失败的配置在 #kkk版本 里列出来 ([ba75079](https://github.com/ikenxuan/kkkkkk-10086/commit/ba7507994e42e00ca9aac9d1a1b55af16aaba214))
+* **douyin:** 二维码改用 amagi 签发的 v.douyin.com 短链，同一次解析只签发一次 ([ea05509](https://github.com/ikenxuan/kkkkkk-10086/commit/ea05509c0983fd4d6237d3a9434dc6ad257d1da3))
+* **douyin:** 合集与短剧支持分页选集 ([a33a7d0](https://github.com/ikenxuan/kkkkkk-10086/commit/a33a7d0a606dee497d79aefac143e4d5db44fd12))
+* **douyin:** 抖音号、原声、限时表情走 amagi 免鉴权接口 ([2403e75](https://github.com/ikenxuan/kkkkkk-10086/commit/2403e75733db8d8507e3a1c1ea34286cb967abbd))
+* **douyin:** 视频源不再排除 HDR 档 ([d0ed503](https://github.com/ikenxuan/kkkkkk-10086/commit/d0ed5030017b7af66f84442d11b7f4e939a7b981))
+* **error-card:** 错误卡照上游加 amagi 诊断块，推送与解析两路都带结构化接口详情 ([2dcdc73](https://github.com/ikenxuan/kkkkkk-10086/commit/2dcdc736b707b6e3ba01b5f0d0279e5d988328fa))
+* **guoba:** 补齐锅巴面板与默认配置项 ([7c2fd85](https://github.com/ikenxuan/kkkkkk-10086/commit/7c2fd8539db4023066e4b851034ad8c0a150283a))
+* **hot-reload:** 改配置后自动重建命令表，平台开关与解析并发数热生效 ([c2e11a6](https://github.com/ikenxuan/kkkkkk-10086/commit/c2e11a6c04f689e14f6229eea6ccbebb3748c571))
+* **hot-reload:** 走 module.registerHooks 的插件级热重载 ([fd34104](https://github.com/ikenxuan/kkkkkk-10086/commit/fd34104144a3165ab4830486ec8b9ab3be278207))
+* **ktr:** 二维码头像支持 data URI ([bf5cb09](https://github.com/ikenxuan/kkkkkk-10086/commit/bf5cb094d16216f1ef53b276aaf5ade860ca1f2d))
+* **ktr:** 同步上游模板，Unicode emoji 改用 Apple 图源 ([f0782e3](https://github.com/ikenxuan/kkkkkk-10086/commit/f0782e370317e6ef932d69730fe034d68657af28))
+* **live:** 直播间解析补拉流地址转发与 15 秒预览 ([38028f6](https://github.com/ikenxuan/kkkkkk-10086/commit/38028f653c979177d3bb5a6d16c1425ae8c29e07))
+* **logger:** 插件级 logger 作用域，走 Bot.makeLog ([6a8bcd9](https://github.com/ikenxuan/kkkkkk-10086/commit/6a8bcd90ee68a8f766df67083683f7e4f9012035))
+* **login:** 快手、小红书扫码登录，抖音未扫码直接进二次验证时也撤回二维码并改用确认窗口计时 ([02c93a9](https://github.com/ikenxuan/kkkkkk-10086/commit/02c93a933f880f4f7630f19f4dca2fa37497107d))
+* **login:** 接上 #快手登录 / #小红书登录 与 loginPerm，确认阶段照上游 290 秒总上限，扫码到点当场撤回、在途成功覆盖超时 ([1354932](https://github.com/ikenxuan/kkkkkk-10086/commit/13549326b5c184ac06890f5f901935880fd396c6))
+* **login:** 登录二维码中心嵌触发者头像 ([0f9ec0b](https://github.com/ikenxuan/kkkkkk-10086/commit/0f9ec0bbbe44a375140fb097b5d478e41a51e277))
+* **push:** 推送权限照上游语义映射宿主档位，群主/群管理员档私聊只许主人；推送列表 # 可省 ([6b292ed](https://github.com/ikenxuan/kkkkkk-10086/commit/6b292ed7c079debd785af34f423af929b6516aa5))
+* **push:** 推送错误卡片去重，B站风控码按平台×码、其余按订阅×码冷却一小时 ([85ab649](https://github.com/ikenxuan/kkkkkk-10086/commit/85ab64945ff06715205c6241d61c73232910306d))
+* **render:** 新增风控验证二维码模板 other/verifyQr（照上游 43958528） ([2dddf59](https://github.com/ikenxuan/kkkkkk-10086/commit/2dddf595656a2e37be1ec5308bbacd23f80dcd48))
+* **render:** 页脚超宽时按估宽整行缩放，框架名拆出标识，本地改动合成一句提示，版本哈希加粗看得清 ([65192eb](https://github.com/ikenxuan/kkkkkk-10086/commit/65192eb46196a106e6536a2efad1d1806e8d158e))
+* **risk:** 解析撞上人机验证时私聊主人验证码，放行后自动重放原请求 ([ccb7911](https://github.com/ikenxuan/kkkkkk-10086/commit/ccb7911c94323c7a9d3d5b4cae97c29ae442fbda))
+* **selection:** 选集共用模块，按钮点在活会话上免宿主冷却，mkbutton 支持多行键盘 ([2583055](https://github.com/ikenxuan/kkkkkk-10086/commit/2583055fa2d538d080ce9845e8e456bf779007c1))
+* **template:** 快手、小红书扫码登录二维码模板（照上游 43958528） ([75f2431](https://github.com/ikenxuan/kkkkkk-10086/commit/75f24318592e7308c8eaf9506c23ce61d7c39b2f))
+* **template:** 抖音合集选集模板，番剧选集照上游 119fc96b 改版 ([2d3be4f](https://github.com/ikenxuan/kkkkkk-10086/commit/2d3be4f661224b5c3a2b5d22f2dbcf95200a838e))
+* **update:** 判不出安装分支时归为本地版 Local，页脚、运行诊断与更新提示一并显示 ([2fa96e9](https://github.com/ikenxuan/kkkkkk-10086/commit/2fa96e9d19cb4fa42aeb71554a7a331c7e3a2ccd))
+* **update:** 定时检查插件更新并私聊主人推送更新日志 ([057ac1d](https://github.com/ikenxuan/kkkkkk-10086/commit/057ac1d7fe07e569d761f1793d2dd8426f1d71af))
+* **update:** 更新提醒改按渠道订阅，本渠道始终查，列表里的渠道额外查 ([899a27b](https://github.com/ikenxuan/kkkkkk-10086/commit/899a27bffb67018b76eb642a9547ec36062c0880))
+* **webui:** 支持无密钥免密直登并优化页头与配置文件选项栏样式 ([d1ef573](https://github.com/ikenxuan/kkkkkk-10086/commit/d1ef5737c8a78aca0bb037cbe4d6a43da9818654))
+* **webui:** 移植双宿主 WebUI 配置扩展页（QQBot-Web-Adapter / guoba-plugin-next） ([8457efa](https://github.com/ikenxuan/kkkkkk-10086/commit/8457efad3a2f4ee977e4f60852d7fcefb0634526))
+* **xiaohongshu:** 评论卡片取回楼中楼，新增楼中楼条数配置 ([169c2b6](https://github.com/ikenxuan/kkkkkk-10086/commit/169c2b627d3b9aed4a504459d30d2c353c8c4c2b))
+* 合入 R1 之前积压的上游同步、CDN 测速、数据库懒加载与七字段更新面板 ([bded0bb](https://github.com/ikenxuan/kkkkkk-10086/commit/bded0bb445bb813b4c608bd978146fe2478347a3))
+* 同步上游 9 条提交（抖音 HEIC/ByteVC2/Apple emoji/评论 Live Photo、选集超时提醒与番剧职务修复） ([28d9072](https://github.com/ikenxuan/kkkkkk-10086/commit/28d9072429f4f96d9a092d9122866f8ef2d659a8))
+* 落地渲染与媒体缓存生命周期、长视频预算豁免及上游同步 ([a3b93b2](https://github.com/ikenxuan/kkkkkk-10086/commit/a3b93b28711942383711f3a253d1d490deea315e))
+
+
+### 🐛 Bug 修复
+
+* **admin:** 缓存每 30 分钟清 2 小时前的文件，#kkk删除缓存 回复删除数并跳过 10 分钟内的文件，渲染目录清理失败可重试 ([ca24ada](https://github.com/ikenxuan/kkkkkk-10086/commit/ca24adae5e4d12aed6968af35cacc961842c9a44))
+* **apps:** 测试推送与弹幕解析不再被解析命令遮挡，测试推送改读新开关键 ([a05e990](https://github.com/ikenxuan/kkkkkk-10086/commit/a05e9909740bfc1cb4b9e4cf5ab58998fff90e6a))
+* **bilibili:** b23 短链先读第一跳 Location，落到 bilibili.com 才采用，否则回落整条跟随 ([80a70bf](https://github.com/ikenxuan/kkkkkk-10086/commit/80a70bf2daf5d2dd924ea09b04f01d34918d6695))
+* **bilibili:** h5 与 blanc 直播间链接取得房间号 ([78a5dc5](https://github.com/ikenxuan/kkkkkk-10086/commit/78a5dc51be806652e8d13e6d162d767bf67ae9e1))
+* **bilibili:** PCDN 识别补上 mcdn.bilivideo.com，推送下载同一条 PCDN 告警不再打两遍（照上游 43958528） ([e89b340](https://github.com/ikenxuan/kkkkkk-10086/commit/e89b340a670793da2b1db7b09161a60debc91c3c))
+* **bilibili:** 专栏取数失败只跳过这一条，不再中止整批推送 ([d9d6c47](https://github.com/ikenxuan/kkkkkk-10086/commit/d9d6c47a46e81928c43333d53885e33328080c8f))
+* **bilibili:** 卡片标题里的尖括号不再被当成标签删掉，短标题相等项排到候选首位 ([b082f0c](https://github.com/ikenxuan/kkkkkk-10086/commit/b082f0ce8f8b59f94d34810ff0f8df1cee6ce240))
+* **bilibili:** 扫码登录改为从发起起算 290 秒总上限，超时边界上已成功的照常登录 ([a7ff2eb](https://github.com/ikenxuan/kkkkkk-10086/commit/a7ff2eb96086b0ed64614013f81a53e6bb60a9d2))
+* **bilibili:** 推送二次解析改为卡片送达后才进行 ([2da5195](https://github.com/ikenxuan/kkkkkk-10086/commit/2da5195f8288454055ebff82e03fcd6b7d40024a))
+* **bilibili:** 无音频流稿件走单流下载，不再误报「请配置 CooKie」 ([1387ac7](https://github.com/ikenxuan/kkkkkk-10086/commit/1387ac7196e1803c97d8768264f325863e2bc607))
+* **bilibili:** 没给 tag 的音视频临时文件名补随机段，防同毫秒撞名 ([822bd7c](https://github.com/ikenxuan/kkkkkk-10086/commit/822bd7cca47cb5876174921facf00a114d82c78b))
+* **bilibili:** 版权番剧缺 up_info 时番剧海报不再渲染失败，页脚改用制作公司与系列追番数（照上游 8480cece） ([275d76c](https://github.com/ikenxuan/kkkkkk-10086/commit/275d76c1de01ac9db7c0879baba517ad88ccdfd6))
+* **bilibili:** 补充直播推送观看人数 ([96057f4](https://github.com/ikenxuan/kkkkkk-10086/commit/96057f43b49579f699c0c68daebf0846f24ce3a6))
+* **bilibili:** 风控验证等待超时回「验证超时」，不再误报验证参数不完整 ([5f234c6](https://github.com/ikenxuan/kkkkkk-10086/commit/5f234c697c894bc3beb492a6bac30ab94578d1a7))
+* **cache:** 临时文件写入前先登记，上传收尾统一删源与压缩产物，视频预览读文件失败回 404 ([27fb032](https://github.com/ikenxuan/kkkkkk-10086/commit/27fb032b7e98fbf70147919b093714a12f7a2354))
+* **cache:** 合入 origin/dev 的 [#136](https://github.com/ikenxuan/kkkkkk-10086/issues/136)，移植到重构后的路径 ([abb3024](https://github.com/ikenxuan/kkkkkk-10086/commit/abb30248e81e3c8cae1b2aa6c74a1a7a2112676f))
+* **cache:** 完善渲染与媒体缓存清理 ([#136](https://github.com/ikenxuan/kkkkkk-10086/issues/136)) ([23e677f](https://github.com/ikenxuan/kkkkkk-10086/commit/23e677fbfdd85fc8f9f9ef0ae587897549f77b51))
+* **cache:** 按纳秒向上取整文件修改时间避免一小时边界误判 ([006f160](https://github.com/ikenxuan/kkkkkk-10086/commit/006f160968774955239d7daea1427af92e2dec74))
+* **ci:** lockfile 与 package.json 对齐 ([6915dbc](https://github.com/ikenxuan/kkkkkk-10086/commit/6915dbc325fcb7124fda1c010ae59c0d7f35961f))
+* **comments:** 小红书评论数为 0 时跳过，四平台条数取整并共用富文本扫描器 ([9747d09](https://github.com/ikenxuan/kkkkkk-10086/commit/9747d09dba31b80e8034c45dd6f30a84dfaaec72))
+* **config:** initCfg 只补缺键，不再整份覆盖用户配置 ([653d1aa](https://github.com/ikenxuan/kkkkkk-10086/commit/653d1aad5942e04cdd8e82cdc516e56c194f0d2f))
+* **cookie:** 设置 ck 与推送开关写入失败时如实回话 ([1abdeb3](https://github.com/ikenxuan/kkkkkk-10086/commit/1abdeb3816bfa49e8c3aa41d595dd613246fb328))
+* **danmaku:** 弹幕条中间文件改落到 cwd 下的插件 temp 目录 ([abcf725](https://github.com/ikenxuan/kkkkkk-10086/commit/abcf725a835367ffb4591fdef4ead618076e9c7d))
+* **douyin:** checkremark 逐条 catch，一个订阅取不到资料不再拖停整轮推送 ([45912f1](https://github.com/ikenxuan/kkkkkk-10086/commit/45912f13156b8324643baf308441c8539906d9d6))
+* **douyin:** 分享二维码改用规范作品页链接，图文作品不再崩 ([edf88c6](https://github.com/ikenxuan/kkkkkk-10086/commit/edf88c614fc65a16ed23f29088c4460420d7f57a))
+* **douyin:** 取消单作品评论合计时限、补脱敏失败日志并按配置折叠子评论 ([00848e5](https://github.com/ikenxuan/kkkkkk-10086/commit/00848e51dc1c9a0bb45327a8c5352174d5729ddb))
+* **douyin:** 图集里 clip_type=4 短片不拼动态照片，livephoto_only 下兜底发视频 ([6721e06](https://github.com/ikenxuan/kkkkkk-10086/commit/6721e060fb1dce36673ef86bc5bfc7d6e256c182))
+* **douyin:** 扫码登录改为从发起起算 290 秒总上限，超时边界上已成功的照常登录 ([841b167](https://github.com/ikenxuan/kkkkkk-10086/commit/841b1670350c625a266d62ed37f4563f3722cb6e))
+* **douyin:** 推送读主页信封改用形状守卫，缺 user 时跳过那一条或退回订阅者主页 ([6504b91](https://github.com/ikenxuan/kkkkkk-10086/commit/6504b91f875acf23dbba1a9c90104549c1d04399))
+* **douyin:** 短链签发单次超时压到 5 秒，判不出类型的作品二维码落到作品页；B站风控二维码库改为按需加载 ([3ee92bd](https://github.com/ikenxuan/kkkkkk-10086/commit/3ee92bdf91e3305a41023c8cf7f67930f3840413))
+* **douyin:** 纯静态图集缓存下载失败时照常发图，只记日志 ([20cff95](https://github.com/ikenxuan/kkkkkk-10086/commit/20cff95c0f20de189a9537699f9bf2db2839ead3))
+* **douyin:** 避免单作品解析失败时在日志中展开评论请求配置 ([5b88df5](https://github.com/ikenxuan/kkkkkk-10086/commit/5b88df54aa7e25c8dc08a5dc99949a12829447fe))
+* **download:** 低速看守按写盘背压占比豁免慢盘，分片路径一并接上 ([c6152f9](https://github.com/ikenxuan/kkkkkk-10086/commit/c6152f992cc5abfcda16c09e78773702b8cbdd30))
+* **download:** 写盘背压期间低速看守不累计慢速时长 ([d7b632e](https://github.com/ikenxuan/kkkkkk-10086/commit/d7b632ec053f7d9b7a50bc92cdeb0f1cf18b4cf1))
+* **download:** 分片下载加断流看守，内部掐断后不再退避重试 ([e7b0335](https://github.com/ikenxuan/kkkkkk-10086/commit/e7b033558ebbc24010365088c68a67a03af02eab))
+* **download:** 探体积不再放大失败，并补上探不到时的兜底 ([7fd6682](https://github.com/ikenxuan/kkkkkk-10086/commit/7fd6682e4f7b1dbca1201426045bca7a4a06a633))
+* **download:** 视频下载接入 AbortSignal，超时后三条下载路与四平台调用点都停手 ([56659c1](https://github.com/ikenxuan/kkkkkk-10086/commit/56659c14675304ce76e2f082919f6126865e8e18))
+* **error-card:** 412 归入限流建议、接口格先认端点，热重载单独提示 Node 版本过低 ([968beed](https://github.com/ikenxuan/kkkkkk-10086/commit/968beedbe9172e06ba05cbd747b1241179011b8f))
+* **error-card:** B站推送路径的公共码改用本仓自持码表判出卡 ([21dbc53](https://github.com/ikenxuan/kkkkkk-10086/commit/21dbc5355ddad6a76d98f327f959cf553ddef731))
+* **error-card:** 主人私聊与回复触发者按真实回执判送达，兜底不再重发给已试过的触发者 ([10b99b3](https://github.com/ikenxuan/kkkkkk-10086/commit/10b99b3b0897fc685c72700ab79126a1f0075c35))
+* **error-card:** 小红书 461/471 人机验证按 HTTP 状态给出建议 ([4f2a2bb](https://github.com/ikenxuan/kkkkkk-10086/commit/4f2a2bba2159de6a2735320ac4a5d2830df7e36c))
+* **hot-reload:** node:module 改为命名空间导入，Node 22.12–22.14 上插件不再整个加载失败 ([56b0f46](https://github.com/ikenxuan/kkkkkk-10086/commit/56b0f46bb227b076c301851a03a68ce60b099107))
+* **hot-reload:** 解析钩子改成每代换规则的跳板，重载半途失败与命令表回滚如实提示重启 ([1fafce8](https://github.com/ikenxuan/kkkkkk-10086/commit/1fafce8d2ff6397262fe0511caab62c617a8ac7c))
+* **live:** 转发版式校正，B站补上 M3U8 与各档位 ([c490c31](https://github.com/ikenxuan/kkkkkk-10086/commit/c490c31fe454a4c7821bc8f22326fa9c573cf97a))
+* **loader:** JiuLi 第 0 代冷启动上线后自动激活免手动重载 ([563ce66](https://github.com/ikenxuan/kkkkkk-10086/commit/563ce668a820d39733b1e9b1578dbfaee9cb1282))
+* **login:** 去掉宿主永远发不出的验证码超时文案，渲染目录读取失败只计数不再抛错 ([032e7f2](https://github.com/ikenxuan/kkkkkk-10086/commit/032e7f24329e7d738a30230f967fb655940eec70))
+* **login:** 扫码登录的等待与撤回收到 110 秒决策线，B站登录一并保存 refresh_token ([c04693f](https://github.com/ikenxuan/kkkkkk-10086/commit/c04693fe2e8316c5457b38d4692b59091b49a311))
+* **net:** 请求头按实例拷贝，B站与快手资源下载改发空 Cookie ([597c107](https://github.com/ikenxuan/kkkkkk-10086/commit/597c10798794bddd5978be1871d000213931b5ba))
+* **path:** 临时文件统一落到宿主根 temp，插件内路径改用 join 与 importHost 拼接 ([301b37a](https://github.com/ikenxuan/kkkkkk-10086/commit/301b37a9edda52fa79f7ed3f6502f071387591ad))
+* **push:** B站 -101 未登录并入推送错误卡片的平台×码去重 ([8e10d03](https://github.com/ikenxuan/kkkkkk-10086/commit/8e10d0339501d676ec336a7aba024eecc8097d34))
+* **push:** pushlist.yaml 解析失败时跳过订阅同步，两平台同步互不拖累 ([da5aaa5](https://github.com/ikenxuan/kkkkkk-10086/commit/da5aaa5fbae96777172709a43561fd25461d35cd))
+* **push:** 两平台推送下载补上 CDN 候选与资源键 ([03da0be](https://github.com/ikenxuan/kkkkkk-10086/commit/03da0bead0b436ee057d4f9eb1543bd6ddf23d3b))
+* **push:** 同一平台的推送轮次互斥，强制推送撞上在跑的轮次时直接回话 ([e3e40f5](https://github.com/ikenxuan/kkkkkk-10086/commit/e3e40f52c938c0f09cfe6b80058176a8c8ef5604))
+* **qrcode:** 扫码前先缩到长边 1600、按需加载 sharp 与 qrcode，二维码图不再拼成 [object Promise] ([917aad9](https://github.com/ikenxuan/kkkkkk-10086/commit/917aad9ef8c59e2c77009b18dd8655ee377ae595))
+* **render,upload:** 合入 origin/dev 的 [#133](https://github.com/ikenxuan/kkkkkk-10086/issues/133)/[#134](https://github.com/ikenxuan/kkkkkk-10086/issues/134)，移植到重构后的路径 ([9210b13](https://github.com/ikenxuan/kkkkkk-10086/commit/9210b1342b8f0d8a894e96149bb61fe93db15c5b))
+* **render:** sharp 加载失败的告警补全停用项，扫码长边上限挪进 sharp-loader 共用 ([4f0b708](https://github.com/ikenxuan/kkkkkk-10086/commit/4f0b7084015fee16de692a43b94b7d6c9c1fb4fc))
+* **render:** sharp 改为首次用到时懒加载，加载失败降级，截图宽高改读 PNG 头 ([06e40b7](https://github.com/ikenxuan/kkkkkk-10086/commit/06e40b7a6d8beb56e77363e557d16030e7712b12))
+* **render:** 修复调度模式下静态页面样式丢失 ([#133](https://github.com/ikenxuan/kkkkkk-10086/issues/133)) ([6440157](https://github.com/ikenxuan/kkkkkk-10086/commit/644015719f3aa09b8cf517a4573046a09ffe97b9))
+* **render:** 发布渠道只看安装来源，分支读不到时页脚与诊断卡不显示徽章 ([d0fd81e](https://github.com/ikenxuan/kkkkkk-10086/commit/d0fd81e0de055d5d7990ff5c9c92528affb3c777))
+* **render:** 调度模式截图后释放宿主模板缓存，每张图不再泄漏一份 HTML 和一个 watcher ([3eb1d8d](https://github.com/ikenxuan/kkkkkk-10086/commit/3eb1d8d3c7b94a1179792e9678f55f46be10808d))
+* **request:** UA 粘错 header 名时剥掉前缀，并在 -352 建议里点它 ([69b22f2](https://github.com/ikenxuan/kkkkkk-10086/commit/69b22f2948a3f68f32737bc40a5918b9b8fd7df4))
+* **risk:** 失败即降级的副请求不再触发人机验证 ([d980b8a](https://github.com/ikenxuan/kkkkkk-10086/commit/d980b8a2b24b219f7b3885ba60c71c7d9ad79360))
+* **selection:** 选集会话到期由定时器清扫，选集时查平台开关 ([5b914cb](https://github.com/ikenxuan/kkkkkk-10086/commit/5b914cbe5d4c584e560f560c0d789fe928b1ea0d))
+* **settings:** MB 项带了别的单位时提示「单位是 MB，只填数字」，补写入后读回的用例 ([362d9f2](https://github.com/ikenxuan/kkkkkk-10086/commit/362d9f2515bea1f6b1bec2ff83b353df723ae43e))
+* **settings:** 锅巴与运行诊断写明 API 服务开关与端口要重启 Bot ([6ff08bf](https://github.com/ikenxuan/kkkkkk-10086/commit/6ff08bf61475cb4951575a8bd76c45a3a5c2b380))
+* **settings:** 镜像键表收进 app-config，重启提示改成只列真正要重启的项 ([614b965](https://github.com/ikenxuan/kkkkkk-10086/commit/614b9654ef5a1146e83d738f8986fcf0c785eb80))
+* **temp-files:** 临时文件路径改用 path.join，按时间戳起名的临时文件加随机段防同毫秒撞名 ([dee9e35](https://github.com/ikenxuan/kkkkkk-10086/commit/dee9e35d9ceb1552891a7e7ad5093dc3ed44d6d0))
+* **test:** 修复 D05 HT02 租约释放竞态并对齐 T13 1920 超时 ([e2bd768](https://github.com/ikenxuan/kkkkkk-10086/commit/e2bd7683f730e03495a6985ce973e8d5304c8924))
+* **test:** 独立 CI 缺少宿主 loader 时跳过选集按钮冷却集成测试 ([04b79dd](https://github.com/ikenxuan/kkkkkk-10086/commit/04b79dd7a8bc72786e9ea14c72042e4305851445))
+* **tools:** 引用扫码没有引用信号就交还宿主，引用里字在前时照样扫后面的图 ([c545a27](https://github.com/ikenxuan/kkkkkk-10086/commit/c545a2755b49c76e68a6b589d0c2edb94a850170))
+* **tools:** 视频解析总开关只关自动识别，#解析/#kkk解析/#弹幕解析 + 链接照旧按平台开关解析 ([88120d4](https://github.com/ikenxuan/kkkkkk-10086/commit/88120d4a229c9418fb0a0d06ec20952c2e174c8c))
+* **upload:** 修复 ICQQ 完成通知中断视频上传 ([#134](https://github.com/ikenxuan/kkkkkk-10086/issues/134)) ([e3aa400](https://github.com/ikenxuan/kkkkkk-10086/commit/e3aa40069f9299001dbc9c62cfc6fe82d77059c4))
+* 弹幕分段失败逐段记日志，表情收尾前等在途登记落地 ([1e340a9](https://github.com/ikenxuan/kkkkkk-10086/commit/1e340a9373596a929619065b366e81a840603dfe))
+* 抖音图集建目录补 await，小红书楼中楼条数合并后统一截断 ([1524fc2](https://github.com/ikenxuan/kkkkkk-10086/commit/1524fc23d4db0f150e60c47055e88098d4435c7f))
+
+
+### ⚡ 性能优化
+
+* **danmaku:** 弹幕烧录按截止线预估耗时，来不及就不起、到点终止 ffmpeg ([d7084b5](https://github.com/ikenxuan/kkkkkk-10086/commit/d7084b5232a89b9d90f8a9900e94f0f1ec053532))
+* **douyin:** 抖音烧弹幕接上截止线，来不及或被终止时回一句改发原视频 ([2bcbe2f](https://github.com/ikenxuan/kkkkkk-10086/commit/2bcbe2f9c058f1b92f7f3f3c03e98d3ee39a6f45))
+* **douyin:** 烧弹幕超限时就地回复，不再回落重下原视频 ([fdc1d39](https://github.com/ikenxuan/kkkkkk-10086/commit/fdc1d3950ee881af9c3d681f8052993c679b4b75))
+* **download:** 单流写盘缓冲降到 1MB，慢盘四路并行不再攒到几百 MB ([a6292a7](https://github.com/ikenxuan/kkkkkk-10086/commit/a6292a744860f290381e2b4eec8a5bf9dd6d65b3))
+* **error-handler:** 日志上下文 destroy 时清空已采集的日志 ([17b1f49](https://github.com/ikenxuan/kkkkkk-10086/commit/17b1f49615f8490b72d5bf75ac6fa69efd44037c))
+* **preview:** 视频预览登记表封顶 256 条，登记时顺手清掉已删除与已过期的 ([1be5b62](https://github.com/ikenxuan/kkkkkk-10086/commit/1be5b62d1a715689a4ad7d996bffd97003c11668))
+
+
+### 📝 文档
+
+* **bilibili:** risk-voucher 删掉不准的 judge 半句，临时文件名注释写成 &lt;ms&gt;_&lt;uuid&gt; ([92fbf53](https://github.com/ikenxuan/kkkkkk-10086/commit/92fbf531a817344d5fa87ec8ba1a8eebd0760e13))
+* **bilibili:** risk-voucher 注释改正模块路径，写清 B站 error.challenge 为何恒为空 ([58812e5](https://github.com/ikenxuan/kkkkkk-10086/commit/58812e5f919b765891b4d3ffadf552015d23d673))
+* **bilibili:** 更正拉流请求头与 dynamicTYPE 的注释 ([f832612](https://github.com/ikenxuan/kkkkkk-10086/commit/f8326122e8aecc51909cb8ea1c5854e53a36d48b))
+* **config:** 推送列表默认配置写明清空要写 []，空文件会跳过同步 ([d1dad87](https://github.com/ikenxuan/kkkkkk-10086/commit/d1dad87fca568b80900f7a237fd7f2e1e65e31a5))
+* **danmaku:** 临时目录 JSDoc 写清以宿主根 ClientPath 判越界 ([f28e43f](https://github.com/ikenxuan/kkkkkk-10086/commit/f28e43f8842e844c11676c4f24898dd2bc61c002))
+* **help:** 删去帮助菜单里两行与实现不符的注释 ([e398194](https://github.com/ikenxuan/kkkkkk-10086/commit/e398194f9d00f2c7cb83574462f036d447232c16))
+* **host:** 宿主出处注释补上宿主提交号，行号对齐当前宿主 ([671a0dc](https://github.com/ikenxuan/kkkkkk-10086/commit/671a0dcd82746cf8cf06c60f38b5cf27e335c9f7))
+* **import:** 更正 db 层与直播预览动态 import 的成因注释，db 层已无顶层 await ([62608e8](https://github.com/ikenxuan/kkkkkk-10086/commit/62608e8b39f115662d438c52f019b2c5ae880256))
+* Node 下限与 CI 的 Node 版本说明跟上 engines &gt;=24 ([a7672b0](https://github.com/ikenxuan/kkkkkk-10086/commit/a7672b08664d1696d9d3b7aaeeda8acf0b9eecaa))
+* **readme:** 修复未闭合 div 导致的 GFM 告警样式失效并更新文案 ([e5ed548](https://github.com/ikenxuan/kkkkkk-10086/commit/e5ed548c48489d1457a06de6a116054a1be93da3))
+* **readme:** 更新提醒按渠道订阅的说明与 pnpm check 步骤对齐实际 ([92e9a96](https://github.com/ikenxuan/kkkkkk-10086/commit/92e9a9668df6ec02a69fa41eb1c6e21ae6e0bd7c))
+* **readme:** 补充 JiuLi 宿主支持说明 ([1e732fd](https://github.com/ikenxuan/kkkkkk-10086/commit/1e732fd454a51c42e347df97673734c88c42bb91))
+* **tools:** imageQrCode 写明要引用图片或发图时带 #解析，补带图用例 ([48cc821](https://github.com/ikenxuan/kkkkkk-10086/commit/48cc8219ae802c5c9c85c76d2840f8dacb947a94))
+* **upstream-sync:** 上游 HEAD 与清账表跟到 43958528，测试注释里的旧模块名跟上改名 ([fda1317](https://github.com/ikenxuan/kkkkkk-10086/commit/fda1317be286a20e6280c5aa41294159088a2fab))
+* **upstream-sync:** 记下请求头按实例拷贝与资源下载空 Cookie 的分叉，amagi-client 路径跟上目录调整 ([7a9acd3](https://github.com/ikenxuan/kkkkkk-10086/commit/7a9acd32ba14bbec6a141cb81fbc9e65d36ba6f5))
+* **upstream:** 对齐表跟到 f9932f8d / v2.42.4 ([7c34c44](https://github.com/ikenxuan/kkkkkk-10086/commit/7c34c44a66b2bfcd9c51e4342048bf42de91254b))
+* **upstream:** 清账上游 6f55f750..e093d056，更新 amagi 钉版说明 ([645e5a9](https://github.com/ikenxuan/kkkkkk-10086/commit/645e5a9752bfa19540b4ac309babe575d5c4c6b4))
+* **vitest:** 更正集成测试超时说明里的依赖名与成因 ([c118ab8](https://github.com/ikenxuan/kkkkkk-10086/commit/c118ab8a3b8cf01ddf5e4ffd3f8e280d4810584a))
+* 上游同步表并入 10-30 之后的清账，B站 三处匿名取数改记为已决 ([32067af](https://github.com/ikenxuan/kkkkkk-10086/commit/32067af026ee779085c8ee5b28923e5a762bf08c))
+
+
+### 🎨 代码风格/格式
+
+* **branding:** 版本警告与扫码登录的自绘页脚换成 KkkLogo 矢量图 ([f495c5f](https://github.com/ikenxuan/kkkkkk-10086/commit/f495c5fde0d740125aaa2ba87db3cf5dee080d2b))
+* **branding:** 版本警告页脚插件名缩写为 kkk，YUNZAI-PLUGIN 标签禁止换行 ([ebb3619](https://github.com/ikenxuan/kkkkkk-10086/commit/ebb3619f56891d6d712f6988c841aa12e5635533))
+* **douyin:** 作品角标、时长字号、抖音号字体与加载转圈对齐上游 ([cf60acb](https://github.com/ikenxuan/kkkkkk-10086/commit/cf60acb12d2a89055aa1ea26d80e0a7492e2b45f))
+* **error-card:** 版本网格的框架图与插件图几何对齐上游 ([15cca72](https://github.com/ikenxuan/kkkkkk-10086/commit/15cca72dce22bf111056a0b98bd9f954ce02fb07))
+* **error-card:** 适配器卡照上游改为网络图标标题、协议格带版本与 logo ([5757771](https://github.com/ikenxuan/kkkkkk-10086/commit/575777148681a17b83d11700345e6c59e7ecfcc2))
+* **runtime:** 运行诊断卡照上游技术规格铭牌重画 ([70d324b](https://github.com/ikenxuan/kkkkkk-10086/commit/70d324b7a9fd12f98463929edbce3b0ebf0083ec))
+* **template:** 合集与番剧选集去掉装饰线，数据栏改面板（跟上游 8a58ab93） ([ffaeb5a](https://github.com/ikenxuan/kkkkkk-10086/commit/ffaeb5a8d9ed8b475ae3e7b1d6c0c3536566f42f))
+* **types:** 字面量与类型名组成的 union 收成一行 ([a59d36b](https://github.com/ikenxuan/kkkkkk-10086/commit/a59d36b0adbc592916cdb15f4be02be3db2e301e))
+* **xiaohongshu:** 笔记海报字距、播放图标层级与页脚间距对齐上游 ([f334d13](https://github.com/ikenxuan/kkkkkk-10086/commit/f334d13d7ad21e450d5521a347a194490df66d21))
+
+
+### ♻️ 重构
+
+* **amagi:** 删掉枚举兜底副本，统一走 loadAmagiEnums ([3ccd661](https://github.com/ikenxuan/kkkkkk-10086/commit/3ccd661caa11a17718b5d656dd9cd45ad85e0373))
+* **apps:** 选集走 setContext，不再往 rule[] 里塞抢消息的正则 ([ff62940](https://github.com/ikenxuan/kkkkkk-10086/commit/ff62940e320e62bb69a56db89ab8ca4b689c4040))
+* **bilibili:** 删掉动态文本的 HTML 渲染链 ([1e4fd7e](https://github.com/ikenxuan/kkkkkk-10086/commit/1e4fd7ee8c0ebba4d9ebfff45928aefc5013379a))
+* **bilibili:** 动态推送 getdata 拆到 dynamic-push 并补转发测试 ([9d188d7](https://github.com/ikenxuan/kkkkkk-10086/commit/9d188d70706af70ad2ab2d360a613a70b14aa2db))
+* **bilibili:** 动态类型 switch 拆成 handler 与分派表 ([950908f](https://github.com/ikenxuan/kkkkkk-10086/commit/950908f43108418d92944f4b59258668a32fea4a))
+* **bilibili:** 转发动态原内容合并为共用构造 ([8547ce6](https://github.com/ikenxuan/kkkkkk-10086/commit/8547ce6f6ae4e66c3caad549c8161499b588b0df))
+* **danmaku:** common 弹幕的 source 只接受 bilibili，删掉抖音死转换 ([46fc76b](https://github.com/ikenxuan/kkkkkk-10086/commit/46fc76b7d174e53b600d7e25030eb220a4854f34))
+* **db:** 抽取 SqliteDBBase 统一四个 sqlite 持久层基类 ([1d75436](https://github.com/ikenxuan/kkkkkk-10086/commit/1d754365bce79e259370e01c3bca9e9eaa73b61d))
+* **db:** 连接可关闭，关闭后的查询直接拒绝 ([95ed189](https://github.com/ikenxuan/kkkkkk-10086/commit/95ed189053f1503f82ab0183d5fd6bfab5640b67))
+* **help:** 帮助卡的平台开关改用 getConfigValue，与 tools 同一读法 ([45bcd97](https://github.com/ikenxuan/kkkkkk-10086/commit/45bcd9752cd5e1ae2b4d845c3c0a510d8aaa29e6))
+* **host:** 私聊主人收进 sendToMasters，更新提醒与热重载提示共用 ([253e0d4](https://github.com/ikenxuan/kkkkkk-10086/commit/253e0d4e00b70a3bb936579b49694eeb40096f94))
+* **kuaishou:** getid 改为具名导出 GetKuaishouID，与另外三个平台一致 ([35baa5c](https://github.com/ikenxuan/kkkkkk-10086/commit/35baa5cf173d03eb18a8d43c903c91c676fdeef3))
+* **net:** 状态码识别收口到 readErrorStatus，进度回调按百分比去重 ([698f60e](https://github.com/ikenxuan/kkkkkk-10086/commit/698f60e81801091a3a35b217242e64bf89ba8936))
+* **platform:** 两平台 push.ts 按订阅/拉取/投递三拆 ([21d402e](https://github.com/ikenxuan/kkkkkk-10086/commit/21d402e6fd2036ef2134923fa244e48f0c5af9ee))
+* **platform:** 各平台按 parse/push/shared 分目录 ([0320b85](https://github.com/ikenxuan/kkkkkk-10086/commit/0320b8546f62492590246d718a7ae01991444684))
+* **platform:** 四平台 getid 统一返回 ParseAttempt，链接 hosts 单源 ([bb28fdd](https://github.com/ikenxuan/kkkkkk-10086/commit/bb28fddbb7840a7a452284a41992fe6fe87955d9))
+* **platform:** 平台内部改引具体模块，并加 barrel 与分层导入护栏 ([9f886da](https://github.com/ikenxuan/kkkkkk-10086/commit/9f886da2e7276177d3443afcaef9efa619bafb98))
+* **platform:** 按职责把抖音/B站解析器拆成同目录模块 ([fe756ec](https://github.com/ikenxuan/kkkkkk-10086/commit/fe756ec2fee5e7cfbbafe468cedd28133f20a1b9))
+* **platform:** 推送批处理抽成 runPushBatch 骨架 ([ec25d41](https://github.com/ikenxuan/kkkkkk-10086/commit/ec25d416ff9889fff6b2f2eeec57cbe7b99183dc))
+* **platform:** 禁止跨平台与平台根到分层的导入，根类型下沉到 parse/push/shared ([adfc148](https://github.com/ikenxuan/kkkkkk-10086/commit/adfc148791316fd647a0b7c721a4585533ec80d3))
+* **platform:** 解析与推送迁到 amagi v7 client 实例 ([05d0905](https://github.com/ikenxuan/kkkkkk-10086/commit/05d0905b01fae36b667a4233394556c8d53a0ae3))
+* **render:** 移除隐水印，页脚版本信息强制常显 ([c82e1d9](https://github.com/ikenxuan/kkkkkk-10086/commit/c82e1d9843e012df879f202feba6630e5b6938d9))
+* **richtext:** 抽取评论表情匹配器 createEmojiMatcher 供抖音与快手复用 ([7a62414](https://github.com/ikenxuan/kkkkkk-10086/commit/7a624147857a495485c8ef579dbebca6df55606d))
+* **settings:** 删掉 parseSettingCommand 走不到的 unknown 分支 ([8cd47da](https://github.com/ikenxuan/kkkkkk-10086/commit/8cd47daaa5223475c62f252ab45cf7b75db32c1e))
+* **template:** 平台中文名收进 template-contracts 共用，截图越界判据改认 ClientPath ([d6ee4bb](https://github.com/ikenxuan/kkkkkk-10086/commit/d6ee4bbe8a9883098052c4728b2b8d232025e439))
+* **template:** 错误卡片高亮调用栈，页脚 logo 按墨迹包围盒对齐 ([f1a9c15](https://github.com/ikenxuan/kkkkkk-10086/commit/f1a9c155d5b35d81d78707d08fdb152a8e880ff3))
+* **utils:** softError 与 userAgent 移入 utils ([a34aadb](https://github.com/ikenxuan/kkkkkk-10086/commit/a34aadb94606e8e8b8d9c3d8043dc37d57e90e9e))
+* **utils:** utils 按职责分子目录，原语归入 primitives 并统一 kebab 命名 ([d2b60a2](https://github.com/ikenxuan/kkkkkk-10086/commit/d2b60a2d53cf087673ba97f65a5469081229d30b))
+* **utils:** wasMessageSent 下沉到 primitives/send-result ([71f2060](https://github.com/ikenxuan/kkkkkk-10086/commit/71f2060ed7979e697ce972bbc31f58f37747fa8f))
+* **utils:** 同目录导入去掉扩展名，日志走 kkkLogger，压掉冗余注释 ([b05c01c](https://github.com/ikenxuan/kkkkkk-10086/commit/b05c01c6d89700443e68d0c7cf8c92bbef18739d))
+* **utils:** 拆出取色与上传族，B站 article-html、抖音弹幕 ASS/FFmpeg 计划独立成模块 ([881c96b](https://github.com/ikenxuan/kkkkkk-10086/commit/881c96bd0589272e97c3fb17dcdecb41ba554ad8))
+* **utils:** 移除 utils 桶导出并全仓改为直引具体子模块 ([eccd99d](https://github.com/ikenxuan/kkkkkk-10086/commit/eccd99d489983b2457c11918b9c494d897c536a8))
+* **utils:** 统计聚合、错误卡片诊断与上传链路整理 ([42c414f](https://github.com/ikenxuan/kkkkkk-10086/commit/42c414f712f7f6609060f5f3e317d09d0a60d51a))
+* **utils:** 适配器判定抽成 resolveBotAdapter，Common 不再静态引 Base，实况图按需加载 Render ([ddafdf2](https://github.com/ikenxuan/kkkkkk-10086/commit/ddafdf2e9812d38479bc02cfb05b06263b52c56f))
+* **version:** 删掉没有读取方的 Version.clientPath ([de040a7](https://github.com/ikenxuan/kkkkkk-10086/commit/de040a78c6327d6e734eb6167782d333b2fa2a1b))
+* 删除无调用方的死代码 ([e73c32f](https://github.com/ikenxuan/kkkkkk-10086/commit/e73c32f06125f89cb2e64492e90d359b125f6834))
+
+
+### ✅ 测试
+
+* **apps:** 加跨 app 命令遮挡契约，两处已知遮挡用 it.fails 钉住 ([13c7528](https://github.com/ikenxuan/kkkkkk-10086/commit/13c7528821a7abd8ab9707d476afd0ea242ef593))
+* **bilibili:** 补动态推送二次解析的刻画测试 ([31638ba](https://github.com/ikenxuan/kkkkkk-10086/commit/31638babbc438952dafe289b94e62be85655b030))
+* **cache:** 对齐文件修改时间与测试时钟，消除跨平台回收边界误差 ([8c2be4c](https://github.com/ikenxuan/kkkkkk-10086/commit/8c2be4c4268ae09859249223b6439dec56c7efdd))
+* **config:** 补空文件与只剩注释的 pushlist.yaml 跳过同步的回归用例 ([7bef8b5](https://github.com/ikenxuan/kkkkkk-10086/commit/7bef8b579f21f5b5dfc00a94b3358728edd020eb))
+* **contracts:** mock-paths 补绝对路径自测，扩展名期望改取 vitest 默认值 ([3a670fb](https://github.com/ikenxuan/kkkkkk-10086/commit/3a670fb51aa8886ed76126ecd9b3296f0512f2d5))
+* **contracts:** template-contracts 只许 import type，加 AST 契约 ([beac433](https://github.com/ikenxuan/kkkkkk-10086/commit/beac433c735c81ba83d8cbf20b1a0b5ee05d7f54))
+* **contracts:** vi.mock 与 vi.doMock 路径加 AST 门禁 ([0398580](https://github.com/ikenxuan/kkkkkk-10086/commit/0398580f7bbded304baf16b189ac1cbaa5f4d053))
+* **contracts:** 三个源码扫描契约改走共用的工作树遍历 helper ([84a3149](https://github.com/ikenxuan/kkkkkk-10086/commit/84a314973f8be268365e804a0a724e4cb5e5efc2))
+* **contracts:** 加 lib/ 形状契约，逐文件比对 src/ 与产物清单 ([01ec4b9](https://github.com/ikenxuan/kkkkkk-10086/commit/01ec4b9fa921f7ce7bdada2a1e8fd391baac667d))
+* **contracts:** 注释丢失与 as unknown as 双断言改用 AST 契约门禁 ([9ab3c53](https://github.com/ikenxuan/kkkkkk-10086/commit/9ab3c536f52d8818b8236135a467eff0ec59be62))
+* **contracts:** 钉住模板构建的 @/ 别名，防 36 个模板再次打不开 ([7bce251](https://github.com/ikenxuan/kkkkkk-10086/commit/7bce2514940dbf49a5fa066b2381c98052dac2dc))
+* **douyin:** 补推送二次解析与发卡门禁的刻画测试 ([4009bad](https://github.com/ikenxuan/kkkkkk-10086/commit/4009badc2cc0628afeff3a3a6854934d1fa9bfce))
+* **header-isolation:** wasMessageSent 替身改指 primitives，数组输入与真实实现一致判未发送 ([ed7797c](https://github.com/ikenxuan/kkkkkk-10086/commit/ed7797c3f212193686028da91748a55f797afe5b))
+* **lint:** localPackage 判路径不分盘符大小写，两个契约共用 helper ([6c3c5c3](https://github.com/ikenxuan/kkkkkk-10086/commit/6c3c5c3dca507cabc0fecda340994050aed29a81))
+* **lint:** 钉住 eslint warning 基线，oxlint 导入护栏 fixture 入仓 ([d6f3c57](https://github.com/ikenxuan/kkkkkk-10086/commit/d6f3c57f493d65f1ad52322711d070248da07193))
+* **template:** mock 预渲染加文本可达性检查，按路由列豁免表 ([ca510ef](https://github.com/ikenxuan/kkkkkk-10086/commit/ca510ef4c3bc97faceda0ad53cbeb7b741f70fc6))
+* 删掉已不生效的 Base/Render/runtime-config 替身，注释跟上 resolveBotAdapter 的位置 ([15061a0](https://github.com/ikenxuan/kkkkkk-10086/commit/15061a0d2be965d66118ad316cf0990110f33d51))
+* 补二维码生成的往返用例 ([b807f1a](https://github.com/ikenxuan/kkkkkk-10086/commit/b807f1a49339955734f1640d6061013aed206747))
+* 补预览令牌过期、上传临时文件清理、选集海报缓存与分片下载限速的现状用例 ([d7c1b18](https://github.com/ikenxuan/kkkkkk-10086/commit/d7c1b185cfe720dbfe6ff57647c74d5cdadd844d))
+* 补齐对应单测与契约基线 ([f5f7aa0](https://github.com/ikenxuan/kkkkkk-10086/commit/f5f7aa082425677e439cf7d47cb7ad8542129d9e))
+
+
+### 🔤 类型定义
+
+* **config:** 配置类型按 yaml 拆成 src/types/config/ 下的分文件 ([25389dd](https://github.com/ikenxuan/kkkkkk-10086/commit/25389dd0cce6d7c9a230a292dced6f47d0b0b3bf))
+* **contracts:** 路由与模板 Data 映射加穷尽检查和 DataOf 双向相等 ([8bc049d](https://github.com/ikenxuan/kkkkkk-10086/commit/8bc049dcd63f05c4ba925eb438f7825762f481f0))
+* **host:** 事件与 Bot 形状改用 @types/trss-yunzai，不再自造声明 ([616c27a](https://github.com/ikenxuan/kkkkkk-10086/commit/616c27a6d125473160ccfe82e97f02466306562f))
+* **server:** amagi 路由工厂签名改从包上取，不再靠 as 盖住 TS2322 ([018884d](https://github.com/ikenxuan/kkkkkk-10086/commit/018884d115bc32c1390d477d627fd797c31b8336))
+
+
+### 📦 依赖更新
+
+* @thesvg/icons 升到 4.0.0、lucide-react 1.62.0、oxlint 1.90.0、typescript-eslint 8.72.1 ([3a658bc](https://github.com/ikenxuan/kkkkkk-10086/commit/3a658bce15be3ee60b5f06daaa612e9dd31a2086))
+* **amagi:** 钉 registry 精确版本 7.0.0-beta.10，不再依赖会过期的 pkg.pr.new 预览构建 ([f784730](https://github.com/ikenxuan/kkkkkk-10086/commit/f784730af317cd833d964d4d6e0f2a9687bd6d8e))
+* **chokidar:** 升到 6.x ([54300ad](https://github.com/ikenxuan/kkkkkk-10086/commit/54300ada7999a6c451e3d743d42d05e863beb0c2))
+* **dev:** 工具链升小版本、oxlint 与 eslint-plugin-oxlint 对齐到 1.89.0，engines 提到 Node 24 ([de50935](https://github.com/ikenxuan/kkkkkk-10086/commit/de50935fac6ba0e86389e11a7251987e6444380a))
+* heroui 升到 3.2.7 并同步刷新其 peer，eslint、qrcode、lucide 等小版本升级 ([c112132](https://github.com/ikenxuan/kkkkkk-10086/commit/c11213222682a6cbb3a40a99d88068e619b26305))
+* 升级依赖并重生成 lockfile ([e39850e](https://github.com/ikenxuan/kkkkkk-10086/commit/e39850e19a3913424212881922de583640d9fda7))
+* 运行时与模板依赖升到上游同版或更新 ([1c76582](https://github.com/ikenxuan/kkkkkk-10086/commit/1c765820c03d876537b109b3df072994a418159c))
+
+
+### 🏗️ 构建/打包
+
+* amagi 升到 7.0.0-beta.8，构建脚本移到 scripts/，lint:ox 接进 pnpm lint ([a733474](https://github.com/ikenxuan/kkkkkk-10086/commit/a733474958db3bc70e48ae6a579585c5b5c49078))
+* **audit:** audit-runtime-deps 改走 TS 语法树，补上两类漏检 ([f5cb162](https://github.com/ikenxuan/kkkkkk-10086/commit/f5cb162e92407ec3363495cee234890cc7feeaeb))
+* **font:** 删掉仓库内嵌字体，改由 webfont 依赖提供 ([d4f6efc](https://github.com/ikenxuan/kkkkkk-10086/commit/d4f6efcb6c8770051a2140b42a3c5609684c74d2))
+* **lint:** 升级 eslint 到 10 并用 oxlint 复刻导入护栏 ([1d831e1](https://github.com/ikenxuan/kkkkkk-10086/commit/1d831e18cc898bc596e8e2c32c149631a6c44102))
+* **tooling:** eslint 配置、依赖 pin 检查脚本与契约测试改成 TypeScript ([c44de0d](https://github.com/ikenxuan/kkkkkk-10086/commit/c44de0d3a76691781e6264b08b52477f294da19d))
+* **tooling:** 收口 scripts/cli.ts、精简四套 tsconfig、移除运行时 sharp 并修正 master 发布清场 ([0b9d6dc](https://github.com/ikenxuan/kkkkkk-10086/commit/0b9d6dc9c8b2899756b3bc3674c2444ef172c56a))
+* **ts:** 给 tests/ 与 ktr/ 补 IDE 用的 tsconfig ([75091f9](https://github.com/ikenxuan/kkkkkk-10086/commit/75091f969f31867829c3239aa5333aaa0cff1f08))
+* 忽略 .truecourse/ 与 graphify 产物 ([d802af5](https://github.com/ikenxuan/kkkkkk-10086/commit/d802af57e48ea38315f111c258fa22a74f3befeb))
+
+
+### 🤖 CI/CD 配置
+
+* **preview:** 预览提交列出本次运行覆盖的全部 dev 提交 ([2f6c7ad](https://github.com/ikenxuan/kkkkkk-10086/commit/2f6c7ad9d7f5e3116a50340d30732aced683eab6))
+* **release:** 发版前加 release-gate 与依赖 pin 硬检查，URL 形式的 pin 不再发给用户 ([71724fa](https://github.com/ikenxuan/kkkkkk-10086/commit/71724fa7d502656701a2daadf726949d05f07f51))
+* **release:** 发版改出预发布号，beta 只出 tag 与 Pre-release，preview 限 dev ([712d34a](https://github.com/ikenxuan/kkkkkk-10086/commit/712d34a5bc554d1bcdc6304e824aef8d4df6ee51))
+
+
+### 🔐 安全修复
+
+* 视频预览改随机令牌寻址，API 服务加鉴权，抖音/小红书短链展开前校验主机 ([419a508](https://github.com/ikenxuan/kkkkkk-10086/commit/419a508440cd381f3a06f3750f0ce33ebe7927c6))
+
+
+### 🔎 其他变更
+
+* 忽略 .omc 状态目录 ([7f9eb7e](https://github.com/ikenxuan/kkkkkk-10086/commit/7f9eb7e2861f40df1dc83d0a808fe7dbbae9c35c))
+
 ## [2.41.0](https://github.com/ikenxuan/kkkkkk-10086/compare/v2.40.0...v2.41.0) (2026-09-02)
 
 
