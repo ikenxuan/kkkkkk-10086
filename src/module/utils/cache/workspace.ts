@@ -1249,7 +1249,11 @@ export class CacheManager {
       candidate.files++
       candidate.bytes += step.bytes
       const stat = await statSafe(step.path)
-      if (stat) candidate.modified = Math.max(candidate.modified, Number(stat.mtimeNs) / 1_000_000)
+      if (stat) {
+        // 容量计龄用整毫秒时钟，先在纳秒域向上取整，避免提前淘汰或错过整点。
+        const modifiedMs = Number((stat.mtimeNs + 999_999n) / 1_000_000n)
+        candidate.modified = Math.max(candidate.modified, modifiedMs)
+      }
     }
     return false
   }

@@ -1345,6 +1345,30 @@ describe('共享责任窗口、换代和有界回收', () => {
     expect(await exists(join(live.path, 'live'))).toBe(true)
   }, 600_000)
 
+  it.each(['media', 'debug'] as const)('T16 %s 容量回收按文件修改时间满一小时才清理', async kind => {
+    time = 1_800_000_000_006
+    const instance = manager({ maxBytes: 1, debugMaxBytes: 1, mediaTtlMs: 100 * hour, debugTtlMs: 100 * hour })
+    const create = async (modified: number) => {
+      const workspace = await instance.createWorkspace(kind)
+      const file = join(workspace.path, 'capacity.payload')
+      await disk.writeFile(file, 'ab')
+      await disk.utimes(file, modified / 1000, modified / 1000)
+      await workspace.release(100 * hour)
+      return { file, paths: await ownedPaths(workspace) }
+    }
+    const exact = await create(time)
+    const later = await create(time + 0.5)
+    time += hour - 1
+    await rounds(instance, 2)
+    expect(await exists(exact.file)).toBe(true)
+    expect(await exists(later.file)).toBe(true)
+    time++
+    await drain(instance, [exact.paths], 6)
+    expect(await exists(later.file)).toBe(true)
+    time++
+    await drain(instance, [later.paths], 6)
+  })
+
   it.each([
     { bucket: '普通 256MiB', limit: 256 * 1024 * 1024, kind: 'media', activeKind: 'render', otherKind: 'debug' },
     { bucket: 'debug 64MiB', limit: 64 * 1024 * 1024, kind: 'debug', activeKind: 'debug', otherKind: 'media' }
