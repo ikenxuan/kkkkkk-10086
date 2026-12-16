@@ -1,11 +1,11 @@
 {
-  "version": "2.41.1-rc.227",
-  "buildTime": "2026-12-16T08:50:21.074Z",
-  "buildTimestamp": 1797411021080,
+  "version": "2.41.1-rc.229",
+  "buildTime": "2026-12-16T11:38:42.659Z",
+  "buildTimestamp": 1797421122664,
   "name": "kkkkkk-10086",
   "description": "",
   "homepage": "https://github.com/ikenxuan/kkkkkk-10086",
-  "commitHash": "5b88df54aa7e25c8dc08a5dc99949a12829447fe",
-  "shortCommitHash": "5b88df54",
+  "commitHash": "8c2be4c4268ae09859249223b6439dec56c7efdd",
+  "shortCommitHash": "8c2be4c4",
   "branch": "preview"
 }
