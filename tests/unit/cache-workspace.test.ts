@@ -1346,7 +1346,8 @@ describe('共享责任窗口、换代和有界回收', () => {
   }, 600_000)
 
   it.each(['media', 'debug'] as const)('T16 %s 容量回收按文件修改时间满一小时才清理', async kind => {
-    time = 1_800_000_000_006
+    // 0.75 秒能精确传给 utimes，但先把纳秒转成 Number 再除会把这个整毫秒算晚。
+    time = 1_800_000_000_750
     const instance = manager({ maxBytes: 1, debugMaxBytes: 1, mediaTtlMs: 100 * hour, debugTtlMs: 100 * hour })
     const create = async (modified: number) => {
       const workspace = await instance.createWorkspace(kind)
@@ -1358,6 +1359,7 @@ describe('共享责任窗口、换代和有界回收', () => {
     }
     const exact = await create(time)
     const later = await create(time + 0.5)
+    expect((await disk.stat(exact.file, { bigint: true })).mtimeNs).toBe(BigInt(time) * 1_000_000n)
     time += hour - 1
     await rounds(instance, 2)
     expect(await exists(exact.file)).toBe(true)
@@ -1373,6 +1375,8 @@ describe('共享责任窗口、换代和有界回收', () => {
     { bucket: '普通 256MiB', limit: 256 * 1024 * 1024, kind: 'media', activeKind: 'render', otherKind: 'debug' },
     { bucket: 'debug 64MiB', limit: 64 * 1024 * 1024, kind: 'debug', activeKind: 'debug', otherKind: 'media' }
   ] as const)('T16 $bucket 字节边界独立计额，仅淘汰已释放且达到 minAge 的对象', async ({ limit, kind, activeKind, otherKind }) => {
+    // 对齐整秒，避免 utimes 的浮点秒误差改变恰满一小时的判定。
+    time = 1_800_000_000_000
     const instance = manager({ mediaTtlMs: 100 * hour, debugTtlMs: 100 * hour })
     const createdAt = new Date(time)
     const createPayload = async (payloadKind: CacheKind, bytes: number) => {
